@@ -518,7 +518,7 @@ export function searchRest(p, noun = 'question') {
     line += ` It found every one for ${n(p.found)}; ${p.found_right} of those ${were(p.found_right)} answered right.`
     if (missed) line += ` For the other ${missed} it missed something; ${p.missed_right} of those ${were(p.missed_right)} right anyway.`
   }
-  if (unknown) line += ` ${n(unknown)} could not be checked: the key names no entity, or a search response was not recorded.`
+  if (unknown) line += ` ${n(unknown)} could not be checked: the right answer names nothing in the model, or a search response was not recorded.`
   return line.trim()
 }
 
@@ -1923,4 +1923,37 @@ export function runLead(cands, name = (c) => c.title || c.candidate_id) {
     out.push(`${tried} and kept ${kept.length === list.length ? (list.length > 1 ? 'all of them' : 'it') : kept.length === 1 ? 'one' : kept.length}: ${said.join('; ')}.`)
   }
   return out.join(' ')
+}
+
+// ---- One change, in a sentence ----
+/**
+ * What a change did, in one sentence. Quality: the files it changed and answers right before and with it (each the
+ * average of two tries). Latency: the tables it built and the typical query before and with them, or, when it was not
+ * kept, what got slower and why. `edit` is its model_edits row; `built` how many tables its replay built; `r` its
+ * latency result (latencyResult).
+ */
+export function changeLead(c, { edit = null, built = null, r = null } = {}) {
+  if (!c) return null
+  if (c.kind === 'quality') {
+    const files = String(edit?.files || '').split(',').filter(Boolean).length
+    const what = files ? `It changed ${plural(files, 'file')} (${plural(Number(edit.added || 0), 'line')} added, ${Number(edit.removed || 0)} removed)` : 'It changed the model'
+    const before = averageOfTries(c.base_a, c.base_b)
+    const after = averageOfTries(c.cand_a, c.cand_b)
+    return before !== null && after !== null ? `${what} and took answers right from ${before} to ${after}${c.out_of != null ? ` of ${c.out_of}` : ''}.` : `${what}.`
+  }
+  if (c.status === 'answers_changed') return 'With its tables, a query failed or returned different rows, so it was not kept: a faster wrong answer is never kept.'
+  if (c.status === 'slower' && r?.total) {
+    const lost = r.lost?.length ? `, because ${plural(r.lost.length, 'query', 'queries')} that a stored table answered before ran live with it` : ''
+    return `It made ${r.total.of === 'tiles' ? `the dashboard’s ${plural(r.total.n, 'tile')}` : 'the workload'} slower, ${secsChange(r.total.before, r.total.after)}${lost}, so it was not kept.`
+  }
+  const tables = built ? `It built ${plural(built, 'stored table')}` : 'It stored tables'
+  const p50 = secsChange(c.baseline_p50_ms, c.confirm_p50_ms)
+  return p50 ? `${tables}; the typical query went from ${p50.replace(' → ', ' to ')}${KEPT_STATUSES.includes(c.status) ? ', every answer the same' : ''}.` : `${tables}.`
+}
+/** One query a stored table answered: "11.5 s → 51 ms, 11.4 s saved", or "about the same" when the noise bands overlap. */
+export function storedWords(p) {
+  const lo = (x, y) => (x ?? y)
+  const overlap = p.base_min_ms != null && p.candidate_min_ms != null && lo(p.candidate_min_ms, p.after) <= lo(p.base_max_ms, p.before) && lo(p.base_min_ms, p.before) <= lo(p.candidate_max_ms, p.after)
+  if (overlap || p.saved <= 0) return `${secsChange(p.before, p.after)}, about the same${overlap ? ' (inside the noise)' : ''}`
+  return `${secsChange(p.before, p.after)}, ${secs(p.saved)} saved`
 }

@@ -246,7 +246,7 @@ test('what search found leads, in the words of score_retrieval.split_line', () =
   assert.equal(searchLine({ found_right: 1, found_wrong: 1, missed_right: 0, missed_wrong: 0, not_checkable: 0, checked: 2, found: 2, entities_needed: 3, entities_found: 3 }, 'case'),
     'Search found 100% of the things the answers needed (3 of 3, over 2 cases). It found every one for 2 cases; 1 of those was answered right.')
   assert.ok(searchLine({ found_right: 1, found_wrong: 0, missed_right: 0, missed_wrong: 0, not_checkable: 1, checked: 1, found: 1, entities_needed: 2, entities_found: 2 })
-    .endsWith('1 question could not be checked: the key names no entity, or a search response was not recorded.'))
+    .endsWith('1 question could not be checked: the right answer names nothing in the model, or a search response was not recorded.'))
   assert.equal(searchLine({ checked: 0, not_checkable: 1 }), 'Search was not checked: for the 1 question scored, the key names nothing in the model or no search response was recorded.')
   assert.equal(searchLine({ checked: 0, not_checkable: 0 }), 'Search was not checked: no answer was scored.')
   assert.equal(searchLine(null), null)
@@ -1217,4 +1217,15 @@ test('a run is said in a sentence, a measurement of two tries as their average',
   assert.equal(runLead(l, (c) => c.candidate_id), 'Before its change the typical query took 0.03 s. It tried 2 changes and kept one: b, with which the typical query took 0.03 s.')
   assert.equal(runLead([{ candidate_id: 'x', kind: 'quality', status: 'rejected' }]), 'It tried 1 change and kept none.')
   assert.equal(runLead([]), null)
+})
+
+test('a change is said in one sentence, and a query inside the noise is about the same', async () => {
+  const { changeLead, storedWords } = await import('./words.js')
+  assert.equal(changeLead({ kind: 'quality', base_a: 84, base_b: 83, cand_a: 87, cand_b: 86, out_of: 88 }, { edit: { files: 'a,b,c,d', added: 22, removed: 3 } }),
+    'It changed 4 files (22 lines added, 3 removed) and took answers right from 83.5 to 86.5 of 88.')
+  assert.equal(changeLead({ kind: 'latency', status: 'confirmed', baseline_p50_ms: 709, confirm_p50_ms: 26 }, { built: 12 }), 'It built 12 stored tables; the typical query went from 0.71 s to 0.03 s, every answer the same.')
+  assert.equal(changeLead({ kind: 'latency', status: 'slower' }, { r: { total: { of: 'tiles', n: 10, before: 1480, after: 15000 }, lost: [1, 2, 3, 4, 5] } }),
+    'It made the dashboard’s 10 tiles slower, 1.48 s → 15.0 s, because 5 queries that a stored table answered before ran live with it, so it was not kept.')
+  assert.equal(storedWords({ before: 16, after: 18, saved: -2, base_min_ms: 15, base_max_ms: 19, candidate_min_ms: 17, candidate_max_ms: 20 }), '16 ms → 18 ms, about the same (inside the noise)')
+  assert.match(storedWords({ before: 4080, after: 20, saved: 4060, base_min_ms: 4000, base_max_ms: 4200, candidate_min_ms: 19, candidate_max_ms: 22 }), /saved$/)
 })
