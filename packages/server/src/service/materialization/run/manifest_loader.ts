@@ -195,7 +195,10 @@ export async function readLocationBounded(
          const local = uri.startsWith("file://") ? fileURLToPath(uri) : uri;
          stream = createReadStream(local);
       }
+      // The deadline passed while the stream was being opened: the timer
+      // had nothing to destroy, so it is destroyed here.
       if (abort.signal.aborted) {
+         stream.destroy?.();
          throw new Error(
             `Timed out after ${bounds.timeoutMs}ms reading ${uri}`,
          );

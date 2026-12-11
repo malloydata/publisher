@@ -275,3 +275,38 @@ describe("a stored contract", () => {
       expect(() => decodeContract(contract)).toThrow(ContractUnreadableError);
    });
 });
+
+describe("load-contract-large", () => {
+   const input = (origin: "declared" | "inferred", n: number) => ({
+      connectionName: "lake",
+      handle: `${origin}_t`,
+      kind: origin === "declared" ? ("virtual" as const) : ("table" as const),
+      origin,
+      columns: Array.from({ length: n }, (_, i) => ({
+         name: `c${i}`,
+         type: "number",
+      })),
+   });
+   const contract = (inputs: ReturnType<typeof input>[]) => ({
+      formatVersion: 1 as const,
+      capturedAt: "2026-01-01T00:00:00.000Z",
+      inputs,
+   });
+
+   it("counts inferred contracts only", async () => {
+      const { contractLarge } = await import("./binding_check");
+      // A large declared type is the author's own size: no warning.
+      expect(
+         contractLarge(
+            contract([input("declared", 50), input("inferred", 5)]),
+            10,
+         ),
+      ).toBeUndefined();
+      const large = contractLarge(
+         contract([input("declared", 50), input("inferred", 11)]),
+         10,
+      );
+      expect(large?.code).toBe("load-contract-large");
+      expect(large?.detail).toEqual({ columns: 11, tables: 1 });
+   });
+});
