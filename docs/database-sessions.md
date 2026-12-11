@@ -272,7 +272,10 @@ The cheapest session is the one never opened. Three changes cut statements:
 - A caller retries by waiting in the queue for a session, not by logging in again.
 - A statement that is not idempotent is never retried automatically. Reads are; builds retry only
   where the build itself is idempotent.
-- A `503` answers with `Retry-After`, so well-behaved clients back off rather than re-send at once.
+- The broker's `503 CONNECTION_POOL_EXHAUSTED` answers with `Retry-After`, so well-behaved clients
+  back off rather than re-send at once. Not every `503` does: `QUERY_RESOURCES_EXHAUSTED` carries
+  none, by design, since a query that alone needs more memory than it may use fails every time.
+
 
 ## 9. External poolers and sizing
 
