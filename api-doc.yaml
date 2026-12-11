@@ -2070,10 +2070,12 @@ paths:
           in: query
           description: |
             With `reload=true` on a published version: where its host keeps the
-            version's input contract: a file:// URL or an absolute path under
-            this server's package storage, holding the `contract` a publish
-            returned (an object-store location, `..`, a symlink leading out,
-            or any other path is refused with 400). It is read now, so one that holds no contract is refused with 400, and
+            version's input contract, holding the `contract` a publish
+            returned: under this server's package storage or a root of the
+            `contractLocationRoots` setting (a gs:// or s3:// prefix, or an
+            absolute path), matched by whole path segments. Anything else, a
+            `.` or `..` segment, percent-encoding, or a symlink leading out, is
+            refused with 400. It is read now, so one that holds no contract is refused with 400, and
             read in place of a capture at the version's next load
             (docs/inputs.md, §2).
           required: false
@@ -5397,10 +5399,10 @@ components:
           minLength: 1
           description: >-
             Where the version's host keeps its input contract
-            (docs/inputs.md, §2): a file:// URL or an absolute path under this
-            server's package storage holding the `contract` a publish returned
-            (any other location is refused with 400). It is read before
-            anything is bound, so one that holds no contract is refused
+            (docs/inputs.md, §2), holding the `contract` a publish returned:
+            under this server's package storage or a root of the
+            `contractLocationRoots` setting (anything else is refused with
+            400). It is read before anything is bound, so one that holds no contract is refused
             with 400 and binds nothing; the version's next load reads it in
             place of capturing its own.
 
@@ -7527,11 +7529,13 @@ components:
           writeOnly: true
           description: >-
             On a publish (`POST …/packages` with a `location`): where the
-            version's host keeps its input contract (docs/inputs.md, §2): a
-            file:// URL or an absolute path under this server's package
-            storage holding the `contract` an earlier publish of the version
-            returned. A location the request names (a `manifestLocation`
-            included) never widens where it may be. The load
+            version's host keeps its input contract (docs/inputs.md, §2),
+            holding the `contract` an earlier publish of the version returned:
+            under this server's package storage or a root of the
+            `contractLocationRoots` setting (a gs:// or s3:// prefix, or an
+            absolute path), matched by whole path segments. A location the
+            request names (a `manifestLocation` included) never widens where it
+            may be. The load
             reads it in place of capturing its own, so every replica checks
             against the same capture. Anything else is refused with 400.
         contract:

@@ -310,6 +310,37 @@ export const CONTRACT: Record<string, Case[]> = {
          expect: fails("PUBLISHER_RATE_LIMIT"),
       },
    ],
+   contractLocationRoots: [
+      { name: "unset is none", expect: value([]) },
+      {
+         name: "PUBLISHER_CONTRACT_LOCATION_ROOTS",
+         env: {
+            PUBLISHER_CONTRACT_LOCATION_ROOTS:
+               "gs://host/contracts, s3://host/, /srv/contracts",
+         },
+         expect: value(["gs://host/contracts", "s3://host/", "/srv/contracts"]),
+      },
+      {
+         name: "a relative path fails",
+         env: { PUBLISHER_CONTRACT_LOCATION_ROOTS: "contracts" },
+         expect: fails("PUBLISHER_CONTRACT_LOCATION_ROOTS"),
+      },
+      {
+         name: "another scheme fails",
+         env: { PUBLISHER_CONTRACT_LOCATION_ROOTS: "https://host/c" },
+         expect: fails("PUBLISHER_CONTRACT_LOCATION_ROOTS"),
+      },
+      {
+         name: "a bucket with no / after it fails",
+         env: { PUBLISHER_CONTRACT_LOCATION_ROOTS: "gs://host" },
+         expect: fails("PUBLISHER_CONTRACT_LOCATION_ROOTS"),
+      },
+      {
+         name: "a .. segment fails",
+         env: { PUBLISHER_CONTRACT_LOCATION_ROOTS: "/srv/../etc" },
+         expect: fails("PUBLISHER_CONTRACT_LOCATION_ROOTS"),
+      },
+   ],
    contractLargeColumns: [
       { name: "unset is 5000", expect: value(5000) },
       {

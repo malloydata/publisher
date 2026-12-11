@@ -1,6 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import { settings } from "../settings";
 import {
    contractsMalloyText,
    decodeContract,
@@ -3681,14 +3682,16 @@ export class Environment {
 
    /**
     * The contract at `location`, which must be under this environment's
-    * package storage (`assertContractLocationAllowed`): read at the path
-    * that was checked. Anything else is a 400.
+    * package storage or a `contractLocationRoots` root
+    * (`assertContractLocationAllowed`): read at the path that was checked.
+    * Anything else is a 400.
     */
    public async readContractLocationFor(
       location: string,
    ): Promise<VersionContract> {
       const resolved = await assertContractLocationAllowed(location, {
          storageRoot: this.environmentPath,
+         roots: settings.get("contractLocationRoots"),
       });
       return readContractLocation(resolved);
    }

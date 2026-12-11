@@ -41,6 +41,7 @@ const DESIGN_VARIABLES: Partial<Record<SettingKey, string>> = {
    host: "PUBLISHER_HOST",
    rateLimit: "PUBLISHER_RATE_LIMIT",
    contractLargeColumns: "PUBLISHER_CONTRACT_LARGE_COLUMNS",
+   contractLocationRoots: "PUBLISHER_CONTRACT_LOCATION_ROOTS",
    frameAncestors: "PUBLISHER_FRAME_ANCESTORS",
    // Not in the design's tables: a setting added since takes its derived name
    // from the start, as the design asks of a new setting.
@@ -938,7 +939,16 @@ describe("every setting, under each of its names", () => {
          const v = type.values[type.values.length - 1];
          return { good: v, value: v, bad: "no-such-value" };
       }
-      if (type instanceof ListType) return { good: "a,b", value: ["a", "b"] };
+      if (type instanceof ListType) {
+         // A list whose items take a pattern (`contractLocationRoots`) takes
+         // items it allows.
+         const items = type.allows(["a", "b"]) ? ["a", "b"] : ["/a", "/b"];
+         return {
+            good: items.join(","),
+            value: items,
+            ...(type.item ? { bad: "a" } : {}),
+         };
+      }
       // Any text is a string, so a string with no pattern has no sad case as
       // a variable; one with a pattern takes a value the pattern allows, and
       // refuses one it does not.
@@ -1047,8 +1057,10 @@ describe("step 2: the derived names", () => {
          const v = type.values[type.values.length - 1];
          return { raw: v, json: v, value: v };
       }
-      if (type instanceof ListType)
-         return { raw: "a,b", json: ["a", "b"], value: ["a", "b"] };
+      if (type instanceof ListType) {
+         const items = type.allows(["a", "b"]) ? ["a", "b"] : ["/a", "/b"];
+         return { raw: items.join(","), json: items, value: items };
+      }
       const text = ["x", "Acme_Publisher"].find((v) => type.allows(v))!;
       return { raw: text, json: text, value: text };
    }
