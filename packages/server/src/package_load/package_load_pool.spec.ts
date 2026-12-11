@@ -1818,6 +1818,33 @@ source: orders is duckdb.table('shared_t') extend {
       }
    });
 
+   it("cancels a job's schema reads when its compile limit stops it, with no load deadline in force", async () => {
+      fs.writeFileSync(
+         path.join(tempDir, "stuck.malloy"),
+         `source: stuck is duckdb.table('never_answered')\n`,
+      );
+      let read: AbortSignal | undefined;
+      const { load, tearDown } = await setUp(
+         (tables) => {
+            if (!tables.includes("never_answered")) return Promise.resolve();
+            read = currentSessionScope()?.signal;
+            return new Promise<void>(() => {});
+         },
+         { jobTimeoutMs: 1500 },
+      );
+      try {
+         await expect(load(false)).rejects.toBeInstanceOf(
+            PackageLoadTimeoutError,
+         );
+         // The read the job was waiting on is cancelled, so a Postgres
+         // statement behind it would be cancelled on the database.
+         expect(read).toBeDefined();
+         expect(read!.aborted).toBe(true);
+      } finally {
+         await tearDown();
+      }
+   });
+
    it("stops a job at its load's deadline when that comes before twice the compile budget", async () => {
       fs.writeFileSync(
          path.join(tempDir, "stuck.malloy"),

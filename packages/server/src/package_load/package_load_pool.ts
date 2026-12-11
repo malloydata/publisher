@@ -230,10 +230,13 @@ interface JobContext {
    /** See {@link LoadPackageJob.targetContainers}. */
    targetContainers?: TargetContainerReader;
    /**
-    * The load's signal: its worker requests are answered under it, so a
-    * schema read the load sent is cancelled with it.
+    * The job's signal, its load's joined with {@link cancel}: its worker
+    * requests are answered under it, so a schema read the job sent is
+    * cancelled with the load, or when the job is stopped.
     */
-   signal?: AbortSignal;
+   signal: AbortSignal;
+   /** Aborted when the job is stopped (its limit, a cancel), whatever its load. */
+   cancel: AbortController;
    /** A load's package, which its unreturned plan findings name. */
    packageName?: string;
    /**
@@ -788,11 +791,20 @@ export class PackageLoadPool {
       const timeout = setTimeout(() => {
          this.handleJobTimeout(pw, jobId, qj, limitMs);
       }, limitMs);
+      // Stopped with its worker: the statements its reads sent are
+      // cancelled on the database, whichever bound stopped it.
+      const cancel = new AbortController();
+      const signal =
+         qj.kind === "load" && qj.signal
+            ? AbortSignal.any([qj.signal, cancel.signal])
+            : cancel.signal;
 
       if (qj.kind === "served-copy") {
          this.jobs.set(jobId, {
             jobId,
             pw,
+            signal,
+            cancel,
             connections: qj.request.malloyConfig.connections,
             urlReader: defaultUrlReader,
             resolve: (result) => {
@@ -835,6 +847,8 @@ export class PackageLoadPool {
       this.jobs.set(jobId, {
          jobId,
          pw,
+         signal,
+         cancel,
          connections: qj.connections,
          urlReader: qj.request.urlReader ?? defaultUrlReader,
          ...(qj.request.upstreamSchemas
@@ -843,7 +857,6 @@ export class PackageLoadPool {
          ...(qj.request.targetContainers
             ? { targetContainers: qj.request.targetContainers }
             : {}),
-         ...(qj.signal ? { signal: qj.signal } : {}),
          resolve: (result) => {
             clearTimeout(timeout);
             const checked = checkLoadPackageResult(result);
@@ -1312,6 +1325,9 @@ export class PackageLoadPool {
       if (!ctx) return;
       this.jobs.delete(jobId);
       ctx.pw.inFlight.delete(jobId);
+      // Its reads still running are cancelled with it (a timeout, a worker
+      // that exited): nothing waits on them now.
+      ctx.cancel.abort(error);
       handOnPlanFindings(ctx);
       ctx.reject(ctx.refusal ?? error);
    }
