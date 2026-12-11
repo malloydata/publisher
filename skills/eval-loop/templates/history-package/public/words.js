@@ -17,6 +17,7 @@ export const GLOSSARY = [
   { term: 'Keep rule', plain: 'A quality change is kept only when the questions it targets pass more often with it and no question that always passed starts to fail. A latency change is kept only when every answer stays the same and no query gets slower by more than the noise allowance: 20% and 10 ms.' },
   { term: 'Focus questions', match: ['focus'], plain: 'A smaller list of questions a change is measured on: its targets, plus a sample of questions that already passed, to catch breakage.' },
   { term: 'Baseline', plain: 'One change’s own before: the measurement of the model without it, that the measurement with it is compared against.' },
+  { term: 'Before', plain: 'On the Overview, Quality and Latency pages: the first measurement in this record. Anywhere else it names what it is before: “before Quality change 2” is the model that change started from.' },
   { term: 'After', plain: 'One change’s own after: the measurement taken with it in place, compared against the one before it.' },
   { term: 'Step', match: ['steps'], plain: 'One thing a run did: start a workflow, take a measurement, run a command. “No end recorded” means the run never said the step ended.' },
   { term: 'Workflow', match: ['workflows'], plain: 'A named procedure a run follows, such as measure-quality, improve-quality or review-set. A run may follow several.' },
@@ -1722,7 +1723,7 @@ export function verdictKey(a) {
 }
 /** One answer's verdict in words, with a mark a reader can scan for. */
 export const verdictText = (a) => (a?.no_golden ? '– Not scored: no right answer to compare with'
-  : { right: '✓ Right', wrong: '✗ Wrong', near: '~ Near match, not right', human: '? Left for a person to decide, not right', none: '– No verdict' }[verdictKey(a)])
+  : { right: '✓ Right', wrong: '✗ Wrong', near: '~ Near match, not right', human: '? Left for a person to decide (not counted as right)', none: '– No verdict' }[verdictKey(a)])
 /** What a verdict left to a person means, said wherever one is counted. */
 export const NEEDS_HUMAN = 'The judge could not decide and left the answer for a person to check. Until one does, it counts as not right.'
 /** "81 right + 1 near match + 6 wrong = 88". */

@@ -475,3 +475,8 @@ code.qline { font-size: 12.5px; white-space: normal; overflow-wrap: anywhere; }
 .md table { border-collapse: collapse; font-size: 13.5px; }
 .md th, .md td { padding: 4px 10px; border-bottom: 1px solid var(--border); text-align: left; }
 .md th { font-weight: 600; }
+
+/* The page container takes focus when the page changes (a keyboard press, a typed address); it never draws a ring.
+   Links, buttons and chart points keep theirs. */
+main:focus, main:focus-visible, #main:focus, #main:focus-visible, [role="main"]:focus-visible { outline: none; }
+.kicker--runs { margin-top: 28px; }

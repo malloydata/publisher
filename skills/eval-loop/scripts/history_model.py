@@ -575,10 +575,15 @@ MEASUREMENT_LABELLED = """select m.* replace (coalesce(nullif(m.selection, ''), 
             when m.role = 'baseline' and m.workflow_run_id = min(case when m.role = 'baseline' then m.workflow_run_id end)
                                                           over (partition by m.target, m.kind)
               then 'before any change'
-            when m.role = 'baseline' then 'before this run''s change'
+            -- a later run's baseline is named by the first change the run tried on it
+            when m.role = 'baseline' then 'before ' || coalesce(fc.first_change, 'this run''s change')
             else 'the model' end)
       || (case when m.kind = 'latency' then ' · replay'
                when m.rerun is not null then ' · rerun of chosen questions, round ' || m.rerun
+                 -- a round asks its questions more than once: each repeat is told apart
+                 || (case when count(*) over (partition by m.workflow_run_id, m.candidate_id, m.role, m.rerun) > 1
+                     then ', repeat ' || row_number() over (partition by m.workflow_run_id, m.candidate_id, m.role, m.rerun order by m.started_at, m.run_id)
+                          || ' of ' || count(*) over (partition by m.workflow_run_id, m.candidate_id, m.role, m.rerun) else '' end)
                when m.side = 'a' then ' · try 1 of ' || (1 + max(case when m.side = 'b' then 1 else 0 end)
                                                            over (partition by m.workflow_run_id, m.check_n))
                when m.side = 'b' then ' · try 2 of 2'
@@ -593,6 +598,9 @@ MEASUREMENT_LABELLED = """select m.* replace (coalesce(nullif(m.selection, ''), 
     from ({measurement}) m
     left join ({candidate}) k on k.candidate_id = m.candidate_id
     left join (select candidate_id, {candidate_number} as name from ({candidate})) kn on kn.candidate_id = m.candidate_id
+    left join (select workflow_run_id, kind, arg_min(name, candidate_id) as first_change
+               from (select workflow_run_id, kind, candidate_id, {candidate_number} as name from ({candidate}))
+               group by workflow_run_id, kind) fc on fc.workflow_run_id = m.workflow_run_id and fc.kind = m.kind
     left join (select workflow_run_id, origin as workflow_origin from ({workflow})) w
       on w.workflow_run_id = m.workflow_run_id
     left join (select distinct run_id as confirm_run_id from ({candidate_run}) where role = 'confirm') cf
