@@ -223,12 +223,15 @@ list:
 3. Under it, read the query it ran: the source it read and how long it took. Then, in
    Claude Code, type *done*.
 
-If that address answers 404 (`curl -s -o /dev/null -w '%{http_code}'`), this Publisher has no
-logs app; show the logs model page instead:
+If the version step 1 read is older than 0.24.0, or that address answers 404
+(`curl -s -o /dev/null -w '%{http_code}'`), this Publisher has no logs app; show the logs model
+page instead. Older releases do not have every view main has, so list the `tool_calls` source's
+views first (`get_context` scoped to the `logs` package) and name only one that exists there,
+one that lists calls newest first if there is one:
 
 - `show.url`: http://localhost:4000/logs/logs/logs.malloy?source=tool_calls
 - The list:
-  1. Under **Views**, click `recent`: the newest calls, first.
+  1. Under **Views**, click `<a view that lists the calls>` to run it.
   2. Find a `get_context` row: its `arguments` hold the search targets I sent.
   3. Find an `execute_query` row: its `arguments` hold the Malloy I ran. Then, in Claude Code,
      type *done*.

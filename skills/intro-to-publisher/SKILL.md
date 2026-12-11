@@ -237,6 +237,9 @@ one thing: `/mcp`, select `malloy`, Reconnect.
 - **Server.** Start `npm start` in `examples/intro-to-publisher/work/`, with Node 24 on PATH, as
   a background task, so you can read its output. Wait for its `PUBLISHER_READY` line. On
   `PUBLISHER_INIT_FAILED` or `PUBLISHER_UNSUPPORTED_NODE`, say what it means and stop.
+- **Release.** Read `version` from `GET http://localhost:4000/api/v0/status`. The logs app that
+  step 4 opens ships in 0.24.0. If the version is older, say once, in one line, that this
+  Publisher has no logs app, so step 4 shows its logs as a model page instead. Step 4c says how.
 - **Words first.** When it is serving, say, in this order: "A package is a folder Publisher
   serves: the data, a model that describes it, and any apps." Then: "I've created a starter
   package for today, `feederwatch`, with the bird data in it." Then open Publisher with the tour
