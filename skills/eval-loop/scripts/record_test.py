@@ -5984,6 +5984,14 @@ class MeasurementRecordTest(Base):
         self.assertIn("summary.json could not be read", self.err)
         self.assertIn("summary.json could not be read", (self.out / "notes" / f"{wf}_c1.md").read_text())
 
+    def test_the_keep_rule_reads_only_valid_checks(self):
+        """keep-rule.md's "both checks VALID": R decide refuses before accept runs."""
+        self.baseline()
+        self.R("candidate", "--targets", "q1", "--title", "t")
+        self.R("measure", "--quick")
+        self.assertIn("the candidate's check is not VALID (unverified)", self.refused("decide"))
+        self.assertEqual([c for c in self.fake.calls if c[:2] == ["EVAL", "accept"]], [])
+
     def test_a_voided_step_is_a_row_of_its_own(self):
         self.R("begin", "--task", "measure-quality", "--target", TARGET)
         self.R("measure")
