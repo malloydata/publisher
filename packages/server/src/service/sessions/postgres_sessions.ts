@@ -190,11 +190,18 @@ export function sendCancel(client: Client): Promise<void> {
                typeof ssl === "object" && ssl !== null
                   ? (ssl as tls.ConnectionOptions)
                   : {};
+            // As pg's own upgrade: the host to verify the certificate
+            // against, an IP literal included (a socket to an IP names no
+            // host, so Node would check `localhost`), SNI only for a name,
+            // and the client key, which pg keeps non-enumerable.
+            const key = (options as { key?: tls.ConnectionOptions["key"] }).key;
             const upgraded = tls.connect({
+               ...(host.startsWith("/") ? {} : { host }),
                ...(net.isIP(host) || host.startsWith("/")
                   ? {}
                   : { servername: host }),
                ...options,
+               ...(key !== undefined ? { key } : {}),
                socket,
             });
             secure = upgraded;
@@ -277,7 +284,11 @@ export function postgresDatabaseKey(target: {
    port?: number | string;
    database?: string;
 }): string {
-   return `postgres:${target.host ?? ""}:${target.port ?? 5432}/${target.database ?? ""}`;
+   // A host name is case-insensitive (a Unix socket's path is not), so
+   // `DB.example` and `db.example` share one cap.
+   const host = target.host ?? "";
+   const folded = host.startsWith("/") ? host : host.toLowerCase();
+   return `postgres:${folded}:${target.port ?? 5432}/${target.database ?? ""}`;
 }
 
 /**
@@ -287,7 +298,9 @@ export function postgresDatabaseKey(target: {
 function keywordConnectionString(text: string): ClientConfig | undefined {
    if (/^[a-z][a-z0-9+.-]*:\/\//i.test(text.trim())) return undefined;
    const fields: Record<string, string> = {};
-   const pair = /([A-Za-z_]+)\s*=\s*('(?:[^'\\]|\\.)*'|[^\s]+)/g;
+   // A key starts the string or follows whitespace: anchored, so a long run
+   // of letters with no `=` is not retried from every position.
+   const pair = /(?:^|\s)([A-Za-z_]+)\s*=\s*('(?:[^'\\]|\\.)*'|[^\s]+)/g;
    for (const m of text.matchAll(pair)) {
       const raw = m[2];
       fields[m[1].toLowerCase()] = raw.startsWith("'")
@@ -295,12 +308,29 @@ function keywordConnectionString(text: string): ClientConfig | undefined {
          : raw;
    }
    if (Object.keys(fields).length === 0) return undefined;
-   return {
+   const own: ClientConfig = {
       host: fields.host ?? fields.hostaddr,
       port: fields.port === undefined ? undefined : Number(fields.port),
       database: fields.dbname,
       user: fields.user,
    };
+   // libpq expands a `dbname` that is itself a connection string (a URI or
+   // keyword pairs): its fields are where DuckDB's attach connects, so they
+   // are this one's too.
+   const dbname = fields.dbname;
+   if (
+      dbname &&
+      (dbname.includes("=") || /^[a-z][a-z0-9+.-]*:\/\//i.test(dbname))
+   ) {
+      const nested = postgresTarget({ connectionString: dbname });
+      return {
+         host: nested.host ?? own.host,
+         port: nested.port ?? own.port,
+         database: nested.database,
+         user: own.user,
+      };
+   }
+   return own;
 }
 
 /** Where a client config connects: what `pg` resolves, defaults and environment included. */
@@ -406,7 +436,14 @@ function laneOf(defaultLane: Lane, defaultPath: string): [Lane, string] {
 
 /** Whether an error a statement failed with left the session unusable. */
 function brokeSession(session: PgSession, error: unknown): boolean {
-   if (session.broken) return true;
+   return session.broken || errorBreaksSession(error);
+}
+
+/**
+ * Whether a statement that failed with `error` leaves its session unfit to
+ * lend again: a connection-level failure, or a cancel.
+ */
+export function errorBreaksSession(error: unknown): boolean {
    const code = (error as { code?: unknown } | undefined)?.code;
    // A database error carries a SQLSTATE; a connection-level one does not,
    // or is in class 08 (connection exception) or 57P (operator intervention).

@@ -261,4 +261,41 @@ describe.skipIf(!PG_URL)("a build's DuckDB attach to Postgres", () => {
          }
       }
    });
+
+   it("detaches a build's attach whose cap failed before giving its session back", async () => {
+      await withSessionScope(
+         { lane: "build", path: "build", reservations: new Map() },
+         async () => {
+            const { session, dispose } = createIsolatedBuildSession("fedcap");
+            const run = session.runSQL.bind(session);
+            (session as { runSQL: typeof run }).runSQL = ((
+               sql: string,
+               ...rest: unknown[]
+            ) =>
+               sql.includes("postgres_configure_pool")
+                  ? Promise.reject(new Error("cap refused"))
+                  : (run as (...a: unknown[]) => ReturnType<typeof run>)(
+                       sql,
+                       ...rest,
+                    )) as typeof run;
+            try {
+               const err = await federateSourceForPassthrough(
+                  session,
+                  "postgres",
+                  { name: "src", postgresConnection: { connectionString: at } },
+               ).catch((e: Error) => e);
+               expect(err).toBeInstanceOf(Error);
+               const attached = rowsOf(
+                  await runInternalSQL(
+                     session,
+                     "SELECT count(*)::INTEGER AS n FROM duckdb_databases() WHERE type = 'postgres'",
+                  ),
+               )[0].n;
+               expect(attached).toBe(0);
+            } finally {
+               await dispose();
+            }
+         },
+      );
+   });
 });

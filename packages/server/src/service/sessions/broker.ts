@@ -529,10 +529,15 @@ export class SessionBroker {
    }
 
    private findings<S>(db: Database<S>): Pick<DatabaseStatus, "findings"> {
-      if (db.refusedAttaches.size === 0) return {};
       const cap = this.attachCap(db);
+      const standing = [...db.refusedAttaches].filter(
+         ([, attaches]) => attaches > longLivedAttachesAllowed(cap),
+      );
+      if (standing.length === 0) return {};
       return {
-         findings: [...db.refusedAttaches]
+         // Only while the cap still has no room for them: raised since, the
+         // refusal no longer stands (the attach is made at its next load).
+         findings: standing
             .sort(([a], [b]) => a.localeCompare(b))
             .map(([connection, attaches]) => {
                const needed = capForLongLivedAttaches(attaches);
@@ -960,8 +965,11 @@ export class SessionBroker {
       // Room for a login: under the caps, or by closing an idle session,
       // checked first and closed only once the login may run, so a login
       // the token bucket holds back closes nothing.
-      const overCap = db.open + db.opening + 1 > cap;
-      if (overCap && !this.idleIn(db)) {
+      // Over a lowered cap by more than one, as many idle sessions must
+      // close as it is over.
+      const overBy = db.open + db.opening + 1 - cap;
+      const overCap = overBy > 0;
+      if (overCap && this.idleCount(db) < overBy) {
          return cap < this.configuredCap(db) ? "breaker" : "cap";
       }
       const overTotal =
@@ -979,7 +987,7 @@ export class SessionBroker {
       // once per statement: the login rate would cap its statements, so it
       // skips the bucket. The cap and the breaker still hold.
       if (waiter.group.reuse && !this.takeToken(db)) return "login_rate";
-      if (overCap) this.evictIdle(db, waiter.group);
+      for (let i = 0; i < overBy; i++) this.evictIdle(db, waiter.group);
       if (this.totalOpen + this.totalOpening + 1 > limits.total) {
          this.evictIdleAnywhere(db);
       }
@@ -1085,7 +1093,12 @@ export class SessionBroker {
          return true;
       }
       if (!db.tokenTimer) {
-         const ms = Math.ceil(((1 - db.tokens) / loginsPerSecond) * 1000);
+         // Bounded to the longest timer the runtime keeps: a longer one fires
+         // at once, and a tiny rate would spin.
+         const ms = Math.min(
+            2_147_483_647,
+            Math.ceil(((1 - db.tokens) / loginsPerSecond) * 1000),
+         );
          db.tokenTimer = setTimeout(() => {
             db.tokenTimer = undefined;
             this.pump(db);
@@ -1138,6 +1151,8 @@ export class SessionBroker {
             this.untake(waiter);
             waiter.settle({ error: err });
          }
+         // The last member may have closed during the login: nothing left.
+         this.forget(db);
          this.pumpAll();
          return;
       }
@@ -1371,7 +1386,13 @@ export class SessionBroker {
       // Its deadline's timer still runs: it answers this wait as well.
       if (waiter.done()) return;
       waiter.serving = false;
-      waiter.db.queues[waiter.lane].unshift(waiter);
+      const queue = waiter.db.queues[waiter.lane];
+      // Back in a queue that is already full: refused, as on arrival.
+      if (queue.length >= this.limits().queueMax) {
+         waiter.settle({ error: this.exhausted(waiter, "queue_full") });
+         return;
+      }
+      queue.unshift(waiter);
    }
 
    /** Whether a returned session closes rather than being kept or handed on. */

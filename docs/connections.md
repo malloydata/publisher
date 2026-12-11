@@ -759,8 +759,9 @@ a scan wants more), and the build's own statements on that database run under th
 a build never waits behind its own attach. As many builds run at once on one database as the build
 lane's ceiling allows: 1 at the default cap of 5, 2 at 6 or 7, 3 from a cap of 8. Not counted against the cap yet, so budget them beside it: a DuckLake catalog kept in
 Postgres (DuckDB opens at most 2 sessions to it: at 1, a DuckLake transaction that
-reads its catalog again waits on itself), and the admin API's DuckLake table lock (one session per
-write on the admin catalog's database).
+reads its catalog again waits on itself; if DuckDB refuses that cap, the catalog keeps DuckDB's own
+pool and the log says so), the admin API's DuckLake table lock (one session per write on the admin
+catalog's database), and each admin catalog read running at once (one session each).
 
 - **The cap.** `sessions.perDatabase` (`PUBLISHER_SESSIONS_PER_DATABASE`, default 5) is the most
   sessions one Publisher process opens on one database; `sessions.total` (default 64) the most

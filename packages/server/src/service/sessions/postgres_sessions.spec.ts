@@ -2,10 +2,13 @@
 // SPDX-License-Identifier: MIT
 
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
+import { EventEmitter } from "node:events";
 import net from "node:net";
+import tls from "node:tls";
 import { Client } from "pg";
 import {
    BrokeredPgPool,
+   postgresDatabaseKey,
    postgresGroupKey,
    postgresGroupKeyCount,
    postgresTarget,
@@ -15,7 +18,11 @@ import { NestedSessionLeaseError, SessionBroker } from "./broker";
 import { sessionBroker } from "./instance";
 
 const sessionBrokerStatus = () => sessionBroker().status();
-import { postgresSessionDriver, type PgSession } from "./postgres_sessions";
+import {
+   postgresSessionDriver,
+   sendCancel,
+   type PgSession,
+} from "./postgres_sessions";
 import { withSessionScope } from "./scope";
 import { laneSettingsSQL } from "./postgres_sessions";
 import {
@@ -63,6 +70,39 @@ describe("the database a Postgres connection reaches", () => {
             user: "u",
          }),
       ).toEqual(expected);
+   });
+
+   it("expands a dbname that is itself a connection string, as libpq and DuckDB do", () => {
+      expect(
+         postgresTarget({
+            connectionString:
+               "dbname='postgresql://u@inner.example:6543/sales' user=u",
+         }),
+      ).toEqual({ host: "inner.example", port: 6543, database: "sales" });
+      expect(
+         postgresTarget({
+            connectionString: "dbname='host=inner.example dbname=sales'",
+         }),
+      ).toMatchObject({ host: "inner.example", database: "sales" });
+   });
+
+   it("shares one key across a host name's cases, but not a socket path's", () => {
+      expect(
+         postgresDatabaseKey({ host: "DB.Example", port: 5432, database: "d" }),
+      ).toBe(
+         postgresDatabaseKey({ host: "db.example", port: 5432, database: "d" }),
+      );
+      expect(
+         postgresDatabaseKey({ host: "/Var/Run", port: 5432, database: "d" }),
+      ).not.toBe(
+         postgresDatabaseKey({ host: "/var/run", port: 5432, database: "d" }),
+      );
+   });
+
+   it("reads a long string with no key in linear time", () => {
+      const started = performance.now();
+      postgresTarget({ connectionString: "a".repeat(50_000) });
+      expect(performance.now() - started).toBeLessThan(500);
    });
 
    it("defaults the database to the login role, as Postgres does", () => {
@@ -114,6 +154,50 @@ describe("a build statement's timeout", () => {
       expect(
          laneSettingsSQL("build", "b", undefined, undefined, 0),
       ).not.toContain("statement_timeout");
+   });
+});
+
+describe("a cancel request over TLS", () => {
+   it("verifies an IP-literal host and keeps the client key, as pg's own upgrade does", async () => {
+      // Answers the SSLRequest with "S", as a TLS-taking Postgres does.
+      const server = net.createServer((socket) => {
+         socket.once("data", () => socket.write("S"));
+      });
+      await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+      const port = (server.address() as net.AddressInfo).port;
+      const seen: tls.ConnectionOptions[] = [];
+      const upgrade = spyOn(tls, "connect").mockImplementation(((
+         options: tls.ConnectionOptions,
+      ) => {
+         seen.push(options);
+         options.socket?.destroy();
+         const fake = new EventEmitter();
+         Object.assign(fake, {
+            destroy: () => undefined,
+            end: () => undefined,
+         });
+         queueMicrotask(() => fake.emit("close"));
+         return fake;
+      }) as never);
+      try {
+         const ssl: Record<string, unknown> = { rejectUnauthorized: true };
+         // pg keeps the key off the object's own enumerable fields.
+         Object.defineProperty(ssl, "key", { value: "KEY", enumerable: false });
+         await sendCancel({
+            processID: 1,
+            secretKey: 2,
+            host: "127.0.0.1",
+            port,
+            ssl,
+         } as never);
+         expect(seen).toHaveLength(1);
+         expect(seen[0].host).toBe("127.0.0.1");
+         expect(seen[0].servername).toBeUndefined();
+         expect(seen[0].key).toBe("KEY");
+      } finally {
+         upgrade.mockRestore();
+         server.close();
+      }
    });
 });
 
@@ -229,6 +313,43 @@ describe.skipIf(!url)("a brokered Postgres statement", () => {
             expect(rows).toEqual([{ t: "30s" }]);
          } finally {
             await client.end();
+         }
+      } finally {
+         await connection.close();
+      }
+   });
+
+   it("destroys a .sql() schema-read session whose statement was cancelled", async () => {
+      class Exposed extends EnvironmentPooledPostgresConnection {
+         schemaReadClient() {
+            return this.getClient();
+         }
+      }
+      const connection = new Exposed({
+         name: "pg_schema_cancel",
+         connectionString: url!,
+      });
+      try {
+         const pidOf = async (client: Client) =>
+            Number(
+               (await client.query("SELECT pg_backend_pid() AS pid")).rows[0]
+                  .pid,
+            );
+         const first = await connection.schemaReadClient();
+         await first.connect();
+         const before = await pidOf(first);
+         await first.query("SET statement_timeout = 50");
+         const err = await first
+            .query("SELECT pg_sleep(2)")
+            .catch((e: { code?: string }) => e);
+         expect((err as { code?: string }).code).toBe("57014");
+         await first.end();
+         const second = await connection.schemaReadClient();
+         await second.connect();
+         try {
+            expect(await pidOf(second)).not.toBe(before);
+         } finally {
+            await second.end();
          }
       } finally {
          await connection.close();

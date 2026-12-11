@@ -113,6 +113,7 @@ import { releaseAttachReservations } from "./sessions/duckdb_attach";
 import { sessionBroker } from "./sessions/instance";
 import {
    brokeredPgPool,
+   errorBreaksSession,
    type BrokeredPgPool,
    postgresDatabaseKey,
    reapplyLaneSettings,
@@ -1421,6 +1422,7 @@ export class EnvironmentPooledPostgresConnection extends PooledPostgresConnectio
    private readonly sessionOptions: PostgresSessionOptions;
    private brokered?: BrokeredPgPool;
    private brokeredOpening?: Promise<BrokeredPgPool>;
+   private drained = false;
 
    constructor(
       options: PostgresConnectionOptions & {
@@ -1447,6 +1449,11 @@ export class EnvironmentPooledPostgresConnection extends PooledPostgresConnectio
 
    /** This connection's member of its database's pool in the broker. */
    private async brokeredPool(): Promise<BrokeredPgPool> {
+      if (this.drained) {
+         throw new Error(
+            `Connection '${this.name}' was closed: its configuration was replaced or removed`,
+         );
+      }
       if (this.brokered) return this.brokered;
       this.brokeredOpening ??= (async () => {
          const clientConfig = this.buildClientConfig(await this.readConfig());
@@ -1478,13 +1485,30 @@ export class EnvironmentPooledPostgresConnection extends PooledPostgresConnectio
    protected async getClient(): Promise<Client> {
       const pool = await this.brokeredPool();
       let held: (Client & { release(err?: unknown): void }) | undefined;
+      // A statement that cancelled or lost the session (a statement timeout
+      // included) has it destroyed on end, not reset and lent again.
+      let broke: unknown;
       const own: Record<PropertyKey, unknown> = {
          connect: async () => {
             held = await pool.connect("metadata", "schema");
          },
+         query: async (...args: unknown[]) => {
+            if (held === undefined) {
+               throw new Error("query before connect on a schema-read client");
+            }
+            try {
+               return await (
+                  held.query as (...a: unknown[]) => Promise<unknown>
+               )(...args);
+            } catch (error) {
+               if (errorBreaksSession(error)) broke = error;
+               throw error;
+            }
+         },
          end: async () => {
-            held?.release();
+            held?.release(broke);
             held = undefined;
+            broke = undefined;
          },
       };
       return new Proxy(own, {
@@ -1537,7 +1561,11 @@ export class EnvironmentPooledPostgresConnection extends PooledPostgresConnectio
 
    /** Leave the broker; resolves once every statement this connection runs has given its session back (an SSH tunnel then closes behind none). */
    async drain(): Promise<void> {
-      const pool = this.brokered;
+      // Closed for good: a caller still holding this wrapper (a retired
+      // generation's) is refused rather than opening a new member with the
+      // retired configuration, which nothing would close.
+      this.drained = true;
+      const pool = this.brokered ?? (await this.brokeredOpening);
       this.brokered = undefined;
       this.brokeredOpening = undefined;
       await pool?.end();
