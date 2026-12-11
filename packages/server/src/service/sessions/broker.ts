@@ -769,15 +769,29 @@ export class SessionBroker {
          resetting.claimedBy = waiter;
          return "served";
       }
-      if (db.open + db.opening + 1 > cap) {
-         if (!this.evictIdle(db, waiter.group)) {
-            return cap < this.configuredCap(db) ? "breaker" : "cap";
-         }
+      // Room for a login: under the caps, or by closing an idle session,
+      // checked first and closed only once the login may run, so a login
+      // the token bucket holds back closes nothing.
+      const overCap = db.open + db.opening + 1 > cap;
+      if (overCap && !this.idleIn(db)) {
+         return cap < this.configuredCap(db) ? "breaker" : "cap";
       }
-      if (this.totalOpen + this.totalOpening + 1 > limits.total) {
-         if (!this.evictIdleAnywhere(db)) return "total";
+      const overTotal =
+         this.totalOpen + this.totalOpening + 1 - (overCap ? 1 : 0) >
+         limits.total;
+      if (
+         overTotal &&
+         ![...this.databases.values()].some((d) =>
+            this.idleIn(d as Database<unknown>),
+         )
+      ) {
+         return "total";
       }
       if (!this.takeToken(db)) return "login_rate";
+      if (overCap) this.evictIdle(db, waiter.group);
+      if (this.totalOpen + this.totalOpening + 1 > limits.total) {
+         this.evictIdleAnywhere(db);
+      }
       this.take(waiter);
       this.served(waiter);
       void this.login(waiter);
@@ -1133,6 +1147,14 @@ export class SessionBroker {
       this.totalOpen--;
       recordSessionClosed(db.label, reason);
       this.forget(db);
+   }
+
+   /** Whether `db` holds an idle session that could be closed to make room. */
+   private idleIn<S>(db: Database<S>): boolean {
+      for (const group of db.groups.values()) {
+         if (group.idle.length > 0) return true;
+      }
+      return false;
    }
 
    /** Close one idle session of `db` (another group's first), to make room. */

@@ -703,4 +703,28 @@ describe("SessionBroker", () => {
          await m.close();
       });
    });
+
+   it("closes another group's idle session only once a login may run", async () => {
+      const f = fakeDriver();
+      const broker = new SessionBroker(
+         limits({
+            perDatabase: 1,
+            loginsPerSecond: 1,
+            loginBurst: 1,
+            waitMs: 50,
+         }),
+      );
+      const a = member(broker, f.driver, { group: "ga" });
+      const b = member(broker, f.driver, { group: "gb" });
+      (await a.acquire("query", "q")).release();
+      await tick();
+      // The bucket is empty: b's login cannot run, so a's idle session stays.
+      const refused = await b.acquire("query", "q").catch((e) => e);
+      expect((refused as ConnectionPoolExhaustedError).pool?.cause).toBe(
+         "login_rate",
+      );
+      expect(f.opened[0].closed).toBe(false);
+      await a.close();
+      await b.close();
+   });
 });
