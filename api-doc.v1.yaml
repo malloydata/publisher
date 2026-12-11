@@ -4115,7 +4115,8 @@ components:
         minimum: 1
         maximum: 1000
         default: 100
-      description: Page size.
+      description: Page size, in base-10 digits. Any other value, an empty one included, is a 400 quoting it (decision
+        A81).
     after:
       name: after
       in: query
@@ -4619,7 +4620,9 @@ components:
           description: The caller's own id for the table, echoed on the manifest entry's and the source failure's `callerTableId`.
         tableName:
           type: string
-          description: Logical, fully-qualified, unquoted table name to create; the server quotes each segment for the dialect.
+          description: Logical, fully-qualified, unquoted table name to create; the server quotes each segment for the dialect,
+            case-exact, in the DDL and in every read of the table (`analytics.orders` is `"analytics"."orders"` on
+            Snowflake).
         destinationName:
           type: string
           description: An extract's instruction only, the storage destination over the extract's target catalog that its
@@ -6067,7 +6070,9 @@ components:
         database was busy for the whole wait; the message names the connection, and the server's other connections are
         unaffected. DATABASE_BUSY (503, `Retry-After`) means a package load's schema read found one connection's
         database itself out of room or lost its session; another server meets the same database, so wait and retry.
-        ADMISSION_REFUSED is for server-wide causes only.
+        ADMISSION_REFUSED is for server-wide causes only. EXTRACT_DECLARATIONS_UNREADABLE (503, no `Retry-After`) means a
+        route on a managed connection was refused because the version's `#(extract)` declarations could not be read; a
+        retry fails the same way until the version reloads (`:reload`) with models that load.
         BUILD_PLAN_UNAVAILABLE (409) means the version's build plan could not be derived, or it serves an older model
         than its files: `:reload` derives it again, a retry does not. BUILD_PLAN_REFRESHING (503, `Retry-After`) means
         the plan is being derived again after a connection edit; retry after `Retry-After`. MATERIALIZATION_REFUSED
@@ -6122,6 +6127,7 @@ components:
         - CONNECTION_REPLACING
         - DUCKDB_STREAM_STALLED
         - EXTRACT_CATALOG_UNREADABLE
+        - EXTRACT_DECLARATIONS_UNREADABLE
         - CONNECTION_UNRECOVERABLE
         - STORE_UNRECOVERABLE
         - CONNECTION_CRASHED_BY_QUERY
@@ -6713,9 +6719,20 @@ components:
               instead (`ExtractFindingCode`). With a generation bound at its
               current address in the manifest bound at (re)load, an extract
               carrying a finding from the origin's state stays `bound` and keeps serving that generation, with
-              `finding` set and a package warning naming it, and the next
-              build fails without changing what serves. Such an extract is
-              not a `refusedSources` entry.
+              `finding` set and a package warning naming it. Its next build
+              is not attempted when the finding is its load's column
+              prediction's (the build plan marks it refused), and fails when
+              its origin still cannot be reached or described. Under a host's
+              run, whose manifest keeps naming that generation, neither
+              changes what serves; a standalone run of every source that
+              does not build it (it skips it, or its build fails) writes no
+              entry for it, so once that manifest binds it is `refused` while
+              a load still finds the finding, while a standalone run of named
+              sources carries its entry forward unless the run attempts to
+              build it (a build of it that fails drops the entry too). Such an
+              extract is a
+              `refusedSources` entry only when its column prediction refused
+              it, since the build plan then never builds it.
             * `expired`: the bound generation's `dataAsOf` is older than
               `freshnessMaxSeconds`. Readers fail 409 `EXTRACT_EXPIRED` until
               a newer generation binds.
@@ -7318,8 +7335,9 @@ components:
         - measure
         - view
         - join
-      description: "What a field is. `column` is a dimension read straight from the table; `dimension` is one the model
-        defines with `is`. A later release may add a kind: skip a field whose kind you do not know."
+      description: "What a field is. `column` is a dimension read straight from the table or query the source reads, a
+        `rename:` included; `dimension` is one the model computes with an expression. A later release may add a kind:
+        skip a field whose kind you do not know."
 
     Freshness:
       type: object
@@ -7970,7 +7988,8 @@ components:
             compiler's, not this API's.
         sourceInfos:
           type: array
-          description: Malloy's own per-source structure, as objects. Included with `?include=sourceInfos`.
+          description: Malloy's own per-source structure, as objects, one per source the file can resolve; a named
+            query is not a source and is not listed here. Included with `?include=sourceInfos`.
           items:
             type: object
             additionalProperties: true
@@ -8925,7 +8944,7 @@ components:
       description: "One of two shapes: `query` alone (ad-hoc Malloy compiled in the model's context), or `queryName`
         without `query` (a view when `sourceName` is set, a model-level named query when it is not). `givens` ride on
         either. The server checks the shape, not the schema: both or neither answers 400 `INVALID_REQUEST` naming the
-        field in `details.field`. Every query is `interactive` work; a caller does not set its class."
+        field in `details.field`, and so does a `sourceName` sent beside `query`, on every transport. Every query is `interactive` work; a caller does not set its class."
       properties:
         query:
           type: string

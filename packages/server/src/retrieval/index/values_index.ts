@@ -75,6 +75,7 @@ import { fieldPathOf } from "../model/package_entities";
 import type { DocParts } from "./doc_parts";
 import { dot } from "./vectors";
 import { type DesiredRow, type RowDiffSpec, writeRowDiff } from "./row_diff";
+import { withPackageSandboxUse } from "../../service/package_sandbox_use";
 
 /** One stored value of one dimension. */
 export interface IndexedValue {
@@ -242,10 +243,11 @@ const VALUE_READ_TIMEOUT_MS = 60_000;
 const VALUE_READ_BUDGET_MS = 300_000;
 
 /**
- * How long a stored read is reused while its source's definition is
- * unchanged (`dimension_value_reads`). A model edit, a reload and a restart
- * all reuse it; past this age the data is read again, so values still follow
- * the warehouse.
+ * How long a stored read is reused while its source's definition, and the
+ * bound tables it reads, are unchanged (`dimension_value_reads`). A model
+ * edit, a reload and a restart all reuse it; a run that binds new data for
+ * a table it reads does not; past this age the data is read again, so
+ * values still follow the warehouse.
  */
 const VALUE_REUSE_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 
@@ -269,14 +271,18 @@ export interface StoredRead {
 export const indexValueFetcherFor =
    (deps: ValueQueryDeps): IndexValueFetcher =>
    async (request) => {
-      const rows = await queryDistinctValues(
-         {
-            ...request,
-            counted: true,
-            system: true,
-            routeLabel: "mcp:getContext:valueIndex",
-         },
-         deps,
+      // Publisher's own read, not a caller's query: it leaves a package
+      // sandbox's last-query time alone (package_sandbox_use.ts).
+      const rows = await withPackageSandboxUse({ upkeep: true }, () =>
+         queryDistinctValues(
+            {
+               ...request,
+               counted: true,
+               system: true,
+               routeLabel: "mcp:getContext:valueIndex",
+            },
+            deps,
+         ),
       );
       const values: CountedValues["values"] = [];
       const keyCount = request.partitionColumns?.length ?? 0;
@@ -801,12 +807,20 @@ export async function buildValueIndex(args: {
       packageName: string;
       /** The read; indexValueFetcherFor in production, a stand-in in a spec. */
       fetcher: IndexValueFetcher;
+      /**
+       * Which bound data a dimension's values are read from now, as text
+       * that changes when a run binds new data on its reach (a new extract
+       * generation, a rebuilt stored table); "" when it reads none. Part of
+       * the read key, so a stored read is read again once what it read from
+       * is replaced, and kept while it is not.
+       */
+      boundData?: (node: CatalogNode) => string;
    };
    /**
     * Where the index is written, and where each read is stored and found
     * again: a read stored by an earlier build is reused while its source's
-    * definition, the dimension, the cap and the givens are unchanged and it
-    * is younger than {@link VALUE_REUSE_MAX_AGE_MS}.
+    * definition, the dimension, the cap, the givens and the bound data it
+    * read are unchanged and it is younger than {@link VALUE_REUSE_MAX_AGE_MS}.
     */
    db?: DuckDBConnection;
    shouldStop?: () => boolean;
@@ -889,6 +903,7 @@ export async function buildValueIndex(args: {
               args.cap,
               partitionKey,
               connections,
+              args.read.boundData?.(node) ?? "",
            )
          : undefined;
       const combinations = combinationsFor(
@@ -1106,13 +1121,18 @@ async function connectionsDigest(read: {
    }
 }
 
-/** What a stored read of `node` must match to be reused. */
+/**
+ * What a stored read of `node` must match to be reused. `boundData` is
+ * appended only when the dimension reads bound data, so the key of one that
+ * reads none is the one stored before it was added.
+ */
 function readKeyOf(
    readDefinition: string,
    node: CatalogNode,
    cap: number,
    partitionKey: PartitionKey | undefined,
    connections: string,
+   boundData: string,
 ): string {
    return createHash("sha256")
       .update(
@@ -1124,6 +1144,7 @@ function readKeyOf(
             cap,
             (partitionKey ?? []).map((p) => [p.column, p.type]),
             connections,
+            ...(boundData ? [boundData] : []),
          ]),
          "utf8",
       )

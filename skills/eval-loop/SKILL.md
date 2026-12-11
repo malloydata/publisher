@@ -32,9 +32,8 @@ undone.
 
 ## Where the rest of this lives
 
-This file is the procedure. The things it used to carry inline are files beside
-it now, because each is needed at one moment rather than every run, and loading
-all of them for every run is how a skill stops being read.
+This file is the procedure. What it used to carry inline is in the files below,
+each read at the moment it is needed, not on every run.
 
 | When | Read |
 |---|---|

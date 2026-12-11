@@ -76,12 +76,14 @@ describe("the extract route policy", () => {
       const config = binderConfig(path.join(tmp, "no-such-package"));
       const read = routeExtractTargets(config, "credible");
       await expect(read).rejects.toBeInstanceOf(ServiceUnavailableError);
-      expect(
-         internalErrorToHttpError(
-            (await read.catch((e: unknown) => e)) as Error,
-            { log: false },
-         ).status,
-      ).toBe(503);
+      const answer = internalErrorToHttpError(
+         (await read.catch((e: unknown) => e)) as Error,
+         { log: false },
+      );
+      expect(answer.status).toBe(503);
+      // Only a reload clears it, so it names itself and asks for no retry.
+      expect(answer.json.reason).toBe("EXTRACT_DECLARATIONS_UNREADABLE");
+      expect(answer.headers?.["Retry-After"]).toBeUndefined();
    });
 
    it("names a declared target in main in every spelling the contract names, case-insensitively", () => {
