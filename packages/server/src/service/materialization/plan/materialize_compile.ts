@@ -1912,7 +1912,10 @@ async function compileCrossFileCompanion(
       sourceRegistry: (def as { sourceRegistry?: unknown }).sourceRegistry,
       imports: (def as { imports?: unknown }).imports,
       getRuntime: args.getRuntime,
-      ...(args.probe ? { probe: materializer } : {}),
+      // Probed as the file's own collection is, whoever compiles it first:
+      // the plan is cached and shared, so it must be the one the package
+      // builds.
+      probe: materializer,
       crossFileStack: stack,
       crossFileCompanions: companions,
    });
