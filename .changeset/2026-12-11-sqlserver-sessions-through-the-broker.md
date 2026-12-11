@@ -12,22 +12,35 @@ Postgres connections use, instead of the SQL Server driver's own pool. See
 What changes for an operator:
 
 - **SQL Server connections share one cap per database.** The driver's pool held up to 4 sessions
-  per connection; now every connection and environment that names one database (server, port or
-  instance name, and database) shares `sessions.perDatabase` (default 5). Three connections to one
+  per connection; now every connection and environment that names one database (the server, then
+  the instance name when one is set or else the port, then the database name, folded to lower case)
+  shares `sessions.perDatabase` (default 5). A named instance and its port count as two databases,
+  so name it one way. Three connections to one
   database that could hold 12 sessions now share 5. A connection's `sessionLimit` lowers it.
   Statements beyond the cap wait up to `sessions.waitMs` (10 s), then fail with `503
   CONNECTION_POOL_EXHAUSTED` and a `Retry-After`.
 - **Sessions are reset between callers.** The driver's pool handed a session on as the last
   caller left it; a session is now reset with `sp_reset_connection` (an open transaction rolled
-  back, temporary tables dropped, session settings restored) before the next caller gets it.
+  back, temporary tables dropped, session settings restored) before the next caller gets it. A
+  session whose reset fails (one left inside `EXECUTE AS`) is closed instead.
 - **Lanes, logins and refusals as for Postgres.** Catalog reads, connection tests and queries are
   admitted by lane; logins go through the token bucket of 5 a second per database; a login refused
   for lack of room (17809, or Azure SQL's 10928, 10929 or 10936) lowers the database's cap until
-  logins succeed again. The driver no longer retries such a login itself.
-- **Each lent session carries its lane's settings:** a request timeout
+  logins succeed again. SQL Server 2022 answers 17809 by hanging up during the login, so a hang-up
+  during a later login, a failover's included, opens the breaker too. The driver still retries a
+  transient login itself (three times, half a second apart), and an Azure SQL database being moved,
+  throttled or not available (40197, 40501, 40613) now answers as unreachable (502), not as rejected
+  credentials (424).
+- **Each lent session carries its lane's settings:** a statement timeout
   (`sessions.queryStatementTimeoutMs` for a query, `sessions.metadataStatementTimeoutMs` for a
-  catalog read), after which the batch is cancelled on the server; `SET LOCK_TIMEOUT 5000` for a
-  catalog read; and `CONTEXT_INFO` naming the lane and path. Sessions log in with the program name
-  `malloy-publisher`, where the driver's was `node-mssql`. A cancelled statement's session is closed.
+  catalog read), which Publisher keeps on the wall clock for the whole statement, rows streaming or
+  reader paused: at it the statement fails `ETIMEOUT`, is cancelled on the server and its session is
+  closed. A catalog read also gets `SET LOCK_TIMEOUT 5000`, sent again after the connection's
+  `setupSQL`; and `CONTEXT_INFO` names the lane and path. A cancelled statement's session is closed.
+- **The program name changes.** Sessions log in as `malloy-publisher` (`APP_NAME()`, `program_name`)
+  where the driver's was `node-mssql`, unless the connection sets an `applicationName`. A Resource
+  Governor classifier, a logon trigger or monitoring that matches on the old name needs updating.
+- **`pooler: "transaction"` is ignored** for SQL Server, with a warning: there is no transaction-mode
+  pooler for it, and its sessions are reused and lent with their lane's settings.
 - **`GET /api/v0/status` `databases` and the `publisher_db_session*` metrics** report SQL Server
   databases too.

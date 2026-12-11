@@ -80,27 +80,42 @@ Every session Publisher opens on a SQL Server database comes from the same per-d
 budget as Postgres ([sizing the session budget](#sizing-the-session-budget)): `sessions.perDatabase`
 (default 5) across every connection and environment that names the database, and a connection's
 `sessionLimit` lowers it. This replaces the driver's own pool of up to 4 per connection, so three
-connections to one database that could hold 12 sessions now share 5. A session is reused, reset
-with `sp_reset_connection` between callers, and lent with its lane's settings: a request timeout
-(`sessions.queryStatementTimeoutMs` for a query, `sessions.metadataStatementTimeoutMs` for a catalog
-read, the lower when the connection's own is lower), after which the batch is cancelled on the
-server; `SET LOCK_TIMEOUT 5000` for a catalog read; and the lane and path in `CONTEXT_INFO`
-(`malloy-publisher/metadata/schema`, say), since the program name, `malloy-publisher`, is fixed at
-login. A cancelled statement's session is closed, not reused. `pooler: "transaction"` turns reuse
-off, one session per statement.
+connections to one database that could hold 12 sessions now share 5.
+
+- **The database** is the server, then the instance name when one is set (it is found through SQL
+  Browser and the port is not used) or else the port, then the database name, folded to lower case.
+  A named instance and the port it listens on count as two databases, so name it one way in every
+  connection that reaches it.
+- **Reuse.** A session is reused and reset between callers with `sp_reset_connection`, which rolls
+  back an open transaction and drops temporary tables and session settings. A session whose reset
+  fails (one left inside `EXECUTE AS`, say) is closed, and the next caller gets a fresh one.
+- **Lane settings.** A lent session carries a statement timeout (`sessions.queryStatementTimeoutMs`
+  for a query, or its request's own `timeoutMs`; `sessions.metadataStatementTimeoutMs` for a catalog
+  read; the lower when the connector's own 10 min is lower). SQL Server has no server-side statement
+  timeout, so Publisher times the whole statement on the wall clock, while its rows stream and while
+  its reader is paused: at the deadline it fails with `ETIMEOUT`, an attention cancels it on the
+  server, and the session is closed. A catalog read also gets `SET LOCK_TIMEOUT 5000`. The lane and
+  path go in `CONTEXT_INFO` (`malloy-publisher/metadata/schema`, say), set again after the
+  connection's `setupSQL` on every batch, since the program name (`APP_NAME()`, `program_name`) is
+  fixed at login: it is `malloy-publisher` unless the connection sets an `applicationName`.
+- **Cancel.** A cancelled statement's session is closed, not reused.
+- **`pooler`** means nothing for SQL Server: `pooler: "transaction"` is ignored, with a warning, and
+  sessions are reused and lent with their lane's settings as above.
 
 A login the server refuses answers as rejected credentials (424, `CONNECTION_AUTH_FAILED`), and a
 server that cannot be reached as unreachable (502, `CONNECTION_FAILED`). Two limits:
 
-- The driver reports every login refusal the same way and drops the server's error number, so a
-  transient refusal also answers 424. The exception is a refusal for lack of room (17809, or Azure
-  SQL's 10928, 10929 or 10936): Publisher reads the number the server sent, opens the database's
-  breaker, and a statement that cannot get a session then answers `503 CONNECTION_POOL_EXHAUSTED`
-  with a `Retry-After`, which is the one to back off on. The driver does not retry a refused login
-  itself; the session broker paces logins. On Azure SQL that
-  includes a serverless database that is paused or resuming (errors 40613, 40501, 40197): if
-  credentials that worked before start answering 424, check the database's state before the
-  password.
+- The driver reports every login refusal the same way and drops the server's error number, so most
+  refusals answer 424. Two kinds are read from the number the server sent instead. A refusal for
+  lack of room (17809, or Azure SQL's 10928, 10929 or 10936) opens the database's breaker, and a
+  statement that cannot get a session then answers `503 CONNECTION_POOL_EXHAUSTED` with a
+  `Retry-After`, the one to back off on. An Azure SQL database being moved, throttled or not
+  available (40197, 40501, 40613; a paused or resuming serverless database among them) answers as
+  unreachable (502, `CONNECTION_FAILED`), never as rejected credentials. The driver retries those
+  logins itself first, three times half a second apart. SQL Server 2022 answers 17809 by closing the
+  socket during the login, so the breaker also opens when a connection that has logged in before is
+  hung up on during a later login; a failover does that too, and the breaker's cool-down then holds
+  logins back for 5 s.
 - On the single-table lookup (`…/schemas/{schema}/tables/{table}`) the driver returns its failure as
   text with the code dropped. An unreachable server is still recognized from the text and answers
   502, and a table that does not exist answers 404, but a refused login answers as a plain driver
@@ -760,7 +775,8 @@ fail at once.
 ### Sizing the session budget
 
 Publisher keeps one budget of sessions per Postgres or SQL Server **database** (host, port and
-database name; for SQL Server, the instance name in place of the port when one is set; behind an
+database name; for SQL Server, the instance name in place of the port when one is set, and the
+database name folded to lower case; behind an
 SSH tunnel, the database at the far end), shared by every connection and environment
 that names it, and by every kind of work: queries, schema and catalog reads, connection tests,
 builds, and the session DuckDB opens itself for a DuckDB connection's attached Postgres database.
@@ -833,8 +849,9 @@ write on the admin catalog's database).
   the catalog-read lane only; `idle_in_transaction_session_timeout` 60 s on every lane; and an
   `application_name` naming its lane and path.
   A SQL Server session's settings differ, as [SQL Server](#sql-server-type-sqlserver) says: its
-  login gives up after 15 s, its lane's timeout is a request timeout, its catalog reads get `SET
-  LOCK_TIMEOUT 5000`, and its lane and path go in `CONTEXT_INFO`.
+  login gives up after 15 s, its lane's timeout is a wall-clock deadline Publisher keeps on the whole
+  statement, its catalog reads get `SET LOCK_TIMEOUT 5000`, and its lane and path go in
+  `CONTEXT_INFO`.
 
 `GET /api/v0/status` reports each database under `databases`, and the `publisher_db_session*`
 metrics carry the same numbers per connection and lane.
