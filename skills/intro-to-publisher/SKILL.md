@@ -222,7 +222,12 @@ one thing: `/mcp`, select `malloy`, Reconnect.
   move or delete them yourself.
 - **Data and package.** Skip what is already done: the data, if
   `examples/feederwatch/data/observations.parquet` exists; the scaffold, if
-  `examples/intro-to-publisher/work/feederwatch/` exists. Say which you skipped.
+  `examples/intro-to-publisher/work/feederwatch/` exists. Say which you skipped. Run the
+  generator exactly as `labs.md` writes it: `npm create --yes <package> feederwatch -- --data
+  <file>`. `--yes` is npm's flag and goes before the package name; nothing but the generator's
+  own flags goes after the lone `--` (a `--yes` there fails with "unknown option"). Check that
+  `feederwatch/publisher.json` exists before the copy commands that follow; if the generator
+  failed, stop and show its error instead of running them.
 - **Settings.** Before the first start, add `"modelPage": "viewer"` to
   `examples/intro-to-publisher/work/publisher.config.json`, and add `--logs-enabled` to the
   `start` and `reset` scripts in `examples/intro-to-publisher/work/package.json`, keeping the
@@ -232,6 +237,9 @@ one thing: `/mcp`, select `malloy`, Reconnect.
 - **Server.** Start `npm start` in `examples/intro-to-publisher/work/`, with Node 24 on PATH, as
   a background task, so you can read its output. Wait for its `PUBLISHER_READY` line. On
   `PUBLISHER_INIT_FAILED` or `PUBLISHER_UNSUPPORTED_NODE`, say what it means and stop.
+- **Release.** Read `version` from `GET http://localhost:4000/api/v0/status`. The logs app that
+  step 4 opens ships in 0.24.0. If the version is older, say once, in one line, that this
+  Publisher has no logs app, so step 4 shows its logs as a model page instead. Step 4c says how.
 - **Words first.** When it is serving, say, in this order: "A package is a folder Publisher
   serves: the data, a model that describes it, and any apps." Then: "I've created a starter
   package for today, `feederwatch`, with the bird data in it." Then open Publisher with the tour
@@ -239,6 +247,11 @@ one thing: `/mcp`, select `malloy`, Reconnect.
   address) and say once: "The bar along the top of Publisher says which step you're on and what
   to do next." Publisher also lists the tour bar as an app on the package page, "Intro to
   Publisher: FeederWatch"; say to ignore it.
+- **Where the session started.** Compare the working directory your session started in with the
+  clone's root (`git rev-parse --show-toplevel`). A session finds the repository's skills and its
+  `malloy` connection only when it starts in the clone's root. If it started elsewhere, say so in
+  one line, and give the one fix that applies from the table in `AGENTS.md`, section 2 ("Connect
+  your agent"). Keep the reconnect below for a session that started in the clone.
 - **Reconnect.** Ask the person, as a numbered list, to run `/mcp`, select `malloy`, and choose
   Reconnect (not Authenticate). Say why in one line: Claude Code tried to connect before
   Publisher was running. Wait until `list_packages` answers. If they say `malloy` is not in the
@@ -292,11 +305,29 @@ given:
 source: observations_secured is observations extend {}
 ```
 
+The rules can break the step-3 report with no error on screen. A report that imports only the
+source (`import { observations } from "feederwatch.malloy"`) is denied on every query once the
+source has an access rule. So, after writing the rules, change every report's import to bring
+the givens by name too (`import { observations, ROLE, STATES } from "feederwatch.malloy"`), or
+import the whole file (`import "feederwatch.malloy"`). Importing from `index.malloy` does not
+work. When the rule's `where:` sits on a base source the published source extends, import that
+base source as well. Then check two things, and do not go on until both are clean. Reload and
+read the package's warnings (`reload_package`'s reply, or `warnings` on
+`GET /api/v0/environments/default/packages/<pkg>`): none may be a `row-level-gate-unexpressible`
+naming a report. And run one tile of each report with the givens set, as the app would: a 403
+whose `reason` is `INHERITED_FILTER_UNVERIFIED` means a base source is still missing from the
+import.
+
 When the rules are written, keep the message short, in this shape (intent, not wording):
 
 1. One sentence on what changed, such as "analysts now see only their own state's rows".
 2. One way to see it: the app's **Viewing as** menu. Pick an analyst role and watch the rows
    change. No test table and no list of addresses; offer more only if the person asks.
+   Say, before they find it, that the step-3 report now reads "Access denied" in Publisher's own
+   page, and that this is the rule working: a secure given is set by the login system in front
+   of Publisher, there is none on a laptop, and the report page has no control for one. The
+   app's menu stands in for that login system. Never send the person to the report in this
+   step.
 3. The few Malloy lines that enforce it (the `#(secure)` givens and the access rule on the
    source), quoted in the chat, with a phrase saying what `#(secure)` marks, and one line saying
    the menu is testing this rule, and the rule lives in the model, so every app, report and agent
@@ -367,3 +398,8 @@ the person's own package. Every number you say comes from the app's pages, never
   the page to open for each, and leave the server running so the links work. Above the list, say
   how to stop it (stop the background task, or `Ctrl-C` in its terminal) and how to start it
   again later (`npm start` in `examples/intro-to-publisher/work/`).
+- Before saying the package stays, check the clone's path (`git rev-parse --show-toplevel`). If
+  it is under a temporary or scratch location (a path containing `/tmp/`, `scratch`, or an app's
+  `scratch-workspaces` folder), say plainly that this folder goes away with the session, and
+  offer to copy the package somewhere the person names. Never promise it is saved without
+  checking.
