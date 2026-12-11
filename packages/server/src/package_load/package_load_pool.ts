@@ -122,6 +122,10 @@ import {
 } from "../service/http_retry";
 import { sqlKey } from "@malloydata/malloy";
 import { inMetadataLane } from "../service/sessions/scope";
+import {
+   outsidePackageSandboxUse,
+   withPackageSandboxUse,
+} from "../service/package_sandbox_use";
 
 // ──────────────────────────────────────────────────────────────────────
 // Configuration
@@ -854,10 +858,14 @@ export class PackageLoadPool {
     * ({@link withMetrics}): a spawn reached from a simulated build's reload
     * would otherwise leave the worker, on Node, delivering every later
     * message, and so serving every later job and RPC, unmetered, and its
-    * exit's respawn would spread that to the next.
+    * exit's respawn would spread that to the next. Likewise made outside any
+    * package sandbox use ({@link outsidePackageSandboxUse}), or every later
+    * RPC would inherit the trigger of the lookup that spawned it.
     */
    private spawnWorker(): PoolWorker {
-      return withMetrics(() => this.spawnWorkerMetered());
+      return outsidePackageSandboxUse(() =>
+         withMetrics(() => this.spawnWorkerMetered()),
+      );
    }
 
    /** {@link spawnWorker}'s work. */
@@ -988,12 +996,22 @@ export class PackageLoadPool {
          case "load-package-error":
             this.errorJob(pw, msg);
             return;
+         // A compile's lookups and schema reads are a package's upkeep, not
+         // its queries; an unnamed lookup says so (package_sandbox_use.ts).
+         // The trigger is set either way, so none is inherited.
          case "connection-metadata":
             this.answerWorker(
                pw,
                msg,
-               inMetadataLane("load", () =>
-                  this.handleConnectionMetadata(pw, msg),
+               withPackageSandboxUse(
+                  {
+                     upkeep: true,
+                     trigger: msg.defaulted ? "unnamed_default" : undefined,
+                  },
+                  () =>
+                     inMetadataLane("load", () =>
+                        this.handleConnectionMetadata(pw, msg),
+                     ),
                ),
             );
             return;
@@ -1001,8 +1019,10 @@ export class PackageLoadPool {
             this.answerWorker(
                pw,
                msg,
-               inMetadataLane("load", () =>
-                  this.handleSchemaForTables(pw, msg),
+               withPackageSandboxUse({ upkeep: true }, () =>
+                  inMetadataLane("load", () =>
+                     this.handleSchemaForTables(pw, msg),
+                  ),
                ),
             );
             return;
@@ -1010,15 +1030,21 @@ export class PackageLoadPool {
             this.answerWorker(
                pw,
                msg,
-               inMetadataLane("load", () => this.handleSchemaForSql(pw, msg)),
+               withPackageSandboxUse({ upkeep: true }, () =>
+                  inMetadataLane("load", () =>
+                     this.handleSchemaForSql(pw, msg),
+                  ),
+               ),
             );
             return;
          case "upstream-schemas":
             this.answerWorker(
                pw,
                msg,
-               inMetadataLane("upstream", () =>
-                  this.handleUpstreamSchemas(pw, msg),
+               withPackageSandboxUse({ upkeep: true }, () =>
+                  inMetadataLane("upstream", () =>
+                     this.handleUpstreamSchemas(pw, msg),
+                  ),
                ),
             );
             return;
@@ -1026,8 +1052,10 @@ export class PackageLoadPool {
             this.answerWorker(
                pw,
                msg,
-               inMetadataLane("container", () =>
-                  this.handleTargetContainers(pw, msg),
+               withPackageSandboxUse({ upkeep: true }, () =>
+                  inMetadataLane("container", () =>
+                     this.handleTargetContainers(pw, msg),
+                  ),
                ),
             );
             return;
