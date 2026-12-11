@@ -18,6 +18,7 @@ import { parseRelativeSourceID, parseSourceID } from "../../source_identity";
 import { MalloyError } from "@malloydata/malloy";
 import * as path from "path";
 import { packageRelativeSourceID } from "../text/read_text";
+import { COMPANION_SUFFIXES } from "../domain/table_name";
 import {
    BadRequestError,
    ChainedShapeNotCarriedError,
@@ -324,6 +325,25 @@ function modelLabelOf(
    }
 }
 
+/** The suffixes a generated file adds after its author's model file name. */
+const GENERATED_SUFFIXES = [...COMPANION_SUFFIXES, ".materialize-chain.malloy"];
+
+/**
+ * `label` (a package-relative file) as the author's model it was generated
+ * from: `sub/m.malloy.materialize.malloy` and `sub/m.malloy.2.materialize-level.malloy`
+ * read `sub/m.malloy`. Any other file is unchanged.
+ */
+function authorModelOfGenerated(label: string | undefined): string | undefined {
+   if (label === undefined) return undefined;
+   for (const suffix of GENERATED_SUFFIXES) {
+      if (!label.endsWith(suffix)) continue;
+      const stem = label.slice(0, -suffix.length);
+      const author = /^(.*?\.malloy)(?:\.\d+)?$/.exec(stem)?.[1];
+      if (author !== undefined) return author;
+   }
+   return label;
+}
+
 /**
  * The reason a build refused by Malloy's strict manifest miss records, in the
  * author's terms rather than the compiler's ("Persisted source 'x@m.malloy'
@@ -347,13 +367,11 @@ export function strictMissReason(
    const miss = strictMissSourceId(err);
    if (miss === undefined) return undefined;
    const prefix = `Failed to materialize source '${sourceName}': `;
-   // A generated build file (`<model>.….materialize-<kind>.malloy`) is
+   // A generated file (the companion `<model>.materialize.malloy`, a level
+   // or build copy `<model>.<n>.materialize-<kind>.malloy`, and the like) is
    // named as the author's model it was made from.
    const label = miss.sourceID
-      ? modelLabelOf(miss.sourceID, options.packagePath)?.replace(
-           /^(.*?\.malloy)\..*\.materialize-[a-z]+\.malloy$/,
-           "$1",
-        )
+      ? authorModelOfGenerated(modelLabelOf(miss.sourceID, options.packagePath))
       : undefined;
    const named = (name: string) =>
       `its persisted upstream '${name}'${label ? ` (${label})` : ""}`;
