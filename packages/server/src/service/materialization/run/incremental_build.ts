@@ -60,6 +60,7 @@ import {
    applyDeltaScript,
    countLateRows,
    deltaHoldsNullKey,
+   overStagedRows,
    isMergeKeyGuardFailure,
    isMergeKeyNullFailure,
    MergeKeyNullError,
@@ -1063,48 +1064,67 @@ export async function applyIncrementalStep(params: {
       };
    }
 
-   if (
-      step.nullKeyProbe &&
-      (await deltaHoldsNullKey(target.runner, step.nullKeyProbe))
-   ) {
-      throw new MergeKeyNullError(params.sourceName, lineage.mergeKeys);
-   }
-   if (step.deltaSQL !== undefined) await target.beforeApply?.(step.deltaSQL);
+   // A staged delta is read once, into a table of its own, and every later
+   // read takes its rows from there: the gate checks the rows the apply
+   // writes, even when the source changes between the two.
+   const deltaSQL = step.deltaSQL;
+   const staged =
+      deltaSQL !== undefined && target.stageDelta
+         ? await target.stageDelta(deltaSQL)
+         : undefined;
+   const overRows = (sql: string) =>
+      staged && deltaSQL !== undefined
+         ? overStagedRows(sql, deltaSQL, staged.rowsSQL)
+         : sql;
    const startTime = performance.now();
-   // One call, so the range replace's DELETE and INSERT commit or roll back
-   // together (see deltaScript). A failure leaves the table and the boundary
-   // as they were; the next run recomputes the same range.
    try {
-      await applyDeltaScript(
-         target.runner,
-         target.dialect,
-         step.statements,
-         target.abortSignal,
-      );
-   } catch (err) {
-      if (lineage.strategy === "merge" && isMergeKeyNullFailure(err)) {
+      if (
+         step.nullKeyProbe &&
+         (await deltaHoldsNullKey(target.runner, overRows(step.nullKeyProbe)))
+      ) {
          throw new MergeKeyNullError(params.sourceName, lineage.mergeKeys);
       }
-      const rolledBack = guardedSeed(err, lineage);
-      if (!rolledBack) throw err;
-      reportIncrementalStep({
-         step: rolledBack,
-         sourceName: params.sourceName,
-         packageName: context.packageName,
-         physicalTableName: lineage.physicalTableName,
-      });
-      if (rolledBack.reasonCode === "merge_key_not_unique") {
-         judgeMergeKey(
-            { repeated: true },
-            {
-               context,
-               lineage,
-               phase: "rolled_back",
-               sourceName: params.sourceName,
-            },
-         );
+      if (deltaSQL !== undefined) {
+         await target.beforeApply?.(staged?.rowsSQL ?? deltaSQL);
       }
-      return { applied: false };
+      // One call, so the range replace's DELETE and INSERT commit or roll
+      // back together (see deltaScript). A failure leaves the table and the
+      // boundary as they were; the next run recomputes the same range.
+      try {
+         await applyDeltaScript(
+            target.runner,
+            target.dialect,
+            step.statements.map(overRows),
+            target.abortSignal,
+         );
+      } catch (err) {
+         if (lineage.strategy === "merge" && isMergeKeyNullFailure(err)) {
+            throw new MergeKeyNullError(params.sourceName, lineage.mergeKeys);
+         }
+         const rolledBack = guardedSeed(err, lineage);
+         if (!rolledBack) throw err;
+         reportIncrementalStep({
+            step: rolledBack,
+            sourceName: params.sourceName,
+            packageName: context.packageName,
+            physicalTableName: lineage.physicalTableName,
+         });
+         if (rolledBack.reasonCode === "merge_key_not_unique") {
+            judgeMergeKey(
+               { repeated: true },
+               {
+                  context,
+                  lineage,
+                  phase: "rolled_back",
+                  sourceName: params.sourceName,
+               },
+            );
+         }
+         return { applied: false };
+      }
+   } finally {
+      // Applied, refused or cancelled: the staged rows are dropped.
+      await staged?.drop();
    }
    // A merge no statement guard checks (Snowflake) is checked after it
    // commits: a table left repeating a key records no boundary, so the next

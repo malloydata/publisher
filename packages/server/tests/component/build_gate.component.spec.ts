@@ -188,6 +188,52 @@ describe("the build gate on an incremental #(materialize) source (component)", (
       expect(await served()).toEqual({ n: 2, servedFrom: "database" });
    }, 120_000);
 
+   it("gates the delta's rows once, and writes the rows it gated though the source changes before the write", async () => {
+      await build();
+      await sql(
+         `INSERT INTO ev VALUES (3, date_trunc('second', LOCALTIMESTAMP - INTERVAL 1 HOUR)::TIMESTAMP, 30.0)`,
+      );
+      await tick();
+      // The source changes after the gate reads the delta and before the
+      // write: row 3's amount turns NULL, which the gate refuses.
+      const pkg = await env.getPackage(parsePackageName(PKG), false);
+      const connection = await pkg.getMalloyConnection("duckdb");
+      const runSQL = connection.runSQL.bind(connection);
+      let changed = false;
+      connection.runSQL = (async (text: string, options?: unknown) => {
+         const result = await runSQL(text, options as never);
+         if (!changed && text.includes("__gate_delta")) {
+            changed = true;
+            await runSQL("UPDATE ev SET amt = NULL WHERE id = 3");
+         }
+         return result;
+      }) as typeof connection.runSQL;
+      try {
+         const run = await build();
+         expect(run.status).toBe("MANIFEST_FILE_READY");
+      } finally {
+         connection.runSQL = runSQL;
+      }
+      expect(changed).toBe(true);
+      // The table holds the row as the gate read it, not the changed one.
+      expect(
+         (await sql("SELECT id, amt FROM events ORDER BY id")).map((r) => [
+            Number(r.id),
+            r.amt === null ? null : Number(r.amt),
+         ]),
+      ).toEqual([
+         [1, 10],
+         [2, 20],
+         [3, 30],
+      ]);
+      // The staged rows were dropped.
+      expect(
+         await sql(
+            "SELECT table_name FROM information_schema.tables WHERE table_name LIKE 'events_%'",
+         ),
+      ).toEqual([]);
+   }, 120_000);
+
    it("keeps the refused table serving when the run's other sources build", async () => {
       await build();
       expect(await served()).toEqual({ n: 2, servedFrom: "database" });
