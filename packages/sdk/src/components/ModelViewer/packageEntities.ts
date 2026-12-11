@@ -1,9 +1,9 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import { useQuery } from "@tanstack/react-query";
 import { useMemo } from "react";
 import type { EntityField, ModelEntities } from "../../client";
+import { useQueryWithApiError } from "../../hooks/useQueryWithApiError";
 import { useServer } from "../ServerProvider";
 import type { FieldEntity } from "./fieldEntities";
 import { httpStatusOf } from "./httpStatus";
@@ -77,17 +77,16 @@ export function useServerEntities({
    includeHiddenFilesAndSources: boolean;
    enabled: boolean;
 }): { entities?: FieldEntity[]; loading: boolean; error: boolean } {
-   const { server, apiClients } = useServer();
-   const query = useQuery({
+   const { apiClients } = useServer();
+   const query = useQueryWithApiError({
       queryKey: [
          "model-viewer-entities",
          environmentName,
          packageName,
          versionId ?? "",
          ...(includeHiddenFilesAndSources ? ["off-surface"] : []),
-         server,
       ],
-      queryFn: async ({ signal }: { signal?: AbortSignal }) => {
+      queryFn: async ({ signal }) => {
          try {
             const response = await apiClients.packages.getPackageEntities(
                environmentName,
