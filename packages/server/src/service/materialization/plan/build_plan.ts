@@ -2046,21 +2046,19 @@ function dotDirectoryPersistLines(
 ): void {
    const def = modelDefOf(model);
    const map = SourceMap.of(def);
+   // By identity, never by name: a source the chain reaches through an
+   // import under another name is not one the file declares.
    const reached = new Set<string>();
    for (const id of file.sourceIDs) {
-      for (const up of map.refinementChain(id)) {
-         const name = parseSourceID(up)?.name;
-         if (name !== undefined) reached.add(name);
-      }
+      for (const up of map.refinementChain(id)) reached.add(up);
    }
    for (const finding of persistLineFindings(
       (def.contents ?? {}) as Record<string, unknown>,
       (url) => sameFile(url, file.href),
       file.modelPath,
+      reached,
    )) {
-      if (finding.subject !== undefined && reached.has(finding.subject)) {
-         addAnnotationFinding(parts, finding);
-      }
+      addAnnotationFinding(parts, finding);
    }
 }
 
