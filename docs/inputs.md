@@ -889,6 +889,7 @@ Publisher's API spec gains the finding schema, `inferredContracts`, `inputs`, th
 | 6 | `TableRead { kind: 'virtual', … }` in read sets | Publisher drops its own handle keying |
 | 7 | A stable schema for sampled semi-structured columns (Snowflake `VARIANT`) | such a column compared by shape; until then it is recorded as opaque |
 | 8 | Field usage as public API: read sets and column lineage | column reads without the internal model read; precise contracts for gates and opaque reads |
+| 9 | `modelDefToModelInfo` takes the runtime's `virtualMap` | model info compiles a named query over a `virtual()` root without Publisher reading the map for schema ([ingest](ingest.md), D19) |
 
 Compiling against a supplied schema needs no Malloy change. There is no ask for field-level
 refusal: refusal is whole-source.
