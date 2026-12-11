@@ -357,7 +357,10 @@ export class RunLifecycle {
     * tables count too.
     */
    get runsInFlight(): number {
-      return this.runningAbortControllers.size;
+      // A create counts from its registration, before its first await, too.
+      // One handed off and not yet `done` is counted twice for a moment,
+      // which the governor's "anything in flight" test does not mind.
+      return this.runningAbortControllers.size + this.creating.size;
    }
 
    runInBackground(

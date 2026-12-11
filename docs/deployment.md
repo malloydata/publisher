@@ -91,47 +91,58 @@ curl -s http://localhost:4000/api/v0/environments | jq '.[].name'    # → list 
 
 ### A memory governor stuck on native memory
 
-The memory governor (`PUBLISHER_MEMORY_MAX_BYTES`) refuses new queries and package loads with `503`
-once RSS crosses its high-water mark, and admits them again below the low-water mark. Refusing work
-releases nothing. When the memory above the mark is the JS heap, the collector reclaims it once
-nothing new arrives. When it is native memory, DuckDB's buffers and the pages its allocator keeps,
-nothing running means nothing frees it, and the pod would answer `503` for good.
+The memory governor, on whenever `memory.maxBytes` is set (`PUBLISHER_MEMORY_MAX_BYTES`,
+`--memory-max-bytes` or the config file), refuses new queries and package loads with `503` once RSS
+crosses its high-water mark, and admits them again below the low-water mark. Refusing work releases
+nothing. When the memory above the mark is the JS heap, the collector reclaims it once nothing new
+arrives. When it is native memory, DuckDB's buffers and the pages its allocator keeps, nothing
+running means nothing frees it, and the pod would answer `503` for good.
 
-The governor counts itself stuck when all of these hold for `PUBLISHER_MEMORY_STUCK_READINESS_AFTER_MS`
-(default 10 minutes):
+The governor counts itself stuck when all of these hold for `memory.stuckReadinessAfterMs`
+(`PUBLISHER_MEMORY_STUCK_READINESS_AFTER_MS`, default 10 minutes):
 
 - back-pressure is active;
 - native memory (RSS less the heap in use, `publisher_memory_native_bytes`) outweighs the heap;
-- no work is in flight at any sample: a query that began before back-pressure, until its handler
-  ends the response (even after its client went away), a package load, dry run, build-plan
-  re-derivation or manifest bind, an admin table load, a materialization run from its start until it
-  settles, or a retrieval index build. A request that arrives under back-pressure does not count:
-  admission refuses it, so traffic a load balancer keeps sending cannot hold the pod in the window;
-- RSS has not fallen 5% below where the window began.
+- no work is in flight at any sample: a query, until its handler ends the response (even after its
+  client went away, for at most the query timeout), a package load, dry run, build-plan
+  re-derivation, container check or manifest bind, an environment being added, an admin table load,
+  a materialization run from its create until it settles, or a retrieval index build. A query that
+  begins under back-pressure counts once it has run a second: admission refuses queries and loads
+  within milliseconds, so traffic a load balancer keeps sending does not hold the pod in the window,
+  while a request that proceeds (a compile, a `sqlSource` read) still counts;
+- RSS has not fallen by 5% or more below where the window began. A smaller fall does not count:
+  readiness stays down and the exit wait runs on.
 
-Any sample that breaks one starts the window again. Stuck, it:
+Any sample that breaks one starts the window again, so the waits run from when every condition last
+began to hold, not from when back-pressure set in. Stuck, it:
 
-1. fails `GET /health/readiness` with `503 {"status":"DOWN","reason":"MEMORY_STUCK"}`, so the
-   orchestrator stops routing to the pod, sets `publisher_memory_stuck` to `1`, and logs a warning
-   with RSS, heap, native and the open DuckDB instances by owner;
-2. if still stuck `PUBLISHER_MEMORY_STUCK_EXIT_AFTER_MS` later (default 20 minutes, so 30 after
-   back-pressure set in), logs an error with the same figures and shuts down as SIGTERM does, minus
-   the drain (access records and telemetry flushed, the store closed), exiting with code `1`; a
-   shutdown that hangs is cut off 60 seconds past `PUBLISHER_SHUTDOWN_GRACEFUL_CLOSE_TIMEOUT_SECONDS`.
-   Liveness stays `200` throughout: the exit is the restart. A SIGTERM shutdown already under way is
-   left to finish.
+1. fails `GET /health/readiness` with `503 {"status":"DOWN","reason":"MEMORY_STUCK"}`, sets
+   `publisher_memory_stuck` to `1`, and logs a warning with RSS, heap, native and the open DuckDB
+   instances by owner. The orchestrator stops routing to the pod only if it probes readiness: on
+   Kubernetes, give the container a `readinessProbe` on `/health/readiness`;
+2. if still stuck `memory.stuckExitAfterMs` (`PUBLISHER_MEMORY_STUCK_EXIT_AFTER_MS`, default 20
+   minutes) later, so at least 30 minutes after the conditions first held, logs an error with the
+   same figures and shuts down as SIGTERM does, minus the drain (access records and telemetry
+   flushed, the store closed), exiting with code `1`; a shutdown that hangs is cut off 60 seconds
+   past `PUBLISHER_SHUTDOWN_GRACEFUL_CLOSE_TIMEOUT_SECONDS`. Liveness stays `200` throughout: the
+   exit is the restart. A SIGTERM shutdown already under way is left to finish.
 
 **Something has to restart it.** Kubernetes does, and so does Docker with a restart policy
 (`--restart unless-stopped`). A server started by hand, or under a supervisor that does not restart
-it, stays down after the exit: set `PUBLISHER_MEMORY_STUCK_EXIT_AFTER_MS=0` there. Both waits run on
-a monotonic clock, so a wall-clock step neither shortens nor stretches them.
+it, stays down after the exit: set `memory.stuckExitAfterMs` to `0` there. The flag
+`--memory-stuck-exit-after-ms` wins over the variable, which wins over the config file, so set it
+wherever the server reads it, and pass no nonzero flag. Both waits run on a monotonic clock, so a
+wall-clock step neither shortens nor stretches them.
 
-It clears, and readiness passes again, when back-pressure clears, RSS falls, or work starts. Set
-`PUBLISHER_MEMORY_STUCK_EXIT_AFTER_MS=0` to keep a stuck pod running and unready (to take a heap or
-core dump, say), or `PUBLISHER_MEMORY_STUCK_READINESS_AFTER_MS=0` to turn the rule off. Neither does
-anything while `PUBLISHER_MEMORY_MAX_BYTES` is unset. A restart is the cure for a symptom: set
+It clears, and readiness passes again, when back-pressure clears, RSS falls by 5% or more, or work
+starts. `memory.stuckExitAfterMs` at `0` keeps a stuck pod running and unready (to take a heap or core
+dump, say); `memory.stuckReadinessAfterMs` at `0` turns the rule off. Neither does anything while
+`memory.maxBytes` is unset or `0`. A restart is the cure for a symptom: set
 `PUBLISHER_DUCKDB_MEMORY_LIMIT` so the DuckDB instances together fit under the governor's ceiling
-([performance.md](performance.md#duckdb-memory-the-limit-and-the-process)), and alert on `publisher_memory_stuck`. `publisher_duckdb_memory_bytes` says how much of `publisher_memory_native_bytes` the DuckDB instances hold.
+([performance.md](performance.md#duckdb-memory-the-limit-and-the-process)), and alert on
+`publisher_memory_stuck`. `publisher_duckdb_memory_bytes` reports what DuckDB's buffer managers hold,
+not everything DuckDB's allocator keeps, and an instance it could not read is counted in
+`publisher_duckdb_memory_unread_instances` instead: a low reading there does not clear DuckDB.
 
 ### `serving` does not mean everything loaded
 

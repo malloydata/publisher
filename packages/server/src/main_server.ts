@@ -436,9 +436,12 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
    const compileController = new CompileController(environmentStore);
    const materializationService = new MaterializationService(environmentStore);
    // The work the memory governor's stuck rule waits on: while any of it runs,
-   // memory may still be in use or about to be freed. A query counts only if
-   // it began before back-pressure, since admission refuses every one after.
-   querySlots.countRunningWhen(() => !memoryGovernor?.isBackpressured());
+   // memory may still be in use or about to be freed. A query that begins
+   // under back-pressure counts only once it has run a second: admission
+   // refuses most of them within milliseconds.
+   querySlots.deferRunningWhile(
+      () => memoryGovernor?.isBackpressured() ?? false,
+   );
    memoryGovernor?.setInFlightProbe(
       inFlightProbe({
          queries: () => querySlots.running,

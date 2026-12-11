@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { EventEmitter } from "events";
 import type { NextFunction, Request, Response } from "express";
 
+import { getQueryTimeoutMs } from "./config";
 import { ServiceUnavailableError } from "./errors";
 import {
    LoadSlots,
@@ -113,6 +114,22 @@ describe("QuerySlots.middleware", () => {
       expect([slots.active, slots.running]).toEqual([0, 1]);
       res.end();
       expect([slots.active, slots.running]).toEqual([0, 0]);
+   });
+
+   it("stops counting an abandoned query its handler never ends after the query timeout", () => {
+      setCap("2");
+      const timers: { fn: () => void; ms: number }[] = [];
+      const clocked = new QuerySlots({
+         now: () => 0,
+         setTimer: (fn, ms) => timers.push({ fn, ms }),
+      });
+      const res = makeRes();
+      clocked.middleware(makeReq(), res, () => undefined);
+      res.fireClose();
+      expect([clocked.active, clocked.running]).toEqual([0, 1]);
+      expect(timers.map((t) => t.ms)).toEqual([getQueryTimeoutMs()]);
+      timers[0].fn();
+      expect(clocked.running).toBe(0);
    });
 
    it("counts running queries with the cap on and off, for the memory governor", () => {

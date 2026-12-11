@@ -1472,6 +1472,26 @@ describe("runInBackground (terminal recording)", () => {
       expect(ctx.service.runsInFlight).toBe(0);
    });
 
+   it("counts a create in flight from its registration, before its run is handed off", () => {
+      const lifecycle = (
+         ctx.service as unknown as {
+            lifecycle: {
+               beginCreate: (owner: {
+                  environmentName: string;
+                  packageName: string;
+               }) => { done: () => void };
+            };
+         }
+      ).lifecycle;
+      const create = lifecycle.beginCreate({
+         environmentName: "env",
+         packageName: "pkg",
+      });
+      expect(ctx.service.runsInFlight).toBe(1);
+      create.done();
+      expect(ctx.service.runsInFlight).toBe(0);
+   });
+
    it("records FAILED with the error message when the run rejects", async () => {
       background().runInBackground("bg-1", async () => {
          throw new Error("boom");

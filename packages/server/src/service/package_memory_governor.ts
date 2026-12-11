@@ -50,7 +50,7 @@ const DEFAULT_HEAP_USED_SAMPLER: RssSampler = () =>
 
 /**
  * How far RSS must fall below where a stuck window began for the governor to
- * count it as progress and start the window again: 5% of that RSS.
+ * count it as progress and start the window again: at least 5% of that RSS.
  */
 export const STUCK_RSS_FALL_FRACTION = 0.05;
 
@@ -402,7 +402,7 @@ export class PackageMemoryGovernor {
          this.stuckWindow = { since: now, rss };
          return;
       }
-      if (rss < stuckWindow.rss * (1 - STUCK_RSS_FALL_FRACTION)) {
+      if (rss <= stuckWindow.rss * (1 - STUCK_RSS_FALL_FRACTION)) {
          this.leaveStuckWindow(`RSS fell from ${stuckWindow.rss}B to ${rss}B`);
          this.stuckWindow = { since: now, rss };
          return;

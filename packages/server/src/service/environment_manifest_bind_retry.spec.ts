@@ -186,6 +186,11 @@ describe("a manifest bind a transient error stopped", () => {
       failures = 1;
       await bind();
       await eventually("a retry ran", async () => reload.mock.calls.length > 1);
+      // Settled before teardown closes what the retried bind compiles with.
+      await eventually(
+         "the retried bind settled",
+         async () => status() === "bound" && backgroundWorkInFlight() === 0,
+      );
       expect(workDuringReload.length).toBeGreaterThan(1);
       for (const count of workDuringReload) expect(count).toBeGreaterThan(0);
    });

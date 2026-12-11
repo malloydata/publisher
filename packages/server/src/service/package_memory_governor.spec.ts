@@ -13,6 +13,7 @@ import {
    type InFlightWork,
    MEMORY_STUCK_EXIT_CODE,
    PackageMemoryGovernor,
+   STUCK_RSS_FALL_FRACTION,
 } from "./package_memory_governor";
 
 const ONE_GB = 1024 * 1024 * 1024;
@@ -540,42 +541,77 @@ describe("PackageMemoryGovernor stuck rule", () => {
       }
    });
 
-   it("does not count requests that arrive under back-pressure, which admission refuses, so the window still trips", () => {
-      const { gov, at } = stuckRig();
-      const slots = new QuerySlots();
-      slots.countRunningWhen(() => !gov.isBackpressured());
-      gov.setInFlightProbe(
+   /** QuerySlots on the rig's clock, deferring runs that begin under back-pressure. */
+   function slotsFor(rig: ReturnType<typeof stuckRig>): QuerySlots {
+      const slots = new QuerySlots({
+         now: () => rig.state.now,
+         setTimer: () => undefined,
+      });
+      slots.deferRunningWhile(() => rig.gov.isBackpressured());
+      rig.gov.setInFlightProbe(
          inFlightProbe({ ...NO_WORK, queries: () => slots.running }),
       );
-      at(0);
-      expect(gov.isBackpressured()).toBe(true);
-      // A request open at every sample, each one arriving under back-pressure.
+      return slots;
+   }
+
+   it("does not count requests that arrive under back-pressure and are refused at once, so the window still trips", () => {
+      const rig = stuckRig();
+      const slots = slotsFor(rig);
+      rig.at(0);
+      expect(rig.gov.isBackpressured()).toBe(true);
+      // A request open at every sample, each one arriving under back-pressure
+      // and refused within the second.
       for (let i = 0; i < 4; i++) {
+         rig.state.now += 150_000;
          const refused = slots.tryAcquire("refused");
-         at(150_000);
+         rig.state.now += 2;
+         rig.gov.tick();
          refused.release();
       }
-      expect(gov.isStuck()).toBe(true);
+      expect(rig.gov.isStuck()).toBe(true);
    });
 
-   it("still counts a query admitted before back-pressure", () => {
-      const { state, gov, at } = stuckRig();
-      state.rss = 0.5 * ONE_GB;
-      const slots = new QuerySlots();
-      slots.countRunningWhen(() => !gov.isBackpressured());
-      gov.setInFlightProbe(
-         inFlightProbe({ ...NO_WORK, queries: () => slots.running }),
-      );
-      at(0);
+   it("counts a request that began under back-pressure once it has run a second", () => {
+      // A compile or a sqlSource read: no memory admission refuses it.
+      const rig = stuckRig();
+      const slots = slotsFor(rig);
+      rig.at(0);
+      const proceeding = slots.tryAcquire("sqlSource");
+      rig.at(999);
+      expect(slots.running).toBe(0);
+      rig.at(1);
+      expect(slots.running).toBe(1);
+      rig.at(30 * MINUTE);
+      expect(rig.gov.isStuck()).toBe(false);
+      proceeding.release();
+      rig.at(5_000);
+      rig.at(10 * MINUTE);
+      expect(rig.gov.isStuck()).toBe(true);
+   });
+
+   it("still counts a query admitted before back-pressure, at once", () => {
+      const rig = stuckRig();
+      rig.state.rss = 0.5 * ONE_GB;
+      const slots = slotsFor(rig);
+      rig.at(0);
       const admitted = slots.tryAcquire("admitted");
-      state.rss = 0.9 * ONE_GB;
-      at(5_000);
-      at(30 * MINUTE);
-      expect(gov.isStuck()).toBe(false);
+      rig.state.rss = 0.9 * ONE_GB;
+      rig.at(1);
+      expect(slots.running).toBe(1);
+      rig.at(30 * MINUTE);
+      expect(rig.gov.isStuck()).toBe(false);
       admitted.release();
-      at(5_000);
-      at(10 * MINUTE);
-      expect(gov.isStuck()).toBe(true);
+      rig.at(5_000);
+      rig.at(10 * MINUTE);
+      expect(rig.gov.isStuck()).toBe(true);
+   });
+
+   it("restarts the window on a fall of exactly 5%", () => {
+      const rig = stuckRig();
+      rig.at(0);
+      rig.state.rss = 0.9 * ONE_GB * (1 - STUCK_RSS_FALL_FRACTION);
+      rig.at(10 * MINUTE);
+      expect(rig.gov.isStuck()).toBe(false);
    });
 });
 

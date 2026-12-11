@@ -15,7 +15,8 @@ import {
    withTimeout,
 } from "async-mutex";
 
-import { getMaxConcurrentQueries } from "./config";
+import { DEFAULT_QUERY_TIMEOUT_MS } from "./constants";
+import { getMaxConcurrentQueries, getQueryTimeoutMs } from "./config";
 import { ServiceUnavailableError } from "./errors";
 import { logger } from "./logger";
 
@@ -115,10 +116,35 @@ const QUERY_SLOT_MIDDLEWARE = Symbol("querySlotMiddleware");
  * query use case and retrieval's value lookups, so the cap bounds aggregate
  * query load, not per-route load.
  */
+/**
+ * How long a query that began under memory back-pressure must run before it
+ * counts in {@link QuerySlots.running}. An admission refusal answers in
+ * milliseconds; work that proceeds (a compile, a `sqlSource` read) outlasts
+ * this, and a shorter one finishes inside a graceful shutdown's server close.
+ */
+export const RUNNING_UNDER_PRESSURE_AFTER_MS = 1_000;
+
+/** What QuerySlots reads the clock and sets timers with; injectable for tests. */
+export interface QuerySlotsClock {
+   /** Monotonic ms. */
+   now: () => number;
+   /** Run `fn` after `ms`, without keeping the process alive. */
+   setTimer: (fn: () => void, ms: number) => void;
+}
+
+const realClock: QuerySlotsClock = {
+   now: () => performance.now(),
+   setTimer: (fn, ms) => {
+      setTimeout(fn, ms).unref?.();
+   },
+};
+
 export class QuerySlots {
    #active = 0;
-   #running = 0;
-   #countRunning: () => boolean = () => true;
+   readonly #runs = new Set<{ startedAt: number; underPressure: boolean }>();
+   #underPressure: () => boolean = () => false;
+
+   constructor(private readonly clock: QuerySlotsClock = realClock) {}
 
    /** Slots currently held. */
    get active(): number {
@@ -126,22 +152,34 @@ export class QuerySlots {
    }
 
    /**
-    * Which queries {@link running} counts: those that began while `when`
-    * answered true. The composition root passes "not under memory
-    * back-pressure", so a request that arrives under back-pressure, which
-    * admission refuses moments later, is never taken for work in flight.
+    * A query that begins while `underPressure` answers true counts in
+    * {@link running} only once it has run {@link RUNNING_UNDER_PRESSURE_AFTER_MS}.
+    * The composition root passes memory back-pressure: admission refuses a
+    * query then, within milliseconds, so traffic a load balancer keeps
+    * sending is not taken for work in flight, while a request that proceeds
+    * (compile and `sqlSource` take no memory admission) still counts.
     */
-   countRunningWhen(when: () => boolean): void {
-      this.#countRunning = when;
+   deferRunningWhile(underPressure: () => boolean): void {
+      this.#underPressure = underPressure;
    }
 
    /**
     * Queries running now, counted under the cap and with the cap off (`0`)
-    * alike: what the memory governor's stuck rule reads. Only those that
-    * began while {@link countRunningWhen} allowed it.
+    * alike: what the memory governor's stuck rule reads (see
+    * {@link deferRunningWhile}).
     */
    get running(): number {
-      return this.#running;
+      const now = this.clock.now();
+      let running = 0;
+      for (const run of this.#runs) {
+         if (
+            !run.underPressure ||
+            now - run.startedAt >= RUNNING_UNDER_PRESSURE_AFTER_MS
+         ) {
+            running++;
+         }
+      }
+      return running;
    }
 
    /**
@@ -211,22 +249,15 @@ export class QuerySlots {
 
    /** Count one running query until its handle is released. */
    #run(): QuerySlotHandle {
-      let counted: boolean;
+      let underPressure: boolean;
       try {
-         counted = this.#countRunning();
+         underPressure = this.#underPressure();
       } catch {
-         counted = true; // Unknown counts: never idle on a guess.
+         underPressure = false; // Unknown counts at once: never idle on a guess.
       }
-      if (!counted) return { release: () => undefined };
-      this.#running += 1;
-      let released = false;
-      return {
-         release: () => {
-            if (released) return;
-            released = true;
-            this.#running = Math.max(0, this.#running - 1);
-         },
-      };
+      const run = { startedAt: this.clock.now(), underPressure };
+      this.#runs.add(run);
+      return { release: () => void this.#runs.delete(run) };
    }
 
    /**
@@ -267,10 +298,20 @@ export class QuerySlots {
          // the release is idempotent. A disconnect gives the slot back but not
          // the running count: a handler with no abort signal (compile,
          // sqlSource) is still working, and the memory governor must not read
-         // the process as idle until it ends the response.
+         // the process as idle until it ends the response. A handler that
+         // never ends a response its client abandoned is counted for at most
+         // the query timeout, the longest a query runs.
          res.on("finish", handle.release);
          res.on("finish", run.release);
          res.on("close", handle.release);
+         res.on("close", () => {
+            if (res.writableFinished) return;
+            const timeoutMs = getQueryTimeoutMs();
+            this.clock.setTimer(
+               run.release,
+               timeoutMs > 0 ? timeoutMs : DEFAULT_QUERY_TIMEOUT_MS,
+            );
+         });
          // Bun 1.3.13 emits neither event on a response whose client went away
          // mid-request: not at the disconnect, and not when the handler later
          // writes its answer to the dead socket, which still reads as open.

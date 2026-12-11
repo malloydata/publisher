@@ -936,8 +936,12 @@ function registerQueryRoutes(
             setFilterDeprecationHeaders(res, { filterParams, bypassFilters });
             res.status(200).json(result);
          } catch (error) {
-            // Nobody is waiting for the answer: not worth a log line.
-            if (disconnected.signal.aborted) return;
+            // Nobody is waiting for the answer: not worth a log line. Ended
+            // all the same, so the query stops counting as running.
+            if (disconnected.signal.aborted) {
+               res.end();
+               return;
+            }
             sendRouteError(
                res,
                error as Error,
