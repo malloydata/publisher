@@ -2221,6 +2221,8 @@ async function collectGeneratedTables(
       kind: "materialize" | "persisted_view" | "rollup",
       file: string,
       run: () => Promise<T>,
+      /** The sources a failure omits, when known; else the whole file. */
+      sourceIDs?: () => readonly string[],
    ) =>
       runContainedLeg(
          parts,
@@ -2230,6 +2232,7 @@ async function collectGeneratedTables(
             caches: [crossFileCompanions, keyCheckCompilers].filter(
                (c): c is Map<string, never> => c !== undefined,
             ),
+            ...(sourceIDs ? { sourceIDs } : {}),
          },
          run,
       );
@@ -2268,37 +2271,44 @@ async function collectGeneratedTables(
       // the sources it declares that this model reaches are planned in that
       // file's own compile, as a model's are.
       for (const file of dotDirectoryFiles(args, parts)) {
-         const dotMat = await leg("materialize", file.href, async () => {
-            const compiled = await GeneratedFiles.over(getRuntime).compile(
-               new URL(file.href),
-            );
-            await collectGeneratedMaterialize(parts, {
-               modelPath: file.modelPath,
-               packagePath,
-               getRuntime,
-               malloyModel: compiled.model,
-               materializer: compiled.materializer,
-               runtime: compiled.runtime,
-               keyCheckCompilers,
-               crossFileCompanions,
-               only: file.sourceIDs,
-               ...(args.boundTableContract
-                  ? { boundTableContract: args.boundTableContract }
-                  : {}),
-            });
-            dotDirectoryPersistLines(parts, compiled.model, file);
-            // The file's reached sources served through a stored source's
-            // table vote their freshness into it, as a model's own do.
-            const def = modelDefOf(compiled.model);
-            recordServedThroughFreshness(
-               parts,
-               { modelPath: file.modelPath, malloyModel: compiled.model },
-               file.href,
-               def,
-               (def.contents ?? {}) as Record<string, unknown>,
-               file.readers,
-            );
-         });
+         const dotMat = await leg(
+            "materialize",
+            file.href,
+            async () => {
+               const compiled = await GeneratedFiles.over(getRuntime).compile(
+                  new URL(file.href),
+               );
+               await collectGeneratedMaterialize(parts, {
+                  modelPath: file.modelPath,
+                  packagePath,
+                  getRuntime,
+                  malloyModel: compiled.model,
+                  materializer: compiled.materializer,
+                  runtime: compiled.runtime,
+                  keyCheckCompilers,
+                  crossFileCompanions,
+                  only: file.sourceIDs,
+                  ...(args.boundTableContract
+                     ? { boundTableContract: args.boundTableContract }
+                     : {}),
+               });
+               dotDirectoryPersistLines(parts, compiled.model, file);
+               // The file's reached sources served through a stored source's
+               // table vote their freshness into it, as a model's own do.
+               const def = modelDefOf(compiled.model);
+               recordServedThroughFreshness(
+                  parts,
+                  { modelPath: file.modelPath, malloyModel: compiled.model },
+                  file.href,
+                  def,
+                  (def.contents ?? {}) as Record<string, unknown>,
+                  file.readers,
+               );
+            },
+            // A failure omits the sources this model reaches there, as a
+            // failed companion of its own file names its sources.
+            () => [...file.sourceIDs],
+         );
          recordLegOutcome(parts, dotMat, file.modelPath);
       }
       materialized = await withOtherFileBases(mat.value, args);

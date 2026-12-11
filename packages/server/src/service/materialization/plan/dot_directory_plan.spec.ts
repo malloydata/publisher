@@ -31,6 +31,7 @@ import {
 } from "./build_plan";
 import { newCrossFileCompanions } from "./materialize_compile";
 import * as probeCompiler from "../../probe_compiler";
+import { GeneratedFiles } from "../text/generated_files";
 import type { BoundTableContract } from "../domain/plan_input";
 import type { ColumnContract } from "../domain/column_contract";
 import { installSettings } from "../../../test_helpers/settings_env";
@@ -457,6 +458,45 @@ describe("a dot-directory file's companion, kept to the reached sources", () => 
                "a",
                "c",
                "unrelated",
+            ]);
+         } finally {
+            spy.mockRestore();
+         }
+      });
+   }
+});
+
+describe("a dot-directory file whose own compile fails", () => {
+   for (const mode of MODES) {
+      it(`omits the sources the model reaches there, by ID (${mode})`, async () => {
+         const original = GeneratedFiles.prototype.compile;
+         const spy = spyOn(
+            GeneratedFiles.prototype,
+            "compile",
+         ).mockImplementation(function (this: GeneratedFiles, url, ...rest) {
+            if (String(url).endsWith("/.shared/base.malloy")) {
+               return Promise.reject(new Error("injected compile failure"));
+            }
+            return original.call(this, url, ...rest);
+         });
+         try {
+            const parts = await planPackage(
+               {
+                  ".shared/base.malloy": SHARED,
+                  "m.malloy": importing(".shared", "a"),
+               },
+               ["m.malloy"],
+               mode,
+            );
+            expect(
+               parts.omittedSources.map((o) => ({
+                  ...o,
+                  ...("sourceID" in o
+                     ? { sourceID: o.sourceID.split("@")[0] }
+                     : {}),
+               })),
+            ).toEqual([
+               { sourceID: "a", reason: "materialize_companion_failed" },
             ]);
          } finally {
             spy.mockRestore();
