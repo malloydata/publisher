@@ -143,10 +143,14 @@ describe.skipIf(!POSTGRES_URL)(
             firstDelayMs: 300,
             maxDelayMs: 1_000,
          });
+         // The session broker keeps a session it has used; at an idle time
+         // of 0 it closes each one given back, so once the hogs take every
+         // slot this server holds none either.
          pg = await openPostgresWarehouse(
             "tce_refresh",
             { "m.malloy": MODEL },
             SEED,
+            { PUBLISHER_SESSIONS_IDLE_MS: "0" },
          );
          await pg.build();
          hogs = new Hogs(pg.warehouseUrl);

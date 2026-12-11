@@ -976,21 +976,22 @@ export function pgAttachSecretName(handle: string): string {
 }
 
 /**
- * Cap the Postgres sessions DuckDB opens for the attaches that follow on
- * `connection`'s instance at `sessions` each (docs/database-sessions.md §3):
- * its pool's size, and `wait`, so a scan that wants another session waits
- * for one instead of opening it past the size (the extension's default,
- * `force`, ignores the size). The pool's connection cache stays on: off, it
- * logs in once per transaction. Parallel scans share the pool, so they stay
- * within it.
+ * Cap the Postgres sessions DuckDB opens for the attached catalog `catalog`
+ * at `sessions` (docs/database-sessions.md §3): its pool's size, and
+ * `wait`, so a scan that wants another session waits for one instead of
+ * opening it past the size (the extension's default, `force`, ignores the
+ * size). The pool's connection cache stays on: off, it logs in once per
+ * transaction. Parallel scans share the pool, so they stay within it. Run
+ * right after the ATTACH; it changes no other catalog.
  */
 export async function capPostgresAttachPool(
    connection: DuckDBConnection,
+   catalog: string,
    sessions: number,
 ): Promise<void> {
    const size = Math.max(1, Math.floor(sessions));
    await connection.runSQL(
-      `SET pg_pool_max_connections = ${size}; SET pg_pool_acquire_mode = 'wait';`,
+      `FROM postgres_configure_pool(catalog_name = '${escapeSQL(catalog)}', max_connections = ${size}, acquire_mode = 'wait');`,
    );
 }
 
@@ -1009,13 +1010,11 @@ export async function createPgAttachSecret(
    handle: string,
    conninfo: string,
    subject = `Connection '${handle}'`,
-   sessions = 1,
 ): Promise<{ path: string; secret?: string }> {
    const { path, user, password, sslpassword } = splitPgAttachCredentials(
       subject,
       conninfo,
    );
-   await capPostgresAttachPool(connection, sessions);
    if (
       user === undefined &&
       password === undefined &&

@@ -36,10 +36,10 @@ export interface AttachReservation {
 
 /**
  * Reserve what one attach of `kind` to the Postgres database at `target`
- * (behind a tunnel, its far end) may open, for `connectionName`: a build's
- * or an extract's from the `build` lane, a long-lived one 1 from `query`
- * ({@link attachReservation}). Waits like any other borrower, then answers
- * `CONNECTION_POOL_EXHAUSTED`.
+ * (behind a tunnel, its far end) may open, for `connectionName`: a
+ * long-lived one 1 from `query` ({@link attachReservation}), waiting like any
+ * other borrower, then answering `CONNECTION_POOL_EXHAUSTED`. A build's or
+ * an extract's is sized from the `build` lane but not yet held (see below).
  */
 export async function reservePostgresAttach(args: {
    connectionName: string;
@@ -54,16 +54,30 @@ export async function reservePostgresAttach(args: {
    kind: "long-lived" | "build";
    sessionLimit?: number;
 }): Promise<AttachReservation> {
+   const databaseKey = postgresDatabaseKey(
+      postgresTarget({
+         host: args.target.host,
+         port: args.target.port,
+         database: args.target.databaseName,
+         user: args.target.userName,
+         connectionString: args.target.connectionString,
+      }),
+   );
+   if (args.kind === "build") {
+      // Sized, not yet reserved: the build's own statements on this database
+      // go in the build lane too, and at a cap of 5 its ceiling of 1 would
+      // leave them waiting behind the build's own attach. DuckDB's pool for
+      // the attach is still capped at this size.
+      return {
+         sessions: attachReservation(
+            "build",
+            sessionBroker().capOf(databaseKey),
+         ).k,
+         release: () => undefined,
+      };
+   }
    const member = sessionBroker().register<never>({
-      databaseKey: postgresDatabaseKey(
-         postgresTarget({
-            host: args.target.host,
-            port: args.target.port,
-            database: args.target.databaseName,
-            user: args.target.userName,
-            connectionString: args.target.connectionString,
-         }),
-      ),
+      databaseKey,
       groupKey: ATTACH_GROUP,
       connectionName: args.connectionName,
       ...(args.sessionLimit !== undefined

@@ -7,6 +7,7 @@ import {
    buildPgConnectionString,
    buildPostgresConnectionString,
    buildProxiedPgAttachString,
+   capPostgresAttachPool,
    createPgAttachSecret,
 } from "../postgres_conninfo";
 import { randomBytes } from "crypto";
@@ -118,11 +119,14 @@ async function attachPostgres(
          connection,
          attachedDb.name,
          attachString,
-         undefined,
-         reservation.sessions,
       );
       const attachCommand = `ATTACH '${escapeSQL(attachPath)}' AS ${quoteIdentifier(attachedDb.name, "duckdb")} (TYPE postgres, READ_ONLY${secret ? `, SECRET ${secret}` : ""});`;
       await connection.runSQL(attachCommand);
+      await capPostgresAttachPool(
+         connection,
+         attachedDb.name,
+         reservation.sessions,
+      );
    } catch (err) {
       reservation.release();
       throw err;
@@ -249,11 +253,11 @@ async function federatePostgres(
          alias,
          attachString,
          `Connection '${config.name}'`,
-         reservation.sessions,
       );
       await connection.runSQL(
          `ATTACH '${escapeSQL(attachPath)}' AS ${quoteIdentifier(alias, "duckdb")} (TYPE postgres, READ_ONLY${secret ? `, SECRET ${secret}` : ""});`,
       );
+      await capPostgresAttachPool(connection, alias, reservation.sessions);
    } catch (e) {
       reservation?.release();
       // The federation error propagates; a tunnel that fails to close outlives

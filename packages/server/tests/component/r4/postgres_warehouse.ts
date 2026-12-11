@@ -79,10 +79,10 @@ export async function openPostgresWarehouse(
    prefix: string,
    files: Record<string, string>,
    seedSql: readonly string[],
+   /** Settings the server reads, as variables. */
+   settingsEnv: Record<string, string> = {},
 ): Promise<PostgresWarehouse> {
-   const restore = installSettings({
-      env: {},
-   }).restore;
+   const restore = installSettings({ env: settingsEnv }).restore;
    await freshLoadPool();
    const token = `${process.pid}_${Date.now().toString(36)}`;
    const warehouseDb = `${prefix}_wh_${token}`;
