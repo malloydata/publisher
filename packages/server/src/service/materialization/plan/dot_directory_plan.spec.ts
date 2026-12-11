@@ -201,6 +201,14 @@ describe("a stored source declared under a dot-directory", () => {
             planned: ["a", "c"],
             edges: ["c<-a"],
          });
+         // One set of parts: the second importer adds no second build of
+         // a (per-model parts plan each model on its own, so may repeat it).
+         if (mode === "shared parts") {
+            const builtA = parts.builds.flatMap((b) =>
+               b.order.filter((id) => id.split("@")[0] === "a"),
+            );
+            expect(builtA).toHaveLength(1);
+         }
       });
 
       it(`plans one under a directory whose name starts with two dots (${mode})`, async () => {
