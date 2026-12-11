@@ -259,3 +259,16 @@ export function setHost(host) {
 }
 /** The registered host, or null. */
 export const host = () => theHost
+
+// Code a page shows (a query, a model's source: `is not null`) is not a value the page failed to draw.
+const CODE = 'pre, code, kbd, samp, textarea, [data-code]'
+/** The words a page shows a reader, without the code it shows: what ?check=1 reads for "null", "NaN" and the like. */
+export function pageWords(root) {
+  let text = root.innerText ?? root.textContent ?? ''
+  for (const c of root.querySelectorAll(CODE)) {
+    if (c.parentElement?.closest(CODE)) continue
+    const said = c.innerText ?? c.textContent ?? ''
+    if (said) text = text.replace(said, ' ')
+  }
+  return text
+}

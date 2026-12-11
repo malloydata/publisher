@@ -355,6 +355,40 @@ function restoreFocus(root) {
 
 let tipEl = null
 /** Show the tooltip: the first line bold, the rest plain. Placed on the page, never fixed, so it works in a frame. */
+// A point the pointer must hit exactly is hard to click. A point chart's marks pick from up to NEAR px away: an
+// invisible surface under the marks finds the nearest mark within NEAR px, lights it (`data-near`) as the pointer
+// approaches, shows its tooltip, and a click there picks it. Each mark stays a keyboard button of its own.
+const NEAR = 14 // a target 28px across round each point: at least the 24px WCAG 2.5.8 asks for
+function nearPick(svg, marks, onPick, idOf, lines) {
+  const nodes = marks.nodes()
+  if (!onPick || !nodes.length) return
+  const data = marks.data()
+  const at = nodes.map((n) => [Number(n.getAttribute('cx')), Number(n.getAttribute('cy'))])
+  let lit = null
+  const light = (k) => {
+    if (lit === k) return
+    if (lit !== null) nodes[lit].removeAttribute('data-near')
+    lit = k
+    if (k !== null) nodes[k].setAttribute('data-near', '')
+  }
+  const find = (ev) => {
+    const [px, py] = d3.pointer(ev, svg.node())
+    let best = null
+    let bd = NEAR * NEAR
+    at.forEach(([x, y], k) => { const d = (x - px) ** 2 + (y - py) ** 2; if (d <= bd) { bd = d; best = k } })
+    return best
+  }
+  const layer = nodes[0].parentNode
+  const surface = svg.insert('rect', () => layer).attr('class', 'fx-near').attr('width', svg.attr('width')).attr('height', svg.attr('height')).style('fill', 'transparent')
+  surface.on('mousemove.near', (ev) => {
+    const k = find(ev)
+    light(k)
+    surface.style('cursor', k === null ? null : 'pointer')
+    if (k === null) tipHide()
+    else tipShow(ev, [...lines(data[k]), 'Click to open it.'])
+  }).on('mouseleave.near', () => { light(null); tipHide() }).on('click.near', (ev) => { const k = find(ev); if (k !== null) onPick(idOf(data[k])) })
+  marks.on('mouseenter.near', function () { light(nodes.indexOf(this)) }).on('mouseleave.near', () => light(null))
+}
 function tipShow(ev, lines) {
   if (!tipEl) {
     tipEl = h('div', { class: 'fx-tip', role: 'status' })
@@ -650,7 +684,8 @@ export function lines(el, labels, series, opts = {}) {
     const showAt = (ev, l) => {
       const i = labels.indexOf(l)
       rule.attr('x1', x(l)).attr('x2', x(l)).style('opacity', 1)
-      dots.selectAll('circle').data(series.filter((s) => num(s.values[i]))).join('circle').attr('cx', x(l)).attr('cy', (s) => y(s.values[i])).attr('r', 4).style('fill', (s) => paint(s.color))
+      dots.selectAll('circle').data(series.filter((s) => num(s.values[i]))).join('circle').attr('cx', x(l)).attr('cy', (s) => y(s.values[i])).attr('r', onPick ? 5 : 4).style('fill', (s) => paint(s.color))
+        .attr('data-near', onPick ? '' : null) // a ring round the point a click will open
       tipShow(ev, [l, ...(tip ? tip(i) : series.filter((s) => s.tip !== false).map((s) => `${s.name}: ${num(s.values[i]) ? format(s.values[i]) : num(series.find((t) => t.tip === false && t.color === s.color)?.values[i]) ? `${format(series.find((t) => t.tip === false && t.color === s.color).values[i])} (partial)` : 'no value'}`)), onPick ? pickHint : onBrush ? 'Drag to zoom to a period.' : ''])
     }
     const hideAt = () => { rule.style('opacity', 0); dots.selectAll('*').remove(); tipHide() }
@@ -670,13 +705,13 @@ export function lines(el, labels, series, opts = {}) {
     }
     // A reference line with its own onPick ({ x, label, tip, onPick }) is a link of its own: a wide strip over the
     // surface, darker on hover, with its label and tip lines in the tooltip.
-    // A point of the chart's own under the strip still picks that point: within 8px of it the strip hands the
-    // pointer to the surface.
+    // A point of the chart's own under the strip still picks that point: within NEAR px of it the strip hands
+    // the pointer to the surface, so a point's target is as wide here as anywhere.
     const surfaceTip = surface.on('mousemove.tip')
     for (const ref of xr.filter((r) => r.onPick && x(r.x) !== undefined)) {
       const lineEl = svg.selectAll('.fx-ref line').filter(function () { return Number(this.getAttribute('x1')) === x(ref.x) })
       const at = labels.indexOf(ref.x)
-      const onDot = (ev) => onPick && !onBrush && at >= 0 && series.some((s) => num(s.values[at]) && Math.abs(y(s.values[at]) - d3.pointer(ev, svg.node())[1]) <= 8)
+      const onDot = (ev) => onPick && !onBrush && at >= 0 && series.some((s) => num(s.values[at]) && Math.abs(y(s.values[at]) - d3.pointer(ev, svg.node())[1]) <= NEAR)
       const dark = (on) => lineEl.style('stroke', paint(on ? '--text-strong' : '--text-muted')).style('stroke-width', on ? 2 : null)
       svg.append('rect').attr('class', 'fx-ref-hit').attr('x', x(ref.x) - 5).attr('y', m.t).attr('width', 10).attr('height', height - m.t - m.b)
         .style('fill', 'transparent').style('cursor', 'pointer').attr('role', 'link').attr('tabindex', 0).attr('aria-label', ref.label)
@@ -803,6 +838,7 @@ export function scatterChange(el, points, opts = {}) {
       .attr('cx', (p) => x(p.x)).attr('cy', (p) => y(p.y)).attr('r', (p) => (p.id === selected ? 7 : named.has(p.id) ? 5 : 4)).style('fill', color).style('fill-opacity', (p) => (p.id === selected ? 1 : 0.75))
       .each(function (p) { pickable(this, p.id, onPick, `${p.label}: ${format(p.x)} then, ${format(p.y)} now`, p.id === selected, pts.length <= 60) })
     hover(dots, (p) => [p.label, `${format(p.x)} → ${format(p.y)}`])
+    nearPick(svg, dots, onPick, (p) => p.id, (p) => [p.label, `${format(p.x)} → ${format(p.y)}`])
     const avoid = pts.map((p) => ({ x0: x(p.x) - 4, x1: x(p.x) + 4, y0: y(p.y) - 4, y1: y(p.y) + 4 }))
     const cands = pts.filter((p) => named.has(p.id)).map((p) => ({ text: p.label, force: p.id === selected, positions: [{ x: x(p.x) + 7, y: y(p.y) + 4, anchor: 'start' }, { x: x(p.x) - 7, y: y(p.y) + 4, anchor: 'end' }, { x: x(p.x), y: y(p.y) - 8 }] }))
     for (const l of placeLabels(cands, { bounds: [m.l, w - m.r], top: m.t, avoid })) halo(svg, l.x, l.y, l.text, { anchor: l.anchor || 'middle', cls: 'fx-pin' })
@@ -1476,6 +1512,7 @@ export function beeswarm(el, points, opts = {}) {
     const dots = svg.append('g').selectAll('circle').data(order).join('circle').attr('class', (p) => `fx-dot${on(p) ? ' is-on' : ''}`).attr('cx', (p) => cx[p.k]).attr('cy', (p) => mid + ys[p.k]).attr('r', r)
       .each(function (p) { pickable(this, p.id, onPick, `${p.label}: ${format(p.value)}`, p.id === selected, pts.length <= 60) })
     hover(dots, (p) => [p.label, format(p.value)])
+    nearPick(svg, dots, onPick, (p) => p.id, (p) => [p.label, format(p.value)])
     const up = mid - spread - 18
     const dn = mid + spread + 22
     const ps = ['middle', 'end', 'start'].flatMap((a) => [[up, a], [dn, a]])
