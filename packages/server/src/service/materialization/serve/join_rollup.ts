@@ -60,7 +60,7 @@
  * (`ROW_LEVEL_GATE`).
  */
 
-import { parseSourceID } from "../../source_id";
+import { parseSourceID } from "../../source_identity";
 import { requireUnique, type KeyVerdict } from "../domain/key_check";
 import type { SourceJoin } from "../text/source_map";
 import { argumentsOtherThanDefaults } from "../../governance/ir/source_graph";

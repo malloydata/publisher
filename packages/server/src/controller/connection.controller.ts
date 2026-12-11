@@ -26,6 +26,8 @@ import {
    ConnectionError,
    ConnectionNotFoundError,
    databaseAccessFailure,
+   snowflakeObjectMissing,
+   type SnowflakeHome,
    statementRejection,
    StorageAccessDeniedError,
    storageAccessFailure,
@@ -102,12 +104,7 @@ import {
    statsCountRows,
 } from "../service/materialization";
 import type { ForwardedCollations } from "../service/dialects/types";
-import {
-   foldedTablePathParts,
-   quotePathParts,
-   sqlStringLiteral,
-   tablePathParts,
-} from "../service/quoting";
+import { duckdbTablePathLiteral, TablePath } from "../service/quoting";
 import {
    columnsOfSchema,
    forwardedTableCollations,
@@ -211,11 +208,11 @@ function validateAdminAuthoredConnection(
  * BigQuery's own API wording.
  *
  * Deliberately not generalized. Postgres reports a missing table as the generic
- * "Unable to read schema.", and Snowflake's DESCRIBE TABLE conflates absence
- * with denial ("does not exist or not authorized"); guessing would be worse
- * than leaving them 502. (On the sqlSource, sqlQuery and sqlTemporaryTable
- * paths a Postgres rejection carries a SQLSTATE, which statementRejection
- * reads; getTable's Postgres driver returns text and drops the code.)
+ * "Unable to read schema.", and guessing would be worse than leaving it 502.
+ * (On the sqlSource, sqlQuery and sqlTemporaryTable paths a Postgres rejection
+ * carries a SQLSTATE, which statementRejection reads; getTable's Postgres
+ * driver returns text and drops the code.) Snowflake throws its error with the
+ * code intact, so snowflakeObjectMissing reads that instead of any text.
  */
 const BIGQUERY_NOT_FOUND = /^Not found: (Table|Dataset)\b/;
 
@@ -262,11 +259,42 @@ function driverErrorToPublisherError(message: string): Error {
 }
 
 /**
+ * The database and schema a Snowflake connection's config names, so a
+ * failure on them stays a 502 ({@link snowflakeObjectMissing}). Undefined for
+ * a connection with no Snowflake config, or one that cannot be found.
+ *
+ * Read without testing the connection's type: the home is consulted only for
+ * an error carrying Snowflake's own code, and can only keep it a 502.
+ *
+ * Read it once the connection that will run is resolved, before awaiting the
+ * work: an update replaces the config at once, while the connection it
+ * retires runs on for a while. Read in a catch, it would judge a failure on
+ * the old database by the new config.
+ */
+function snowflakeHome(
+   environment: Pick<Environment, "getApiConnection">,
+   connectionName: string,
+): SnowflakeHome | undefined {
+   try {
+      const config =
+         environment.getApiConnection(connectionName).snowflakeConnection;
+      return config
+         ? { database: config.database, schema: config.schema }
+         : undefined;
+   } catch {
+      return undefined;
+   }
+}
+
+/**
  * Shared by the two schema-introspection catches. Both take a driver failure
  * that may be a thrown Error, a thrown string, or an already-classified error,
  * and answer with the narrowest error the message supports.
  */
-function classifyDriverFailure(error: unknown): Error {
+function classifyDriverFailure(
+   error: unknown,
+   home: SnowflakeHome | undefined,
+): Error {
    if (
       error instanceof TableNotFoundError ||
       error instanceof InvalidArgumentError ||
@@ -282,6 +310,7 @@ function classifyDriverFailure(error: unknown): Error {
            : JSON.stringify(error);
    return (
       databaseAccessFailure(error) ??
+      snowflakeObjectMissing(error, home) ??
       statementRejection(error) ??
       driverErrorToPublisherError(message)
    );
@@ -291,14 +320,21 @@ function classifyDriverFailure(error: unknown): Error {
  * A failure running SQL the caller sent: a 502 with the driver's text logged
  * and generalized, unless the database was unreachable (502 with
  * `reason: CONNECTION_FAILED`), rejected the credentials (424 with
- * `reason: CONNECTION_AUTH_FAILED`), or -- Postgres and BigQuery only --
- * rejected the statement itself (400 with the driver's message, or 404 for a table it does
- * not have).
+ * `reason: CONNECTION_AUTH_FAILED`), answered that an object the statement
+ * names does not exist (404: a Postgres table, or a Snowflake object other
+ * than the connection's own database or schema, which Snowflake also answers
+ * for one the role cannot see), or -- Postgres and BigQuery only --
+ * rejected the statement itself (400 with the driver's message).
+ *
+ * `home` is read when the connection that ran the statement was resolved,
+ * not here: an update can replace the config while the old connection still
+ * runs.
  */
 function sqlRunFailure(
    error: unknown,
-   subject?: string,
-   environment?: Pick<Environment, "isConfiguredStorageUrl">,
+   subject: string,
+   environment: Pick<Environment, "isConfiguredStorageUrl">,
+   home: SnowflakeHome | undefined,
 ): Error {
    if (isRaisedRefusal(error)) return error;
    return (
@@ -310,6 +346,7 @@ function sqlRunFailure(
          storageAccessFailure(error, subject, "connection"),
          environment,
       ) ??
+      snowflakeObjectMissing(error, home) ??
       statementRejection(error) ??
       new ConnectionError((error as Error).message)
    );
@@ -400,10 +437,10 @@ async function assertManagedTableScope(
    dialect: string,
    schemas: ReadonlySet<string>,
 ): Promise<void> {
-   const parts = foldedTablePathParts(tablePath, dialect);
+   const parts = TablePath.foldedParts(tablePath, dialect);
    const refused = parts
       ? await managedTablePathRefusal(
-           quotePathParts(parts, dialect),
+           TablePath.render(parts, dialect),
            connectionName,
            schemas,
         )
@@ -421,13 +458,13 @@ async function assertManagedTableScope(
  * names unquoted and nothing else. A path that does not parse is refused.
  */
 function quotedTablePath(tablePath: string, dialect: string): string {
-   const parts = foldedTablePathParts(tablePath, dialect);
+   const parts = TablePath.foldedParts(tablePath, dialect);
    if (!parts) {
       throw new BadRequestError(
          `${JSON.stringify(tablePath)} is not a table path: each part is a name or a quoted name, separated by dots`,
       );
    }
-   return quotePathParts(parts, dialect);
+   return TablePath.render(parts, dialect);
 }
 
 /**
@@ -518,7 +555,7 @@ function catalogTablePath(
    dialect: string,
 ): string {
    if (connection.type !== "ducklake") return tablePath;
-   const parsed = tablePathParts(tablePath, dialect);
+   const parsed = TablePath.parts(tablePath, dialect);
    const parts = parsed?.length ?? tablePath.split(".").length;
    if (parts === 1) {
       return schemaName === tablePath
@@ -552,7 +589,7 @@ function metadataTablePath(
       dialect,
    );
    if (catalogued !== tablePath) return catalogued;
-   const parts = tablePathParts(tablePath, dialect) ?? [tablePath];
+   const parts = TablePath.parts(tablePath, dialect) ?? [tablePath];
    return parts.length === 1 ? `${schemaName}.${tablePath}` : tablePath;
 }
 
@@ -1055,6 +1092,7 @@ export class ConnectionController {
     */
    private async fetchTable(
       malloyConnection: Connection,
+      home: SnowflakeHome | undefined,
       tableKey: string,
       tablePath: string,
       resource: string = tablePath,
@@ -1107,7 +1145,7 @@ export class ConnectionController {
       } catch (error) {
          // Where most not-founds land: every driver but BigQuery rejects
          // rather than returning a message, so the checks above never see them.
-         const classified = classifyDriverFailure(error);
+         const classified = classifyDriverFailure(error, home);
          if (
             classified instanceof TableNotFoundError ||
             classified instanceof InvalidArgumentError
@@ -1214,20 +1252,29 @@ export class ConnectionController {
          versionId,
       );
 
+      const home = snowflakeHome(environment, connectionName);
       const targets = await this.packageExtractTargets(
          environment,
          connectionName,
          packageName,
          versionId,
       );
-      const tables = await withDatabaseAccessClassified(() =>
-         listTablesForSchema(
-            connection,
-            schemaName,
-            malloyConnection,
-            tableNames,
-         ),
-      );
+      let tables;
+      try {
+         tables = await withDatabaseAccessClassified(() =>
+            listTablesForSchema(
+               connection,
+               schemaName,
+               malloyConnection,
+               tableNames,
+            ),
+         );
+      } catch (error) {
+         // The database this path names, which Snowflake answers the same
+         // whether it is absent or hidden from the role: a 404, as on
+         // getTable, not a 500.
+         throw snowflakeObjectMissing(error, home) ?? error;
+      }
       // A declared extract target is not one of this package's tables here.
       return withoutDeclaredTargets(
          tables,
@@ -1272,6 +1319,7 @@ export class ConnectionController {
          packageName,
          versionId,
       );
+      const home = snowflakeHome(environment, connectionName);
       try {
          const schema = await (
             malloyConnection as Connection & {
@@ -1296,7 +1344,7 @@ export class ConnectionController {
       } catch (error) {
          // Same classification as fetchTable, so an absent reference is not a
          // 502 and a thrown string keeps its message.
-         throw classifyDriverFailure(error);
+         throw classifyDriverFailure(error, home);
       }
    }
 
@@ -1506,8 +1554,9 @@ export class ConnectionController {
 
                const table = await this.fetchTable(
                   malloyConnection,
+                  undefined,
                   fileName,
-                  sqlStringLiteral(fullFileUrl),
+                  duckdbTablePathLiteral(fullFileUrl),
                   fullFileUrl,
                );
                return { ...table, resource: tablePath };
@@ -1527,7 +1576,13 @@ export class ConnectionController {
       if (!tableKey) {
          throw new Error(`Invalid tablePath: ${tablePath}`);
       }
-      return this.fetchTable(malloyConnection, tableKey, sqlPath, tablePath);
+      return this.fetchTable(
+         malloyConnection,
+         snowflakeHome(environment, connectionName),
+         tableKey,
+         sqlPath,
+         tablePath,
+      );
    }
 
    /**
@@ -1577,6 +1632,7 @@ export class ConnectionController {
       // a DuckLake catalog read runs no query on the lake, but it loads the
       // metadata database every reader and writer of the lake shares.
       const slot = options.admit?.();
+      let home: SnowflakeHome | undefined;
       try {
          const forwarded = await withDatabaseAccessClassified(() =>
             forwardedTableStats(connection, schemaName, tablePath),
@@ -1588,6 +1644,7 @@ export class ConnectionController {
             packageName,
             versionId,
          );
+         home = snowflakeHome(environment, connectionName);
          const dialect = malloyConnection.dialectName;
          const resolved = metadataTablePath(
             connection,
@@ -1640,6 +1697,11 @@ export class ConnectionController {
             options.signal,
             read,
          );
+      } catch (error) {
+         // A table in a database the role cannot see: Snowflake answers its
+         // information_schema read as it answers an absent one, so a 404, as
+         // on getTable, not a 500.
+         throw snowflakeObjectMissing(error, home) ?? error;
       } finally {
          slot?.release();
       }
@@ -1865,6 +1927,7 @@ export class ConnectionController {
          packageName,
          versionId,
       );
+      const home = snowflakeHome(environmentForAdmission, connectionName);
 
       let runSQLOptions: RunSQLOptions = {};
       if (options) {
@@ -1992,6 +2055,7 @@ export class ConnectionController {
                      error,
                      connectionName,
                      environmentForAdmission,
+                     home,
                   );
                }
             }, getQueryTimeoutMs());
@@ -2018,6 +2082,7 @@ export class ConnectionController {
                   error,
                   connectionName,
                   environmentForAdmission,
+                  home,
                );
             }
          }, getQueryTimeoutMs());
@@ -2121,6 +2186,7 @@ export class ConnectionController {
          packageName,
          versionId,
       );
+      const home = snowflakeHome(environmentForAdmission, connectionName);
 
       // `manifestTemporaryTable` takes no abortSignal, so the call is raced
       // against the timeout signal: the response returns 504 at the deadline,
@@ -2152,7 +2218,12 @@ export class ConnectionController {
             // The timeout wrapper converts this; do not bury it in a
             // ConnectionError.
             if (signal.aborted) throw error;
-            throw sqlRunFailure(error, connectionName, environmentForAdmission);
+            throw sqlRunFailure(
+               error,
+               connectionName,
+               environmentForAdmission,
+               home,
+            );
          }
       }, getQueryTimeoutMs());
    }

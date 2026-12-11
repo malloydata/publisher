@@ -9,7 +9,7 @@
  * Malloy issue: none filed yet.
  * When this fails (the shape changes, or Malloy exports `parseSourceID` and
  * `mkSourceID`), delete Publisher's string parsing and building of sourceIDs
- * (`source_id.ts` and the `split("@")` sites) for the exported pair.
+ * (`source_identity.ts`) for the exported pair.
  */
 
 import { Runtime } from "@malloydata/malloy";

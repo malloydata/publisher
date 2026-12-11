@@ -77,6 +77,23 @@ describe("a package whose extract declarations cannot be bound", () => {
       ).toContain(MESSAGE);
    });
 
+   it("refuses a typed query_metadata value at its note's line, with the value to write", async () => {
+      const refused = await env
+         .installPackage("pkg", async (stagingPath) =>
+            writePackageFiles(stagingPath, {
+               "m.malloy": `source: t is duckdb.sql("SELECT 1 AS a")\n#(extract) into="duckdb.x" query_metadata.cost_center=42\nquery: q is t -> { select: * }\n`,
+            }),
+         )
+         .then(
+            () => undefined,
+            (error: unknown) => error,
+         );
+      expect(refused).toBeInstanceOf(ExtractDeclarationError);
+      expect((refused as Error).message).toContain(
+         'm.malloy:2: [query-metadata-invalid] #(extract) on q: `query_metadata.cost_center` must be a plain name with a string value; write `query_metadata.cost_center="42"`',
+      );
+   });
+
    it("records a configured package's failed load under /status loadErrors with the declaration's message, not as transient", async () => {
       writePackageFiles(path.join(envPath, "pkg"), FILES);
       env.registerConfiguredPackage("pkg");

@@ -1,23 +1,40 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import {
+   DatabricksDialect,
+   DuckDBDialect,
+   getDialect,
+   MySQLDialect,
+   PostgresDialect,
+   SnowflakeDialect,
+   StandardSQLDialect,
+   TrinoDialect,
+} from "@malloydata/malloy";
+import { registeredDialect } from "./materialization/domain/dialect";
+
 /**
  * The segment after the last dot of a table path (`s.t` -> `t`). Not a rename
  * target on its own: whether a bare target stays in its container is
  * dialect-specific, which {@link quoteRenameTarget} decides.
  */
-export function bareTableName(tableName: string): string {
+function bareTableName(tableName: string): string {
    const lastDot = tableName.lastIndexOf(".");
    return lastDot >= 0 ? tableName.substring(lastDot + 1) : tableName;
 }
 
-// Keyed by Malloy `dialectName`; everything else uses double quotes. The quote
-// character agrees with the control plane's `PhysicalTableName.BACKTICK_TYPES`
-// (keyed by connection type). The BigQuery escape does not: the control plane
-// still doubles a backtick there. It never writes one, since it admits only
-// `[A-Za-z0-9_-]` names, so the two agree on every name it sends. The
-// conformance table in quoting.spec.ts pins the quote character and the escapes.
-const BACKTICK_DIALECTS = new Set(["standardsql", "mysql", "databricks"]);
+// Whether `dialect` quotes an identifier with a backtick: Malloy's
+// `identifierQuoteChar` (BigQuery, MySQL and Databricks); a dialect Publisher
+// does not register uses double quotes. The quote character agrees with the
+// control plane's `PhysicalTableName.BACKTICK_TYPES` (keyed by connection
+// type). The BigQuery escape does not: the control plane still doubles a
+// backtick there. It never writes one, since it admits only `[A-Za-z0-9_-]`
+// names, so the two agree on every name it sends. The conformance table in
+// quoting.spec.ts pins the quote character and the escapes.
+function quotesWithBacktick(dialect: string): boolean {
+   const known = registeredDialect(dialect);
+   return known !== undefined && getDialect(known).identifierQuoteChar === "`";
+}
 
 /** Thrown for a name part a dialect's quoted identifier cannot hold. */
 export class UnquotableIdentifierError extends Error {
@@ -47,9 +64,12 @@ const CONTROL_CHARACTER = /[\u0000-\u001f\u007f]/;
  *   reads a dot inside backticks as a path separator (`` `a.b` `` is the path
  *   `a`.`b`), so a dotted name part would name another table. Elsewhere a
  *   quoted part may hold a dot (`"my.schema"."t"` on Postgres).
- * - MySQL and Databricks: backticks, an embedded backtick doubled; a
- *   backslash is an ordinary character in their quoted identifiers.
- * - Everything else: double quotes, an embedded double quote doubled.
+ * - Every other registered dialect: Malloy's own
+ *   (`Dialect.sqlQuoteIdentifier`): MySQL and Databricks backticks, an
+ *   embedded backtick doubled (a backslash is an ordinary character in their
+ *   quoted identifiers); the rest double quotes, an embedded double quote
+ *   doubled.
+ * - A dialect Publisher does not register: double quotes, as above.
  *
  * NUL is refused in every dialect: MySQL and Postgres do not allow it in an
  * identifier.
@@ -63,6 +83,7 @@ export function quoteIdentifier(identifier: string, dialect: string): string {
       );
    }
    if (dialect === "standardsql") {
+      // MALLOY-GAP(unfiled): Dialect.sqlQuoteIdentifier refusing . and control characters for StandardSQL
       if (identifier === "") {
          throw new UnquotableIdentifierError(
             identifier,
@@ -86,9 +107,9 @@ export function quoteIdentifier(identifier: string, dialect: string): string {
       }
       return "`" + identifier.replace(/[\\`]/g, (c) => "\\" + c) + "`";
    }
-   if (BACKTICK_DIALECTS.has(dialect)) {
-      return "`" + identifier.replace(/`/g, "``") + "`";
-   }
+   const known = registeredDialect(dialect);
+   if (known !== undefined)
+      return getDialect(known).sqlQuoteIdentifier(identifier);
    return '"' + identifier.replace(/"/g, '""') + '"';
 }
 
@@ -103,24 +124,115 @@ export function quoteIdentifier(identifier: string, dialect: string): string {
 export const DUCKDB_STATEMENT_SEPARATOR = "-- hack: split on this";
 
 /**
- * A SQL string literal as DuckDB and Postgres read one (standard strings):
- * single quotes around `value`, an embedded single quote doubled. Not for
- * BigQuery or MySQL, whose strings take backslash escapes.
+ * A SQL string for `dialect`, the one owner of SQL string literals.
+ *
+ * Trino, Presto and SQL Server take Malloy's own literal for the dialect
+ * (`Dialect.sqlLiteralString`), which also writes a control character
+ * escaped (Trino `U&'a\000Ab'`, SQL Server `(N'a' + CHAR(10) + N'b')`).
+ * Every other dialect keeps main's literal form, so Publisher's bounded
+ * statement reader reads it as before: BigQuery a backslash-escaped string
+ * with its line breaks escaped, Snowflake and Databricks a quote-doubled
+ * string with its backslashes doubled, and Postgres, DuckDB and a dialect
+ * Publisher does not register a quote-doubled string. MySQL is not written
+ * here: the warehouse statements write it (`warehouse_sql.ts`).
+ *
+ * On SQL Server a value holding a line break is an expression, not a
+ * literal; where the SQL takes a constant only (an `EXEC` argument), use
+ * {@link sqlStringConstant}.
  */
-export function sqlStringLiteral(value: string): string {
+export function sqlString(value: string, dialect: string): string {
+   const known = registeredDialect(dialect);
+   // MALLOY-GAP(unfiled): Dialect.sqlLiteralString for every registered dialect, in a form Publisher's bounded statement reader reads the same way
+   if (known === MYSQL_SQL) {
+      throw new Error(
+         "quoting.sqlString does not write this dialect's literal; use warehouse_sql.sqlString",
+      );
+   }
+   if (known === TRINO_SQL || known === PRESTO_SQL || known === SQLSERVER_SQL) {
+      return getDialect(known).sqlLiteralString(value);
+   }
+   if (known === BIGQUERY_SQL) {
+      return `'${value
+         .replace(/\\/g, "\\\\")
+         .replace(/'/g, "\\'")
+         .replace(/\n/g, "\\n")
+         .replace(/\r/g, "\\r")}'`;
+   }
+   if (known === SNOWFLAKE_SQL || known === DATABRICKS_SQL) {
+      return doubledQuoteString(value.replace(/\\/g, "\\\\"));
+   }
+   return doubledQuoteString(value);
+}
+
+/** Malloy's own dialects, for SQL that only ever runs on one of them. */
+const DUCKDB_SQL = new DuckDBDialect().name;
+const POSTGRES_SQL = new PostgresDialect().name;
+const SNOWFLAKE_SQL = new SnowflakeDialect().name;
+const BIGQUERY_SQL = new StandardSQLDialect().name;
+const DATABRICKS_SQL = new DatabricksDialect().name;
+const MYSQL_SQL = new MySQLDialect().name;
+const TRINO_SQL = new TrinoDialect().name;
+const PRESTO_SQL = getDialect("presto").name;
+const SQLSERVER_SQL = getDialect("sqlserver").name;
+
+/**
+ * {@link sqlString} and {@link quoteIdentifier} for SQL that only ever runs on
+ * one dialect, so its callers name no dialect of their own.
+ */
+export const duckdbLiteral = (value: string): string =>
+   sqlString(value, DUCKDB_SQL);
+export const postgresLiteral = (value: string): string =>
+   sqlString(value, POSTGRES_SQL);
+export const duckdbIdentifier = (identifier: string): string =>
+   quoteIdentifier(identifier, DUCKDB_SQL);
+export const snowflakeIdentifier = (identifier: string): string =>
+   quoteIdentifier(identifier, SNOWFLAKE_SQL);
+
+/**
+ * {@link sqlString} where the SQL takes a constant, not an expression: on SQL
+ * Server `N'…'` with its quotes doubled and any control character kept as
+ * written, which T-SQL reads as is; every other dialect's {@link sqlString}
+ * is already a constant.
+ */
+export function sqlStringConstant(value: string, dialect: string): string {
+   // MALLOY-GAP(unfiled): Dialect.sqlLiteralString with a constant-only form (SQL Server, for an EXEC argument)
+   return registeredDialect(dialect) === SQLSERVER_SQL
+      ? `N${doubledQuoteString(value)}`
+      : sqlString(value, dialect);
+}
+
+/**
+ * A SQL string literal with its single quotes doubled, whatever the
+ * dialect: main's form where a statement wrote that for every dialect.
+ */
+export function doubledQuoteString(value: string): string {
    return `'${value.replace(/'/g, "''")}'`;
 }
 
 /**
+ * A DuckDB file path as the single-quoted literal Malloy's DuckDB table-path
+ * check reads in `.table('…')` (`'data/my file.csv'`), its quotes doubled.
+ * Not {@link sqlString}: the check takes no escaped (`E'…'`) form.
+ */
+export function duckdbTablePathLiteral(path: string): string {
+   // MALLOY-GAP(unfiled): Dialect.renderTablePath for a DuckDB file path
+   return doubledQuoteString(path);
+}
+
+/**
  * `value` as a DuckDB string expression that survives the connector's split
- * on {@link DUCKDB_STATEMENT_SEPARATOR}: a {@link sqlStringLiteral}, or, when
+ * on {@link DUCKDB_STATEMENT_SEPARATOR}: a quote-doubled literal, or, when
  * the text holds the separator, two literals joined with `||` and
  * parenthesized, which read back the same. NUL is dropped: a DuckDB VARCHAR
  * cannot hold it. Only where DuckDB takes an expression, so not as a struct
  * key or a constant argument; there, refuse text holding the separator.
+ *
+ * Not {@link sqlString}: the cut below must land inside one plain literal,
+ * and DuckDB's escaped form (`E'…'`) would read the second piece's escapes
+ * as written.
  */
 export function duckdbStringExpression(value: string): string {
-   const literal = sqlStringLiteral(value.replaceAll("\u0000", ""));
+   const literal = doubledQuoteString(value.replaceAll("\u0000", ""));
    if (!literal.includes(DUCKDB_STATEMENT_SEPARATOR)) return literal;
    // Each separator is cut after its first character. Matches do not
    // overlap and the separator cannot overlap itself, so no separator is
@@ -140,10 +252,8 @@ export function decodeBackslashEscapes(sql: string, dialect: string): string {
 }
 
 /** Dialect-quote each part of a table path and join them. */
-export function quotePathParts(
-   parts: readonly string[],
-   dialect: string,
-): string {
+// MALLOY-GAP(unfiled): Dialect.renderTablePath
+function quotePathParts(parts: readonly string[], dialect: string): string {
    return parts.map((part) => quoteIdentifier(part, dialect)).join(".");
 }
 
@@ -187,7 +297,7 @@ const QUALIFIED_RENAME_TARGET_DIALECTS = new Set([
  * dialects that resolve a bare target against the session, the bare name
  * (within the existing container) on those that require it.
  */
-export function quoteRenameTarget(tableName: string, dialect: string): string {
+function quoteRenameTarget(tableName: string, dialect: string): string {
    const parts = manifestTableParts(tableName, dialect);
    return QUALIFIED_RENAME_TARGET_DIALECTS.has(dialect)
       ? quotePathParts(parts, dialect)
@@ -254,7 +364,7 @@ function pastSpace(path: string, i: number): number {
  * `dialect` "" reads with no dialect's rules but these: a display, or a
  * check every dialect must pass ({@link isUsableTableName}'s).
  */
-export function tablePathParts(
+function tablePathParts(
    path: string,
    dialect: string,
    reading: TablePathReading = {},
@@ -263,7 +373,7 @@ export function tablePathParts(
 }
 
 /** {@link tablePathParts}, with whether each part was quoted. */
-export function readTablePath(
+function readTablePath(
    path: string,
    dialect: string,
    reading: TablePathReading = {},
@@ -276,7 +386,7 @@ export function readTablePath(
  * ({@link foldUnquoted}): the identifiers as the warehouse's catalog stores
  * them.
  */
-export function foldedTablePathParts(
+function foldedTablePathParts(
    path: string,
    dialect: string,
    reading: TablePathReading = {},
@@ -287,6 +397,7 @@ export function foldedTablePathParts(
 }
 
 /** {@link readTablePath}; `dottedParts` is {@link isUsableTableName}'s every-dialect check. */
+// MALLOY-GAP(unfiled): Dialect.parseTablePath (the dialect's own table-path grammar, quoted parts marked)
 function parseTablePath(
    path: string,
    dialect: string,
@@ -302,7 +413,7 @@ function parseTablePath(
       if (strict) i = pastSpace(path, i);
       const q = path[i];
       if (q === '"' || q === "`") {
-         if (strict && (q === "`") !== BACKTICK_DIALECTS.has(dialect)) {
+         if (strict && (q === "`") !== quotesWithBacktick(dialect)) {
             return undefined;
          }
          const backslashes = bigQuery && q === "`";
@@ -374,7 +485,7 @@ function parseTablePath(
  * is usable, since it names one table on Postgres and the rest, but BigQuery
  * cannot quote it, so a BigQuery build or bind refuses that name alone.
  */
-export function isUsableTableName(name: string): boolean {
+function isUsableTableName(name: string): boolean {
    if (name.includes("\\") || CONTROL_CHARACTER.test(name)) return false;
    return (
       parseTablePath(name, "") !== undefined &&
@@ -403,7 +514,8 @@ function quotable(
  * engine does: Postgres `A`-`Z` to lower case (its `downcase_identifier`
  * leaves a multibyte character alone), Snowflake `a`-`z` to UPPER.
  */
-export function foldUnquoted(identifier: string, dialect: string): string {
+function foldUnquoted(identifier: string, dialect: string): string {
+   // MALLOY-GAP(unfiled): Dialect.foldUnquotedIdentifier
    if (dialect === "postgres") {
       return identifier.replace(/[A-Z]/g, (c) => c.toLowerCase());
    }
@@ -423,10 +535,7 @@ export function foldUnquoted(identifier: string, dialect: string): string {
  * Throws {@link UnquotableIdentifierError} for a path that does not parse or
  * holds a part the dialect cannot quote.
  */
-export function quoteManifestTablePath(
-   tableName: string,
-   dialect: string,
-): string {
+function quoteManifestTablePath(tableName: string, dialect: string): string {
    return quotePathParts(manifestTableParts(tableName, dialect), dialect);
 }
 
@@ -445,14 +554,11 @@ export function quoteManifestTablePath(
  *   it named as written. It is never inlined as given.
  *
  * Author and caller text that names a table (`.table('...')`, the table
- * route) is read by {@link foldedTablePathParts} instead. Throws {@link
+ * route) is read by {@link TablePath.foldedParts} instead. Throws {@link
  * UnquotableIdentifierError} for a name that does not parse or holds a part
  * the dialect cannot quote.
  */
-export function manifestTableParts(
-   tableName: string,
-   dialect: string,
-): string[] {
+function manifestTableParts(tableName: string, dialect: string): string[] {
    const asSql = isQuotedIdentifierPath(tableName);
    const parts = parseTablePath(tableName, dialect);
    if (parts === undefined) {
@@ -466,3 +572,34 @@ export function manifestTableParts(
       p.quoted || !asSql ? p.value : foldUnquoted(p.value, dialect),
    );
 }
+
+/**
+ * Table paths, the one owner of reading, folding and rendering one, shaped
+ * like the table-path API a Malloy `Dialect` should own (`parseTablePath`,
+ * `foldUnquotedIdentifier`, `renderTablePath`), over Publisher's own reading
+ * until it does:
+ *
+ * - `parse`: a path's parts with whether each was quoted, or undefined
+ *   ({@link readTablePath}); `parts` the parts alone ({@link tablePathParts});
+ *   `foldedParts` each unquoted part folded ({@link foldedTablePathParts}).
+ * - `foldUnquoted`: an unquoted identifier as the dialect folds it.
+ * - `render`: parts dialect-quoted and joined ({@link quotePathParts});
+ *   `renderManifest` and `manifestParts` a bound table name
+ *   ({@link quoteManifestTablePath}); `renderRenameTarget` the target of a
+ *   rename ({@link quoteRenameTarget}).
+ * - `leaf`: the segment after the last dot ({@link bareTableName}).
+ * - `isUsable`: whether a name from outside reads alike in every dialect
+ *   ({@link isUsableTableName}).
+ */
+export const TablePath = Object.freeze({
+   parse: readTablePath,
+   parts: tablePathParts,
+   foldedParts: foldedTablePathParts,
+   foldUnquoted,
+   render: quotePathParts,
+   renderManifest: quoteManifestTablePath,
+   manifestParts: manifestTableParts,
+   renderRenameTarget: quoteRenameTarget,
+   leaf: bareTableName,
+   isUsable: isUsableTableName,
+});

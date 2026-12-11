@@ -102,6 +102,7 @@ function routeReads(file: string): number {
 const KEPT: Record<string, number> = {
    // Not a note: a database's "not authorized" error text, and
    // credential-redaction patterns.
+   "errors.ts": 1,
    "redaction.ts": 1,
    "service/materialization/serve/leg.ts": 1,
    // A fail-closed gate prefilter and the egress scrub, wider than the routes.
@@ -133,7 +134,6 @@ const KEPT: Record<string, number> = {
    "service/materialization/text/persist_companion.ts": 1,
    // Report detection and lint over uncompiled text, and the MOTLY route test.
    "service/model.ts": 1,
-   "service/motly.ts": 1,
    "service/notebook.ts": 1,
    "service/notebook_lint.ts": 6,
    // The given-annotation field kept deliberately narrow for a client.

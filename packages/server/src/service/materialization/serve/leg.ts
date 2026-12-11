@@ -40,6 +40,7 @@ import type {
    VirtualMap,
 } from "@malloydata/malloy";
 import type { GraftScope } from "../../gate_classification";
+import { isRuntimeGivenError } from "../../governance/givens";
 import type { ConsideredVariant } from "../../query_router";
 import {
    type Binding,
@@ -421,9 +422,7 @@ export function canDegradeToLive(
       answer.leg === "live" ||
       !opts.hasLiveRunnable ||
       opts.aborted ||
-      String((error as { code?: string })?.code ?? "").startsWith(
-         "runtime-given-",
-      )
+      isRuntimeGivenError(error)
    ) {
       return false;
    }

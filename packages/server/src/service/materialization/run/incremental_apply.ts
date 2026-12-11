@@ -33,8 +33,8 @@ import type { IncrementalStrategy, ManifestEntry } from "../domain/types";
 import { capabilitiesOf } from "../domain/dialect";
 import { errMessage } from "../../../utils";
 import {
-   manifestTableParts,
    quoteIdentifier,
+   TablePath,
    UnquotableIdentifierError,
 } from "../../quoting";
 import {
@@ -465,7 +465,7 @@ export type SqlRunner = (
  * them, or undefined when the path cannot be decoded for this dialect (one
  * without `decodedTablePath`, which leads to a SEED, not a throw).
  * `information_schema` compares RAW identifier text, and the target is a
- * name this server wrote, so it is read by {@link manifestTableParts}:
+ * name this server wrote, so it is read by {@link TablePath.manifestParts}:
  * a plain dotted name case-exact, as the build created it.
  */
 export function decodeTablePathSegments(
@@ -474,7 +474,7 @@ export function decodeTablePathSegments(
 ): string[] | undefined {
    if (!capabilitiesOf(dialect).decodedTablePath) return undefined;
    try {
-      return manifestTableParts(tablePath, dialect);
+      return TablePath.manifestParts(tablePath, dialect);
    } catch (error) {
       if (error instanceof UnquotableIdentifierError) return undefined;
       throw error;

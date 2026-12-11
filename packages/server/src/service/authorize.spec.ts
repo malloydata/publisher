@@ -9,6 +9,7 @@ import {
    collectAuthorizeNearMisses,
    collectAuthorizeNearMissesAllRoutes,
    containsAuthorizeAnnotationTag,
+   gateGrammarRefusalsInText,
    parseAuthorizeAnnotation,
    referencedGivenNames,
 } from "./authorize";
@@ -499,5 +500,37 @@ describe("collectAuthorizeNearMisses — per route", () => {
             `#(row-authorize) org_id in $GROUPS`,
          ].sort(),
       );
+   });
+});
+
+describe("gateGrammarRefusalsInText", () => {
+   const OR = (role: string) => `#(access_filter) $ROLE = '${role}' or n = 1`;
+   const sourcesOf = (refusals: string[]) =>
+      refusals.map((r) => /^Source "([^"]+)"/.exec(r)?.[1]);
+
+   it("names the next source each note sits on, a quoted name unquoted", () => {
+      const text = [
+         OR("a"),
+         OR("b"),
+         "source: alpha is duckdb.table('x')",
+         OR("c"),
+         "// source: not_this",
+         "source: `beta` is duckdb.table('y')",
+         OR("d"),
+      ].join("\n");
+      // The last note has no source after it, so the load never reads it.
+      expect(sourcesOf(gateGrammarRefusalsInText(text))).toEqual([
+         "alpha",
+         "alpha",
+         "beta",
+      ]);
+   });
+
+   it("is empty when every gate parses", () => {
+      expect(
+         gateGrammarRefusalsInText(
+            "#(access_filter) n = $ROLE\nsource: alpha is duckdb.table('x')",
+         ),
+      ).toEqual([]);
    });
 });

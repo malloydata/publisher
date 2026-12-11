@@ -19,6 +19,7 @@ import {
 } from "bun:test";
 import sinon from "sinon";
 import {
+   AccessDeniedError,
    BadRequestError,
    InvalidQueryRequestError,
    ModelCompilationError,
@@ -28,8 +29,10 @@ import { logger } from "../logger";
 import { QuerySlots } from "../query_concurrency";
 import type { AccessRecord } from "../service/access_record";
 import { Model } from "../service/model";
-import { PackageModelPolicy } from "../service/model_policy";
+import { ModelPolicy } from "../service/model_policy";
 import { startMetricsHarness } from "../test_helpers/metrics_harness";
+import { internalErrorToHttpError } from "../errors";
+import { classifyToolError, MCP_MODEL_RESOLUTION } from "../mcp/handler_utils";
 import { withSettings } from "../test_helpers/settings_env";
 import { resetInstrumentsForTesting } from "../telemetry";
 import {
@@ -80,7 +83,13 @@ function records(): AccessRecord[] {
 const slots = new QuerySlots();
 const getActiveQueryCount = () => slots.active;
 
-function useCaseOver(version?: string) {
+function useCaseOver(
+   version?: string,
+   refusedReloads: Map<
+      string,
+      { message: string; failedAt: string }
+   > = new Map(),
+) {
    const pkg = {
       getModel: (path: string) => (path === "m.malloy" ? model : undefined),
       getDeclaredQueryMetadata: () => null,
@@ -88,6 +97,7 @@ function useCaseOver(version?: string) {
    };
    const environment = {
       assertCanAdmitQuery: () => {},
+      getRefusedReloads: () => refusedReloads,
       getPackage: async () => pkg,
       getApiConnection: () => {
          throw new Error("no such connection");
@@ -195,12 +205,14 @@ describe("QueryUseCase", () => {
       const failure = new ModelCompilationError({
          message: "Error(s) compiling model:\nline 1: 'nope' is not defined",
       });
+      // On the package's surface (it has none): a file off it answers the
+      // query route's 404 instead (below).
       const placeholder = Model.fromCompilationError(
          "pkg",
          "m.malloy",
          "model",
          failure,
-         { policy: new PackageModelPolicy().forModel("m.malloy") },
+         { policy: ModelPolicy.fixed({}) },
       );
       const thrownByGetModel = await placeholder
          .getModel()
@@ -225,6 +237,118 @@ describe("QueryUseCase", () => {
       expect((resolved as Error).message).toBe(failure.message);
    });
 
+   describe("a file that does not compile, off the package's surface", () => {
+      const failure = () =>
+         new ModelCompilationError({
+            message: "Error(s) compiling model:\nline 1: 'nope' is not defined",
+         });
+      /** A placeholder for `h.malloy`, on the surface or off it. */
+      const broken = (onSurface: boolean) =>
+         Model.fromCompilationError("pkg", "h.malloy", "model", failure(), {
+            policy: ModelPolicy.fixed({
+               queryBoundary: {
+                  mode: "declared",
+                  exploresDeclared: true,
+                  isQueryEntryPoint: onSurface,
+               },
+            }),
+         });
+      const useCaseOn = (served: Model) =>
+         new QueryUseCase(
+            fakeOf<PackageLookup>({
+               getEnvironment: async () =>
+                  ({
+                     assertCanAdmitQuery: () => {},
+                     getPackage: async () => ({
+                        getModel: (path: string) =>
+                           path === "h.malloy" ? served : undefined,
+                        getDeclaredQueryMetadata: () => null,
+                        getVersionId: () => undefined,
+                     }),
+                     getApiConnection: () => {
+                        throw new Error("no such connection");
+                     },
+                  }) as never,
+            }),
+            slots,
+         );
+      const MCP: QueryTransportOptions = {
+         ...REST,
+         ...MCP_MODEL_RESOLUTION,
+         shape: "compact",
+      };
+      const HIDDEN = 'No queryable model "h.malloy".';
+      const answer = async (
+         served: Model,
+         options: QueryTransportOptions,
+         includeHiddenFilesAndSources = false,
+      ) => {
+         const error = (await useCaseOn(served)
+            .run(
+               {
+                  ...COMMAND,
+                  modelPath: "h.malloy",
+                  ...(includeHiddenFilesAndSources
+                     ? { includeHiddenFilesAndSources }
+                     : {}),
+               },
+               options,
+               (o) => o,
+            )
+            .then(
+               () => undefined,
+               (e: unknown) => e,
+            )) as Error;
+         return {
+            rest: internalErrorToHttpError(error, { log: false }),
+            mcp: classifyToolError("executeQuery", "env/pkg", error).message,
+         };
+      };
+
+      for (const [transport, options] of [
+         ["REST", REST],
+         ["MCP", MCP],
+      ] as const) {
+         it(`${transport}: answers the hidden file's 404, word for word, never its compile error`, async () => {
+            const hiddenModel = broken(false);
+            const hidden = await answer(hiddenModel, options);
+            expect(hidden.rest.status).toBe(404);
+            expect(hidden.rest.json.message).toBe(HIDDEN);
+            expect(hidden.mcp).not.toContain("nope");
+            // Exactly what a query that compiles is refused with: the
+            // surface check the query route runs on every hidden file.
+            const wellFormed = (() => {
+               try {
+                  hiddenModel.assertFileOnSurface();
+               } catch (e) {
+                  return e as Error;
+               }
+               throw new Error("h.malloy is on the surface");
+            })();
+            expect(hidden).toEqual({
+               rest: internalErrorToHttpError(wellFormed, { log: false }),
+               mcp: classifyToolError("executeQuery", "env/pkg", wellFormed)
+                  .message,
+            });
+         });
+
+         it(`${transport}: a file on the surface still answers its compile error`, async () => {
+            const visible = await answer(broken(true), options);
+            expect(visible.rest.status).toBe(424);
+            expect(visible.rest.json.message).toContain(
+               "'nope' is not defined",
+            );
+            expect(visible.mcp).toContain("'nope' is not defined");
+         });
+
+         it(`${transport}: a caller who sees hidden files gets the hidden file's compile error`, async () => {
+            const shown = await answer(broken(false), options, true);
+            expect(shown.rest.status).toBe(424);
+            expect(shown.rest.json.message).toContain("'nope' is not defined");
+         });
+      }
+   });
+
    it("eagerCompile does not build the compiled model of a model that compiled", async () => {
       const getModel = sinon.spy(model, "getModel");
       await useCaseOver()
@@ -238,6 +362,46 @@ describe("QueryUseCase", () => {
          .run({ ...COMMAND, queryClass: "nonsense" }, REST, (o) => o)
          .catch((e: unknown) => e);
       expect(err).toBeInstanceOf(BadRequestError);
+   });
+
+   // A watched package whose save failed to compile keeps serving its last
+   // model, gate included; a refusal from that gate says so, never the error.
+   it("a 403 from a package whose last reload failed says so, and where to read why", async () => {
+      sinon
+         .stub(model, "runQuery")
+         .rejects(AccessDeniedError.forSource("s", "lock"));
+      const refused = new Map([
+         [
+            "pkg",
+            {
+               message: "the gate's own text",
+               failedAt: "2026-12-09T19:00:00.000Z",
+            },
+         ],
+      ]);
+      const err = await useCaseOver(undefined, refused)
+         .run(COMMAND, REST, (o) => o)
+         .catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(AccessDeniedError);
+      expect((err as Error).message).toBe(
+         'Access denied for source "s". Package "pkg" is answering from the model it compiled before its last reload, which failed at 2026-12-09T19:00:00.000Z, so the access rules in force may not be the ones in its files. GET /api/v0/status (or get_status) lists that reload\'s error under loadErrors; fix the model and reload.',
+      );
+      expect(records()[0]).toMatchObject({ status: 403 });
+   });
+
+   it("a 403 is unchanged when the reload did not fail, or a published version answered", async () => {
+      sinon
+         .stub(model, "runQuery")
+         .rejects(AccessDeniedError.forSource("s", "lock"));
+      const refused = new Map([
+         ["pkg", { message: "x", failedAt: "2026-12-09T19:00:00.000Z" }],
+      ]);
+      for (const useCase of [useCaseOver(), useCaseOver("1.0.0", refused)]) {
+         const err = await useCase
+            .run(COMMAND, REST, (o) => o)
+            .catch((e: unknown) => e);
+         expect((err as Error).message).toBe('Access denied for source "s".');
+      }
    });
 
    it("honors the bypass only when the transport does", async () => {

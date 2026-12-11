@@ -172,6 +172,10 @@ export async function queryDistinctValues(
    }
    const { queryModelResolver } = deps;
    let refusal: SearchErrorDetails | undefined;
+   // Text, not a `Malloy.Query`: a query's expressions have no function call
+   // or comparison, so `count()`, `lower(…)` and `!= null` cannot be built as
+   // one, and a filter string is not the same case-insensitive match.
+   // MALLOY-GAP(unfiled): Malloy.Query expressions for calls and comparisons (count(), lower(), != null), printed by queryToMalloy
    // Each segment of a member's path is quoted on its own:
    // `delivery.city` quoted whole is one name that does not exist.
    const dim =

@@ -9,6 +9,7 @@ import {
 } from "@malloydata/malloy";
 import type * as Malloy from "@malloydata/malloy-interfaces";
 import { ModelCompilationError } from "../errors";
+import { isUnboundGivenError } from "./governance/givens";
 
 type Givens = NonNullable<ModelDef["givens"]>;
 
@@ -32,7 +33,7 @@ export function modelInfoOf(modelDef: ModelDef): Malloy.ModelInfo {
       if (undescribable) {
          throw new ModelCompilationError({ message: undescribable.message });
       }
-      if (!isUnboundGiven(err) || !modelDef.givens) throw err;
+      if (!isUnboundGivenError(err) || !modelDef.givens) throw err;
       try {
          return modelDefToModelInfo({
             ...modelDef,
@@ -65,10 +66,6 @@ export function sourceInfoOf(
       }
       throw err;
    }
-}
-
-function isUnboundGiven(err: unknown): boolean {
-   return (err as { code?: unknown })?.code === "compiler-given-no-value";
 }
 
 function withPlaceholderDefaults(givens: Givens): Givens {

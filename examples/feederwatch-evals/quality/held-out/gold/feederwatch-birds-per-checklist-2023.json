@@ -1,0 +1,21 @@
+{
+ "qid": "feederwatch-birds-per-checklist-2023",
+ "truthQuery": "run: t_observations -> { where: PROJ_PERIOD_ID = 'PFW_2024'; aggregate: value is HOW_MANY.sum() / count(SUB_ID) }",
+ "verifyQuery": "run: t_observations -> { where: PROJ_PERIOD_ID = 'PFW_2024'; group_by: SUB_ID; aggregate: n is HOW_MANY.sum() } -> { aggregate: value is n.avg() }",
+ "truthRows": [
+  {
+   "value": 37.38737112299465
+  }
+ ],
+ "verifyRows": [
+  {
+   "value": 37.38737112299465
+  }
+ ],
+ "agreement": {
+  "agree": true,
+  "note": "agree on value"
+ },
+ "derivedAt": "2026-12-08",
+ "truthPackage": "feederwatch-truth"
+}

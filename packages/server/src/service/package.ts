@@ -303,8 +303,11 @@ import {
    type ReportLayout,
    type ReportTag,
 } from "./report";
-import { sqlLiteral } from "./introspection_sql";
-import { quoteManifestTablePath, UnquotableIdentifierError } from "./quoting";
+import {
+   duckdbTablePathLiteral,
+   TablePath,
+   UnquotableIdentifierError,
+} from "./quoting";
 import {
    transientRetryDelayMs,
    UPSTREAM_REREAD_ATTEMPTS,
@@ -4484,7 +4487,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          }
          let tableName: string;
          try {
-            tableName = quoteManifestTablePath(
+            tableName = TablePath.renderManifest(
                entry.tableName,
                connection.dialectName,
             );
@@ -6445,7 +6448,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       // quote, which left such a file listed as unreadable. So the path goes
       // in as a single-quoted SQL literal, which the check accepts and
       // canonicalizes to the same SQL a bare path gets.
-      const tableLiteral = `'${sqlLiteral(normalizedPath, "duckdb")}'`;
+      const tableLiteral = duckdbTablePathLiteral(normalizedPath);
       // That literal sits in a Malloy string, so the module escapes it
       // (quotes, backslashes and any control character a file name holds).
       const malloyString = stringLiteral(tableLiteral);

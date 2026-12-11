@@ -97,7 +97,11 @@ export async function extractCheckedModel(
    materializer: ModelMaterializer,
    compiled: MalloyModel,
    onFilterParseError?: (sourceName: string, err: unknown) => void,
+   /** `false` for a check that loads nothing (a compile), so the load's gate metrics count loads only. */
+   { recordMetrics = true }: { recordMetrics?: boolean } = {},
 ): Promise<CheckedModel> {
+   const rejected = recordMetrics ? recordRowLevelGateRejected : () => {};
+   const admitAll = recordMetrics ? recordAuthorizeAdmitAllGate : () => {};
    const modelDef = compiled._modelDef;
    // Malloy's `Model.givens` already collapses import inheritance.
    const malloyGivens = Array.from(compiled.givens.values());
@@ -106,10 +110,13 @@ export async function extractCheckedModel(
          ? malloyGivens.map((given) => malloyGivenToApi(given as MalloyGiven))
          : undefined;
 
+   // The model's `##` notes at every level of its import lineage.
+   const modelNotes = compiled.modelAnnotations.texts();
    const extracted = extractSourcesFromModelDef(
       modelDef,
       givens,
       onFilterParseError,
+      modelNotes,
    );
    const { sources, authorizeMap, authorizeOwnNotes } = extracted;
    // Now that each source's EFFECTIVE gate is known, say which givens each
@@ -126,7 +133,9 @@ export async function extractCheckedModel(
       extractQueriesFromModelDef(modelDef);
 
    // A retired route marker (e.g. `#(partition)`) is enforced by nothing.
-   assertNoRetiredRouteMarkers(collectRetiredRouteMarkers(modelDef));
+   assertNoRetiredRouteMarkers(
+      collectRetiredRouteMarkers(modelDef, modelNotes),
+   );
    // A misplaced `#(authorize)` (on a `query:` or a field) is enforced by
    // nothing and would fail OPEN.
    assertNoMisplacedAuthorizeAnnotations([
@@ -136,16 +145,14 @@ export async function extractCheckedModel(
    // Presence-based `authorizeOwnNotes`, not the attributed map: a refusal
    // must not narrow (see `extractSourcesFromModelDef`).
    const legacyStringGates = findLegacyStringGates(authorizeOwnNotes);
-   legacyStringGates.forEach(() =>
-      recordRowLevelGateRejected("legacy_string_gate"),
-   );
+   legacyStringGates.forEach(() => rejected("legacy_string_gate"));
    assertNoLegacyStringGate(legacyStringGates);
    assertAuthorizeGrammarValid(
       modelDef,
       authorizeMap,
       authorizeOwnNotes,
       computeGivenDeclaredTypes(givens),
-      (_sourceName, route) => recordAuthorizeAdmitAllGate(route),
+      (_sourceName, route) => admitAll(route),
       extracted.attributedAuthorizeOwnNotes,
    );
    // A `sql()` that embeds a gated source reads it with no gate enforced.
@@ -159,7 +166,7 @@ export async function extractCheckedModel(
    await validateAuthorizeProbes(materializer, {
       authorizeMap,
       authorizeOwnNotes: extracted.attributedAuthorizeOwnNotes,
-      onRowLevelGateRejected: recordRowLevelGateRejected,
+      onRowLevelGateRejected: rejected,
       onRowLevelGateUnexpressible: (sourceName, detail) => {
          warnings.push({
             sourceName,
@@ -182,7 +189,7 @@ export async function extractCheckedModel(
             compiled.givens,
             modelDef,
             (cause, detail) => {
-               recordRowLevelGateRejected(cause);
+               rejected(cause);
                warnings.push({
                   sourceName,
                   code: GATE_LOAD_WARNING_CODES[cause],

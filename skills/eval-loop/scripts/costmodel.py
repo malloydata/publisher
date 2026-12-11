@@ -79,18 +79,49 @@ MIN_BYTES = 10 * MIB    # BigQuery bills at least 10 MiB a query
 LIST_PRICES: dict[str, Any] = {"warehouse_billing": "bytes", "usd_per_tib_scanned": 6.25,
                                "min_bytes_per_query": MIN_BYTES, "usd_per_gb_month": 0.02 / 1.073741824}
 PRICE_BASES = ("price_card", "list_price")
+# The connection dialects LIST_PRICES is the list price of. A source on any
+# other (DuckDB on local files, Postgres) has no public price per byte: priced
+# at BigQuery's, a DuckDB forecast showed dollars nobody pays.
+LIST_PRICE_DIALECTS = ("bigquery",)
+DIALECT_NAMES = {"duckdb": "DuckDB", "motherduck": "MotherDuck", "ducklake": "DuckLake",
+                 "postgres": "Postgres", "mysql": "MySQL", "snowflake": "Snowflake",
+                 "trino": "Trino", "presto": "Presto", "databricks": "Databricks",
+                 "sqlserver": "SQL Server", "bigquery": "BigQuery"}
 
 
-def with_list_prices(obj: dict[str, Any]) -> dict[str, Any]:
+def not_priced_note(dialects: set[str] | None) -> str | None:
+    """Why the warehouse is not priced at list prices: every connection the
+    model reads has a known dialect, and none is one LIST_PRICES knows. None
+    when one is, or when a dialect is unknown (then BigQuery is assumed, as
+    before: the list is the only price there is)."""
+    if not dialects or None in dialects or any(d in LIST_PRICE_DIALECTS for d in dialects):
+        return None
+    names = ", ".join(DIALECT_NAMES.get(d, d) for d in sorted(dialects))
+    return f"not priced ({names}: no list price)"
+
+
+def with_list_prices(obj: dict[str, Any], dialects: set[str | None] | None = None) -> dict[str, Any]:
     """`obj` with every warehouse price it leaves unset taken from
     LIST_PRICES: billing by bytes when nothing says how the warehouse bills,
     then, on a warehouse billed by bytes, the per-byte price, the per-query
     minimum and the storage price. The list is BigQuery's, so a warehouse
-    billed by time or a fixed fee gets none of it. A price the
+    billed by time or a fixed fee gets none of it, and neither does a model
+    whose connections' `dialects` are all known and none is BigQuery: its
+    unset prices stay unset, its dollars null, and `not_priced` says why
+    (not_priced_note). A price the
     set gives wins. The lake's prices have no public list: an unset one stays
     unknown. `price_basis` is `list_price` when any price came from the list,
     and `list_priced` names those prices."""
     out, used = dict(obj), []
+    note = not_priced_note(dialects)
+    if note:
+        given = any(obj.get(c) is not None for c in ("warehouse_billing", "usd_per_tib_scanned",
+                                                      "usd_per_tb_scanned", "usd_per_compute_hour",
+                                                      "usd_per_gb_month"))
+        out["not_priced"] = None if given else note
+        out["price_basis"] = "price_card" if given else None
+        out["list_priced"] = None
+        return out
     b = billing(obj)
     if b is None:
         out["warehouse_billing"], b = LIST_PRICES["warehouse_billing"], LIST_PRICES["warehouse_billing"]
@@ -223,7 +254,7 @@ def warehouse_usd(obj: dict[str, Any], live: list[dict[str, Any]],
     every = lambda t: t.get("per_day") or per_day  # noqa: E731
     b = billing(obj)
     if b is None:
-        return None, "no warehouse price set"
+        return None, obj.get("not_priced") or "no warehouse price set"
     if b == "fixed":
         return 0.0, "fixed-cost database: a query costs nothing extra"
     if b == "bytes":

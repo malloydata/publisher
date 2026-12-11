@@ -13,7 +13,7 @@ import {
    compilePersistSources,
    duckdbTestConnections,
 } from "../../../test_helpers/incremental_test_harness";
-import { quoteManifestTablePath, quotePathParts } from "../../quoting";
+import { TablePath } from "../../quoting";
 import { probeSelect, snowflakeScriptingBlock } from "./warehouse_sql";
 import {
    canonicalBoundValue,
@@ -505,8 +505,15 @@ describe("decodeTablePathSegments", () => {
             expect([
                dialect,
                name,
-               quotePathParts(decodeTablePathSegments(dialect, name)!, dialect),
-            ]).toEqual([dialect, name, quoteManifestTablePath(name, dialect)]);
+               TablePath.render(
+                  decodeTablePathSegments(dialect, name)!,
+                  dialect,
+               ),
+            ]).toEqual([
+               dialect,
+               name,
+               TablePath.renderManifest(name, dialect),
+            ]);
          }
       }
    });

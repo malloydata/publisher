@@ -1,0 +1,37 @@
+<!doctype html>
+<!--
+Copyright (c) Credible Data Inc.
+SPDX-License-Identifier: MIT
+-->
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Intro to Publisher: FeederWatch</title>
+  <link rel="stylesheet" href="./board.css">
+</head>
+<body>
+  <header class="bar">
+    <span class="brand">Intro to Publisher</span>
+    <nav class="steps" aria-label="Tour steps"><ol id="steps"></ol></nav>
+  </header>
+  <div id="banner" class="banner" role="alert" hidden>
+    <div class="banner-line">
+      <strong id="banner-title"></strong>
+      <span class="banner-hint">Fix it and save; this clears when the package compiles.</span>
+      <button type="button" id="banner-toggle" aria-expanded="false" aria-controls="banner-detail">Details</button>
+    </div>
+    <pre id="banner-detail" hidden></pre>
+  </div>
+  <div class="caption">
+    <p id="why" class="why">The agent shows Publisher's pages here as the tour goes. Keep this open beside Claude Code.</p>
+    <div class="caption-actions">
+      <button type="button" id="back-to-step" hidden>Back<span class="wide"> to this step's page</span></button>
+      <a id="open-tab" target="_blank" rel="noopener" hidden>Open<span class="wide"> in new tab</span></a>
+    </div>
+  </div>
+  <p id="offsite" class="offsite" hidden></p>
+  <iframe id="frame" title="The page the agent is showing" hidden></iframe>
+  <script type="module" src="./board.js"></script>
+</body>
+</html>

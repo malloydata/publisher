@@ -17,10 +17,10 @@
     "standardsql": "'a\\nb\\rc'",
     "snowflake": "'a\nb\rc'",
     "databricks": "'a\nb\rc'",
-    "trino": "'a\nb\rc'",
-    "presto": "'a\nb\rc'",
+    "trino": "U&'a\\000Ab\\000Dc'",
+    "presto": "U&'a\\000Ab\\000Dc'",
     "mysql": "'a\nb\rc'",
-    "sqlserver": "N'a\nb\rc'",
+    "sqlserver": "(N'a' + CHAR(10) + N'b' + CHAR(13) + N'c')",
     "unknown_dialect": "'a\nb\rc'"
   },
   "relationProbeSql.one": {

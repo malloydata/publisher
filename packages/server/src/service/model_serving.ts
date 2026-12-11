@@ -139,8 +139,8 @@ import {
    type FilterDefinition,
 } from "./filter";
 import { type QueryRowLimitSource } from "./model_limits";
+import { isGivenBindingFailure } from "./governance/givens";
 import {
-   isGivenBindingFailure,
    mapRunError,
    prepareAndRun,
    preparedSQL,
@@ -363,6 +363,12 @@ export interface ModelServingHost {
    readonly modelPath: string;
    readonly governor: QueryGovernor;
    compilationError(): MalloyError | Error | undefined;
+   /**
+    * Refuse a file off the package's published surface with the boundary's
+    * 404 (`Model.assertFileOnSurface`): decided from the package's surface
+    * alone, so it is asked before this file's compile error is.
+    */
+   assertFileOnSurface(): void;
    modelMaterializer(): ModelMaterializer | undefined;
    modelDef(): ModelDef | undefined;
    modelInfo(): Malloy.ModelInfo | undefined;
@@ -647,6 +653,11 @@ export class ModelServing {
          startTime: performance.now(),
          ...(viewCall ? { viewCall } : {}),
       };
+      // A file off the surface answers the boundary's 404 whether or not it
+      // compiles, so its compile error is never the answer.
+      if (!privileges.includeHiddenFilesAndSources) {
+         this.host.assertFileOnSurface();
+      }
       this.assertCompiled();
       if (
          !this.host.modelMaterializer() ||

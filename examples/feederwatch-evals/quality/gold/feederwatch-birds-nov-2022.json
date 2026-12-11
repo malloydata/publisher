@@ -1,0 +1,21 @@
+{
+ "qid": "feederwatch-birds-nov-2022",
+ "truthQuery": "run: t_observations -> { where: `Year` = 2022 and `Month` = 11; aggregate: value is HOW_MANY.sum() }",
+ "verifyQuery": "run: t_observations -> { group_by: SUB_ID, d is concat(cast(`Year` as string), '-', cast(`Month` as string), '-', cast(`Day` as string))::date; aggregate: n is HOW_MANY.sum() } -> { where: d ? @2022-11; aggregate: value is n.sum() }",
+ "truthRows": [
+  {
+   "value": 1492707
+  }
+ ],
+ "verifyRows": [
+  {
+   "value": 1492707
+  }
+ ],
+ "agreement": {
+  "agree": true,
+  "note": "agree on value"
+ },
+ "derivedAt": "2026-12-09",
+ "truthPackage": "feederwatch-truth"
+}

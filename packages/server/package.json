@@ -90,6 +90,7 @@
       "@malloydata/db-trino": "^0.0.442",
       "@malloydata/malloy": "^0.0.442",
       "@malloydata/malloy-filter": "^0.0.442",
+      "@malloydata/malloy-interfaces": "^0.0.442",
       "@malloydata/malloy-sql": "^0.0.442",
       "@malloydata/malloy-tag": "^0.0.442",
       "@malloydata/render": "^0.0.442",

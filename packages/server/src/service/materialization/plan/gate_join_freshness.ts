@@ -31,7 +31,7 @@
  * left out: none is read past such a gate today.
  */
 
-import { parseSourceID } from "../../source_id";
+import { parseSourceID } from "../../source_identity";
 import type { ModelDef, SourceDef } from "@malloydata/malloy";
 import type { components } from "../../../api";
 import { collectEntryPointGates } from "../../gate_classification";

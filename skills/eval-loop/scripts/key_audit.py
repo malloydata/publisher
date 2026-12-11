@@ -379,12 +379,74 @@ def what_it_reads(b: dict) -> str:
     return ""  # Write, Edit, a message or a prompt: it names a place, it reads nothing
 
 
+# The harness commands that decide: a read made after the last of these in a
+# transcript informed no decision of that agent (`decision_line`).
+DECIDING_VERBS = ("decide", "optimize")
+ENDING_VERBS = ("end",)
+
+
+def harness_verb(part: str) -> str | None:
+    """The verb of one harness shell command (`R decide`, `python3 record.py
+    decide`, `eval.py optimize`), or None when it is not one."""
+    import shlex
+    if not harness_command(part):
+        return None
+    try:
+        words = shlex.split(part, comments=True)
+    except ValueError:
+        words = part.split()
+    i = 0
+    while i < len(words) and (_ASSIGN.match(words[i]) or words[i] == "env"):
+        i += 1
+    rest = words[i + 1:]
+    if _PYTHON.match(pathlib.PurePath(words[i].lstrip("(")).name):
+        script = next((w for w in rest if not w.startswith("-")), None)
+        rest = rest[rest.index(script) + 1:] if script else []
+    return next((w for w in rest if not w.startswith("-")), None)
+
+
+def decision_line(f: pathlib.Path) -> int | None:
+    """The line of the last deciding harness command in a transcript (`R
+    decide`, `eval.py optimize`), else of the last `R end`; None when it has
+    neither. A read after it informed no decision this agent made: the run
+    was decided, then it read (copying a recording, say). The audit counts a
+    read only up to that line. The running command itself is in the
+    transcript already, so at `R decide` every read before it counts."""
+    last_decide = last_end = None
+    try:
+        lines = f.open(errors="replace")
+    except OSError:
+        return None
+    with lines:
+        for n, line in enumerate(lines, 1):
+            if "tool_use" not in line:
+                continue
+            try:
+                e = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(e, dict) or e.get("type") != "assistant":
+                continue
+            for b in tool_uses(e):
+                cmd = (b.get("input") or {}).get("command") if isinstance(b.get("input"), dict) else None
+                if not isinstance(cmd, str):
+                    continue
+                verbs = {harness_verb(p) for p in shell_parts(cmd)}
+                if verbs & set(DECIDING_VERBS):
+                    last_decide = n
+                elif verbs & set(ENDING_VERBS):
+                    last_end = n
+    return last_decide or last_end
+
+
 def audit(set_dir: pathlib.Path, files: list[pathlib.Path], since=None, until=None,
-          marks: list[str] | None = None, scoped: bool = False) -> list[dict]:
+          marks: list[str] | None = None, scoped: bool = False, before_decision: bool = False) -> list[dict]:
     """Every tool call in `files` that names a place a held-out key lives.
     With `marks`, audit only the conductor's files among `files`
     (`conductor_files`; raises NotFound); with `scoped`, `files` are already
-    those; otherwise every transcript file given."""
+    those; otherwise every transcript file given. With `before_decision`, a
+    read counts only up to its transcript's `decision_line`: the conductor's
+    own reads made before it decided."""
     conductor = None
     if marks is not None:
         files = conductor_files(files, marks)
@@ -396,8 +458,11 @@ def audit(set_dir: pathlib.Path, files: list[pathlib.Path], since=None, until=No
     for f in files:
         if f.suffix != ".jsonl" or "tool-results" in f.parts:
             continue  # a saved tool result is what a call returned, not a call
+        cut = decision_line(f) if before_decision else None
         with f.open(errors="replace") as lines:
             for n, line in enumerate(lines, 1):
+                if cut is not None and n > cut:
+                    break
                 if "tool_use" not in line:
                     continue
                 m = TS.search(line[:4000]) or TS.search(line)

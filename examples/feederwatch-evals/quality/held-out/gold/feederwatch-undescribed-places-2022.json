@@ -1,0 +1,55 @@
+{
+ "qid": "feederwatch-undescribed-places-2022",
+ "truthQuery": "run: t_observations extend { join_one: st is t_sites on LOC_ID = st.loc_id and PROJ_PERIOD_ID = st.proj_period_id } -> { where: PROJ_PERIOD_ID = 'PFW_2023' and st.loc_id is null; group_by: name is SUBNATIONAL1_CODE; aggregate: value is count(SUB_ID); order_by: value desc, name; limit: 5 }",
+ "verifyQuery": "run: t_observations extend { join_one: st is t_sites on LOC_ID = st.loc_id and PROJ_PERIOD_ID = st.proj_period_id } -> { where: PROJ_PERIOD_ID = 'PFW_2023'; group_by: SUB_ID, name is SUBNATIONAL1_CODE, described is pick 1 when st.loc_id is not null else 0 } -> { where: described = 0; group_by: name; aggregate: value is count(); order_by: value desc, name; limit: 5 }",
+ "truthRows": [
+  {
+   "name": "CA-ON",
+   "value": 4011
+  },
+  {
+   "name": "US-NY",
+   "value": 3164
+  },
+  {
+   "name": "US-PA",
+   "value": 1912
+  },
+  {
+   "name": "US-VA",
+   "value": 1624
+  },
+  {
+   "name": "US-OH",
+   "value": 1427
+  }
+ ],
+ "verifyRows": [
+  {
+   "name": "CA-ON",
+   "value": 4011
+  },
+  {
+   "name": "US-NY",
+   "value": 3164
+  },
+  {
+   "name": "US-PA",
+   "value": 1912
+  },
+  {
+   "name": "US-VA",
+   "value": 1624
+  },
+  {
+   "name": "US-OH",
+   "value": 1427
+  }
+ ],
+ "agreement": {
+  "agree": true,
+  "note": "agree on name, value"
+ },
+ "derivedAt": "2026-12-09",
+ "truthPackage": "feederwatch-truth"
+}
