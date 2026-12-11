@@ -420,16 +420,12 @@
       "x"
     ],
     "names": [
-      "1",
-      "as",
       "duckdb",
       "is",
       "s",
-      "select",
       "source",
       "sql",
-      "u",
-      "x"
+      "u"
     ],
     "runTargets": [
       "s"
@@ -484,9 +480,7 @@
       "x"
     ],
     "names": [
-      "1",
       "duckdb",
-      "from",
       "is",
       "s",
       "select",
@@ -494,7 +488,6 @@
       "sql",
       "t",
       "u",
-      "where",
       "x"
     ],
     "runTargets": [
@@ -544,15 +537,12 @@
       "x"
     ],
     "names": [
-      "as",
       "duckdb",
       "is",
       "s",
-      "select",
       "source",
       "sql",
-      "u",
-      "x"
+      "u"
     ],
     "runTargets": [
       "s"
@@ -766,8 +756,6 @@
       "x"
     ],
     "names": [
-      "a",
-      "b",
       "extend",
       "f",
       "is",
@@ -829,7 +817,6 @@
       "x"
     ],
     "names": [
-      "a",
       "extend",
       "is",
       "r",
@@ -886,10 +873,6 @@
       "u"
     ],
     "names": [
-      "c",
-      "d",
-      "e",
-      "f",
       "is",
       "s",
       "source",
@@ -940,8 +923,6 @@
       "u"
     ],
     "names": [
-      "a",
-      "b",
       "is",
       "s",
       "source",
@@ -991,13 +972,10 @@
       "u"
     ],
     "names": [
-      "closed",
       "is",
-      "never",
       "s",
       "source",
-      "t",
-      "u"
+      "t"
     ],
     "runTargets": [],
     "aliases": {
@@ -1036,11 +1014,7 @@
       "u"
     ],
     "names": [
-      "a",
-      "doc",
       "is",
-      "label",
-      "model",
       "s",
       "source",
       "t",

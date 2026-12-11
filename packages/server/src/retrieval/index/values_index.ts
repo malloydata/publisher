@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * The value index: the stored values of `#(index)` dimensions on ungated
- * sources, plus every value list a doc gives, searchable by spelling.
+ * The value index: the stored values of `#(index)` dimensions, plus every
+ * value list a doc gives, searchable by spelling.
  *
  * Only a `dimensional_value` target reads it: its text ("Denver") nominates
  * the dimensions that store that value and answers with the stored string. A
@@ -19,7 +19,15 @@
  * its key: a search returns it only to a caller whose givens name that key
  * and whom the source's own `#(authorize)` admits. Any other gated source is
  * reachable only through the query-time lookup with the caller's givens
- * (../search/values.ts). Tagging a dimension `#(index)` is the author's
+ * (../search/values.ts).
+ *
+ * A joined copy (`species.species_name` on `obs`, held when the package does
+ * not serve `species`) is read through the source that holds it, as
+ * `run: obs -> { group_by: species.species_name }`, so only that source's
+ * gate decides, by the rules above: a gate on `species` does not fire
+ * through a join the model declares (docs/authorize.md). A copy whose join
+ * path passes a source whose gate denies every caller is never read.
+ * Tagging a dimension `#(index)` is the author's
  * consent for its values to be searched, so the stored values go to
  * whatever provider the operator configured: the judge sees those that
  * matched, `retrieval.fcj.valueEmbeddings` (on by default) embeds them, and
@@ -63,6 +71,7 @@ import {
    type ValueQueryDeps,
 } from "../search/values";
 import type { Catalog, CatalogNode, PartitionKey } from "../model/catalog";
+import { fieldPathOf } from "../model/package_entities";
 import type { DocParts } from "./doc_parts";
 import { dot } from "./vectors";
 import { type DesiredRow, type RowDiffSpec, writeRowDiff } from "./row_diff";
@@ -204,7 +213,8 @@ export interface IndexValueRequest {
    packageName: string;
    modelPath: string;
    source: string;
-   dimension: string;
+   /** The dimension's name, or its path through a join (`["species", "species_name"]`). */
+   dimension: string | readonly string[];
    /** Most values to read; one more is asked for to learn whether there are more. */
    limit: number;
    timeoutMs: number;
@@ -741,7 +751,18 @@ function readable(
    packageName: string | undefined,
 ): { ok: true } | { ok: false; reason: string } {
    if (!node.indexed) return { ok: false, reason: "not tagged #(index)" };
-   if (node.joinPath) return { ok: false, reason: "a field of a join" };
+   // A joined copy (`joinPath`) is read through the source that holds it, so
+   // only that source's gate decides: the joined source's own gate does not
+   // fire on a query that enters through a join (docs/authorize.md). The one
+   // exception is a deny-all source on the path: the catalog blanks the
+   // copy's doc, so its values stay out too.
+   if (node.passesDenyAll) {
+      return {
+         ok: false,
+         reason:
+            "a field reached through a join to a source whose gate denies every caller; its values are not read",
+      };
+   }
    const owner = catalog.sources.get(node.sourceKey);
    const unlisted = owner?.partitionKey
       ?.map((p) => p.given)
@@ -913,7 +934,9 @@ export async function buildValueIndex(args: {
                   packageName: args.read!.packageName,
                   modelPath: node.modelPaths[0],
                   source: node.source,
-                  dimension: node.name,
+                  dimension: node.joinPath
+                     ? (node.fieldPath ?? fieldPathOf(node.entities[0] ?? node))
+                     : node.name,
                   limit: args.cap,
                   timeoutMs: VALUE_READ_TIMEOUT_MS,
                   ...(givens ? { givens } : {}),
