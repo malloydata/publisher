@@ -6,6 +6,10 @@ import { EventEmitter } from "node:events";
 import { createRequire } from "node:module";
 import type { Request as TdsRequest } from "tedious";
 import { settings } from "../../settings";
+import {
+   classifyDriverError,
+   isCredentialRejection,
+} from "../../driver_errors";
 import { EnvironmentSQLServerConnection } from "../sqlserver_connection";
 import { type BrokerLimits, SessionBroker } from "./broker";
 import { sessionBroker } from "./instance";
@@ -498,6 +502,77 @@ describe("a SQL Server statement's lane timeout", () => {
       await tick(60);
       expect(session.cancelled).toBe(false);
       await member.close();
+   });
+});
+
+describe("a SQL Server login that Azure SQL could not serve", () => {
+   it("keeps tedious's own login retries", () => {
+      const pool = new BrokeredSqlServerPool({
+         connectionName: "retries",
+         config: { server: "h", database: "d" },
+      });
+      const options = pool.config.options as Record<string, unknown>;
+      expect(options.maxRetriesOnTransientErrors).toBeUndefined();
+      expect(options.appName).toBe("malloy-publisher");
+   });
+
+   for (const [number, kind] of [
+      [40613, "unreachable"],
+      [40197, "unreachable"],
+      [40501, "unreachable"],
+      [10928, "busy"],
+      [10936, "busy"],
+   ] as const) {
+      it(`is never read as rejected credentials (${number})`, async () => {
+         let observed: FakeTds | undefined;
+         const driver = sqlserverSessionDriver({
+            requestTimeoutMs: 0,
+            connect: async (observe) => {
+               observed = new FakeTds();
+               observe(observed);
+               observed.emit("errorMessage", { number });
+               throw Object.assign(new Error("Login failed."), {
+                  code: "ELOGIN",
+               });
+            },
+         });
+         const err = await driver.open().catch((e: unknown) => e);
+         expect(isCredentialRejection(err)).toBe(false);
+         expect(classifyDriverError(err)).toBe(kind);
+         // The login's listener is gone once the login settles.
+         expect(observed?.listenerCount("errorMessage")).toBe(0);
+      });
+   }
+
+   it("still reads a wrong password as rejected credentials", async () => {
+      const driver = sqlserverSessionDriver({
+         requestTimeoutMs: 0,
+         connect: async (observe) => {
+            const c = new FakeTds();
+            observe(c);
+            c.emit("errorMessage", { number: 18456 });
+            throw Object.assign(new Error("Login failed for user 'u'."), {
+               code: "ELOGIN",
+            });
+         },
+      });
+      const err = await driver.open().catch((e: unknown) => e);
+      expect(classifyDriverError(err)).toBe("auth");
+   });
+
+   it("removes its error listener after a login that succeeds", async () => {
+      let observed: FakeTds | undefined;
+      const driver = sqlserverSessionDriver({
+         requestTimeoutMs: 0,
+         connect: async (observe) => {
+            observed = new FakeTds();
+            observe(observed);
+            return observed;
+         },
+      });
+      const session = await driver.open();
+      expect(observed?.listenerCount("errorMessage")).toBe(0);
+      driver.close(session);
    });
 });
 

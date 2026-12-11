@@ -150,6 +150,17 @@ const REFUSED_LOGIN = [
    /^Resource ID ?: ?\d+\. .* the server is currently too busy/,
 ];
 
+/**
+ * Errors a login may fail with while Azure SQL is unavailable or out of
+ * room, not for its credentials: tedious retries these itself (its own
+ * transient list, plus 10936), and a login that still fails with one carries
+ * it as its `number`, so it is never read as rejected credentials
+ * (`driver_errors.ts`).
+ */
+export const UNAVAILABLE_LOGIN_ERROR_NUMBERS: ReadonlySet<number> = new Set([
+   40197, 40501, 40613, 10928, 10929, 10936,
+]);
+
 /** The server error numbers a failed login was sent, on the error it failed with. */
 const LOGIN_ERROR_NUMBERS = Symbol("publisher.sqlserverLoginErrorNumbers");
 
@@ -311,13 +322,16 @@ export function sqlserverSessionDriver(
    return {
       async open() {
          const numbers: number[] = [];
+         const hear = (token: unknown) => {
+            const n = (token as { number?: unknown } | undefined)?.number;
+            if (typeof n === "number") numbers.push(n);
+         };
+         let heard: TdsConnection | undefined;
          let connection: TdsConnection;
          try {
             connection = await spec.connect((c) => {
-               c.on("errorMessage", (token) => {
-                  const n = (token as { number?: unknown } | undefined)?.number;
-                  if (typeof n === "number") numbers.push(n);
-               });
+               heard = c;
+               c.on("errorMessage", hear);
             });
          } catch (err) {
             if (typeof err === "object" && err !== null) {
@@ -325,8 +339,24 @@ export function sqlserverSessionDriver(
                   value: numbers,
                   enumerable: false,
                });
+               // tedious keeps no number on a login error: give it the one
+               // that says the database was unavailable, not the password.
+               const unavailable = numbers.find((n) =>
+                  UNAVAILABLE_LOGIN_ERROR_NUMBERS.has(n),
+               );
+               const e = err as { number?: unknown };
+               if (unavailable !== undefined && e.number === undefined) {
+                  Object.defineProperty(err, "number", {
+                     value: unavailable,
+                     enumerable: true,
+                     configurable: true,
+                     writable: true,
+                  });
+               }
             }
             throw err;
+         } finally {
+            heard?.removeListener("errorMessage", hear);
          }
          loggedInBefore = true;
          const session: SqlServerSession = {
@@ -437,7 +467,6 @@ type MssqlConfig = mssql.config & {
    options?: mssql.IOptions & {
       instanceName?: string;
       appName?: string;
-      maxRetriesOnTransientErrors?: number;
    };
 };
 
@@ -537,9 +566,6 @@ export class BrokeredSqlServerPool extends MssqlPool {
          // What sys.dm_exec_sessions shows as program_name; the connection's
          // own applicationName, when it sets one, is kept.
          appName: config.options?.appName ?? SQLSERVER_APPLICATION_NAME,
-         // tedious retries a login refused with 10928 or 10929 three times on
-         // its own; the broker decides, so a refused login spends its token.
-         maxRetriesOnTransientErrors: 0,
       };
       super(config);
       // Requests check that their pool is connected; it always is.
