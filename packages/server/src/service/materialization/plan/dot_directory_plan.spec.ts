@@ -179,5 +179,17 @@ describe("a stored source declared under a dot-directory", () => {
             edges: ["c<-a"],
          });
       });
+
+      it(`plans one under a directory whose name starts with two dots (${mode})`, async () => {
+         const parts = await planPackage(
+            {
+               "..shared/base.malloy": SHARED,
+               "m.malloy": importing("..shared", "a"),
+            },
+            ["m.malloy"],
+            mode,
+         );
+         expect(outcome(parts).planned).toEqual(["a"]);
+      });
    }
 });

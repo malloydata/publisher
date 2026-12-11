@@ -28,6 +28,7 @@ import { namesExtractAddress } from "../domain/extract_generation";
 import { refusalKey } from "./refusal_key";
 import { isFailedRead, type RefusedReason } from "../domain/types";
 import { errorCodeOf } from "../../../error_code";
+import { stepsOutside } from "../../../path_safety";
 import type { KeyCheckCompiler } from "../domain/key_check";
 import {
    modelDefIfAny,
@@ -2015,7 +2016,8 @@ function dotDirectoryFiles(
       } catch {
          continue;
       }
-      if (relative.startsWith("..") || path.isAbsolute(relative)) continue;
+      // `..shared/` is a dot-directory inside the package; `../` is outside.
+      if (stepsOutside(relative)) continue;
       const segments = relative.split(path.sep);
       if (!segments.slice(0, -1).some((s) => s.startsWith("."))) continue;
       const def = node.def as Parameters<typeof tableOwnerOf>[0];
