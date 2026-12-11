@@ -3,7 +3,7 @@
 
 import { Box, CircularProgress, Collapse, Tooltip } from "@mui/material";
 import { useContext, useMemo, useState } from "react";
-import { viewDeclaration } from "./codeDisplay";
+import { viewDeclaration, withTagLines } from "./codeDisplay";
 import { tagNames } from "./docAnnotations";
 import { EmptyRow } from "./EmptyRow";
 import { useModelViewerExtensions } from "./extensions";
@@ -162,7 +162,10 @@ export function ViewRow({
             code={
                runQuery
                   ? fieldCode.code
-                  : viewDeclaration(field.name, fieldCode.code)
+                  : viewDeclaration(
+                       field.name,
+                       withTagLines(fieldCode.code, field.tags),
+                    )
             }
          />
       ) : fieldCode?.error ? (

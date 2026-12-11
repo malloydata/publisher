@@ -18,12 +18,11 @@ import LockOutlined from "@mui/icons-material/LockOutlined";
 import NumbersOutlined from "@mui/icons-material/NumbersOutlined";
 import ScheduleOutlined from "@mui/icons-material/ScheduleOutlined";
 import SellOutlined from "@mui/icons-material/SellOutlined";
-import StorageOutlined from "@mui/icons-material/StorageOutlined";
 import ToggleOnOutlined from "@mui/icons-material/ToggleOnOutlined";
 import TuneOutlined from "@mui/icons-material/TuneOutlined";
 import ViewColumnOutlined from "@mui/icons-material/ViewColumnOutlined";
 import WarningAmberOutlined from "@mui/icons-material/WarningAmberOutlined";
-import type { SvgIconProps } from "@mui/material";
+import { Box, type SvgIconProps } from "@mui/material";
 import type { ComponentType } from "react";
 
 /**
@@ -62,7 +61,32 @@ export const IconLock = sized(LockOutlined, "IconLock");
 export const IconNumber = sized(NumbersOutlined, "IconNumber");
 export const IconTimestamp = sized(ScheduleOutlined, "IconTimestamp");
 export const IconValues = sized(SellOutlined, "IconValues");
-export const IconSql = sized(StorageOutlined, "IconSql");
+/**
+ * The SQL layer's glyph: the letters themselves. No Material glyph says "SQL"
+ * (a database drum read as "storage"), and the word is short enough to sit in
+ * an icon's square at the size the other glyphs are drawn.
+ */
+export const IconSql: Icon = ({ size, ...rest }: IconProps) => (
+   <Box
+      component="span"
+      {...rest}
+      sx={{
+         display: "inline-flex",
+         alignItems: "center",
+         justifyContent: "center",
+         minWidth: size,
+         height: size,
+         fontSize: Math.round(size * 0.74),
+         fontWeight: 700,
+         letterSpacing: "-0.02em",
+         lineHeight: 1,
+         fontFamily: "inherit",
+      }}
+   >
+      SQL
+   </Box>
+);
+IconSql.displayName = "IconSql";
 export const IconBoolean = sized(ToggleOnOutlined, "IconBoolean");
 export const IconGivens = sized(TuneOutlined, "IconGivens");
 export const IconColumn = sized(ViewColumnOutlined, "IconColumn");
