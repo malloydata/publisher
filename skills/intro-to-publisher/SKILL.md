@@ -279,8 +279,9 @@ points to make. In short:
   matter. The person runs the nested view and sees its Malloy beside its SQL, and in the SQL the
   valid-rows rule the Malloy never mentions. Then they pick one term the data does not define,
   such as a region, decide its edge case, and run a view on it.
-- **Step 3, build a report.** Write a grid report on the model's views and open it. The person
-  edits it in Publisher and sees the lines that changed.
+- **Step 3, build a report.** The person picks the report's subject from two you propose, one
+  using their own definition from step 2. Write a grid report that answers it and open it. The
+  person edits it in Publisher and sees the lines that changed.
 - **Step 4, ask questions.** Suggest a few questions in the chat and answer the person's. Then,
   once, say how you found the answers, tied to their `#(doc)` and `#(index)` lines: the search
   reads the descriptions. The logs app, listing every call they just made, closes the step.

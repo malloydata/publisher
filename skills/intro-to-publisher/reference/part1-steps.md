@@ -192,11 +192,17 @@ definition lives, so every report, app and agent uses the same one.
 
 ## Step 3: build a report
 
-Write the working state first: `label` "Building the report, under a minute", `show.url` the
-package page, `show.summary` what the report will show. Then write a grid report with
-malloy-reports: a `.malloy` file at the package root with an `## artifact` tag,
-`layout="grid"`, a `title`, and `tiles=[...]` naming two to four of the model's views (a report
-with no `tiles=` loads with a warning and shows nothing). Give it a 12-column grid,
+A report is worth building when it is about something. First, with the question tool, propose
+two subjects drawn from the person's model, at least one using the term they defined in 2e, for
+instance "How birds per checklist differ across your regions, season by season", and "Name my
+own" as the last option. The report answers the subject they pick, and its `title` says what it
+shows.
+
+Write the working state next: `label` "Building the report, under a minute", `show.url` the
+package page, `show.summary` the subject. Then write a grid report with malloy-reports: a
+`.malloy` file at the package root with an `## artifact` tag, `layout="grid"`, the `title`, and
+`tiles=[...]` naming two to four views that answer the subject, added to the report where the
+model has none (a report with no `tiles=` loads with a warning and shows nothing). Give it a 12-column grid,
 `dashboard { columns=12 }` beside the tag, and a `colspan` on each tile entry so the first layout
 reads well, for instance
 `## artifact { layout="grid" title="..." tiles=["overview -> by_state" { colspan=6 }, ...] } dashboard { columns=12 }`.

@@ -230,10 +230,13 @@ http://localhost:4000/default/feederwatch-reference/index.malloy?source=observat
 
 ## Step 3: "Build a report."
 
-**Goal:** a dashboard on your model, which you change yourself.
+**Goal:** a dashboard that answers one question about your data, which you change yourself.
 
-The agent writes a report: a page of charts on the model's views, laid out as a grid. It opens it
-in Publisher. Then you:
+The agent proposes two subjects drawn from your model, one using the definition you made in step
+2, such as how birds per checklist differ across your regions, season by season. **You decide**:
+pick one or name your own. The agent writes a report on it: a page of charts on the model's
+views, laid out as a grid, with a title that says what it shows. It opens it in Publisher. Then
+you:
 
 1. Click **Edit**, top right.
 2. Drag a chart's edge to resize it, or click **+ Add** for a new one. The bar says "Draft
