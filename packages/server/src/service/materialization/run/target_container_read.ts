@@ -33,6 +33,7 @@ import type { RunSQLOptions } from "@malloydata/malloy";
 import { errorCodeOf } from "../../../error_code";
 import { logger } from "../../../logger";
 import { runAsInternalStatement } from "../../duckdb_lockdown";
+import { inMetadataLane, withStatementDeadline } from "../../sessions/scope";
 import { capabilitiesOf } from "../domain/dialect";
 import {
    type TargetContainer,
@@ -85,12 +86,12 @@ export async function readTargetContainerOrUnread(
 ): Promise<TargetContainerReading> {
    try {
       return await withTimeout(
-         (async () =>
+         async () =>
             readTargetContainer(
                await connection(),
                target.container,
                options.runOptions,
-            ))(),
+            ),
          options.timeoutMs ?? CONTAINER_READ_TIMEOUT_MS,
       );
    } catch (err) {
@@ -316,13 +317,15 @@ class ContainerReadTimeout extends Error {
    }
 }
 
-/** `promise`, or a rejection after `ms`. */
-function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
-   let timer: ReturnType<typeof setTimeout> | undefined;
-   return Promise.race([
-      promise,
-      new Promise<never>((_, reject) => {
-         timer = setTimeout(() => reject(new ContainerReadTimeout(ms)), ms);
-      }),
-   ]).finally(() => clearTimeout(timer));
+/**
+ * `read`, in the `metadata` lane, or a {@link ContainerReadTimeout} after
+ * `ms`, at which a statement on a brokered session is cancelled on the
+ * database.
+ */
+function withTimeout<T>(read: () => Promise<T>, ms: number): Promise<T> {
+   return withStatementDeadline(
+      ms,
+      () => inMetadataLane("container", read),
+      () => new ContainerReadTimeout(ms),
+   );
 }

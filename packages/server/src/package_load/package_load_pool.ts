@@ -121,6 +121,7 @@ import {
    type RetryPolicy,
 } from "../service/http_retry";
 import { sqlKey } from "@malloydata/malloy";
+import { inMetadataLane } from "../service/sessions/scope";
 
 // ──────────────────────────────────────────────────────────────────────
 // Configuration
@@ -988,19 +989,47 @@ export class PackageLoadPool {
             this.errorJob(pw, msg);
             return;
          case "connection-metadata":
-            this.answerWorker(pw, msg, this.handleConnectionMetadata(pw, msg));
+            this.answerWorker(
+               pw,
+               msg,
+               inMetadataLane("load", () =>
+                  this.handleConnectionMetadata(pw, msg),
+               ),
+            );
             return;
          case "schema-for-tables":
-            this.answerWorker(pw, msg, this.handleSchemaForTables(pw, msg));
+            this.answerWorker(
+               pw,
+               msg,
+               inMetadataLane("load", () =>
+                  this.handleSchemaForTables(pw, msg),
+               ),
+            );
             return;
          case "schema-for-sql":
-            this.answerWorker(pw, msg, this.handleSchemaForSql(pw, msg));
+            this.answerWorker(
+               pw,
+               msg,
+               inMetadataLane("load", () => this.handleSchemaForSql(pw, msg)),
+            );
             return;
          case "upstream-schemas":
-            this.answerWorker(pw, msg, this.handleUpstreamSchemas(pw, msg));
+            this.answerWorker(
+               pw,
+               msg,
+               inMetadataLane("upstream", () =>
+                  this.handleUpstreamSchemas(pw, msg),
+               ),
+            );
             return;
          case "target-containers":
-            this.answerWorker(pw, msg, this.handleTargetContainers(pw, msg));
+            this.answerWorker(
+               pw,
+               msg,
+               inMetadataLane("container", () =>
+                  this.handleTargetContainers(pw, msg),
+               ),
+            );
             return;
          case "read-url":
             this.answerWorker(pw, msg, this.handleReadUrl(pw, msg));

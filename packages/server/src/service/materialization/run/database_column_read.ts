@@ -37,6 +37,7 @@ import type { FreshnessManifest, ObservedColumns } from "../domain/types";
 import { dialectReadsCollations, spelledType } from "../domain/column_contract";
 import { NATIVE_SCHEMA_ROW_LIMIT } from "./database_native_types";
 import { redactConnectionSecrets } from "./connection_redaction";
+import { inMetadataLane, withStatementDeadline } from "../../sessions/scope";
 import { type TableCollations } from "../domain/collation";
 import {
    type CatalogBatch,
@@ -335,11 +336,12 @@ export async function readTableCollations(args: {
             if (timeoutMs === undefined) return;
             try {
                const result = await withTimeout(
-                  runAsInternalStatement(batch.sql, () =>
-                     connection.runSQL(batch.sql, {
-                        rowLimit: NATIVE_SCHEMA_ROW_LIMIT,
-                     }),
-                  ),
+                  () =>
+                     runAsInternalStatement(batch.sql, () =>
+                        connection.runSQL(batch.sql, {
+                           rowLimit: NATIVE_SCHEMA_ROW_LIMIT,
+                        }),
+                     ),
                   timeoutMs,
                );
                for (const [key, read] of batch.collationsOf(
@@ -544,7 +546,8 @@ async function readBatch(
    let rows: Record<string, unknown>[];
    try {
       const result = await withTimeout(
-         connection.runSQL(batch.sql, { rowLimit: NATIVE_SCHEMA_ROW_LIMIT }),
+         () =>
+            connection.runSQL(batch.sql, { rowLimit: NATIVE_SCHEMA_ROW_LIMIT }),
          timeoutMs,
       );
       rows = result.rows as Record<string, unknown>[];
@@ -554,13 +557,11 @@ async function readBatch(
          err instanceof CatalogReadTimeout
             ? "timed_out"
             : "catalog_query_failed";
-      // A read that ran out of time while this server's own pool for the
-      // connection was full waited on a session, not on the database: its
-      // budget is shorter than the pool's wait, so it ends as a timeout.
+      // A read that ran out of time while it still waited for a session of
+      // this server's own waited on the broker, not on the database: its
+      // budget is shorter than the broker's wait, so it ends as a timeout.
       const poolFull =
-         err instanceof CatalogReadTimeout &&
-         (connection as { poolSaturated?: () => boolean }).poolSaturated?.() ===
-            true;
+         err instanceof CatalogReadTimeout && err.waitingForSession;
       const transient =
          poolFull || isTransientDatabaseError(err)
             ? { transient: true as const }
@@ -631,18 +632,24 @@ function timeLeft(
 /** An array type as a catalog names it: `DATE[]`, `integer[3]`, `ARRAY<INT64>`. */
 /** A catalog read that outlived its bound. */
 export class CatalogReadTimeout extends Error {
-   constructor(ms: number) {
+   constructor(
+      ms: number,
+      /** It was still waiting for a session of this server's own, not on the database. */
+      readonly waitingForSession = false,
+   ) {
       super(`the catalog read timed out after ${ms}ms`);
    }
 }
 
-/** `promise`, or a rejection after `ms`. */
-function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
-   let timer: ReturnType<typeof setTimeout> | undefined;
-   return Promise.race([
-      promise,
-      new Promise<never>((_, reject) => {
-         timer = setTimeout(() => reject(new CatalogReadTimeout(ms)), ms);
-      }),
-   ]).finally(() => clearTimeout(timer));
+/**
+ * `read`, in the `metadata` lane, or a {@link CatalogReadTimeout} after
+ * `ms`: at the deadline a statement the broker lent a session is cancelled on
+ * the database, and one still waiting for a session stops waiting.
+ */
+function withTimeout<T>(read: () => Promise<T>, ms: number): Promise<T> {
+   return withStatementDeadline(
+      ms,
+      () => inMetadataLane("bind", read),
+      (waitingForSession) => new CatalogReadTimeout(ms, waitingForSession),
+   );
 }
