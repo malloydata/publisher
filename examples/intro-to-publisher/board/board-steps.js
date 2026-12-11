@@ -22,7 +22,8 @@ export const TOUR = {
   // fetches it beside itself. Every key is optional, and any other key is ignored (an older
   // file's `page`, `query` and `trace` included):
   //   {
-  //     "current": "model",                     the step in progress
+  //     "current": "model",                     the step in progress, or "lab-break"
+  //                                             (below) between the labs
   //     "done": ["setup"],                      the steps finished
   //     "show": {                               the Publisher page to show under the bar
   //       "url": "http://localhost:4000/default/feederwatch/feederwatch.malloy",
@@ -53,6 +54,11 @@ export const TOUR = {
     { id: 'ask', title: 'Ask questions', goal: 'Answers in plain words, and the log of how the agent found them.', lab: 1 },
     { id: 'app', title: 'Build a data app', goal: 'A web page of your own on the same views.', lab: 1 },
     { id: 'who-sees-what', title: 'Decide who sees what', goal: 'Each person sees only what they should.', lab: 1 },
-    { id: 'optimization', title: 'Walk through a real optimization', goal: 'How an agent made answers more often right and queries faster.', lab: 2 },
+    { id: 'optimization', title: 'Walk through a real optimization', goal: 'A recording: one question made right, one slow query made fast.', lab: 2 },
   ],
+
+  // The stop between the labs. With `current` set to this id, every step of `lab` is done, the
+  // next step is still to come, `title` stands where "Step N of 7" does, and All steps is in
+  // front. It is not a step: it has no number and no dot in the strip.
+  labBreak: { id: 'lab-break', lab: 1, title: 'Lab 1 complete', goal: 'A good place for a break. Lab 2 is next.' },
 }

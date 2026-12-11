@@ -37,6 +37,17 @@ The names in it are examples: use the ones the person's model has.
 - `current`, `done`: task ids, exactly `setup`, `model`, `report`, `ask`, `app`,
   `who-sees-what`, `optimization`. When `done` holds all seven, the tour bar opens on its **All
   steps** page.
+- `current` may also be `lab-break`, the stop between the labs (SKILL.md, "The break between the
+  labs"). It is not a step. The tour bar then shows Lab 1's six steps checked, "Lab 1 complete"
+  where "Step N of 7" is, `show.summary` and the one Your turn line, step 7 still to come, and
+  its **All steps** page in front. `show.url` may be left out. For example:
+  ```json
+  {"current": "lab-break",
+   "done": ["setup", "model", "report", "ask", "app", "who-sees-what"],
+   "show": {"summary": ["You built a model, a report and a data app on it, asked it questions,",
+                        "and set who sees what."],
+            "do": ["When you're ready, in Claude Code type *start lab 2*."]}}
+  ```
 - `show.url`: the Publisher page to show, a full address on this server. Never the tour bar's own
   address.
 - `show.summary`: at most two short lines, the points you just made in the chat about this page,

@@ -12,7 +12,8 @@
 //      Working line with the time since it began takes Your turn's place.
 //   3. Two tabs. This step is the Publisher page the agent is showing (`show.url`), in a
 //      same-origin frame under the bar. All steps is every step, its goal and the pages shown in
-//      it (board-pages.js); it is in front once every step is done.
+//      it (board-pages.js); it is in front once every step is done, and at the stop between the
+//      labs (`"current": "lab-break"`, TOUR.labBreak).
 //   4. A one-line banner when the package's last save did not compile and is still failing
 //      a few seconds later.
 //
@@ -30,6 +31,10 @@ import { connectPages, recordShown, renderOverview } from './board-pages.js'
 // ---- the step strip ----
 
 const taskById = new Map(TOUR.tasks.map((t, i) => [t.id, { ...t, index: i }]))
+const labBreak = TOUR.labBreak
+
+/** True when the progress file says the person is at the stop between the labs. */
+const atBreak = (progress) => !!labBreak && progress?.current === labBreak.id
 
 /** Each step's state, 'done' | 'now' | 'next' | 'later'. A step done, or current, marks every
  *  step before it done. The next step is the first one after the current step that is not done,
@@ -37,6 +42,8 @@ const taskById = new Map(TOUR.tasks.map((t, i) => [t.id, { ...t, index: i }]))
 function taskStates(progress) {
   const done = new Set((Array.isArray(progress?.done) ? progress.done : []).filter((id) => taskById.has(id)))
   const current = taskById.has(progress?.current) ? progress.current : null
+  // At the break, every step of the lab before it is done, whatever `done` lists.
+  if (atBreak(progress)) for (const t of TOUR.tasks) if (t.lab === labBreak.lab) done.add(t.id)
   let furthest = -1
   for (const id of done) furthest = Math.max(furthest, taskById.get(id).index)
   if (current) furthest = Math.max(furthest, taskById.get(current).index - 1)
@@ -149,7 +156,9 @@ function renderShow(progress, show, note) {
       h('a', { href: raw, target: '_blank', rel: 'noopener', text: raw }))
   }
   if (!url) return
-  recordShown(str(progress?.current) || 'other', url, note)
+  // A page shown at the break is filed under the lab's last step.
+  const task = atBreak(progress) ? [...TOUR.tasks].reverse().find((t) => t.lab === labBreak.lab)?.id : str(progress?.current)
+  recordShown(task || 'other', url, note)
   const key = `${url}\n${show.rev ?? ''}`
   if (key === shown.key) return
   const sameUrl = url === shown.url
@@ -192,7 +201,11 @@ function renderBrief(progress, show, states) {
   const now = states.find((t) => t.state === 'now')
   const allDone = states.every((t) => t.state === 'done')
   const line = $('step-line')
-  if (now) {
+  if (atBreak(progress)) {
+    line.replaceChildren(
+      h('span', { class: 'step-num is-break', text: labBreak.title }),
+      h('span', { class: 'goal', text: labBreak.goal }))
+  } else if (now) {
     line.replaceChildren(
       h('span', { class: 'step-num', text: `Step ${now.number} of ${states.length}` }),
       h('strong', { text: now.title }),
@@ -272,7 +285,7 @@ function openPage(next) {
   for (const b of document.querySelectorAll('#tabs button')) {
     b.setAttribute('aria-current', b.dataset.page === page ? 'page' : 'false')
   }
-  if (page === 'overview') renderOverview(taskStates(progressNow))
+  if (page === 'overview') renderOverview(taskStates(progressNow), { atBreak: atBreak(progressNow) })
   syncControls()
 }
 
@@ -292,14 +305,15 @@ connectPages({
 // a person who opened the other tab stays there until the agent shows something new.
 let lastAsk = null
 
-function applyPage(states) {
-  const asked = states.every((t) => t.state === 'done') ? 'overview' : 'frame'
+function applyPage(states, progress) {
+  const pause = atBreak(progress)
+  const asked = pause || states.every((t) => t.state === 'done') ? 'overview' : 'frame'
   const ask = JSON.stringify([asked, shown.key])
   if (ask !== lastAsk) {
     lastAsk = ask
     openPage(asked)
   } else if (page === 'overview') {
-    renderOverview(states) // a step done, or a page shown, while All steps is in front
+    renderOverview(states, { atBreak: pause }) // a step done, or a page shown, while All steps is in front
   }
 }
 
@@ -323,7 +337,7 @@ async function readProgress() {
   renderSteps(states)
   const note = renderBrief(progress, show, states)
   renderShow(progress, show, note)
-  applyPage(states)
+  applyPage(states, progress)
 }
 
 // A hidden page closes its stream and opens a new one when shown again. Each open

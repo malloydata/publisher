@@ -62,7 +62,8 @@ const pageItem = (p) => h('li', {},
   frameLink(p.url, pageName(p.url)),
   typeof p.why === 'string' && p.why ? h('span', { class: 'note', text: p.why }) : null)
 
-export function renderOverview(states) {
+/** `atBreak`: the person is at the stop between the labs, so the page says the lab is done. */
+export function renderOverview(states, { atBreak = false } = {}) {
   const root = $('page-overview')
   const seen = seenPages()
   const known = new Set(TOUR.tasks.map((t) => t.id))
@@ -84,7 +85,9 @@ export function renderOverview(states) {
   const loose = seen.filter((p) => !known.has(p.task))
   root.replaceChildren(h('div', { class: 'ov' },
     h('h2', { text: 'All steps' }),
-    h('p', { class: 'lede', text: 'Every step of the tour, and each page shown in it. Click a page to open it again.' }),
+    h('p', { class: 'lede', text: atBreak && TOUR.labBreak
+      ? `${TOUR.labBreak.title}. Every step so far, and each page shown in it. Click a page to open it again.`
+      : 'Every step of the tour, and each page shown in it. Click a page to open it again.' }),
     h('ol', { class: 'overview' }, items),
     loose.length ? h('div', { class: 'ov-loose' }, h('h3', { text: 'Other pages shown' }),
       h('ul', { class: 'ov-pages' }, loose.map(pageItem))) : null))
