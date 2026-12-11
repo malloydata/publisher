@@ -119,21 +119,27 @@ export function ViewRow({
       "sql",
       ...(givensRead.length > 0 ? (["givens"] as const) : []),
    ];
-   // The SQL of the result on screen, so it always matches it: its given
-   // values, its access filter, the table that answered.
-   const sql = useMemo(() => runSql(shownRun?.result), [shownRun?.result]);
+   // SQL opens once there is a result on screen; its SQL is read from that
+   // result (below), so it always matches it: its given values, its access
+   // filter, the table that answered.
    const sqlUnavailable = !run
       ? `This ${noun} can't be run here, so there is no SQL to show`
-      : sql
+      : shownRun
         ? undefined
-        : shownRun
-          ? `Publisher sent no SQL for this ${noun}`
-          : `Its SQL shows once this ${noun} has run`;
+        : `Its SQL shows once this ${noun} has run`;
    const { layers, layer, setLayer } = useRowLayer(
       available,
       run ? "result" : "code",
    );
    const view = layer ?? "code";
+   // Parsed only while SQL is shown, and once per result: a result can be
+   // large, and a row on its Result or Malloy never needs it (as RunResult
+   // parses its result only where it must).
+   const showingSql = view === "sql";
+   const sql = useMemo(
+      () => (showingSql ? runSql(shownRun?.result) : undefined),
+      [showingSql, shownRun?.result],
+   );
 
    // Called only while Malloy, SQL or Givens is shown, so a card on its result never
    // runs the declaration regexes.
@@ -144,7 +150,9 @@ export function ViewRow({
          sql ? (
             <QueryCode testId="model-viewer-sql" code={sql} language="sql" />
          ) : (
-            <EmptyRow message={`${sqlUnavailable}.`} />
+            <EmptyRow
+               message={`${sqlUnavailable ?? `Publisher sent no SQL for this ${noun}`}.`}
+            />
          )
       ) : fieldCode?.loading ? (
          <CircularProgress size={12} sx={{ color: "text.secondary" }} />

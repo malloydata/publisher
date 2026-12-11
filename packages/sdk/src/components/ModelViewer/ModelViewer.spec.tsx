@@ -519,6 +519,17 @@ describe("ModelViewer host props", () => {
       expect(executeQueryModel).toHaveBeenCalledTimes(1);
    });
 
+   it("says so when a run's result carries no SQL", async () => {
+      // The default result has no `sql`.
+      render(<ModelViewer resourceUri={URI} />, { wrapper: serverWrapper });
+      fireEvent.click(await screen.findByRole("button", { name: /by_name/ }));
+      fireEvent.click(await screen.findByRole("button", { name: "SQL" }));
+      expect(
+         await screen.findByText("Publisher sent no SQL for this view."),
+      ).toBeTruthy();
+      expect(screen.queryByTestId("model-viewer-sql")).toBeNull();
+   });
+
    it("sends its labels with every run and reports each run that settles", async () => {
       const onQueryRun = mock((_event: unknown) => {});
       render(
