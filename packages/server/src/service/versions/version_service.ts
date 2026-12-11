@@ -1,7 +1,11 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import { commitLoad, withPackageLoadDeadline } from "../package_load_deadline";
+import {
+   commitLoad,
+   outsideLoadSignal,
+   withPackageLoadDeadline,
+} from "../package_load_deadline";
 import { Mutex } from "async-mutex";
 import type { VersionPromotionMode } from "../../config";
 import {
