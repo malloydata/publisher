@@ -190,15 +190,6 @@
 /* The two "How it works" pages: a figure, then numbered steps, each with this package's example under it. */
 .explainer__figure { margin: 12px 0 4px; }
 .explainer__figure img { display: block; width: 100%; max-width: 960px; height: auto; background: #fff; border-radius: 6px; }
-.life { margin: 6px 0 0; padding: 0; list-style: none; display: grid; gap: 14px; }
-.life__step { margin: 0; }
-.life__say { margin: 0 0 4px; max-width: 86ch; }
-.life__example { margin: 0 0 0 18px; padding: 6px 12px; border-left: 2px solid var(--text-soft); font-size: 14px; }
-.life__head { margin: 26px 0 4px; }
-.life__label { margin: 6px 0 2px; font-size: 12px; text-transform: uppercase; letter-spacing: 0.04em; color: var(--text-muted); }
-.life__quote { margin: 0; font-size: 15px; }
-.life__doc { margin: 2px 0 6px; padding: 6px 10px; background: var(--hover); border-radius: 4px; white-space: pre-wrap; }
-.life__code { margin: 2px 0 6px; padding: 8px 10px; background: var(--hover); border-radius: 4px; white-space: pre-wrap; font-size: 13px; overflow-x: auto; }
 
 /* A recording's banner, at the top of every page: nothing here runs live. */
 .recording { margin: 0; padding: 8px 16px; background: var(--surface); border-bottom: 1px solid var(--rule-strong); color: var(--ink); font-size: 14px; text-align: center; }
@@ -399,3 +390,73 @@ code.qline { font-size: 12.5px; white-space: normal; overflow-wrap: anywhere; }
 .how__start--top { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 20px; margin: 18px 0 26px; }
 .how__go { display: inline-block; padding: 9px 16px; border-radius: 6px; background: var(--accent); color: var(--surface); font-weight: 600; text-decoration: none; }
 .how__go:hover, .how__go:focus-visible { filter: brightness(1.1); }
+
+/* ---- How it works: Show me around ---- */
+.how__guides { margin: 22px 0 8px; padding: 18px 20px; border: 1px solid var(--rule-strong); border-radius: 10px; background: var(--surface); max-width: 980px; }
+.how__guides-title { margin: 0 0 4px; font-size: 20px; }
+.how__guides-say { margin: 0 0 14px; color: var(--muted); }
+.guide-choices { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 12px; }
+.guide-choice { display: flex; flex-direction: column; gap: 4px; text-align: left; padding: 14px 16px; border: 1px solid var(--accent); border-radius: 8px; background: var(--surface); color: var(--ink); font: inherit; cursor: pointer; }
+.guide-choice strong { color: var(--accent); font-size: 17px; }
+.guide-choice strong::after { content: ' →'; }
+.guide-choice span { color: var(--muted); font-size: 14px; }
+.guide-choice:hover, .guide-choice:focus-visible { background: var(--hover); }
+
+/* The masthead's button and its menu */
+.guide-navwrap { position: relative; align-self: center; margin-left: 8px; }
+.guide-nav { font: inherit; font-size: 14px; font-weight: 600; padding: 6px 12px; border-radius: 6px; border: 1px solid currentColor; background: transparent; color: var(--ink); cursor: pointer; white-space: nowrap; }
+.guide-nav:hover, .guide-nav:focus-visible { background: var(--accent); border-color: var(--accent); color: #fff; }
+.guide-menu { position: absolute; right: 0; top: calc(100% + 8px); z-index: 60; width: 320px; padding: 6px; border-radius: 8px; background: #fff; color: #21201c; box-shadow: 0 8px 28px rgba(0, 0, 0, .25); }
+.guide-menu__item { display: flex; flex-direction: column; gap: 2px; width: 100%; text-align: left; padding: 10px 12px; border: 0; border-radius: 6px; background: transparent; color: inherit; font: inherit; cursor: pointer; }
+.guide-menu__item strong { font-size: 15px; }
+.guide-menu__item span { font-size: 13px; color: #5a5852; }
+.guide-menu__item:hover, .guide-menu__item:focus-visible { background: #efeee9; }
+.guide-menu__wait { margin: 8px 10px; font-size: 14px; }
+
+/* ---- The guide: a ring round the thing, and a bubble beside it ---- */
+.guide-ring { position: fixed; z-index: 80; pointer-events: none; border: 3px solid #f2b705; border-radius: 8px; box-shadow: 0 0 0 200vmax rgba(18, 18, 24, .22); transition: left .25s, top .25s, width .25s, height .25s; }
+.guide { position: fixed; z-index: 90; width: min(340px, calc(100vw - 16px)); box-sizing: border-box; padding: 14px 16px 12px; border-radius: 10px; background: #21201c; color: #f8f7f4; box-shadow: 0 10px 30px rgba(0, 0, 0, .35); font-size: 15px; line-height: 1.45; }
+.guide:focus, .guide:focus-visible { outline: none; }
+.guide__count { margin: 0 0 6px; font-size: 12px; letter-spacing: .02em; color: #c9c6bd; }
+.guide__say { margin: 0 0 12px; }
+.guide__say code { white-space: nowrap; font-family: var(--mono, monospace); font-size: .92em; padding: 0 3px; border-radius: 3px; background: rgba(255, 255, 255, .12); }
+.guide__btns { display: flex; gap: 8px; align-items: center; }
+.guide__btn { font: inherit; font-size: 14px; padding: 5px 12px; border-radius: 6px; border: 1px solid #6a6860; background: transparent; color: inherit; cursor: pointer; }
+.guide__btn:nth-child(2), .guide__btn:nth-child(3) { background: #f2b705; border-color: #f2b705; color: #21201c; font-weight: 600; }
+.guide__btn:disabled { opacity: .4; cursor: default; }
+.guide__btn:focus-visible { outline: 2px solid #f2b705; outline-offset: 2px; }
+.guide__end { margin-left: auto; }
+.guide__tip { position: absolute; width: 14px; height: 14px; background: #21201c; transform: rotate(45deg); }
+.guide[data-side="below"] .guide__tip { top: -7px; left: calc(var(--along) - 7px); }
+.guide[data-side="above"] .guide__tip { bottom: -7px; left: calc(var(--along) - 7px); }
+.guide[data-side="right"] .guide__tip { left: -7px; top: calc(var(--along) - 7px); }
+.guide[data-side="left"] .guide__tip { right: -7px; top: calc(var(--along) - 7px); }
+.guide--docked { right: 16px; bottom: 16px; left: auto !important; top: auto !important; }
+.guide--docked .guide__tip { display: none; }
+@media (prefers-reduced-motion: reduce) { .guide-ring { transition: none; } }
+
+/* ---- The two Life pages: one screen each ---- */
+.life2__head { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 12px 24px; }
+.life2__head > :first-child { flex: 1 1 420px; }
+.life2__walk { border: 0; font: inherit; font-weight: 600; cursor: pointer; margin-bottom: 18px; }
+.life2__q { margin: 4px 0 14px; font-size: 19px; }
+.life2__change { margin: 0 0 16px; padding: 10px 14px; border-left: 3px solid #f2b705; background: var(--surface); }
+.life2__change p { margin: 0 0 6px; }
+.life2__diff { margin: 4px 0 0; max-height: none; }
+.life2__diff .diff__line { white-space: pre-wrap; overflow-wrap: anywhere; }
+.life2__right { display: flex; align-items: baseline; gap: 10px; margin: -6px 0 12px; }
+.life2__right .right__value { margin: 0; font-size: 18px; font-weight: 600; }
+.life2__pair { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+.life2__side { min-width: 0; padding: 12px 14px; border: 1px solid var(--rule); border-radius: 8px; background: var(--surface); }
+.life2__side--before { border-top: 4px solid var(--bad); }
+.life2__side--after { border-top: 4px solid var(--good); }
+.life2__when { margin: 0 0 8px; font-size: 18px; }
+.life2__sub { font-weight: 400; font-size: 14px; color: var(--muted); }
+.life2__row { margin: 0 0 10px; }
+.life2__label { margin: 0 0 2px; font-size: 12px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); }
+.life2__row p { margin: 0; }
+.life2__needs { margin: 0; padding: 0; list-style: none; font-size: 14px; }
+.life2__code { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 13px; }
+.life2__answer { display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; font-size: 14px; }
+.life2__big { font-size: 26px; font-weight: 600; }
+@media (max-width: 760px) { .life2__pair { grid-template-columns: 1fr; } }
