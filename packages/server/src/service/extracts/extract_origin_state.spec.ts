@@ -47,7 +47,7 @@ describe("originStateVerdict (settled 29)", () => {
          expect(originStateVerdict(finding(code), true)).toEqual({
             state: "bound",
             finding: finding(code),
-            warning: `[${code}] q.c: ${code}: it keeps serving the generation it has, and its next build fails until this is fixed`,
+            warning: `[${code}] q.c: ${code}: it keeps serving the generation it has for now; until this is fixed a build may not replace it, and a standalone run of every source may leave it refused (docs/extracts.md, "Findings")`,
          });
          expect(originStateVerdict(finding(code), false).state).toBe("refused");
       }
