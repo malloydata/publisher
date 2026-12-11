@@ -12,6 +12,7 @@ import {
 } from "../postgres_conninfo";
 import { randomBytes } from "crypto";
 import type { DuckDBConnection } from "@malloydata/db-duckdb";
+import { errorCodeOf } from "../../error_code";
 import { logger } from "../../logger";
 import { redactSecrets } from "../../redaction";
 import { escapeSQL, installAndLoadExtension } from "../duckdb_session_setup";
@@ -130,16 +131,35 @@ async function attachPostgres(
          reservation.sessions,
       );
    } catch (err) {
-      reservation.release();
       // Attached but not capped: detached, so the next attach run attaches
-      // it again, capped and reserved, rather than finding it attached.
+      // it again, capped and reserved, rather than finding it attached. Its
+      // session stays counted until the catalog is gone: given back after
+      // the DETACH, or, when the DETACH fails, held with the connection
+      // (released when it closes) and logged.
       if (attached) {
-         await connection
+         const detached = await connection
             .runSQL(
                `DETACH DATABASE IF EXISTS ${quoteIdentifier(attachedDb.name, "duckdb")};`,
             )
-            .catch(() => undefined);
+            .then(
+               () => true,
+               (detachError: unknown) => {
+                  logger.warn(
+                     "Could not detach an attached Postgres database whose session cap failed; its session stays counted",
+                     {
+                        attachedDatabase: attachedDb.name,
+                        code: errorCodeOf(detachError),
+                     },
+                  );
+                  return false;
+               },
+            );
+         if (!detached) {
+            holdAttachReservation(connection, attachedDb.name, reservation);
+            throw err;
+         }
       }
+      reservation.release();
       throw err;
    }
    holdAttachReservation(connection, attachedDb.name, reservation);
