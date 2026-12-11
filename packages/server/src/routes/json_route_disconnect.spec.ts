@@ -22,7 +22,7 @@ import { installSettings } from "../test_helpers/settings_env";
 import { apiRoute } from "./json_route";
 
 /** A route that runs a load which waits until it is cancelled. */
-function loadingApp(seen: { reason?: unknown }) {
+function loadingApp(seen: { reason?: unknown; started?: () => void }) {
    const app = express();
    app.post(
       "/packages",
@@ -33,9 +33,12 @@ function loadingApp(seen: { reason?: unknown }) {
                async () => {
                   enterLoadPhase("fetching the package");
                   const signal = packageLoadSignal()!;
-                  await new Promise<void>((r) =>
+                  const aborted = new Promise<void>((r) =>
                      signal.addEventListener("abort", () => r()),
                   );
+                  // Listening for the cancel now: the client may go.
+                  seen.started?.();
+                  await aborted;
                   seen.reason = signal.reason;
                   enterLoadPhase("compiling");
                },
@@ -72,7 +75,9 @@ describe("a package load route", () => {
       ({ restore } = installSettings({
          env: { PUBLISHER_PACKAGE_LOAD_TIMEOUT_MS: "60000" },
       }));
-      const seen: { reason?: unknown } = {};
+      let started!: () => void;
+      const loading = new Promise<void>((r) => (started = r));
+      const seen: { reason?: unknown; started?: () => void } = { started };
       const info = spyOn(logger, "info");
       const server = http.createServer(loadingApp(seen));
       await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
@@ -86,7 +91,8 @@ describe("a package load route", () => {
          });
          req.on("error", () => undefined);
          req.end();
-         await new Promise((r) => setTimeout(r, 100));
+         // Gone only once the load is under way, however slow the runner.
+         await loading;
          req.destroy();
          const started = Date.now();
          while (seen.reason === undefined && Date.now() - started < 5000) {

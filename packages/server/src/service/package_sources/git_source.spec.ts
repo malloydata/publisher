@@ -80,6 +80,8 @@ describe("GitPackageSource cancellation", () => {
       // simple-git kills the child and fails the clone when its `abort`
       // signal fires; this stand-in does the same.
       let given: AbortSignal | undefined;
+      let cloning!: () => void;
+      const cloneStarted = new Promise<void>((r) => (cloning = r));
       const factory = (options: { abort?: AbortSignal }) => ({
          clone(
             _url: string,
@@ -91,6 +93,7 @@ describe("GitPackageSource cancellation", () => {
             options.abort?.addEventListener("abort", () =>
                callback(new Error("GitPluginError: Abort signal received")),
             );
+            cloning();
          },
       });
       const dir = fs.mkdtempSync(path.join(os.tmpdir(), "git-source-"));
@@ -102,7 +105,8 @@ describe("GitPackageSource cancellation", () => {
          ).fetch("https://github.com/owner/repo", path.join(dir, "pkg"), {
             signal: controller.signal,
          });
-         await new Promise((r) => setTimeout(r, 10));
+         // The clone is running, however long the directory setup took.
+         await cloneStarted;
          expect(given).toBe(controller.signal);
          controller.abort(why);
          await expect(fetching).rejects.toBe(why);
