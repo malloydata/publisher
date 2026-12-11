@@ -2713,7 +2713,7 @@ export function buildEnvironmentMalloyConfig(
    const defaultPostgresName =
       defaultConnectionName !== undefined &&
       assembled.metadata.get(defaultConnectionName)?.apiConnection.type ===
-         "postgres"
+         POSTGRES.type
          ? defaultConnectionName
          : undefined;
 
