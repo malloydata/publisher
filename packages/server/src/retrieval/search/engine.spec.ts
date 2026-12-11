@@ -3,6 +3,7 @@
 
 import {
    afterAll,
+   afterEach,
    beforeAll,
    beforeEach,
    describe,
@@ -35,6 +36,7 @@ import {
 import { ServiceUnavailableError } from "../../errors";
 import { pollFor, pollUntil } from "../../test_helpers/poll";
 import { PROVIDER_FAILURE_COOLDOWN_MS } from "../shared";
+import { loadedRetrievalConfig, setRetrievalConfig } from "../config";
 import { inScope } from "./authorize";
 import { unresolvedWarnings } from "./engine";
 import { getPackageEmbeddingStatus } from "../index/package_embedding";
@@ -44,6 +46,7 @@ import {
    fcjStateOf,
    fcjVectorProgressOf,
    kickFcjBuild,
+   refreshValuesAfterBind,
    VALUE_RETRY_MAX_DELAY_MS,
    valueRetryDelayMs,
 } from "../index/engine_state";
@@ -904,6 +907,202 @@ describe("a package removed while its index builds", () => {
          );
          expect([table, rows.length]).toEqual([table, 0]);
       }
+   });
+});
+
+describe("a bind that serves new data", () => {
+   // Reads an earlier spec stored would be reused, not read.
+   beforeEach(() => deleteEngineRows(harness.db, "env", "fixture"));
+   // A spec that fails partway can leave a rebuild queued, which would read
+   // with the next spec's fetcher and store reads it then reuses. Drain the
+   // queue, including any rebuild a landing one queues behind itself.
+   afterEach(async () => {
+      while (harness.registry.embeddingSyncQueue.size > 0) {
+         await harness.registry.embeddingSyncQueue.idle();
+      }
+   });
+   afterAll(() => (harness.registry.valueFetcherOverride = fcjValueFetcher));
+   const ask = {
+      search_targets: [
+         { target_type: "measure", search_text: "number of flights" },
+      ],
+      scopes,
+   };
+
+   /**
+    * The fixture, its `cities` reading a bound extract generation
+    * (`generation.now`) and `flights` reading none, with a fetcher that
+    * counts each source's reads, waiting on `gate` while it is set.
+    */
+   async function bound() {
+      const { pkg } = await compileFcjFixture();
+      const generation = { now: "g1" };
+      (pkg as Record<string, unknown>).materialization = () => ({
+         indexedDataIdentity: (f: { sourceName: string }) =>
+            f.sourceName === "cities" ? generation.now : "",
+      });
+      const reads = { cities: 0, flights: 0 };
+      const control: { gate?: Promise<void> } = {};
+      harness.registry.valueFetcherOverride = async (req) => {
+         if (req.source === "cities" || req.source === "flights") {
+            reads[req.source] += 1;
+         }
+         await control.gate;
+         return fcjValueFetcher(req);
+      };
+      const environment = {
+         getPackage: async () => pkg,
+         getStaleCompileErrors: () => new Map(),
+         listApiConnections: () => [],
+      };
+      const args = {
+         registry: harness.registry,
+         environmentStore: {
+            getEnvironment: async () => environment as unknown as Environment,
+         },
+         catalog: { getDuckDbConnection: () => harness.db },
+         environmentName: "env",
+         packageName: "fixture",
+         pkg: pkg as Package,
+      };
+      const landed = () =>
+         pollUntil(() => {
+            const state = fcjStateOf(harness.registry, pkg as Package);
+            return state?.status === "ready" && !state.rebuilding;
+         }, 5_000);
+      return { pkg, generation, reads, control, args, landed };
+   }
+
+   it("builds the index again behind the one serving, reading only the dimension whose bound data changed", async () => {
+      const { pkg, generation, reads, args, landed } = await bound();
+      await untilSemantic(harness.handlerFor(pkg), ask);
+      expect(reads).toEqual({ cities: 1, flights: 1 });
+
+      generation.now = "g2";
+      refreshValuesAfterBind(args, () => true);
+      expect(await landed()).toBe(true);
+      expect(reads).toEqual({ cities: 2, flights: 1 });
+
+      // Nothing changed since: the rebuild reads nothing.
+      refreshValuesAfterBind(args, () => true);
+      expect(await landed()).toBe(true);
+      expect(reads).toEqual({ cities: 2, flights: 1 });
+   });
+
+   it("does nothing when the bind reaches no indexed dimension, or value search is off", async () => {
+      const { pkg, generation, reads, args } = await bound();
+      await untilSemantic(harness.handlerFor(pkg), ask);
+      const before = fcjStateOf(harness.registry, pkg as Package);
+      generation.now = "g2";
+      // Asked with the package's indexed dimensions.
+      const asked: unknown[] = [];
+      refreshValuesAfterBind(args, (fields) => {
+         asked.push(...fields);
+         return false;
+      });
+      expect(asked).toContainEqual({
+         modelPath: "travel.malloy",
+         sourceName: "cities",
+         fieldName: "city",
+      });
+      const retrieval = (
+         pkg as { getRetrievalSettings: () => unknown }
+      ).getRetrievalSettings() as { fcj: Record<string, unknown> };
+      (pkg as Record<string, unknown>).getRetrievalSettings = () => ({
+         ...retrieval,
+         fcj: { ...retrieval.fcj, values: false },
+      });
+      refreshValuesAfterBind(args, () => true);
+      expect(fcjStateOf(harness.registry, pkg as Package)).toBe(before);
+      expect(reads).toEqual({ cities: 1, flights: 1 });
+   });
+
+   it("does nothing when the operator turned value search off", async () => {
+      const { pkg, generation, reads, args } = await bound();
+      await untilSemantic(harness.handlerFor(pkg), ask);
+      const before = fcjStateOf(harness.registry, pkg as Package);
+      generation.now = "g2";
+      let asked = false;
+      const config = loadedRetrievalConfig();
+      setRetrievalConfig({ ...config, dimensionValues: { enabled: false } });
+      try {
+         refreshValuesAfterBind(args, () => (asked = true));
+      } finally {
+         setRetrievalConfig(config);
+      }
+      expect(asked).toBe(false);
+      expect(fcjStateOf(harness.registry, pkg as Package)).toBe(before);
+      expect(reads).toEqual({ cities: 1, flights: 1 });
+   });
+
+   it("builds again once a build that may have read before the bind lands", async () => {
+      const { generation, reads, control, args, landed } = await bound();
+      let open = () => {};
+      control.gate = new Promise((resolve) => (open = resolve));
+      kickFcjBuild(args);
+      expect(
+         await pollUntil(() => reads.cities + reads.flights > 0, 5_000),
+      ).toBe(true);
+      generation.now = "g2";
+      refreshValuesAfterBind(args, () => true);
+      control.gate = undefined;
+      open();
+      expect(await landed()).toBe(true);
+      expect(
+         await pollUntil(
+            () => reads.cities === 2 && reads.flights === 1,
+            5_000,
+         ),
+      ).toBe(true);
+      expect(await landed()).toBe(true);
+   });
+   /**
+    * Put the ready index in the state a rebuild that failed leaves: the
+    * old index serving, due again after `waitMs`.
+    */
+   function failedRebuild(pkg: unknown, waitMs: number) {
+      const state = fcjStateOf(harness.registry, pkg as Package);
+      if (state?.status !== "ready") throw new Error("not ready");
+      harness.registry.engineStates.set(pkg as Package, {
+         ...state,
+         rebuildAt: Date.now() + waitMs,
+         rebuildFailures: 1,
+         rebuildError: "the provider failed",
+      });
+      return fcjStateOf(harness.registry, pkg as Package);
+   }
+
+   it("waits out a failed rebuild's cool-down, then reads the new data once it is due", async () => {
+      const { pkg, generation, reads, args, landed } = await bound();
+      await untilSemantic(harness.handlerFor(pkg), ask);
+      expect(reads).toEqual({ cities: 1, flights: 1 });
+      const waiting = failedRebuild(pkg, PROVIDER_FAILURE_COOLDOWN_MS);
+
+      // The bind lands inside the cool-down: nothing is built.
+      generation.now = "g2";
+      refreshValuesAfterBind(args, () => true);
+      expect(fcjStateOf(harness.registry, pkg as Package)).toBe(waiting);
+      expect(reads).toEqual({ cities: 1, flights: 1 });
+
+      // Once it is due, the rebuild reads the dimension whose data changed.
+      setSystemTime(new Date(Date.now() + PROVIDER_FAILURE_COOLDOWN_MS + 1));
+      try {
+         kickFcjBuild(args);
+      } finally {
+         setSystemTime();
+      }
+      expect(await landed()).toBe(true);
+      expect(reads).toEqual({ cities: 2, flights: 1 });
+   });
+
+   it("rebuilds on a bind after a failed rebuild's cool-down is over", async () => {
+      const { pkg, generation, reads, args, landed } = await bound();
+      await untilSemantic(harness.handlerFor(pkg), ask);
+      failedRebuild(pkg, -1);
+      generation.now = "g2";
+      refreshValuesAfterBind(args, () => true);
+      expect(await landed()).toBe(true);
+      expect(reads).toEqual({ cities: 2, flights: 1 });
    });
 });
 

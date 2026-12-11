@@ -35,13 +35,25 @@ export const prose = (parts) =>
   !parts ? [] : typeof parts === 'string' ? [parts] : parts.map((p) => (p && typeof p === 'object' ? h('strong', { text: String(p.b ?? '') }) : String(p ?? '')))
 export const asText = (parts) => (Array.isArray(parts) ? parts.map((p) => (p && typeof p === 'object' ? p.b : p)).join('') : String(parts ?? ''))
 
+/** The control in `root` that stands where `was` stood before a redraw replaced it: the same data-focus key, else the
+ *  same tag and label. Null when there is none or it is disabled. A redraw that removes the focused button calls this
+ *  to give the focus back, so a keyboard user is not sent to the top of the page. */
+export function sameControl(root, was) {
+  const label = (n) => n.dataset?.focus ?? n.getAttribute('aria-label') ?? n.textContent.trim()
+  const want = label(was)
+  const hit = [...root.querySelectorAll(was.tagName)].find((n) => label(n) === want)
+  return hit && !hit.disabled ? hit : null
+}
+
 /** What a failed query says: the server's reason when it gave one. */
 export const reason = (err) => err?.response?.message ?? err?.message ?? String(err)
 
 // ---- What Publisher says about each answer ----
 // A query's response carries where it was answered from (a table built ahead of time, or the raw data just now), how
 // long it took, and the path report. The runtime hands it back through Publisher.query's `meta`.
-export const answered = new Map() // query text -> { servedFrom, ms, path }
+// Kept by the same key as the answer cache (the givens and the query text), so one caller's answer never describes
+// another's. Read it through answeredFor().
+const answered = new Map() // answerKey -> { servedFrom, ms, path }
 
 /** The model's own words: each source's and field's #(doc), fetched once, when a reader first turns a card over; null
  *  when the model could not be read, so a block never says the model is silent when it was not asked. */
@@ -53,14 +65,17 @@ export function modelDocs() {
         if (!m) return null
         const docs = new Map()
         const infos = (m?.sourceInfos || []).map((raw) => (typeof raw === 'string' ? JSON.parse(raw) : raw))
-        const lines = (anns) => (anns || []).map((a) => a.value.trim()).filter((v) => v.startsWith('#(doc)'))
+        // A doc note in every spelling Malloy routes: #(doc), #[doc], a block #|(doc) … |#, and #". Also the legacy
+        // #(doc)Orders and #"Orders, glued to their text, which Publisher's doc readers have always read.
+        const DOC = /^#(?:\|?[([{<]doc[)\]}>](?:\s+|$)|\(doc\)(?=\S)|"(?:\s+|$|(?=[^\s"])))/
+        const lines = (anns) => (anns || []).map((a) => a.value.trim()).filter((v) => DOC.test(v)).map((v) => v.replace(DOC, ''))
         // A doc can run over several #(doc) lines. A source that extends another lists the parent's lines first, and
         // nothing marks them: drop a leading run equal to another source's whole doc (or the same field's in another
         // source), then join what is left.
         const own = (ls, others) => {
           let cut = 0
           for (const o of others) if (o.length > cut && o.length < ls.length && o.every((x, i) => ls[i] === x)) cut = o.length
-          return ls.slice(cut).map((v) => v.replace(/^#\(doc\)\s*/, '')).join(' ').trim() || undefined
+          return ls.slice(cut).join(' ').trim() || undefined
         }
         const srcLines = infos.map((si) => lines(si.annotations))
         const fieldLines = new Map()
@@ -139,21 +154,28 @@ function pump() {
 }
 /** The givens every query sends: the config's `givens`, an object or a function returning one. A gated source reads
  *  them; the kit's own filters stay literals. Answers are cached per givens, so a page that changes them draws again
- *  rather than reusing another caller's rows. */
+ *  rather than reusing another caller's rows. A copy, taken once per query: the cache key and the request both read
+ *  it, so a page that changes its givens object while the query waits its turn cannot file one caller's rows under
+ *  another's key. */
 function givensNow() {
   const g = typeof config?.givens === 'function' ? config.givens() : config?.givens
-  return g && Object.keys(g).length ? g : null
+  return g && Object.keys(g).length ? JSON.parse(JSON.stringify(g)) : null
 }
+const answerKey = (q, givens = givensNow()) => (givens ? `${JSON.stringify(givens)}\n${q}` : q)
+/** What Publisher said about the answer to `q` under the givens now: { servedFrom, ms, path }, or undefined. */
+export const answeredFor = (q) => answered.get(answerKey(q))
 export function query(q) {
   const givens = givensNow()
-  const key = givens ? `${JSON.stringify(givens)}\n${q}` : q
+  const key = answerKey(q, givens)
   if (!cache.has(key)) {
     const p = new Promise((resolve, reject) => {
       const meta = {}
+      // Called inside then(), so a call that throws (no Publisher runtime on the page) rejects this query and frees
+      // its slot, rather than holding the slot and leaving every later query waiting.
       queue.push(() =>
-        Publisher.query(config.model, q, givens ? { meta, givens } : { meta }).then((rows) => {
+        Promise.resolve().then(() => Publisher.query(config.model, q, givens ? { meta, givens } : { meta })).then((rows) => {
           // A runtime older than `meta` leaves it empty: then nothing is known about where the answer came from.
-          if (Object.keys(meta).length) answered.set(q, { servedFrom: meta.servedFrom ?? null, ms: meta.executionTimeMs ?? null, path: meta.path ?? null })
+          if (Object.keys(meta).length) answered.set(key, { servedFrom: meta.servedFrom ?? null, ms: meta.executionTimeMs ?? null, path: meta.path ?? null })
           resolve(rows)
         }, reject),
       )
@@ -163,6 +185,42 @@ export function query(q) {
     cache.set(key, p)
   }
   return cache.get(key)
+}
+
+/**
+ * The SQL Publisher ran for `q` under the givens now, with where that run was answered from: { sql, servedFrom, path },
+ * sql null when the answer carried none. Asked only when a reader opens a query's SQL, and once per query and givens.
+ * It is read from the query route's full result (query() asks for compact rows, which leave the SQL out), so it is the
+ * SQL that ran: with the givens, the source's access filter and the table that answered. Never the compile route,
+ * which leaves the access filter out. It is a second run of the query, so a stored table built or dropped between the
+ * two can answer it from somewhere else than the rows on screen: sameServing() says whether it did.
+ */
+const sqlCache = new Map()
+export function sqlFor(q) {
+  const givens = givensNow()
+  const key = answerKey(q, givens)
+  if (!sqlCache.has(key)) {
+    const p = new Promise((resolve, reject) => {
+      const meta = {}
+      queue.push(() =>
+        Promise.resolve()
+          .then(() => Publisher.queryFull(config.model, q, givens ? { meta, givens } : { meta }))
+          .then((full) => resolve({ sql: typeof full?.sql === 'string' && full.sql.trim() ? full.sql.trim() : null, servedFrom: meta.servedFrom ?? null, path: meta.path ?? null }), reject),
+      )
+      pump()
+    })
+    p.catch(() => sqlCache.delete(key))
+    sqlCache.set(key, p)
+  }
+  return sqlCache.get(key)
+}
+
+/** Whether two runs of a query were answered from the same place: live, or the same stored table. Either unknown
+ *  (a runtime older than `meta`) counts as the same, since nothing says otherwise. */
+export function sameServing(a, b) {
+  if (!a || !b) return true
+  const at = (x) => [x.servedFrom ?? null, x.path?.servedBy?.kind ?? null, x.path?.servedBy?.tableId ?? null].join('|')
+  return at(a) === at(b)
 }
 
 /** d3, loaded once beside the first queries rather than ahead of them; nothing draws before it is in. */
@@ -212,3 +270,20 @@ export function setHost(host) {
 }
 /** The registered host, or null. */
 export const host = () => theHost
+
+// Code a page shows (a query, a model's source: `is not null`) is not a value the page failed to draw.
+const CODE = 'pre, code, kbd, samp, textarea, [data-code]'
+/** The words a page shows a reader, without the code it shows: what ?check=1 reads for "null", "NaN" and the like.
+ *  Code is left out by where it sits, not by deleting its text from the page's: a value that happens to match some
+ *  code's text ("undefined" beside a hidden "defined") is still read. A part that is not drawn (display: none) says
+ *  nothing, as innerText would have it. */
+export function pageWords(root) {
+  const drawn = (el) => !el.isConnected || typeof el.checkVisibility !== 'function' || el.checkVisibility()
+  const words = (el) => {
+    if (el.matches(CODE) || !drawn(el)) return ''
+    if (!el.querySelector(CODE)) return el.innerText ?? el.textContent ?? ''
+    // An element with code inside: its own text and each child's words, the code children saying nothing.
+    return [...el.childNodes].map((n) => (n.nodeType === 3 ? n.data : n.nodeType === 1 ? words(n) : '')).join(' ')
+  }
+  return words(root)
+}

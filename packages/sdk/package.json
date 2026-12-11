@@ -120,6 +120,8 @@
       "@malloydata/malloy-filter": "^0.0.442",
       "@malloydata/malloy-query-builder": "^0.0.442",
       "@malloydata/malloy-tag": "^0.0.442",
+      "@malloydata/motly-ts-parser": "0.9.1",
+      "@malloydata/syntax-highlight": "^0.0.442",
       "@openapitools/openapi-generator-cli": "^2.40.1",
       "@shikijs/langs": "^1.16.3",
       "@shikijs/themes": "^1.16.3",

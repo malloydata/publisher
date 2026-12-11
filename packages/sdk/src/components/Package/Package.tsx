@@ -45,6 +45,13 @@ import ContentTypeIcon, {
    type ContentType,
 } from "./ContentTypeIcon";
 import { ItemRow } from "../ItemRow";
+import {
+   isHidden,
+   OffSurfacePill,
+   PublicSurfacePill,
+   surfaceRowLabel,
+   type FileSurface,
+} from "../ModelViewer/offSurface";
 import { Materializations } from "../Materializations";
 import { PackageSection } from "../PackageSection";
 import { draftKey } from "../DocumentCreate/documentPath";
@@ -103,8 +110,33 @@ export interface OpenDocumentRequest {
    mode: "view" | "edit";
 }
 
+/** A model file the package page asks its host to open. */
+export interface OpenModelRequest {
+   /** The file's package path, `orders.malloy`. */
+   path: string;
+   /**
+    * The package's `index.malloy` hides this file. Listed only with
+    * `includeHiddenFilesAndSources`, so the host opens it where it reads
+    * hidden files.
+    */
+   isHidden: boolean;
+}
+
 interface PackageProps {
    onClickPackageFile?: (to: string, event?: React.MouseEvent) => void;
+   /**
+    * List the model files the package's `index.malloy` hides too, each marked
+    * Private, with the root `index.malloy` marked Public. For a reader the
+    * host lets read the package's hidden files: the server lists them to
+    * anyone who asks, so the host decides who asks.
+    */
+   includeHiddenFilesAndSources?: boolean;
+   /**
+    * Open a model file. Absent, the page navigates to `/<env>/<pkg>/<path>`,
+    * which for a hidden file is a page that cannot read it, so a host that
+    * passes `includeHiddenFilesAndSources` routes this too.
+    */
+   onOpenModel?: (request: OpenModelRequest, event?: React.MouseEvent) => void;
    /**
     * Open a report, to read or to edit. Where reading and editing live is the
     * host's business, not the package page's, so a host with a builder of its
@@ -136,6 +168,8 @@ interface PackageProps {
 
 export default function Package({
    onClickPackageFile,
+   includeHiddenFilesAndSources = false,
+   onOpenModel,
    onOpenDocument,
    resourceUri,
    onEvent,
@@ -265,10 +299,23 @@ export default function Package({
       versionId,
    );
 
+   // The hidden files' listing is its own entry, so a reader's surface-only
+   // listing is never shown in its place or it in theirs.
    const modelsQuery = useQueryWithApiError({
-      queryKey: ["models", environmentName, packageName, versionId],
+      queryKey: [
+         "models",
+         environmentName,
+         packageName,
+         versionId,
+         ...(includeHiddenFilesAndSources ? ["off-surface"] : []),
+      ],
       queryFn: () =>
-         apiClients.models.listModels(environmentName, packageName, versionId),
+         apiClients.models.listModels(
+            environmentName,
+            packageName,
+            versionId,
+            includeHiddenFilesAndSources || undefined,
+         ),
    });
 
    const databasesQuery = useQueryWithApiError({
@@ -332,6 +379,26 @@ export default function Package({
       .slice()
       .filter((model) => !reportPaths.has(model.path))
       .sort((a, b) => a.path.localeCompare(b.path));
+   // Where the hidden files are listed, the published root `index.malloy`
+   // leads them: it is the file a reader opens first.
+   if (includeHiddenFilesAndSources) {
+      const root = models.findIndex((model) => model.path === "index.malloy");
+      if (root > 0) models.unshift(...models.splice(root, 1));
+   }
+   // Marked only where hidden files are listed: the root `index.malloy` is
+   // what the package publishes, and a file it hides is Private.
+   const surfaceOf = (model: {
+      path?: string;
+      isHidden?: boolean;
+   }): FileSurface | undefined => {
+      if (!includeHiddenFilesAndSources) return undefined;
+      if (isHidden(model)) return "private";
+      return model.path === "index.malloy" ? "public" : undefined;
+   };
+   const openModel =
+      onOpenModel ??
+      ((request: OpenModelRequest, event?: React.MouseEvent) =>
+         onClick(`/${environmentName}/${packageName}/${request.path}`, event));
    const databases = (databasesQuery.data?.data ?? [])
       .slice()
       .sort((a, b) => a.path.localeCompare(b.path));
@@ -510,7 +577,9 @@ export default function Package({
                environmentName={environmentName}
                packageName={packageName}
                {...(versionId !== undefined ? { versionId } : {})}
+               // A report is built on what the package publishes.
                models={models
+                  .filter((model) => !isHidden(model))
                   .map((model) => model.path)
                   .filter(
                      (path): path is string =>
@@ -775,19 +844,37 @@ export default function Package({
                )}
 
                <PackageSection title="Models" count={models.length}>
-                  {models.map((model) => (
-                     <PackageItemRow
-                        key={model.path}
-                        type="model"
-                        label={model.path}
-                        onClick={(event) =>
-                           onClick(
-                              `/${environmentName}/${packageName}/${model.path}`,
-                              event,
-                           )
-                        }
-                     />
-                  ))}
+                  {models.map((model) => {
+                     const surface = surfaceOf(model);
+                     return (
+                        <PackageItemRow
+                           key={model.path}
+                           type="model"
+                           label={model.path}
+                           onClick={(event) =>
+                              openModel(
+                                 {
+                                    path: model.path,
+                                    isHidden: isHidden(model),
+                                 },
+                                 event,
+                              )
+                           }
+                           {...(surface === undefined
+                              ? {}
+                              : {
+                                   // The pill is not a tab stop; its why is in the row's name.
+                                   ariaLabel: `${model.path}${surfaceRowLabel(surface)}`,
+                                   trailingAction:
+                                      surface === "private" ? (
+                                         <OffSurfacePill />
+                                      ) : (
+                                         <PublicSurfacePill />
+                                      ),
+                                })}
+                        />
+                     );
+                  })}
                   {models.length === 0 && <EmptyRow label="No models" />}
                </PackageSection>
 
@@ -884,9 +971,11 @@ function PackageItemRow({
    rightLabel,
    onClick,
    trailingAction,
+   ariaLabel,
 }: {
    type: ContentType;
    label: string;
+   ariaLabel?: string;
    description?: string;
    rightLabel?: string;
    onClick?: (event: React.MouseEvent) => void;
@@ -905,6 +994,7 @@ function PackageItemRow({
          {...(rightLabel === undefined ? {} : { rightLabel })}
          {...(onClick === undefined ? {} : { onClick })}
          {...(trailingAction === undefined ? {} : { trailingAction })}
+         {...(ariaLabel === undefined ? {} : { ariaLabel })}
       />
    );
 }

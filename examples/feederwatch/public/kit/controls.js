@@ -38,7 +38,7 @@ function menuAt(btn, fill) {
   place(btn, menu)
   btn.setAttribute('aria-expanded', 'true')
   open = { btn, menu }
-  ;(menu.querySelector('input') || menu.querySelector('[aria-checked="true"]') || menu.querySelector('button'))?.focus()
+  ;(menu.querySelector('input') || menu.querySelector('[aria-checked="true"]') || menu.querySelector('button'))?.focus({ preventScroll: true })
   // Arrow keys move between the rows.
   menu.addEventListener('keydown', (e) => {
     if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return
@@ -48,8 +48,12 @@ function menuAt(btn, fill) {
     rows[(i + (e.key === 'ArrowDown' ? 1 : -1) + rows.length) % rows.length]?.focus()
   })
 }
-const row = (label, hint, checked, onclick, { box = false, disabled = false } = {}) =>
-  h('button', { type: 'button', class: 'menu__row', role: box ? 'menuitemcheckbox' : 'menuitemradio', 'aria-checked': String(!!checked), disabled: disabled || null, onclick },
+/** One menu row: a mark (a tick or a box), the label, a hint. `next` is a row that opens another menu: no mark, and an
+ *  arrow after the hint, its own columns. */
+const row = (label, hint, checked, onclick, { box = false, disabled = false, next = false } = {}) => next
+  ? h('button', { type: 'button', class: 'menu__row menu__row--next', role: 'menuitem', 'aria-haspopup': 'menu', disabled: disabled || null, onclick },
+    h('span', { class: 'menu__label', text: label }), h('span', { class: 'menu__hint', text: hint || '' }), h('span', { class: 'menu__chev', 'aria-hidden': 'true' }))
+  : h('button', { type: 'button', class: 'menu__row', role: box ? 'menuitemcheckbox' : 'menuitemradio', 'aria-checked': String(!!checked), disabled: disabled || null, onclick },
     h('span', { class: box ? 'menu__box' : 'menu__check', 'aria-hidden': 'true' }), h('span', { class: 'menu__label', text: label }), h('span', { class: 'menu__hint', text: hint || '' }))
 
 function periodMenu(menu, s) {
@@ -95,17 +99,16 @@ function filterMenu(menu, s) {
   const fields = S.config.filters.filter((f) => !f.hidden)
   const q = h('input', { class: 'menu__search', type: 'search', placeholder: 'Filter by…', 'aria-label': 'Find a field' })
   const list = h('div', { class: 'menu__list' })
+  delete menu.dataset.keep
   menu.replaceChildren(q, list)
   const paint = () => list.replaceChildren(...fields.filter((f) => f.label.toLowerCase().includes(q.value.toLowerCase())).map((f) => {
     const n = (S.known[f.key] || []).length
     const on = (s.filters[f.key] || []).length
-    const b = row(f.label, on ? `${on} picked` : `${n >= 500 ? '500+' : n.toLocaleString()} value${n === 1 ? '' : 's'}`, false, () => valuesMenu(menu, s, f))
-    b.querySelector('.menu__check').classList.add('menu__chev')
-    return b
+    return row(f.label, on ? `${on} picked` : `${n >= 500 ? '500+' : n.toLocaleString()} value${n === 1 ? '' : 's'}`, false, () => valuesMenu(menu, s, f), { next: true })
   }))
   q.oninput = paint
   paint()
-  q.focus()
+  q.focus({ preventScroll: true })
 }
 function valuesMenu(menu, s, f) {
   const values = S.known[f.key] || []
@@ -124,17 +127,22 @@ function valuesMenu(menu, s, f) {
       b.setAttribute('aria-checked', String(picked.has(String(v))))
       store.setFilter(f.key, values.filter((x) => picked.has(String(x))))
     }, { box: true })))
+  // Each tick applies at once and draws the page again: the menu stays open through that (renderControls), so a
+  // reader can tick several values, and the keyboard keeps its place.
+  menu.dataset.keep = '1'
   menu.replaceChildren(back, q, list, h('div', { class: 'menu__actions' }, h('button', { type: 'button', class: 'ghost ghost--small', text: 'Clear', onclick: () => (close(true), store.setFilter(f.key, [])) }), h('button', { type: 'button', class: 'ghost ghost--small ghost--accent', text: 'Done', onclick: () => close(true) })))
   q.oninput = paint
   paint()
-  q.focus()
+  q.focus({ preventScroll: true })
 }
 
 const chev = () => h('span', { class: 'pick__chev', 'aria-hidden': 'true' })
 
 /** Draw the controls for the state. */
 export function renderControls(el, s) {
-  close()
+  // A values menu stays open while its ticks redraw the page; it moves to the new Filter button below.
+  const keep = open?.menu.dataset.keep ? open : null
+  if (!keep) close()
   const page = S.pageOf(s)
   const out = []
   if (S.dated() && page.period !== false) {
@@ -157,13 +165,19 @@ export function renderControls(el, s) {
     h('button', { type: 'button', class: 'tok__x', 'aria-label': `Remove ${f.label} ${v}`, text: '×', onclick: () => store.setFilter(f.key, s.filters[f.key].filter((x) => String(x) !== String(v))) })))))
   const filterBtn = h('button', { type: 'button', class: 'ghost', 'aria-haspopup': 'menu', 'aria-expanded': 'false' }, icon('filter'), 'Filter')
   filterBtn.onclick = () => menuAt(filterBtn, (m) => filterMenu(m, store.state))
+  const showFilter = page.filters !== false && S.config.filters.some((f) => !f.hidden)
+  if (keep && showFilter) {
+    keep.btn = filterBtn
+    filterBtn.setAttribute('aria-expanded', 'true')
+  } else if (keep) close()
   const copy = h('button', { type: 'button', class: 'ghost' }, icon('link'), h('span', { text: 'Copy link' }))
-  copy.onclick = () => Promise.resolve(navigator.clipboard?.writeText(location.href)).then(() => flash('Copied'), () => flash('Copy the address bar'))
+  // The clipboard exists only on a secure page (https or localhost): without it, say so rather than "Copied".
+  copy.onclick = () => (navigator.clipboard?.writeText ? navigator.clipboard.writeText(location.href) : Promise.reject(new Error('no clipboard'))).then(() => flash('Copied'), () => flash('Copy the address bar'))
   const flash = (t) => {
     copy.lastChild.textContent = t
     setTimeout(() => (copy.lastChild.textContent = 'Copy link'), 1800)
   }
-  out.push(h('div', { class: 'ctl__end' }, ...tokens, tokens.length > 1 && h('button', { type: 'button', class: 'ghost ghost--small', text: 'Clear all', onclick: store.clearFilters }), page.filters !== false && S.config.filters.some((f) => !f.hidden) && filterBtn, copy))
+  out.push(h('div', { class: 'ctl__end' }, ...tokens, tokens.length > 1 && h('button', { type: 'button', class: 'ghost ghost--small', text: 'Clear all', onclick: store.clearFilters }), showFilter && filterBtn, copy))
   el.replaceChildren(...out)
 }
 

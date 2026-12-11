@@ -454,6 +454,25 @@ describe("Model's page", () => {
       expect(screen.queryByLabelText("Expand results")).toBeNull();
    });
 
+   it("opens the Explorer on the source a link names", async () => {
+      getModel.mockImplementationOnce(() =>
+         Promise.resolve({
+            data: {
+               sourceInfos: [
+                  JSON.stringify({ name: "orders" }),
+                  JSON.stringify({ name: "customers" }),
+               ],
+            } as CompiledModel,
+         }),
+      );
+      render(<Model resourceUri={URI} sourceName="customers" />, {
+         wrapper: serverWrapper,
+      });
+
+      const picker = (await screen.findByRole("combobox")) as HTMLInputElement;
+      expect(picker.value).toBe("customers");
+   });
+
    it("shows neither page while /status loads", async () => {
       serverContext.modelPage = "viewer";
       serverContext.isLoadingStatus = true;

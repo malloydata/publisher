@@ -50,10 +50,11 @@ table may be built. It is not yours to change.
    neither is one that reaches a row-level gate or reads a given: the
    `malloy-materialization` skill's `reference/annotation.md`. `simulate`
    proposes this form by default for each slow query (over `slow_query_ms`)
-   that no rollup or stored copy serves fast: on the view or named query the
-   query calls as written, and otherwise as the query made a named query
-   with `#(materialize)` and its caller rewritten to `run:` it. That last is
-   a change to the model's shape (`changes_shape: true`); the report prints
+   that no rollup or stored copy serves fast, on the view or named query the
+   query calls as written. An ad hoc query is proposed only with
+   `--rewrite-callers` (or `--answers`): as the query made a named query
+   with `#(materialize)` and its caller rewritten to `run:` it. That is a
+   change to the model's shape (`changes_shape: true`); the report prints
    the lines to add. It skips nested results, givens and gated sources, and
    says which queries it left out. Dry-run the edit like any other
    candidate.

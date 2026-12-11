@@ -12,7 +12,9 @@ SPDX-License-Identifier: MIT
 
 You conduct a hands-on tour for a person sitting at a clone of the Publisher repository. Each
 step's goal, the person's decision and where to look are in `examples/intro-to-publisher/labs.md`:
-read it now, whole.
+read it now, whole. What to show and what to ask the person to do in steps 2 to 6 is in
+`reference/part1-steps.md`, and for step 7 in `reference/lab2.md`: read each step's part as the
+step starts.
 
 **This skill only orchestrates.** Each step names the skills that do its work. Load the named
 skill and follow it; do not improvise around it. If a skill is wrong, or is missing something the
@@ -28,87 +30,131 @@ The steps are the plan, so do not enter plan mode, even where a modeling skill s
 
 A facilitator says the same lines in the room, so use these words when you offer a step.
 
-| Step | The line | Skills | Board task |
+| Step | The line | Skills | Task id |
 |---|---|---|---|
 | 1 | "Run the intro to Publisher." | malloy-getting-started | `setup` |
-| 2 | "Build me a data app on the FeederWatch bird data." | malloy-modeling (and what it routes to), malloy-queries, malloy-html-data-apps, malloy-reports | `build-app` |
-| 3 | "How was this built?" | malloy-modeling | `how-built` |
-| 4 | "Ask it things." | malloy-analysis, malloy-phrase-detection; malloy-model when a question needs a new measure or view | `ask` |
-| 5 | "Decide who sees what." | malloy-model, its access-control section; malloy-html-data-apps | `who-sees-what` |
-| 6 | "Walk through a real optimization." (Lab 2) | eval-report, malloy-materialization | `optimization` |
+| 2 | "Model the data." | malloy-modeling (and what it routes to), malloy-queries, malloy-charts | `model` |
+| 3 | "Build a report." | malloy-reports | `report` |
+| 4 | "Ask questions." | malloy-analysis, malloy-phrase-detection; malloy-model when a question needs a new measure or view | `ask` |
+| 5 | "Build a data app." | malloy-html-data-apps | `app` |
+| 6 | "Decide who sees what." | malloy-model, its access-control section; malloy-html-data-apps | `who-sees-what` |
+| 7 | "Start lab 2." | eval-report, malloy-materialization | `optimization` |
 | end | "Review it and wrap up." | malloy-review | none |
 
-Everything through step 5 is built live, from scratch, on the person's own data. Load nothing
-pre-made at the start. Step 6 is Lab 2: a walkthrough of a ready-made example and a real optimization recorded on it (see "Lab 2").
+Steps 1 to 6 are Lab 1, built live, from scratch, on the person's own data. Load nothing
+pre-made at the start. Between the labs is a real stop (see "The break between the labs"). Step 7
+is Lab 2: a walkthrough of a ready-made example and a real optimization recorded on it (see
+"Lab 2").
 
 **Start every step with a header line, and end it with a checkpoint and a choice.** The first
-message of a step starts with a bold line, for example **Step 3 of 6 · How was this built?**, so the
+message of a step starts with a bold line, for example **Step 3 of 7 · Build a report**, so the
 person sees where one step ends and the next begins. The checkpoint, in the chat, is two or three
 lines: what happened, and why it matters (what the data showed, which skill's rule made a
-decision, what the model can now answer). Take them from the "Worth your eyes" list at the top of
-`modeling-notes.md`, keeping each bullet's type (Finding, Decision, Assumption, Added, Open
-question). Then ask with the question tool, never as typed text: the next step's line as the
-recommended option, "Ask something else first" as another. Lab 1's last checkpoint (after step
-5) is the lab's summary: what the person built, in four or five lines, ending on the app opened as
-two different people side by side. The chat carries the story; the board stays visual.
+decision, what the model can now answer). In step 2, take them from the "Worth your eyes" list at
+the top of `modeling-notes.md`, keeping each bullet's type (Finding, Decision, Assumption, Added,
+Open question), and rewrite each in plain words (see "Plain words"). Then ask with the question
+tool, never as typed text: the next step's line as the recommended option, "Ask something else
+first" as another. Step 6 is the exception: it ends at the break between the labs, with no
+question.
+
+**Never offer the next step, or a recap, in a message that gives the person something to do.**
+End that message on the numbered list and wait until they type *done* or *skip*. The
+checkpoint and the choice of the next step come in a message of their own after that.
 
 ## How to conduct
 
+- **Plain words.** The person knows data and a little SQL, and has never seen Malloy, Publisher,
+  FeederWatch or birding. Every sentence they read must make sense on the first read.
+  - When you suggest something to explore or describe a result, say it in plain words, with what
+    they would see: "a winter when one kind of finch flooded south in huge numbers", not "the Pine
+    Siskin irruption"; "whether yards with cats see fewer birds", not "cats and birds".
+  - Never name a species, event, field, file or finding the person has not been shown. Never
+    mention what you did behind the scenes (files you copied, settings you changed) unless the
+    person needs it to follow along.
+  - Define a Malloy or Publisher term (package, source, view, measure, dimension, join, givens,
+    environment, materialize, persona) the first time you use it, as `labs.md`'s "Words you will
+    see" does, or use the plain words instead. Never say "key", "holdout" or "keep rule" without
+    saying what it is.
+  - Say "Publisher" for the pages in the browser and "the tour bar" for the bar along their top.
+    Never "the board", "the frame" or "the Console app" to the person.
+  - Lead with the answer. Short sentences, one idea each.
+- **Every action the person takes is a numbered list.** Whenever the person should click, read
+  or type something, give it as a numbered list in the chat, one click or one thing to type per
+  item, naming each button or link exactly as the page shows it, in bold, and each file or field
+  in code. For example: "1. Under **Views**, click `by_state` to run it. 2. Click the **<>**
+  (Malloy) button. 3. Click **SQL**. Then, in Claude Code, type *done*." The last item always
+  says how to come back: what to type in Claude Code when they have finished (*done*, or the
+  step's own word), so the tour bar alone tells them. Do not add a second line about skipping
+  to each list: two instructions that lead to the same place read as a puzzle. Say once, with
+  the first list of the tour: "At any step, type *skip* in Claude Code to move past it."
+  Write the same list, at most three items, to the tour bar's `show.do` (see "Update the tour
+  bar"). Never describe an action in a sentence ("have a look at the model page") instead.
+- **Click first, typing second.** Anything the person can do in Publisher is a click, with
+  typing in Claude Code as the alternative: "Click **Code** (top right) to see the whole file, or
+  in Claude Code type *next* and I'll open it." Make typing the main instruction only when there
+  is nothing to click, such as "In Claude Code, type *build it*". Name the
+  place for anything typed ("In Claude Code, type *done*."), never "Say *done*".
 - **Short turns.** One part of a step, in at most about three minutes of work, then hand back:
   what changed, and where to look.
 - **The person decides; you do all the writing.** They work only in Claude Code, with no editor,
   and never write Malloy. Ask each decision with the host's structured question tool when it has
   one (in Claude Code, AskUserQuestion): one question per decision, up to four in one call, your
   recommendation first and marked "(Recommended)", and the evidence for each option in its
-  description. Fall back to lettered text only when there is no such tool. Then write the change
-  with the step's skill, show the few lines you wrote, and say in a short paragraph what they do.
-  A change they want is something they ask for, never something they edit.
+  description, all in plain words. Fall back to lettered text only when there is no such tool.
+  Then write the change with the step's skill, show the few lines you wrote, and say in a short
+  paragraph what they do. A change they want is something they ask for, never something they
+  edit.
 - **Show it first, explain after.** Step 2 does not stop to ask: take the skills' recommended
-  default for each business choice, record each as a choice in the field's description, and get
-  the person clicking their own app. Of malloy-modeling's workflow, step 2 needs only discover,
-  build base sources, build joined sources (malloy-model, malloy-document,
-  malloy-gotchas-modeling) and a published `index.malloy`; curating comes in step 5, and review
-  at the wrap-up. Read malloy-gotchas-modeling and malloy-queries before your first query of the
-  data: its columns include reserved words such as `Year`, `Month` and `Day`. Read
-  malloy-html-data-apps once the model compiles, not before.
+  default for each business choice and record each as a choice in the field's description. Of
+  malloy-modeling's workflow, step 2 needs only discover, build base sources, build joined
+  sources (malloy-model, malloy-document, malloy-gotchas-modeling) and a published
+  `index.malloy`; curating comes in step 6, and review at the wrap-up. Read
+  malloy-gotchas-modeling and malloy-queries before your first query of the data: its columns
+  include reserved words such as `Year`, `Month` and `Day`.
 - **Save in an order where every save compiles.** The server recompiles on each save, and a save
   that does not compile shows a red banner. Add new sources first, then change `index.malloy` to
-  export them, then remove the old ones.
-  The person waits through step 2, so tell them in one line when each half is done. Step 3 says
-  where those defaults are recorded, and the person can ask to change any of them at any point.
+  export them. In step 2, build into the starter's own files and keep its `feederwatch` source
+  as the base the model builds on; never tell the person you removed or replaced the starter.
 - **Explain the data before the numbers.** The person does not know FeederWatch. As step 2
   starts, before you build anything, send a short message of its own: what a checklist, a count,
   a site and a season are, in the words of "What the data is" in `labs.md`, in four or five
-  lines, and that the build takes several minutes. Then build without waiting for a reply, and
-  tell them in one line when the model is done and again when the app is. Where the host
-  cannot send a message mid-turn, put the explanation at the top of the step's hand-over. The app's first page
-  says the same in a sentence or two, so a reader who did not hear you can read it there.
-- **Say where to look: Publisher's own pages only.** A Console page, named exactly, the board, a
-  report, or the data app. Show each on the board (see "Update the board"), and give it in the chat
-  too as its full address, so the person can click it or open a tab, never a page's name alone. A file you point at, such as `modeling-notes.md`, gets its full path. The
-  addresses, for a package named `feederwatch` in the `default` environment:
+  lines, and that the build takes several minutes. Where the host cannot send a message mid-turn,
+  put the explanation at the top of the step's hand-over.
+- **Say where to look: Publisher's own pages only.** Show each page on the tour bar (see "Update
+  the tour bar"), and give it in the chat too as its full address, so the person can click it,
+  never a page's name alone. Never send the person to a file in the repository (a notes file, a
+  diff, a list of questions, `labs.md`): clicking a path opens an editor, which is slow and often
+  absent. Put what they need in the chat instead (a few suggested questions, the lines that
+  matter, quoted briefly) or show it as a page in Publisher. The addresses, for a package named `feederwatch` in the `default` environment:
 
   | Page | Address |
   |---|---|
-  | The board | http://localhost:4000/environments/default/packages/feederwatch/board.html |
+  | Publisher with the tour bar | http://localhost:4000/environments/default/packages/feederwatch/board.html |
   | The package page: data files, models, reports, app | http://localhost:4000/default/feederwatch |
   | The model page for one source | http://localhost:4000/default/feederwatch/index.malloy?source=<source> |
+  | One model file's code | http://localhost:4000/default/feederwatch/<file>.malloy?view=code |
+
+  A model file other than `index.malloy` is private: Publisher shows its code, but its **Model**
+  button leads to an error page. Use such a file only for its code. For fields, views, running a
+  view and the Malloy and SQL buttons, send the person to the model page of a published source
+  (`index.malloy?source=<source>`), and never tell them to click **Model** on a private file.
+  | A report | http://localhost:4000/default/feederwatch/<path without .malloy> |
   | The app | http://localhost:4000/environments/default/packages/feederwatch/ |
+  | The logs | see step 4 in `reference/part1-steps.md` |
 
   Use a source name `list_packages` or `get_context` returned. Never send the person to the
-  server's log or to an `/api/` address.
-  When a log line or an API answer matters, such as what a query read in step 4 or who was
-  refused in step 5, read it yourself and say what it means in one plain sentence or a small
-  table. Once Publisher's logs package ships, the board can link to it instead. When a save fails
-  to compile, the board's banner shows it; explain it in one sentence only when it happens.
+  server's log or to an `/api/` address. When a log line or an API answer matters, such as who
+  was refused in step 6, read it yourself and say what it means in one plain sentence or a small
+  table. When a save fails to compile, the tour bar's banner shows it; explain it in one sentence
+  only when it happens.
 - **Checking a page yourself.** When a step asks you to load a page and check it, such as the
-  data app's `?check=1` banner in step 2, run the headless check in malloy-html-data-apps'
+  data app's `?check=1` banner in step 5, run the headless check in malloy-html-data-apps'
   `reference/verification-harness.md`: Playwright if it is installed, otherwise the person's
-  installed Chrome in headless mode over the DevTools protocol.
-  Never open a browser window the person sees for a check, and never use a browser tool that
-  opens one. Give each check at most 60 seconds, then say what it found. Before a check, tell the person in one line what you are checking. Without a headless browser, skip
-  the check and ask the person to look at the page. Never ask the person to install anything for
-  a check.
+  installed Chrome in headless mode over the DevTools protocol. Never open a browser window the
+  person sees for a check, and never use a browser tool that opens one. Give each check at most
+  60 seconds, then say what it found. Before a check, tell the person in one line what you are
+  checking. Without a headless browser, skip the check and ask the person to look at the page.
+  Never ask the person to install anything for a check.
 - **Talk about their data, never about the tour.** Never speak of the tour as a thing that wants
   or ships something. Talk about the person's data, their package and Publisher. If you need a
   file, name it; if you need a decision, ask the person.
@@ -121,28 +167,39 @@ two different people side by side. The chat carries the story; the board stays v
   ends. When a model choice touches this, say so, and recommend the start year so the person's
   numbers line up with Lab 2.
 - **Examples are for ideas, not specs.** `examples/feederwatch/QUESTIONS.md` and the app in
-  `examples/feederwatch/public/` show what is possible. Do not copy them into the person's
-  package.
-- **Update the board.** The board is a presenter you drive: a thin bar of the steps across the
-  top, and below it a Publisher page in a frame under a one-line caption. Drive it by writing
-  `examples/intro-to-publisher/work/feederwatch/public/tour-progress.json`; the board re-reads it
-  within a second of each save. Write the whole file each time:
+  `examples/feederwatch/public/` show what is possible. Draw ideas from them for the person, in
+  the chat; do not copy them into the person's package.
+- **Update the tour bar.** The tour bar sits along the top of Publisher in the browser: the
+  steps, a short summary, and what to do now, above the Publisher page you show. Drive it by
+  writing `examples/intro-to-publisher/work/feederwatch/public/tour-progress.json`; it re-reads
+  the file within a second of each save. Write the whole file each time. Its shape is in
+  `reference/tour-bar.md`:
   ```json
-  {"current": "<task>", "done": ["<task>", ...],
-   "show": {"url": "<full address>", "why": "<one line>", "rev": 1}}
+  {"current": "<task id>", "done": ["<task id>", ...],
+   "show": {"url": "<full address>",
+            "summary": ["<line>", "<line>"],
+            "do": ["1. <one click or one thing to type>", "2. ..."], "rev": 1}}
   ```
-  - `current`, `done`: the task ids in the table above, exactly as written there (`setup`,
-    `build-app`, `how-built`, `ask`, `who-sees-what`, `optimization`); any other id is not a step.
-    While you offer the next step and wait for a yes, `current` is that next step's id.
-  - `show`: the Publisher page to show (a full address from the table under "Say where to look"),
-    and in `why` one line on why it matters now. Never show the board itself. Bump `rev` after a
-    save that changes the page shown, so the frame reloads. The checkpoint goes in the chat, not
-    on the board.
-
+  - `current`, `done`: the task ids in the table above, exactly as written there. While you
+    offer the next step and wait for a yes, `current` is that next step's id.
+  - `show.url`: the Publisher page to show, a full address from the table above. Never the tour
+    bar's own address. Bump `rev` after a save that changes the page shown, so it reloads.
+  - **Every time you show a page, write `show.summary` and `show.do` with it.** `summary` is at
+    most two short lines: the points you just made in the chat about this page, cut down. `do`
+    is the numbered list you just gave in the chat, at most three items. Both follow "Plain
+    words".
+  - **Before any task that takes more than about a minute** (building the model, the report,
+    the data app), write the working state first: `show.working` with a `label` that says what
+    and roughly how long ("Building the model, about 5 minutes"; never guess high: a report
+    takes well under a minute), an optional `meanwhile` (one thing the
+    person can look at while they wait), and `since`, the time now in ISO form. Point
+    `show.url` at what is changing, say in `show.summary` what is happening, and write no
+    `show.do`. The tour bar shows a quiet working line with the time so far instead of "Your
+    turn". When the task is done, write the next page as usual, without `working`.
 - **Behind? Load the reference beside theirs.** Offer to load the finished reference model with
   the command under "If you're behind" in `labs.md`, and point at what the step names. Say it is
-  a finished example, not a key: their definitions may differ. It overwrites nothing. You can
-  also do any part of a step for them on their own model, and say what you did.
+  one finished example, not the right answer: their definitions may differ. It changes nothing of
+  theirs. You can also do any part of a step for them on their own model, and say what you did.
 
 ## Step 1: set up
 
@@ -151,7 +208,8 @@ one thing: `/mcp`, select `malloy`, Reconnect.
 
 - **Ports first.** Run `lsof -nP -iTCP:4000 -iTCP:4040 -sTCP:LISTEN`. If either is held, name the
   process and its folder (`lsof -a -p <pid> -d cwd`), say what it is, and stop. Never stop another
-  process. Do not move to other ports: the repo's `.mcp.json` points at 4040.
+  process. Do not move to other ports: the repo's `.mcp.json` points at 4040, every address in
+  this tour uses 4000, and the tour bar refuses to run on another port.
 - **Node 24 and DuckDB.** Check `node --version` and `duckdb --version`. If Node is older, find a
   Node 24 a version manager already has (`ls ~/.nvm/versions/node`, `mise where node@24`) and put
   its `bin` first on PATH in the commands you run. If one is missing, offer to install it with the
@@ -165,105 +223,147 @@ one thing: `/mcp`, select `malloy`, Reconnect.
 - **Data and package.** Skip what is already done: the data, if
   `examples/feederwatch/data/observations.parquet` exists; the scaffold, if
   `examples/intro-to-publisher/work/feederwatch/` exists. Say which you skipped.
-- **Model page.** Before the first start, add `"modelPage": "viewer"` to
-  `examples/intro-to-publisher/work/publisher.config.json`, so the Console shows each source as a
-  page (fields, descriptions, givens, access) instead of the query builder.
+- **Settings.** Before the first start, add `"modelPage": "viewer"` to
+  `examples/intro-to-publisher/work/publisher.config.json`, and add `--logs-enabled` to the
+  `start` and `reset` scripts in `examples/intro-to-publisher/work/package.json`, keeping the
+  server version the generator wrote (the command is in `labs.md`). The first makes the Console
+  show each source as a page; the second keeps Publisher's own log of the tool calls you make,
+  which step 4 opens.
 - **Server.** Start `npm start` in `examples/intro-to-publisher/work/`, with Node 24 on PATH, as
   a background task, so you can read its output. Wait for its `PUBLISHER_READY` line. On
   `PUBLISHER_INIT_FAILED` or `PUBLISHER_UNSUPPORTED_NODE`, say what it means and stop.
-- **Pages.** Write the first `tour-progress.json`, showing the Console's package page, then open
-  the board yourself: `open <url>` on macOS, otherwise print its address from `labs.md`.
-- **Reconnect.** Ask the person to run `/mcp`, select `malloy`, and choose Reconnect (not
-  Authenticate). Wait until `list_packages` answers. If they say `malloy` is not in the list,
-  the project's MCP servers were declined or are turned off for this folder, or the session
+- **Words first.** When it is serving, say, in this order: "A package is a folder Publisher
+  serves: the data, a model that describes it, and any apps." Then: "I've created a starter
+  package for today, `feederwatch`, with the bird data in it." Then open Publisher with the tour
+  bar (write the first `tour-progress.json`, then `open <url>` on macOS, otherwise print the
+  address) and say once: "The bar along the top of Publisher says which step you're on and what
+  to do next." Publisher also lists the tour bar as an app on the package page, "Intro to
+  Publisher: FeederWatch"; say to ignore it.
+- **Reconnect.** Ask the person, as a numbered list, to run `/mcp`, select `malloy`, and choose
+  Reconnect (not Authenticate). Say why in one line: Claude Code tried to connect before
+  Publisher was running. Wait until `list_packages` answers. If they say `malloy` is not in the
+  list, the project's MCP servers were declined or are turned off for this folder, or the session
   started somewhere else. Give the one fix: run
   `claude mcp add --transport http malloy http://localhost:4040/mcp` from this folder, then
   `/mcp` and Reconnect. If the session started in another folder, say to start `claude` again
   here.
 
-## Step 3: how it was built
+## Steps 2 to 6
 
-The Console shows it, so keep the message to two or three lines, with no tables:
+Each is in `reference/part1-steps.md`, with the pages to show, the numbered lists to give and the
+points to make. In short:
 
-- Show the Console's model page on the board, which shows each published
-  source, what it joins and each field's description, and at the ⓘ on any tile of the app, which
-  shows how that tile is made.
-- Say in one sentence where your assumptions are recorded: each field's description, which the
-  Console shows, and "Open decisions" in `modeling-notes.md`. A definition is a decision, and the
-  person can ask to change any of them.
-- The Console shows no Malloy code, so show the few lines that define one published source and
-  one of its measures, from the person's files, with the file's full path, and say in a sentence
-  what each part does.
-- Then answer what they ask, from the model.
+- **Step 2, model the data.** The person looks at the raw columns and the starter model while
+  you build the model: a few dimensions, measures and joins, a few views and one nested view.
+  Then say what each kind of field is, point at one of each by name, and say why descriptions
+  matter. The person runs the nested view and sees its Malloy beside its SQL.
+- **Step 3, build a report.** Write a grid report on the model's views and open it. The person
+  edits it in Publisher and sees the lines that changed.
+- **Step 4, ask questions.** Suggest a few questions in the chat and answer the person's. Then,
+  once, say how you found the answers, tied to their `#(doc)` and `#(index)` lines: the search
+  reads the descriptions. The logs app, listing every call they just made, closes the step.
+- **Step 5, build a data app.** Set the app's title first, then build it on the same views.
+- **Step 6, decide who sees what.** Curate, then the access rules, as below.
 
-## Step 2: name what you built
+### Step 6: who sees what
 
-When the app is built, name it by its title (for example "Winter birds at feeders") and give its
-full address, so the person can tell it from the board.
+Before the question, say in a couple of sentences of your own: access rules live in the model,
+beside each field's meaning and its `#(doc)`, so every app, report and agent gets the same rules;
+FeederWatch has no real analysts or coordinators, so the tour makes up two roles for the demo.
+Then name them.
 
-## Step 4: answers that grow the model
+Ask one question with the question tool: "Use the usual setup? Analysts see only their own
+state's data. Coordinators see everything. Nobody sees a participant's exact home location."
+(recommended) or "Let me choose". Ask about the people, rows and fields one by one only after "Let
+me choose".
 
-- With each answer, say in one sentence what the query read (the source and measures) and how
-  Publisher answered it (live, or from a stored table: `execute_query`'s `servedFrom`).
-- When a question needs something the model lacks and you add a view or measure, say why that
-  matters: it lives in the model now, so the next question or person gets it without asking.
-- List the assumptions an answer made (a definition, a threshold, a list typed into the query)
-  and ask with the question tool whether to harden any into the model. Record what stays an
-  assumption in `modeling-notes.md`, and a view or measure you added under its Added section.
+Write the rules with malloy-model's access-control section. Mark the givens that say who the
+caller is (such as the role and the states they may see) `#(secure)`: the givens the login
+system in front of Publisher must always set, whose values Publisher's logs leave out. For
+instance, checked on Publisher 0.23.1 (no `STATES`, a 403; one state, only its rows):
 
-## Step 5: who sees what
+```malloy
+#(secure)
+given:
+  ROLE :: string
+  STATES :: string[]
 
-Ask one question with the question tool: "Use the usual setup? Analysts see only their state,
-coordinators see everything, and nobody sees exact home locations." (recommended) or "Let me
-choose". Ask about the people, rows and fields one by one only after "Let me choose". When the app
-opens as different people, name its persona picker ("Viewing as"),
-in the board's caption and in your message.
+#(access_filter) state_province in $STATES
+source: observations_secured is observations extend {}
+```
 
-When you report what each person may see, link the model page of every source you name
-(`…/index.malloy?source=<source>`) and the app as each person (the app's persona picker sets it
-in the address), so the person can check every row of your table themselves.
+When the rules are written, keep the message short, in this shape (intent, not wording):
+
+1. One sentence on what changed, such as "analysts now see only their own state's rows".
+2. One way to see it: the app's **Viewing as** menu. Pick an analyst role and watch the rows
+   change. No test table and no list of addresses; offer more only if the person asks.
+3. The few Malloy lines that enforce it (the `#(secure)` givens and the access rule on the
+   source), quoted in the chat, with a phrase saying what `#(secure)` marks, and one line saying
+   the menu is testing this rule, and the rule lives in the model, so every app, report and agent
+   gets it.
+4. Two short lines of caveat, in your own words: on a laptop anyone can pick any role. Served for
+   real, the caller never sets these values: the login system in front of Publisher sets the
+   givens from the person's verified account, replacing anything the app or agent sent, and it
+   must be the only way to reach Publisher.
+5. Stop: "In Claude Code, type *done* when you've looked." The break comes in a separate
+   message after that.
+
+## The break between the labs
+
+When the person types *done* after step 6, Lab 1 is over. Send one message of its own, with no
+question tool:
+
+1. A header line, **Lab 1 complete**.
+2. What they built, in three or four short lines, in plain words: their model, the report, the
+   questions it answered, the data app, and who sees what.
+3. That this is a good place for a break, or for the presenter's slides.
+4. "When you're ready, in Claude Code type *start lab 2*."
+
+Write the tour bar's break state (`reference/tour-bar.md`): `"current": "lab-break"`, `done` with
+the six Lab 1 ids, `show.summary` (what they built, cut to two lines) and `show.do` (the one line
+of item 4). The tour bar shows Lab 1 checked, "Lab 1 complete", and its **All steps** page.
+
+Then do nothing until the person asks. If they ask something else, answer it, and end on the same
+line about *start lab 2*. Any words that mean "start Lab 2" start it.
 
 ## Lab 2: walk through a real optimization
 
-Lab 2 is a walkthrough, not hands-on. Open it with one line: "In Lab 2 we switch to a ready-made
-app and model, and walk through a real optimization we ran on it." Say it is a recording, made on
-December 9, and that nothing in it reruns live. Load `feederwatch-reference` (labs.md, "If you're
-behind") and the recording (labs.md, "Lab 2", whose first command fetches it if Step 1 did
-not), check each load answered 200, and show the
-optimization app on the board. Never run an evaluation or an optimization loop, and never apply
-a change to the person's own package.
+Lab 2 is a walkthrough of a recording, not hands-on. The optimization app walks the person
+through it with its own guide, in bubbles on its own pages; you set it up, stay out of its way,
+and answer questions. Follow `reference/lab2.md`, part by part. In short:
 
-Walk through it in three stops, one message each, each ending with "Next stop?" as a choice:
+1. **Open.** Link back to Lab 1 in a sentence or two, then load the reference model and the
+   recording, and show the app's How it works page.
+2. **Quality.** Open the app with its quality guide: one real question, from wrong to right.
+3. **Latency.** Open it with its latency guide: one slow query, made fast.
+4. **Close.** The Overview, with one line on what changed overall, read from the page.
 
-1. **Quality.** Show http://localhost:4000/environments/recordings/packages/feederwatch-optimization/index.html?target=feederwatch#/life-of-a-question , then the Overview, http://localhost:4000/environments/recordings/packages/feederwatch-optimization/index.html?target=feederwatch#/ . Say the "Before and
-   after" numbers as the app says them, then show the kept change's code from
-   `examples/feederwatch-evals/recorded-run/edits/` with one sentence on what it does.
-2. **Speed.** Show http://localhost:4000/environments/recordings/packages/feederwatch-optimization/index.html?target=feederwatch#/life-of-a-stored-table , then the Latency page, http://localhost:4000/environments/recordings/packages/feederwatch-optimization/index.html?target=feederwatch#/latency . This run
-   used a bigger dataset than the person's: every FeederWatch season since 1988-89, 45 million
-   counts, behind a ten-tile dashboard. Show `examples/feederwatch-evals/latency/slow-to-fast.diff`
-   with one sentence on what it does. Never run `fetch.sh --all` or load the slow and fast
-   packages unless the person asks.
-3. **The record.** Show the runs' pages from the table in `examples/feederwatch-evals/README.md`
-   ("Each page below is that address plus the part after `#`"), as full addresses, and say that in
-   real use each kept change would be a pull request a person reviews.
-
-Tell one story: the score before, the change kept, the score after. Leave out older runs, voided
-tries and anything else in the app unless the person asks. If a change was not kept, say why in
-one sentence, in the words the app uses, and move on.
+Nothing reruns live. Never run an evaluation or an optimization loop, and never apply a change to
+the person's own package. Every number you say comes from the app's pages, never from memory.
 
 ## Rules that hold throughout
 
 - Work only in `examples/intro-to-publisher/work/`. Never edit the reference model in
   `examples/feederwatch/` or the eval sets.
-- Locally there are no users. When you query "as" someone, say you are sending givens by hand, and
-  that the rules enforce a policy only behind a gateway that authenticates people.
+- Publisher logs no one in. Each request says who it is for (Publisher calls these values givens,
+  for example "analyst, New York"). When you query "as" someone, say that you are filling these in
+  by hand. On a laptop anyone can pick anyone, so the rules show how access behaves but lock
+  nothing. In a real deployment, a gateway in front of Publisher logs the person in, fills these in
+  from their account and replaces any the request sent. That holds only while the gateway is the
+  only way to reach Publisher; a caller who can reach its ports directly can send any values.
 - Step 4 teaches the search in `get_context`, which only the Malloy tools have. If they are
   missing, ask the person to reconnect `/mcp` first, and do not answer it over REST.
-- **Lab 2 is step 6, a walkthrough of the pre-built example** (see "Lab 2"). Step 5 ends by
-  offering "Next: walk through a real optimization?" Whatever the person says to start Lab 2
-  ("Switch to the example", "Check it with an agent", "Make it fast", or a yes), switch first:
-  never run Lab 2 on their own package.
+- **Lab 2 is step 7, a walkthrough of the pre-built example** (see "Lab 2"). Step 6 ends at the
+  break. Whatever the person says to start Lab 2 (*start lab 2*, "Make it fast", or a yes), switch
+  first: never run Lab 2 on their own package.
 - Use the names `get_context` and `list_packages` return, verbatim. Never guess a field.
-- At the end, list what was built with the page to open for each, and leave the server running so
-  the links work. Above the list, say how to stop it (stop the background task, or `Ctrl-C` in its
-  terminal) and how to start it again later (`npm start` in `examples/intro-to-publisher/work/`).
+- **Answer from the model, never the raw sources.** Query only the sources the person's
+  `index.malloy` exports. Never query a source that reads a raw table directly: the starter the
+  package generator wrote, a `*_raw` source or file, or a base source the model builds on. Those
+  skip the model's rules, such as which rows count. If a query touched one, run it again on the
+  model's source and say why in one line.
+- At the end, write `done` with every task the person finished: the tour bar then opens on its
+  **All steps** page, so they can click back through every step. Then list what was built with
+  the page to open for each, and leave the server running so the links work. Above the list, say
+  how to stop it (stop the background task, or `Ctrl-C` in its terminal) and how to start it
+  again later (`npm start` in `examples/intro-to-publisher/work/`).

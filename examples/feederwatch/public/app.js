@@ -166,7 +166,7 @@ function irruptions({ top = 10, span = 12 } = {}) {
     group_by: species_name
     aggregate: seasons is count(), high is reported_on.max(), low is reported_on.min(), swing is reported_on.max() / nullif(reported_on.min(), 0)
     nest: by_season is { group_by: season, reported_on; order_by: season }
-    having: seasons = 4 and high >= 0.01
+    having: seasons = ${(S.known.season || []).length || 4} and high >= 0.01
     order_by: swing desc
     limit: ${top}
   }`
@@ -276,8 +276,9 @@ function catsByHousing({ metric = 'species_per_checklist', span = 12 } = {}) {
       const sorted = HOUSING_ORDER.map((o) => rows.find((r) => r.housing === o)).filter((r) => r && Number.isFinite(r.no_cats) && Number.isFinite(r.with_cats))
       if (!sorted.length) return null
       const more = sorted.filter((r) => r.with_cats > r.no_cats).length
+      const less = sorted.filter((r) => r.with_cats < r.no_cats).length
       return more === sorted.length ? ['In ', { b: `every one of the ${sorted.length} housing densities` }, `, checklists at sites with cats recorded a little more, not less.`]
-        : more === 0 ? ['In every housing density, checklists at sites with cats recorded ', { b: 'less' }, '.']
+        : less === sorted.length ? ['In every housing density, checklists at sites with cats recorded ', { b: 'less' }, '.']
           : [`In ${more} of ${sorted.length} housing densities, checklists at sites with cats recorded more.`]
     },
   })
@@ -424,7 +425,7 @@ function birds() {
 
 function sites() {
   return [
-    pageHead('Sites and their yards', 'Each participant describes the count site every season: how built-up it is, whether there are cats, how many feeders. Here is what goes with a busier feeder, and every site that counted.'),
+    pageHead('Sites and their yards', 'Each participant describes the count site every season: how built-up it is, whether there are cats, how many feeders. Here is what goes with a busier feeder, and the 500 sites with the most checklists.'),
     seasonStrip(),
     blocks(
       catsByHousing(),
