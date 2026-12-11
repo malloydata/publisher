@@ -180,6 +180,14 @@ describe("a database BigQuery table with no dataset is refused at plan", () => {
          ]),
       );
       expect(warnings.every((w) => w[2] === "warn")).toBe(true);
+      // Each source refused here warns for itself, `unnamed` included.
+      for (const subject of ["bare", "unnamed", "mz_bare"]) {
+         expect(warnings).toContainEqual([
+            "materialize-not-built",
+            subject,
+            "warn",
+         ]);
+      }
       expect(
          messages.some((m) => m?.includes("where a table needs a dataset")),
       ).toBe(true);
