@@ -61,7 +61,7 @@ Three rules hold across every front end. Each is stated here once; the sections 
 
 | Front end | Reads | Reconciles against | Exports to | Where it is planned |
 | --- | --- | --- | --- | --- |
-| **MetricFlow** | `semantic_manifest.json` (dbt-core 1.12, dbt-oss 2.x); `manifest.json` for docs and tests, `catalog.json` for column types | `mf query`, run outside Publisher | not planned (dbt gets exposures, [S8](dbt-roadmap.md#the-open-source-primitives)) | [P2](dbt-roadmap.md#phases), first, because it is lossless |
+| **MetricFlow** | `semantic_manifest.json` (dbt-core 1.12, dbt-oss 2.x); `manifest.json` for docs and tests, `catalog.json` for column types | `mf query`, run outside Publisher in v1 | not planned (dbt gets exposures, [S8](dbt-roadmap.md#the-open-source-primitives)) | [P2](dbt-roadmap.md#phases), first, because it is lossless |
 | **Apache Ossie** (formerly OSI) | `osi_document.json`, 0.1.1 and 0.3, through a thin adapter each | whatever engine produced the document, if it has one | `osi_document.json` | [P2b](dbt-roadmap.md#phases) |
 | **Snowflake semantic views** | the Ossie front end over `SYSTEM$READ_OSSIE_YAML_FROM_SEMANTIC_VIEW`, plus a Snowflake profile filled from the document's `SNOWFLAKE` custom extension, or from `DESCRIBE SEMANTIC VIEW` / `GET_DDL` where the extension does not carry it | `SEMANTIC_VIEW(...)` queries on the same connection | `CREATE OR ALTER SEMANTIC VIEW`, or an Ossie document for `SYSTEM$CREATE_SEMANTIC_VIEW_FROM_OSSIE_YAML` ([SV3](#7-export)) | [SV1–SV3](dbt-roadmap.md#the-snowflake-semantic-view-track) |
 | **Databricks metric views** (new) | the metric view's own YAML, read with `DESCRIBE TABLE EXTENDED … AS JSON` | `SELECT … MEASURE(m) … GROUP BY` on the same connection | `CREATE OR REPLACE VIEW … WITH METRICS LANGUAGE YAML` | MV1–MV3 (name pending: Kyle), [below](#8-databricks-metric-views) |
@@ -243,10 +243,13 @@ and an importer changes nothing in it: a test fixture in a test run, then the pa
 as a table path). So a dev environment can bind an imported `orders` to a sample, and a test can
 bind it to fixture rows, with the generated files unchanged.
 
-**Freshness: a dbt run is the package-provider case.** Publisher never runs dbt
-([ground rules](dbt-roadmap.md#ground-rules)); a dbt run, wherever it happened, signals Publisher
-through the `table-changes` core ([S6](dbt-roadmap.md#the-open-source-primitives)), the one
-implementation of inputs' [new data arrived](inputs.md#6-drift-and-recovery) event. A semantic view
+**Freshness: a dbt run is the package-provider case.** Publisher can run Apache dbt-core itself, in
+a forked child, as a pipeline origin, as it runs a dlt ingest; or it can accept an external run's
+signal (the dbt direction is described in `docs/dbt.md` and `docs/external-pipelines.md`, from a
+separate docs change). Publisher's own run emits inputs'
+[new data arrived](inputs.md#6-drift-and-recovery) batch when it finishes; an external run, wherever
+it happened, still may, through the `table-changes` core
+([S6](dbt-roadmap.md#the-open-source-primitives)), the one implementation of that event. A semantic view
 or a metric view is not a pipeline and emits no such signal; its base tables change whenever
 whatever builds them runs, and the binding check and stored-table freshness cover them as they
 cover any plain relation ([inputs §4](inputs.md#4-the-binding-check),
@@ -289,10 +292,11 @@ still worth knowing about, and one that does not is the finding that matters.
 **Where the expected value comes from.** The testing design's expectations are literal rows
 (`expect.rows`) or a reviewed golden file (`expect.file`). Upstream engines split into two kinds:
 
-- **An engine Publisher may not run: MetricFlow.** Publisher never runs dbt, and `mf query` is dbt
-  tooling. The expected value is captured outside Publisher (by the CLI, in the developer's
-  environment or CI, where dbt already runs) into a golden file the test names with `expect.file`.
-  This needs nothing new from the runner.
+- **An engine outside Publisher in v1: MetricFlow.** Running `mf query` inside Publisher's dbt
+  runner is future work, not v1: it needs its own image and its own security review. In v1 the
+  expected value is captured outside Publisher (by the CLI, in the developer's environment or CI,
+  where MetricFlow is installed) into a golden file the test names with `expect.file`. This needs
+  nothing new from the test runner.
 - **An engine that is a query on the same connection: Snowflake `SEMANTIC_VIEW(...)`, Databricks
   `MEASURE()`.** The expected value is a SQL statement the runner sends on the source's own
   connection, in the same run, so both sides read the same data. This needs one new expectation
@@ -574,8 +578,8 @@ view over `samples.tpch` (the one the Databricks tutorial builds) is the candida
 - **Access controls in either direction.** An import brings no access rules (a Snowflake row access
   policy or a Unity Catalog row filter stays in the warehouse, where it still applies to what
   Publisher reads with its own credential); an export carries none out.
-- **Fixture runs of reconciliation.** The upstream engine lives in the warehouse, or in dbt tooling
-  Publisher does not run, so reconciliation is `on="data"` only.
+- **Fixture runs of reconciliation.** The upstream engine lives in the warehouse, or, for
+  MetricFlow, outside Publisher in v1, so reconciliation is `on="data"` only.
 
 ## 10. Governance and security
 
@@ -639,7 +643,8 @@ Decided (carried from the dbt roadmap and inputs, or by this page's three rules)
 5. **Export is lossy and reports what it drops.** Access controls never travel; the docs recommend
    the target's own controls.
 6. **Querying through a semantic view or a metric view is not a supported path.**
-7. **Publisher never runs dbt, and never runs export DDL.**
+7. **Publisher can run Apache dbt-core as a pipeline child, or accept an external run; it never
+   runs export DDL.**
 8. **The importer never writes a materialization annotation on its own initiative;** it may
    suggest one as a `fix`, whose edit is a line in the annotations file (decision 18).
 
@@ -653,7 +658,9 @@ Decided by Kyle on the draft (2026-12-11), each with the reason the other option
    in the contracts file lost because a contract names no connection; a separate importer-owned
    contracts file lost to one file per connection. Inputs' §1 example now uses this layout. The
    authored `contracts/` files are distinct from the version's stored `contracts.malloy`, which
-   Publisher captures or infers at publish ([inputs §2](inputs.md#2-contracts)).
+   Publisher captures or infers at publish ([inputs §2](inputs.md#2-contracts)). This is the rule
+   for every importer, dbt included: `docs/dbt.md` follows it, with no `bindings/` directory and no
+   `dbt.bindings` key, whether Publisher runs dbt-core or reads an external run's artifacts.
 10. **Declared `::T` from P2, the first import;** generated and contracts files carry
     `##! experimental.virtual_source`. Waiting for P4 lost because the offline `dbt check` and
     fixture checks need the type from the start.
@@ -663,7 +670,8 @@ Decided by Kyle on the draft (2026-12-11), each with the reason the other option
     end lost because the mapping, and so its findings, is shared.
 12. **MetricFlow expected values: both** committed goldens over pinned data, and an expected
     directory supplied per run for live projects, through a runner flag (name pending: Kyle).
-    Either alone fails one of the two cases.
+    Either alone fails one of the two cases. This is v1: running `mf query` in Publisher's dbt
+    runner is future work, with its own image and security review.
 13. **Reconciliation tests per import:** every metric at the total and by its time grain, plus a
     capped sample of dimensions, with untested slices reported as a finding; the cap's form is
     designed with testing T7. Every metric by every dimension lost on large models.
