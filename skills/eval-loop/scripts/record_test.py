@@ -5220,7 +5220,7 @@ class HistoryAppTest(unittest.TestCase):
         imports: a page whose kit is missing loads blank."""
         self.build("--new-package")
         public = self.copy / "public"
-        for f in ("index.html", "app.js", "app.css", "words.js", "kit/kit.js", "kit/kit.css", "kit/themes.css",
+        for f in ("index.html", "app.js", "app.css", "words.js", "guide.js", "kit/kit.js", "kit/kit.css", "kit/themes.css",
                   "kit/vendor/d3.min.js"):
             self.assertTrue((public / f).is_file(), f)
         self.assertFalse((public / "words.test.mjs").exists())

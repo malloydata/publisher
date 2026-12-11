@@ -412,7 +412,7 @@ test('no string the app shows uses a retired word', async () => {
     for (const m of code.matchAll(/'((?:[^'\\\n]|\\.)*)'|"((?:[^"\\\n]|\\.)*)"|`((?:[^`\\]|\\.)*)`/g)) out.push(m[1] ?? m[2] ?? m[3])
     return out
   }
-  for (const file of ['app.js', 'words.js']) {
+  for (const file of ['app.js', 'words.js', 'guide.js']) {
     const shown = strings(withoutRetiredList(readFileSync(new URL(file, import.meta.url), 'utf8')))
     for (const [word, use] of RETIRED_WORDS) {
       const hit = shown.find((t) => t.toLowerCase().includes(word))
@@ -424,7 +424,7 @@ test('no string the app shows uses a retired word', async () => {
 // confirm_run_id) is a word of the rows, never shown: only prose, a string with a space, is checked.
 test('no string the app shows says confirm', async () => {
   const { readFileSync } = await import('node:fs')
-  for (const file of ['app.js', 'words.js']) {
+  for (const file of ['app.js', 'words.js', 'guide.js']) {
     const code = withoutRetiredList(readFileSync(new URL(file, import.meta.url), 'utf8')).replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:'"`\\])\/\/.*$/gm, '$1')
     const shown = [...code.matchAll(/'((?:[^'\\\n]|\\.)*)'|`((?:[^`\\]|\\.)*)`/g)].map((m) => (m[1] ?? m[2]).replace(/\$\{[^}]*\}/g, ''))
     const hit = shown.find((t) => / /.test(t) && /confirm/i.test(t))
@@ -451,7 +451,7 @@ test('a candidate status never reads Rejected, Void or Refused', async () => {
   assert.ok(timeline, 'history_model.py writes a candidate line into the run timeline')
   for (const m of timeline.matchAll(/then '([^']*)'/g)) assert.doesNotMatch(m[1], banned, `timeline: ${m[1]}`)
   // The app's own words: a word shown, capitalised, as a status or the start of a sentence.
-  for (const file of ['app.js', 'words.js']) {
+  for (const file of ['app.js', 'words.js', 'guide.js']) {
     const shown = [...read(file).replace(/\/\/.*$/gm, '').matchAll(/'([^'\n]*)'|`([^`]*)`/g)].map((m) => m[1] ?? m[2])
     const hit = shown.find((t) => /\b(Rejected|Void|Voided|Refused)\b/.test(t))
     assert.equal(hit, undefined, `${file} shows "${hit}"`)
@@ -1228,4 +1228,136 @@ test('the headline is first → latest, each the average of its tries, with the 
   assert.equal(runChange(rq, 'b', 'quality'), null)
   const rl = [{ workflow_run_id: 'b', p50_ms: 25, p95_ms: 2017 }, { workflow_run_id: 'b', p50_ms: 26, p95_ms: 823 }]
   assert.equal(runChange(rl, 'b', 'latency'), 'typical query about the same (25 ms → 26 ms), slowest 5% 2.02 s → 0.82 s')
+})
+
+// ---- The guides (guide.js): which question and which query they follow ----
+const { pickQuestion, missedField, usedAddition, pickSlowQuery, allSameRows, annotationFor, qualitySteps, latencySteps } = await import('./guide.js')
+const FIRST = { open_run_id: 'q-1a', right_avg: 77.5, answers: 88, right_tries: '81, 74' }
+const LATEST = { open_run_id: 'q-9a', right_avg: 86.5, answers: 88, right_tries: '87, 86' }
+const QMARKERS = [{ kind: 'quality', candidate_id: 'c1', change_n: 1, candidate_name: 'Quality change 1: species totals' }, { kind: 'quality', candidate_id: 'c3', change_n: 3, candidate_name: 'Quality change 2: sites with cats' }, { kind: 'latency', candidate_id: 'c2', change_n: 2, candidate_name: 'Latency change 1: tables' }]
+const ans = (qid, outcome, extra = {}) => ({ key: `run|${qid}|0`, qid, outcome, verdict: outcome === 'right' ? 'match' : 'no_match', question: `Q ${qid}?`, ...extra })
+const aim = (qid, candidate_id, bf, cf) => ({ qid, candidate_id, is_target: true, base_failed: bf, base_attempts: 5, candidate_failed: cf, candidate_attempts: 5 })
+test('the quality guide follows a question wrong at first, right at the latest, after a kept change aimed at it', () => {
+  const firstAnswers = [ans('mallard', 'wrong', { retrieval_group: 'missed_wrong' }), ans('cats', 'wrong', { retrieval_group: 'missed_wrong' }), ans('woodpecker', 'wrong', { retrieval_group: 'not_checkable' }), ans('goldfinch', 'right')]
+  const latestAnswers = ['mallard', 'cats', 'woodpecker', 'goldfinch'].map((q) => ans(q, 'right'))
+  const evidence = [aim('mallard', 'c1', 5, 0), aim('cats', 'c3', 4, 0), aim('woodpecker', 'c3', 5, 0)]
+  const p = pickQuestion({ first: FIRST, latest: LATEST, firstAnswers, latestAnswers, evidence, markers: QMARKERS })
+  // Both mallard and cats missed a field at first; cats' change is the newer one, though mallard gained more.
+  assert.equal(p.qid, 'cats')
+  assert.equal(p.candidateId, 'c3')
+  assert.equal(p.change, 'Quality change 2')
+  assert.equal(p.missed, true)
+  assert.equal(p.firstKey, 'run|cats|0')
+  // Without a search miss anywhere, the newest change decides first, then the larger gain under it.
+  assert.equal(pickQuestion({ first: FIRST, latest: LATEST, firstAnswers: firstAnswers.map((a) => ({ ...a, retrieval_group: null })), latestAnswers, evidence, markers: QMARKERS }).qid, 'woodpecker')
+})
+test('no question qualifies: the quality guide is hidden', () => {
+  const base = { first: FIRST, latest: LATEST, markers: QMARKERS }
+  // Wrong at the latest too.
+  assert.equal(pickQuestion({ ...base, firstAnswers: [ans('a', 'wrong')], latestAnswers: [ans('a', 'wrong')], evidence: [aim('a', 'c1', 5, 0)] }), null)
+  // No change aimed at it.
+  assert.equal(pickQuestion({ ...base, firstAnswers: [ans('a', 'wrong')], latestAnswers: [ans('a', 'right')], evidence: [] }), null)
+  // The change that aimed at it was not kept (no marker), or did not help.
+  assert.equal(pickQuestion({ ...base, firstAnswers: [ans('a', 'wrong')], latestAnswers: [ans('a', 'right')], evidence: [aim('a', 'c9', 5, 0)] }), null)
+  assert.equal(pickQuestion({ ...base, firstAnswers: [ans('a', 'wrong')], latestAnswers: [ans('a', 'right')], evidence: [aim('a', 'c1', 2, 2)] }), null)
+  // Only one measurement, or none.
+  assert.equal(pickQuestion({ ...base, latest: FIRST, firstAnswers: [ans('a', 'wrong')], latestAnswers: [ans('a', 'right')], evidence: [aim('a', 'c1', 5, 0)] }), null)
+  assert.equal(pickQuestion({ ...base, first: null, firstAnswers: [], latestAnswers: [], evidence: [] }), null)
+})
+const CATS_DIFF = `diff --git a/m/feederwatch.malloy b/m/feederwatch.malloy
+--- a/m/feederwatch.malloy
++++ b/m/feederwatch.malloy
+@@ -30,6 +30,9 @@ source: observations is observations_base extend {
+   measure:
+     species_richness is count(species.species_level_code)
++
++    #(doc) Number of distinct sites that counted and reported cats.
++    sites_with_cats is count(site_id) { where: sites.has_cats }
+ }
+@@ -89,4 +92,7 @@ extend {
++    us_canada_state_count is count(state_province)
+`
+test('the part of a change the later answer used: a field it added that the later query names', () => {
+  const later = "run: observations -> { where: season_label = '2023-24'; aggregate: sites_with_cats, site_count }"
+  const earlier = 'run: sites -> { aggregate: described_site_count }'
+  assert.deepEqual(usedAddition(CATS_DIFF, later, earlier), { name: 'sites_with_cats', file: 'm/feederwatch.malloy', from: 4, to: 5 })
+  // The later query uses nothing the change added: null, and the guide points at the change's summary instead.
+  assert.equal(usedAddition(CATS_DIFF, 'run: observations -> { aggregate: site_count }', earlier), null)
+  // A name the earlier query already used is not what the change gave it; a longer name is not a match.
+  assert.equal(usedAddition(CATS_DIFF, later, 'run: x -> { aggregate: sites_with_cats }'), null)
+  assert.equal(usedAddition(CATS_DIFF, 'run: x -> { aggregate: sites_with_cats_share }', ''), null)
+  assert.equal(usedAddition(null, later, earlier), null)
+})
+test('the field search missed', () => {
+  assert.deepEqual(missedField([{ need: 'dimension:observations:season', found: true }, { need: 'measure:observations:site_count', kind: 'measure', found: false }]),
+    { need: 'measure:observations:site_count', name: 'site_count', kind: 'measure', source: 'observations' })
+  assert.equal(missedField([{ need: 'dimension:observations:season', found: true }]), null)
+})
+test('the quality guide\'s steps say what really happened', () => {
+  const pick = { qid: 'cats', firstKey: 'k1', latestKey: 'k9', candidateId: 'c3', change: 'Quality change 2', firstVerdict: 'wrong', first: FIRST, latest: LATEST,
+    missed: { need: 'measure:observations:site_count', name: 'site_count', kind: 'measure', source: 'observations' }, addition: { name: 'sites_with_cats', file: 'm/f.malloy', from: 3, to: 4 } }
+  const steps = qualitySteps(pick)
+  assert.equal(steps.length, 8)
+  assert.equal(steps[0].say, 'This is the first measurement: 77.5 of 88 answers right, the average of two tries. Click the point to open it.')
+  assert.deepEqual(steps[1].find, { guide: 'not-right', qid: 'cats' })
+  assert.match(steps[3].say, /`site_count`, a measure on observations\. Search did not return it/)
+  assert.equal(steps[5].say, 'It did not make search return `site_count`. It added a new field, `sites_with_cats`, and the later answer used it.')
+  assert.deepEqual(steps[5].find, { diff: pick.addition })
+  assert.equal(steps.at(-1).say, 'The loop does this for every question, and keeps a change only when more answers come out right: 77.5 → 86.5 of 88 here.')
+  // No missed field and no addition the later answer used: the steps say so, and point at the change's summary.
+  const plain = qualitySteps({ ...pick, missed: null, addition: null })
+  assert.equal(plain[3].say, 'Search returned everything this answer needed. The agent still built the answer wrong.')
+  assert.deepEqual(plain[5].find, { guide: 'change-lead', title: true })
+  assert.equal(plain[6].say, 'Asked again at the latest measurement: right.')
+})
+const LFIRST = { open_run_id: 'l-1', p50_ms: 709 }
+const LLATEST = { open_run_id: 'l-3', p50_ms: 26 }
+const tm = (query_id, median_ms, times_run, extra = {}) => ({ query_id, median_ms, times_run, weighted_ms: median_ms * times_run, query_text: `run: ${query_id}`, ...extra })
+const lpair = (query_id, candidate_id, extra = {}) => ({ query_id, candidate_id, candidate_run_id: `${candidate_id}-run`, base_table_id: null, candidate_table_id: 'tbl', same_rows: true, candidate_ms: 51, ...extra })
+test('the latency guide follows the query that took the most time, made fast by a kept change\'s table', () => {
+  const firstTimings = [tm('country', 11477, 40), tm('heavy', 16234, 3), tm('season', 3859, 40)]
+  const latestTimings = [tm('country', 52, 40, { stored_table: 'database' }), tm('heavy', 16000, 3), tm('season', 20, 40, { stored_table: 'database' })]
+  const markers = [{ kind: 'latency', candidate_id: 'c1', change_n: 2, candidate_name: 'Latency change 1: tables' }, { kind: 'latency', candidate_id: 'c4', change_n: 4, candidate_name: 'Latency change 3: more' }]
+  const pairs = [lpair('country', 'c4', { base_table_id: 'tbl' }), lpair('country', 'c1'), lpair('season', 'c1'), lpair('heavy', 'c9')]
+  const q = pickSlowQuery({ first: LFIRST, latest: LLATEST, firstTimings, latestTimings, pairs, markers })
+  assert.equal(q.queryId, 'country') // heavy is slower each time, but takes less of the day, and is still live
+  assert.equal(q.candidateId, 'c1') // the change that first stored it, not a later one that kept the table
+  assert.equal(q.change, 'Latency change 1')
+  assert.equal(q.firstMs, 11477)
+  assert.equal(q.latestMs, 52)
+  // Nothing answered from a table at the latest: no guide.
+  assert.equal(pickSlowQuery({ first: LFIRST, latest: LLATEST, firstTimings, latestTimings: latestTimings.map((x) => ({ ...x, stored_table: null })), pairs, markers }), null)
+  // A table that changed the rows does not count.
+  assert.equal(pickSlowQuery({ first: LFIRST, latest: LLATEST, firstTimings, latestTimings, pairs: pairs.map((p) => ({ ...p, same_rows: false })), markers }), null)
+  assert.equal(pickSlowQuery({ first: LFIRST, latest: LFIRST, firstTimings, latestTimings, pairs, markers }), null)
+  assert.equal(allSameRows(pairs, 'c1', 'c1-run'), true)
+  assert.equal(allSameRows([...pairs, lpair('x', 'c1', { same_rows: false })], 'c1', 'c1-run'), false)
+  assert.equal(allSameRows(pairs, 'nobody', null), null)
+  const steps = latencySteps({ ...q, first: LFIRST, latest: LLATEST, same: true, annotation: { line: '#(materialize) freshness.window="24h"', on: 'the checklists source', file: 'f', from: 1, to: 3 } })
+  assert.equal(steps.length, 6)
+  assert.equal(steps[1].say, 'This query took the most time: 11.5 s each time, 40 times a day. Next, the change that made it fast.')
+  assert.equal(steps[3].say, 'This is what it added to the model: `#(materialize)` on the checklists source. Publisher builds a table from it and answers the query from that table.')
+})
+const TABLE_DIFF = `diff --git a/d/feederwatch.malloy b/d/feederwatch.malloy
+--- a/d/feederwatch.malloy
++++ b/d/feederwatch.malloy
+@@ -28,6 +28,7 @@ source: observations is observations_base extend {
+   measure:
++    #(rollup) grain=["season"] freshness.window="24h"
+     species_richness is count(species.species_level_code)
+@@ -61,6 +62,7 @@ source: observations is observations_base extend {
++  #(materialize) freshness.window="24h"
+   #(doc) Birds of prey by season.
+   view: raptor_seasons is {
+@@ -123,6 +128,7 @@ source: observations is observations_base extend {
++#(materialize) freshness.window="24h"
+ #(doc) FeederWatch checklists: one row per checklist.
+ source: checklists is (
+`
+test('the annotation that built the table answering a query', () => {
+  const builds = [{ source: 'checklists', kind: 'persist', query_ids: 'cl-a,country' }, { source: 'observations__raptor_seasons__view', kind: 'persist', query_ids: 'raptors' }, { source: 'observations__rollup__season_ab12cd34', kind: 'rollup', query_ids: 'rich' }]
+  assert.deepEqual(annotationFor(TABLE_DIFF, builds, 'country'), { line: '#(materialize) freshness.window="24h"', on: 'the checklists source', file: 'd/feederwatch.malloy', from: 9, to: 11 })
+  assert.equal(annotationFor(TABLE_DIFF, builds, 'raptors').on, 'the raptor_seasons view')
+  assert.equal(annotationFor(TABLE_DIFF, builds, 'rich').on, 'a measure on observations')
+  assert.equal(annotationFor(TABLE_DIFF, builds, 'nobody'), null)
 })
