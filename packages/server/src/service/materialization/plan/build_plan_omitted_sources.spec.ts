@@ -225,6 +225,9 @@ source: by_category is orders -> { group_by: category }
       // `#@ persist` on by_category is `#(materialize)`'s synonym, which
       // plans it from the author's compile: only the rollups are omitted.
       expect(
+         Object.values(wirePlan(bad.parts)?.sources ?? {}).map((s) => s.name),
+      ).toContain("by_category");
+      expect(
          wirePlan(bad.parts)?.omittedSources?.map((o) => ({
             ...o,
             sourceID: o.sourceID.replace(bad.dir, "<pkg>"),
