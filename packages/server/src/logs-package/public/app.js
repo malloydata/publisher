@@ -11,7 +11,7 @@
 // calls), About. A page for each call, reached by clicking it anywhere it appears: what it asked for, in readable form,
 // and the queries it ran (the rows of `queries` that share its span_id).
 // The environment is read-only: the app only reads, through views logs.malloy names.
-import { dataApp, rank, share, table, pageHead, aboutPage, blocks, block, h, query, store, S, F } from './kit/kit.js'
+import { dataApp, rank, share, dataTable, pageHead, aboutPage, blocks, block, h, store, S, F } from './kit/kit.js'
 
 const MODEL = 'logs.malloy'
 
@@ -25,7 +25,11 @@ function when(v) {
   return d.toLocaleString(undefined, { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit' })
 }
 const ms = (v) => (v === null || v === undefined ? '–' : `${F.format('number', v)} ms`)
-const callerName = (v) => (v === null || v === undefined || v === '' ? 'Not named' : String(v))
+// The caller is the x-publisher-caller header (a gateway sets it from the person's login). A client that talks to
+// Publisher directly, such as Claude Code, sends none, so most local rows have no caller: say nothing rather than
+// "not named" on every row.
+const hasCaller = (v) => v !== null && v !== undefined && v !== ''
+const callerName = (v) => (hasCaller(v) ? String(v) : '–')
 /** How a call or query ended, in words: "ok" stays, anything else is said as it is stored. */
 const outcomeWords = (v) => (v === null || v === undefined ? '–' : String(v))
 
@@ -59,7 +63,7 @@ function getContextArgs(a) {
   const targets = Array.isArray(a.search_targets) ? a.search_targets : []
   if (targets.length) {
     out.push(section('What it searched for',
-      h('table', { class: 'dt plain args__table' },
+      h('table', { class: 'dt args__table' },
         h('thead', {}, h('tr', {}, h('th', { text: 'Type' }), h('th', { text: 'Text' }), h('th', { text: 'Example values' }))),
         h('tbody', {}, ...targets.map((t) => h('tr', {},
           h('td', { text: t?.target_type ? String(t.target_type) : '–' }),
@@ -140,7 +144,7 @@ function theCall() {
         facts([
           ['When', when(row.recorded_at)],
           ['Tool', row.tool],
-          ['Caller', callerName(row.caller)],
+          ['Caller', hasCaller(row.caller) ? String(row.caller) : null],
           ['Took', ms(row.duration_ms)],
           ['Outcome', outcomeWords(row.outcome)],
           ['Answer length', row.result_chars === null || row.result_chars === undefined ? null : `${F.format('number', row.result_chars)} characters`],
@@ -149,7 +153,7 @@ function theCall() {
         h('div', { class: 'args' }, ...argumentsView(row)),
       )
     },
-    headline: ([[row]]) => !row ? null : [{ b: String(row.tool) }, ` by ${callerName(row.caller)}, ${when(row.recorded_at)}: `, row.outcome === 'ok' ? 'answered ok' : { b: `ended ${outcomeWords(row.outcome)}` }, ` in ${ms(row.duration_ms)}.`],
+    headline: ([[row]]) => !row ? null : [{ b: String(row.tool) }, hasCaller(row.caller) ? ` by ${row.caller}` : '', `, ${when(row.recorded_at)}: `, row.outcome === 'ok' ? 'answered ok' : { b: `ended ${outcomeWords(row.outcome)}` }, ` in ${ms(row.duration_ms)}.`],
   })
 }
 
@@ -192,22 +196,32 @@ const callColumns = [
   { key: 'recorded_at', label: 'Time', format: when },
   { key: 'tool', label: 'Tool' },
   { key: 'caller', label: 'Caller', format: callerName },
-  // Left-aligned: the kit sets a right-aligned column flush against the next one.
-  { key: 'duration_ms', label: 'Took', format: ms, align: 'left' },
+  { key: 'duration_ms', label: 'Took', format: ms, align: 'right' },
   { key: 'outcome', label: 'Outcome', format: outcomeWords },
   { key: 'event_id', label: 'Details', format: () => 'Open' },
 ]
+
+/** A table of calls that open their page, with the Caller column only when some row has a caller. */
+function callTable({ kicker, what, view, sort = null }) {
+  return block({
+    key: `calls|${view}`, kicker, headline: null, span: 12, reserve: 44 + 34 * 12, what,
+    queries: (s) => [S.run(view, s)],
+    draw: ([rows], body) => dataTable(body, rows, {
+      columns: rows.some((r) => hasCaller(r.caller)) ? callColumns : callColumns.filter((c) => c.key !== 'caller'),
+      open: { entity: 'call', key: 'event_id' },
+      sort,
+    }),
+  })
+}
 
 function calls() {
   return [
     pageHead('Tool calls', 'Every MCP tool call this server answered in the period, newest first. Click one to see what it asked for and the queries it ran.'),
     blocks(
-      table({
+      callTable({
         kicker: 'Tool calls, newest first',
-        what: 'The 500 most recent MCP tool calls in the period, under its filters (logs.malloy, tool_calls -> call_list). Click a row to open the call.',
-        query: (s) => S.run('call_list', s),
-        columns: callColumns,
-        open: { entity: 'call', key: 'event_id' },
+        what: 'The 500 most recent MCP tool calls in the period, under its filters (logs.malloy, tool_calls -> call_list). Click a row to open the call. The Caller column shows only when a call has one: the x-publisher-caller header, which a gateway sets.',
+        view: 'call_list',
       }),
     ),
   ]
@@ -239,7 +253,7 @@ function queriesBySource() {
 /** A plain table of rows, every column formatted by its spec: for a block that reads a source other than the app's. */
 function plainTable(body, rows, columns) {
   const num = (c) => c.align === 'right' || c.format === 'number'
-  body.append(h('div', { class: 'dt__scroll' }, h('table', { class: 'dt plain' },
+  body.append(h('div', { class: 'dt__scroll' }, h('table', { class: 'dt' },
     h('thead', {}, h('tr', {}, ...columns.map((c) => h('th', { class: num(c) ? 'num' : null, text: c.label })))),
     h('tbody', {}, ...rows.map((r) => h('tr', {}, ...columns.map((c) => h('td', { class: num(c) ? 'num' : null, text: typeof c.format === 'function' ? c.format(r[c.key]) : c.format ? F.format(c.format, r[c.key]) : String(r[c.key] ?? '–') }))))))))
 }
@@ -251,12 +265,10 @@ function summary() {
       rank({ field: 'tool', metric: 'call_count', top: 15, extra: ['failed_count', 'mean_duration_ms'], kicker: 'Calls by tool' }),
       share({ field: 'outcome', metric: 'call_count', kicker: 'Calls by outcome' }),
       queriesBySource(),
-      table({
+      callTable({
         kicker: 'The slowest calls',
         what: 'The ten slowest MCP tool calls in the period, under its filters (logs.malloy, tool_calls -> slowest). Click a row to open the call.',
-        query: (s) => S.run('slowest', s),
-        columns: callColumns,
-        open: { entity: 'call', key: 'event_id' },
+        view: 'slowest',
         sort: { key: 'duration_ms', desc: true },
       }),
     ),
@@ -267,7 +279,7 @@ function about() {
   return aboutPage({
     lede: 'What this server did, read from its own logs store. Publisher writes one row per MCP tool call and one per query within a few seconds of it.',
     notes: [
-      { title: 'What is kept', text: 'For each tool call: when, the tool, the caller (the x-publisher-caller header, when the client sends one), how long it took, how it ended, and what it sent. For each query: its source, model, how long it took, where it was answered from, and its error code when it failed, never the error message.' },
+      { title: 'What is kept', text: 'For each tool call: when, the tool, the caller (the x-publisher-caller header, which a gateway sets; a client talking to Publisher directly sends none, and its name is not kept), how long it took, how it ended, and what it sent. For each query: its source, model, how long it took, where it was answered from, and its error code when it failed, never the error message.' },
       { title: 'What is hidden', text: 'Given and filter values in a call’s arguments are stored as ?. Arguments longer than 16,000 characters are cut. Values of #(secure) givens are never stored.' },
       { title: 'How a call and its queries meet', text: 'A query an MCP tool ran was written inside that call’s span, so it carries the call’s span_id. A call’s page lists the queries with its span_id.' },
       { title: 'How long it is kept', text: 'Rows older than PUBLISHER_LOGS_RETENTION_DAYS (30 by default) are deleted.' },

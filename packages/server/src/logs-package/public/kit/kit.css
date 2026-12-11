@@ -199,7 +199,15 @@ code, pre { font-family: var(--mono); }
 .back__deep { margin-top: 16px; }
 .back__deep summary { cursor: pointer; font-size: 13px; font-weight: 500; color: var(--accent); }
 .back__query { margin-top: 10px; }
-.back pre { background: var(--paper); border-radius: 6px; padding: 10px 12px; white-space: pre-wrap; word-break: break-word; font-size: 12px; line-height: 1.5; margin: 0 0 6px; color: var(--body); }
+.back__label { margin: 12px 0 4px; font-size: 12px; font-weight: 500; color: var(--ink); }
+.back__tabs { display: inline-flex; gap: 2px; padding: 2px; margin-bottom: 4px; border: 1px solid var(--rule); border-radius: 7px; }
+.back__tab { height: 24px; padding: 0 10px; border-radius: 5px; font-size: 12px; color: var(--muted); }
+.back__tab:hover { color: var(--ink); background: var(--hover); }
+.back__tab[aria-pressed="true"] { color: var(--ink); background: var(--hover); font-weight: 500; }
+.back__code { background: var(--paper); border-radius: 6px; padding: 10px 12px; white-space: pre-wrap; word-break: break-word; font-size: 12px; line-height: 1.5; margin: 0 0 6px; color: var(--body); max-height: 280px; overflow: auto; }
+.back__code[data-lang="sql"] { white-space: pre; word-break: normal; }
+.entity__how { margin-top: 10px; max-width: 760px; font-size: 14px; }
+.entity__how .back__code { background: var(--hover); }
 .back__path { margin: 0 0 6px; font: 11px/1.5 var(--mono); color: var(--muted); }
 .back__meta { display: flex; align-items: center; justify-content: space-between; font-size: 12px; color: var(--faint); }
 .back__rows { overflow: auto; max-height: 200px; margin-top: 6px; }
@@ -353,15 +361,19 @@ tr.is-breach td.rank__name, tr.is-watch td.rank__name, tr.is-ok td.rank__name { 
 .dt__count { color: var(--faint); font-size: 12px; margin-right: auto; }
 .dt__scroll { overflow-x: auto; }
 .dt { width: 100%; border-collapse: collapse; font-size: 13px; }
-.dt th { text-align: left; font-weight: 500; color: var(--faint); font-size: 12px; padding: 0; border-bottom: 1px solid var(--rule-strong); white-space: nowrap; }
-.dt th button { padding: 6px 12px 8px 0; display: inline-flex; gap: 4px; }
+.dt th { text-align: left; font-weight: 500; color: var(--faint); font-size: 12px; padding: 6px 8px 8px; border-bottom: 1px solid var(--rule-strong); white-space: nowrap; }
+.dt th button { padding: 0; display: inline-flex; gap: 4px; vertical-align: bottom; }
 .dt th.num { text-align: right; }
-.dt th.num button { flex-direction: row-reverse; padding: 6px 0 8px 12px; }
+.dt th.num button { flex-direction: row-reverse; }
 .dt th button:hover { color: var(--ink); }
 .dt__sort { width: 0.8em; color: var(--accent); }
-.dt td { padding: 8px 12px 8px 0; border-bottom: 1px solid var(--rule); color: var(--body); white-space: nowrap; max-width: 320px; overflow: hidden; text-overflow: ellipsis; }
+.dt td { padding: 8px; border-bottom: 1px solid var(--rule); color: var(--body); white-space: nowrap; max-width: 320px; overflow: hidden; text-overflow: ellipsis; }
 .dt td:first-child { color: var(--ink); font-weight: 500; }
-.dt td.num { text-align: right; padding: 8px 0 8px 12px; font-variant-numeric: tabular-nums; }
+.dt td.num { text-align: right; font-variant-numeric: tabular-nums; }
+/* Every cell is padded 8px on both sides, so any two neighbours, left or right aligned, stand 16px apart; the table's
+   outer edges stay flush with the block. */
+.dt th:first-child, .dt td:first-child { padding-left: 0; }
+.dt th:last-child, .dt td:last-child { padding-right: 0; }
 .dt tr.is-link { cursor: pointer; }
 .dt tbody tr:hover td { background: var(--hover); }
 .dt td a { text-decoration: none; }
