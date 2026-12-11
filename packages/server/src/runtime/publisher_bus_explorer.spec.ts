@@ -28,7 +28,7 @@ import {
 /**
  * The order explorer for the data-app bus. A browser has one task source per receiving window and one per
  * MessagePort, and nothing orders a message on one against a message on another. Each scenario below runs the
- * real page runtime wired to each real host, under many orderings of those sources, and four invariants are
+ * real page runtime wired to each real host, under many orderings of those sources, and five invariants are
  * checked at rest. The expected values come from a reference model of the contract that reads only the
  * scenario's own steps, never anything the run produced.
  *
@@ -116,7 +116,7 @@ async function runSchedule(
             : random
               ? Math.floor(random() * sources.length)
               : 0;
-      if (pick >= sources.length) {
+      if (!Number.isInteger(pick) || pick < 0 || pick >= sources.length) {
          diverged = true;
          pick = sources.length - 1;
       }
@@ -195,14 +195,14 @@ type Step =
    | { t: "mount"; token?: TokenMode; again?: true; deaf?: true }
    | { t: "page"; loading?: true }
    | { t: "set"; patch: Json }
-   | { t: "register"; via: "onGivensChange" | "on" | "silent" }
+   | { t: "register" }
    | { t: "handle"; type: string }
    | { t: "emit"; name: string }
    | { t: "send"; patch: Json }
    | { t: "load" }
    | { t: "dcl" }
    | { t: "destroy" }
-   // The host sends `patch` when it hears the page now handles givens.set, from inside host.on("handles.changed").
+   // The host sends `patch` when it hears the page now takes givens.set, from inside host.on("handles.changed").
    | { t: "sendOnHandles"; patch: Json }
    // `binds`: the page's bind reaches it during this step. The model takes it at the step's end, so an advance that
    // spans the bind (a host's 10 s bound) is the length of that wait and no more.
@@ -241,8 +241,7 @@ const s = {
       ({ t: "mount", token, ...o }) as Step,
    page: (o: { loading?: true } = {}) => ({ t: "page", ...o }) as Step,
    set: (patch: Json) => ({ t: "set", patch }) as Step,
-   register: (via: "onGivensChange" | "on" | "silent" = "onGivensChange") =>
-      ({ t: "register", via }) as Step,
+   register: () => ({ t: "register" }) as Step,
    handle: (type: string) => ({ t: "handle", type }) as Step,
    emit: (name: string) => ({ t: "emit", name }) as Step,
    sendOnHandles: (patch: Json) => ({ t: "sendOnHandles", patch }) as Step,
@@ -259,12 +258,10 @@ const s = {
 // ---------------------------------------------------------------------------------------------------------------
 // The reference model: what the contract says the page and the host end with, from the steps alone. A page applies
 // givens patches in the order it takes them: its own setGivens when made, the bind's givens at the bind when it has a
-// givens handler, the host's sends on arrival once it has one. Before it has one it keeps the bind's givens and each
-// givens.set, merged in arrival order (a null stays a tombstone), and applies them all when it first takes givens.set.
-// The host holds what it sent, merged, and a report from a page that handles givens.set replaces that whole.
-// A page reports only a store it has set (its own setGivens, or the built-in handler's); one whose own givens.set handler
-// keeps what it is given elsewhere ("silent") leaves the store and the host's held alone, and is not told back what a bind
-// carried to it.
+// givens listener, the host's sends on arrival once it has one. Before it has one it keeps the bind's givens and each
+// givens.set, merged in arrival order (a null stays a tombstone), and applies them all when it first registers.
+// The host holds what the page last reported, with the sends the page has not yet answered over it; until a report from
+// a page that takes givens, what it sent, merged. A page reports only a store it has set.
 
 type Exemption = "i" | "ii" | "iii" | "iv";
 interface Expectation {
@@ -279,12 +276,8 @@ interface Expectation {
    // A reload at rest, whose new document takes givens, starts with the previous document's store.
    carries: boolean;
    previousStore: Json;
-   // The store was set, by the page or by the built-in handler: only then does the host owe a report of it.
+   // The store was set, by the page or by a givens.set: only then does the host owe a report of it.
    touched: boolean;
-   // The page has a silent handler; what it last was given (a push, or the bind's givens), null when nothing.
-   silentGot?: Json | null;
-   // The host hears no report from this document: its store was never set, or its handler took the bind's givens and no setGivens followed the bind.
-   quiet: boolean;
 }
 
 const apply = (base: Json, patch: Json): Json => {
@@ -315,9 +308,7 @@ interface ModelDoc {
    store: Json;
    seed: Json;
    registered: boolean;
-   silent: boolean;
    touched: boolean;
-   got: Json | null;
    boundTo: ModelHost | null;
    // Its host was destroyed while it was bound, and none has said hello since: what it posts goes to a closed port.
    orphaned: boolean;
@@ -325,13 +316,6 @@ interface ModelDoc {
    released: boolean;
    helloAt?: number;
    sets: number;
-   // A setGivens made since the latest bind: a silent handler's page reports from then on.
-   setAfterBind: boolean;
-   // Had its own givens.set handler when the latest bind came, so that bind's givens went to it and nothing was reported back.
-   silentAtBind: boolean;
-   // What the page last told its link, and whether it has told it anything since the latest bind: the host keeps a report from a link that does not take givens yet.
-   told: Json;
-   reported: boolean;
 }
 
 function reference(steps: readonly Step[]): Expectation {
@@ -349,6 +333,8 @@ function reference(steps: readonly Step[]): Expectation {
    let previousStore: Json = {};
    let reaction: Json | null = null;
    const sends: Json[] = [];
+   // What the host holds after a report of `store`: the sends the page has not yet taken stay over it.
+   const heldOver = (store: Json) => sends.reduce(apply, { ...store });
    // An emit not yet resolved, by step; true when it was made while bound and goes out at the next drain.
    const waiting = new Map<number, boolean>();
    const exempt: Record<number, Exemption> = {};
@@ -376,9 +362,7 @@ function reference(steps: readonly Step[]): Expectation {
       }
       if (!doc || !host?.live || host.proofAt === undefined) return;
       for (const patch of sends.splice(0)) {
-         if (doc.silent) {
-            doc.got = patch;
-         } else if (doc.registered) {
+         if (doc.registered) {
             doc.store = apply(doc.store, patch);
             doc.touched = true;
             if (isBound()) host.held = { ...doc.store };
@@ -388,31 +372,14 @@ function reference(steps: readonly Step[]): Expectation {
       }
       if (binds) {
          doc.boundTo = host;
-         doc.setAfterBind = false;
-         doc.silentAtBind = doc.silent;
          host.bindGivens = { ...host.held };
-         doc.told = { ...host.held };
-         doc.reported = false;
          const carried = Object.keys(host.held).length > 0;
-         if (doc.silent) {
-            // The handler takes a carried bind, and nothing is reported back; with none the page's own store is told.
-            if (carried) doc.got = { ...host.held };
-            else if (doc.touched) {
-               host.held = { ...doc.store };
-               doc.told = { ...doc.store };
-               doc.reported = true;
-            }
-         } else if (doc.registered) {
+         if (doc.registered) {
             doc.store = apply(doc.store, host.held);
             if (carried) doc.touched = true;
             host.held = { ...doc.store };
          } else {
             doc.seed = { ...doc.seed, ...host.held };
-            // No handler to take the bind's givens, so the page tells the host a store that differs from them.
-            if (doc.touched && canon(doc.store) !== canon(doc.told)) {
-               doc.told = { ...doc.store };
-               doc.reported = true;
-            }
          }
          if (time - host.proofAt >= PROOF_WAIT_MS) excuse("ii");
       }
@@ -453,26 +420,18 @@ function reference(steps: readonly Step[]): Expectation {
             break;
          case "page": {
             if (waiting.size > 0) excuse("iv");
-            // A silent page's store does not speak for what the host holds: I1 checks the next document against held.
-            reloadAtRest =
-               !!doc && isBound() && doc.registered && !dirty && !doc.silent;
+            reloadAtRest = !!doc && isBound() && doc.registered && !dirty;
             previousStore = doc ? doc.store : {};
             doc = {
                store: {},
                seed: {},
                registered: false,
-               silent: false,
                touched: false,
-               got: null,
                boundTo: null,
                orphaned: false,
                startAt: time,
                released: !step.loading,
                sets: 0,
-               setAfterBind: false,
-               silentAtBind: false,
-               told: {},
-               reported: false,
             };
             if (host) {
                host.live = false;
@@ -484,29 +443,13 @@ function reference(steps: readonly Step[]): Expectation {
          }
          case "set":
             doc!.sets++;
-            if (isBound()) doc!.setAfterBind = true;
             doc!.touched = true;
             doc!.store = apply(doc!.store, step.patch);
-            if (isBound() && canon(doc!.store) !== canon(doc!.told)) {
-               doc!.told = { ...doc!.store };
-               doc!.reported = true;
-            }
-            if (isBound() && doc!.registered) host!.held = { ...doc!.store };
+            if (isBound() && doc!.registered) host!.held = heldOver(doc!.store);
             dirty = true;
             break;
          case "register":
-            if (step.via === "silent") {
-               const first = !doc!.registered;
-               doc!.registered = true;
-               doc!.silent = true;
-               // Only the first handler changes the handles, which promote the link's last report, if it made one, to what the host holds.
-               if (first && isBound() && doc!.reported) {
-                  host!.held = { ...doc!.store };
-               }
-               // The handler is handed the whole seed, tombstones too.
-               if (Object.keys(doc!.seed).length > 0) doc!.got = doc!.seed;
-               doc!.seed = {};
-            } else if (!doc!.registered) {
+            if (!doc!.registered) {
                doc!.registered = true;
                // Only a seed that changes the store sets it: a tombstone on a key it lacks does nothing.
                const seeded = apply(doc!.store, doc!.seed);
@@ -514,7 +457,7 @@ function reference(steps: readonly Step[]): Expectation {
                doc!.store = seeded;
                doc!.seed = {};
                if (isBound()) {
-                  host!.held = { ...doc!.store };
+                  host!.held = heldOver(doc!.store);
                   // The host answers the handles it hears at this registration; scenarios arm the reaction only with the page bound.
                   if (reaction) {
                      host!.held = apply(host!.held, reaction);
@@ -618,11 +561,6 @@ function reference(steps: readonly Step[]): Expectation {
       carries: reloadAtRest && doc!.registered && isBound() && doc!.sets === 0,
       previousStore,
       touched: doc!.touched,
-      silentGot: doc!.silent ? doc!.got : undefined,
-      quiet:
-         doc!.silentAtBind &&
-         !doc!.setAfterBind &&
-         Object.keys(host?.bindGivens ?? {}).length > 0,
    };
 }
 
@@ -631,6 +569,8 @@ function reference(steps: readonly Step[]): Expectation {
 
 interface Sighting {
    givens: Json[];
+   // How many binds the host had posted when it heard each of `givens`.
+   givensAfterBinds: number[];
    handles: Json[];
 }
 interface World {
@@ -649,8 +589,8 @@ interface World {
    reaction: Json | null;
    // How many givens reports the current host had heard when the current document or host began.
    mark: number;
-   // What the current document's silent givens.set handler was given, in order.
-   got: Json[];
+   // Every bind the host posted, with the channel of the proof it answered.
+   binds: { channel: unknown; givens: Json }[];
 }
 
 const canon = (v: unknown): string =>
@@ -714,8 +654,11 @@ function mountHost(
       options,
       step.again ? w.host?.api : undefined,
    );
-   const seen: Sighting = { givens: [], handles: [] };
-   api.on("givens.changed", (p) => seen.givens.push(plain(p)));
+   const seen: Sighting = { givens: [], givensAfterBinds: [], handles: [] };
+   api.on("givens.changed", (p) => {
+      seen.givens.push(plain(p));
+      seen.givensAfterBinds.push(w.binds.length);
+   });
    api.on("handles.changed", (p) => {
       const heard = plain(p);
       seen.handles.push(heard);
@@ -742,7 +685,6 @@ async function doStep(w: World, step: Step, at: number, names: string[]) {
          // The runtime sets its timers as it loads, on a clock that starts at 0.
          if (w.time !== 0) throw new Error("a page loads before time moves");
          w.mark = w.host?.seen.givens.length ?? 0;
-         w.got = [];
          // The old document is gone: its port ends close, and a hello aimed at it lands nowhere.
          if (w.page) w.link.unload();
          const page = pageIn(w.link, w.host!.api.src, {
@@ -761,18 +703,7 @@ async function doStep(w: World, step: Step, at: number, names: string[]) {
          w.page!.Publisher.setGivens(step.patch);
          break;
       case "register":
-         if (step.via === "onGivensChange") {
-            w.page!.Publisher.onGivensChange(() => {});
-         } else if (step.via === "silent") {
-            w.page!.Publisher.on("givens.set", (p: Json) => {
-               w.got.push(plain(p.givens));
-            });
-         } else {
-            const { Publisher } = w.page!;
-            Publisher.on("givens.set", (p: Json) =>
-               Publisher.setGivens(p.givens),
-            );
-         }
+         w.page!.Publisher.onGivensChange(() => {});
          break;
       case "handle":
          w.page!.Publisher.on(step.type, () => {});
@@ -823,15 +754,22 @@ function check(w: World, want: Expectation): Violation[] {
    if (canon(store) !== canon(want.store)) {
       out.push({ invariant: "I1 store", expected: want.store, seen: store });
    }
+   // The bind that bound the page is the last one the host posted: a bind for a link a newer proof replaced is never posted.
+   const bind = w.binds.at(-1);
    if (want.hostHears && w.host) {
-      // Only what this host heard from this document counts.
-      const since = w.host.seen.givens.slice(w.mark);
-      if (!want.touched || want.quiet) {
+      // Only what this host heard from this document counts: a page reports only once bound, so a report heard before the
+      // bind that bound it is from a document before it, whose report was still in flight at the reload.
+      const since = w.host.seen.givens
+         .slice(w.mark)
+         .filter(
+            (_, i) =>
+               w.host!.seen.givensAfterBinds[w.mark + i] >= w.binds.length,
+         );
+      if (!want.touched) {
          if (since.length > 0) {
             out.push({
                invariant: "I1 host",
-               expected:
-                  "no report: the store was never set, or its handler took the bind's givens",
+               expected: "no report: the store was never set",
                seen: since,
             });
          }
@@ -844,24 +782,38 @@ function check(w: World, want: Expectation): Violation[] {
                seen: last,
             });
          }
-      } else if (canon(want.bindGivens) !== canon(want.store)) {
+      } else if (canon(bind?.givens ?? {}) !== canon(want.store)) {
          out.push({
             invariant: "I1 host",
             expected: want.store,
-            seen: `nothing heard from this document; the model's bind givens ${canon(want.bindGivens)}`,
+            seen: `nothing heard from this document; the bind it got carried ${canon(bind?.givens)}`,
          });
       }
    }
-   // I5: a silent handler is handed what the host held, so a reload does not lose it.
-   if (want.silentGot !== undefined) {
-      const got = w.got.length > 0 ? w.got[w.got.length - 1] : null;
-      if (canon(got) !== canon(want.silentGot)) {
+   // I5: a host answers each proof with one bind, and the one that bound the page carries what the model has it hold.
+   const perProof = new Map<unknown, number>();
+   for (const b of w.binds) {
+      perProof.set(b.channel, (perProof.get(b.channel) ?? 0) + 1);
+   }
+   for (const n of perProof.values()) {
+      if (n !== 1) {
          out.push({
-            invariant: "I5 handler",
-            expected: want.silentGot,
-            seen: got,
+            invariant: "I5 bind",
+            expected: "one bind per proof",
+            seen: `${n} binds on one channel`,
          });
+         break;
       }
+   }
+   if (
+      want.hostHears &&
+      (!bind || canon(bind.givens) !== canon(want.bindGivens))
+   ) {
+      out.push({
+         invariant: "I5 bind",
+         expected: want.bindGivens,
+         seen: bind ? bind.givens : "no bind posted",
+      });
    }
    // I2: one host instance never hears the same snapshot twice running.
    for (const [n, h] of w.hosts.entries()) {
@@ -947,15 +899,27 @@ async function execute(
       arrivals: [],
       reaction: null,
       mark: 0,
-      got: [],
+      binds: [],
    };
    const names = [
       ...new Set(
          scenario.steps.flatMap((x) => (x.t === "emit" ? [x.name] : [])),
       ),
    ];
+   // The host's end of each channel is what it posts the bind on.
+   class RecordingChannel extends FakeMessageChannel {
+      constructor() {
+         super();
+         this.port1.onSent = (m) => {
+            if (m.type === "hello" && m.reply && m.payload?.kind === "bind") {
+               w.binds.push({ channel: this, givens: m.payload.givens });
+            }
+         };
+      }
+   }
+   hostPage.win.MessageChannel = RecordingChannel;
    // The bridge has no window to take a clock from, so it runs on the host window's.
-   globalThis.MessageChannel = FakeMessageChannel as never;
+   globalThis.MessageChannel = RecordingChannel as never;
    globalThis.setTimeout = hostPage.clock.setTimeout as never;
    globalThis.clearTimeout = hostPage.clock.clearTimeout as never;
    try {
@@ -1009,21 +973,7 @@ const SCENARIOS: Scenario[] = [
          s.page(),
          s.set({ year: 2024 }),
          s.bound,
-         s.register("onGivensChange"),
-         s.settle,
-      ],
-      store: { region: "EMEA", year: 2024 },
-   },
-   {
-      id: "late-registration-on-givens-set",
-      name: "a page that registers Publisher.on('givens.set') after its bind takes the givens the host handed it, under its own",
-      steps: [
-         s.mount(),
-         s.send({ region: "EMEA" }),
-         s.page(),
-         s.set({ year: 2024 }),
-         s.bound,
-         s.register("on"),
+         s.register(),
          s.settle,
       ],
       store: { region: "EMEA", year: 2024 },
@@ -1126,42 +1076,8 @@ const SCENARIOS: Scenario[] = [
       store: { tier: "gold" },
    },
    {
-      id: "custom-handler-across-reloads",
-      name: "a page whose own givens.set handler keeps what it is given and never calls setGivens is handed the host's givens by each reload's bind, and reports none of them back",
-      steps: [
-         s.mount("sync"),
-         s.send({ region: "EMEA" }),
-         s.page(),
-         s.register("silent"),
-         s.bound,
-         s.page(),
-         s.load,
-         s.register("silent"),
-         s.bound,
-         s.page(),
-         s.load,
-         s.register("silent"),
-         s.bound,
-      ],
-      store: {},
-   },
-   {
-      id: "custom-handler-set-after-bind",
-      name: "a page whose own givens.set handler took a bind's givens reports the store a later setGivens makes",
-      steps: [
-         s.mount("sync"),
-         s.send({ region: "EMEA" }),
-         s.page(),
-         s.register("silent"),
-         s.bound,
-         s.set({ year: 2024 }),
-         s.settle,
-      ],
-      store: { year: 2024 },
-   },
-   {
       id: "seed-tombstone",
-      name: "a null the host sends while the page has no givens handler removes the page's own key when it registers",
+      name: "a null the host sends while the page has no givens listener removes the page's own key when it registers",
       steps: [
          s.mount(),
          s.page(),
@@ -1175,47 +1091,35 @@ const SCENARIOS: Scenario[] = [
       store: {},
    },
    {
-      id: "custom-handler-replaces-held",
-      name: "a page with its own givens.set handler that also calls setGivens replaces held with its store: the host's sends are not in the next bind",
+      id: "send-and-set-then-reload",
+      name: "a host send and a page set in flight together when the frame reloads: the next document's bind carries the send over the page's report, whichever of them the host heard first",
       steps: [
          s.mount("sync"),
-         s.send({ region: "EMEA" }),
          s.page(),
-         s.set({ year: 2024 }),
+         s.register(),
          s.bound,
-         s.register("silent"),
-         s.settle,
+         s.send({ region: "EMEA" }),
+         s.set({ region: "east" }),
          s.page(),
          s.load,
-         s.set({ year: 2024 }),
+         s.register(),
          s.bound,
       ],
-      store: { year: 2024 },
+      store: { region: "EMEA" },
    },
    {
-      id: "late-silent-handler-after-a-report",
-      name: "a page whose own givens.set handler registers after it reported its store at the bind does not report it again",
-      steps: [
-         s.mount("sync"),
-         s.send({ region: "EMEA" }),
-         s.page(),
-         s.set({ year: 2024 }),
-         s.bound,
-         s.register("silent"),
-         s.settle,
-      ],
-   },
-   {
-      id: "silent-handler-keeps-a-send-after-it-reported",
-      name: "a page whose own givens.set handler keeps a host send after the page reported its store: the next document's bind carries the send as well as the report",
+      id: "second-registration-promotes-nothing",
+      name: "a second onGivensChange changes no handles, so it does not promote the page's report over what the host has sent since",
       steps: [
          s.mount("sync"),
          s.page(),
          s.set({ year: 2024 }),
          s.bound,
-         s.register("silent"),
+         s.register(),
          s.settle,
          s.send({ region: "EMEA" }),
+         s.settle,
+         s.register(),
          s.settle,
          s.page(),
          s.load,
@@ -1224,28 +1128,8 @@ const SCENARIOS: Scenario[] = [
       ],
    },
    {
-      id: "second-silent-handler-promotes-nothing",
-      name: "a second own givens.set handler changes no handles, so it does not promote the page's report over what the host has sent since",
-      steps: [
-         s.mount("sync"),
-         s.page(),
-         s.set({ year: 2024 }),
-         s.bound,
-         s.register("silent"),
-         s.settle,
-         s.send({ region: "EMEA" }),
-         s.settle,
-         s.register("silent"),
-         s.settle,
-         s.page(),
-         s.load,
-         s.register(),
-         s.bound,
-      ],
-   },
-   {
-      id: "late-silent-handler-after-no-report",
-      name: "a page whose store equals what its bind carried never reported, so a late own givens.set handler promotes nothing: the host's later send stays held for the next bind",
+      id: "late-registration-after-no-report",
+      name: "a page whose store equals what its bind carried never reported, so a late onGivensChange promotes nothing: the host's later send stays held for the next bind",
       steps: [
          s.mount("sync"),
          s.send({ region: "EMEA" }),
@@ -1254,48 +1138,13 @@ const SCENARIOS: Scenario[] = [
          s.bound,
          s.send({ tier: "gold" }),
          s.settle,
-         s.register("silent"),
+         s.register(),
          s.settle,
          s.page(),
          s.load,
          s.register(),
          s.bound,
       ],
-   },
-   {
-      id: "custom-handler-remount-after-set",
-      name: "a page whose own givens.set handler set the store after a bind does not tell a remounted host that store when the new bind carries givens",
-      hosts: [BRIDGE],
-      steps: [
-         s.mount("sync"),
-         s.page(),
-         s.register("silent"),
-         s.bound,
-         s.set({ year: 2024 }),
-         s.settle,
-         s.destroy,
-         s.mount("sync", { again: true }),
-         s.send({ region: "EMEA" }),
-         s.bound,
-      ],
-      store: { year: 2024 },
-   },
-   {
-      id: "custom-handler-remount",
-      name: "a page whose own givens.set handler took a bind's givens does not tell a remounted host the store it set earlier, until its next setGivens",
-      hosts: [BRIDGE],
-      steps: [
-         s.mount("sync"),
-         s.page(),
-         s.register("silent"),
-         s.set({ year: 2024 }),
-         s.bound,
-         s.destroy,
-         s.mount("sync", { again: true }),
-         s.send({ region: "EMEA" }),
-         s.bound,
-      ],
-      store: { year: 2024 },
    },
    {
       id: "remount-after-bind",
@@ -1705,6 +1554,13 @@ describe("the explorer's own schedule enumeration", () => {
       const fourth = seen[3];
       await runSchedule(run, fourth.vector);
       expect(order.join("")).toBe(fourth.order);
+   });
+
+   it("reports a replay pick that is negative or not a whole number as a mismatch, rather than leaving a task queued for good", async () => {
+      for (const pick of [-1, Number.NaN, 1.5]) {
+         const done = await runSchedule(queueFour, [pick]);
+         expect(done.violations.map((v) => v.invariant)).toEqual(["replay"]);
+      }
    });
 
    it("stops at the cap and samples the same schedules from the same seed", async () => {

@@ -1122,14 +1122,15 @@ describe("requests and handlers", () => {
          return "none";
       };
 
-      it("lets a page listen for app.* and givens.set only", () => {
+      it("lets a page listen for app.* only: givens come through onGivensChange", () => {
          const page = boot();
-         for (const type of ["app.ping", "app.a.b", "givens.set"]) {
+         for (const type of ["app.ping", "app.a.b"]) {
             expect(refusal(() => page.Publisher.on(type, () => {}))).toBe(
                "none",
             );
          }
          for (const type of [
+            "givens.set",
             "hello",
             "offer",
             "ready",
@@ -1264,7 +1265,7 @@ describe("givens store", () => {
       expect(changed[0].port).toBe(1);
    });
 
-   it("advertises givens.set only after onGivensChange or an own handler", async () => {
+   it("advertises givens.set only while an onGivensChange listener is held, and refuses on('givens.set')", async () => {
       const page = await boundPage();
       const off = page.Publisher.onGivensChange(() => {});
       await flush();
@@ -1278,11 +1279,13 @@ describe("givens store", () => {
          page.postedOfType("handles.changed").at(-1)!.msg.payload.handles,
       ).toEqual([]);
 
-      page.Publisher.on("givens.set", () => ({ mine: true }));
+      expect(() =>
+         page.Publisher.on("givens.set", () => ({ mine: true })),
+      ).toThrow("onGivensChange");
       await flush();
       expect(
          page.postedOfType("handles.changed").at(-1)!.msg.payload.handles,
-      ).toEqual(["givens.set"]);
+      ).toEqual([]);
    });
 
    it("applies the default givens.set handler and replies applied", async () => {
@@ -1307,6 +1310,23 @@ describe("givens store", () => {
       expect(page.postedOfType("givens.changed")).toHaveLength(1);
    });
 
+   it("posts givens.changed before it replies to the givens.set that changed its store, so a host sees the report ahead of the reply", async () => {
+      const page = await boundPage();
+      page.Publisher.onGivensChange(() => {});
+      await flush();
+      page.posted.length = 0;
+      await page.toPage(
+         envelope("givens.set", {
+            id: "r1",
+            payload: { givens: { region: "EMEA" } },
+         }),
+      );
+      expect(page.posted.map((p) => [p.msg.type, !!p.msg.reply])).toEqual([
+         ["givens.changed", false],
+         ["givens.set", true],
+      ]);
+   });
+
    it("applies givens.set sent as an event, and rejects a bad payload as handler_error", async () => {
       const page = await boundPage();
       page.Publisher.onGivensChange(() => {});
@@ -1324,7 +1344,7 @@ describe("givens store", () => {
       expect(plain(page.Publisher.givens)).toEqual({ a: 1 });
    });
 
-   it("answers givens.set unhandled, and keeps it in the seed, whenever the page has no givens handler", async () => {
+   it("answers givens.set unhandled, and keeps it in the seed, whenever the page has no givens listener", async () => {
       const page = await boundPage();
       await page.toPage(
          envelope("givens.set", { id: "r1", payload: { givens: { a: 1 } } }),
@@ -1371,20 +1391,6 @@ describe("givens store", () => {
       expect(page.postedOfType("givens.changed")).toHaveLength(1);
       page.Publisher.setGivens({ a: null });
       expect(seen).toHaveLength(2);
-   });
-
-   it("lets a page's own givens.set handler replace the default", async () => {
-      const page = await boundPage();
-      page.Publisher.on("givens.set", (p: Json) => ({ got: p.givens }));
-      await flush();
-      page.posted.length = 0;
-      await page.toPage(
-         envelope("givens.set", { id: "r1", payload: { givens: { a: 1 } } }),
-      );
-      expect(page.posted.find((p) => p.msg.reply)!.msg.payload).toEqual({
-         got: { a: 1 },
-      });
-      expect(plain(page.Publisher.givens)).toEqual({});
    });
 });
 
@@ -1455,48 +1461,6 @@ describe("bind", () => {
          await carried.bind(carried.hello(), { givens: { region: "APAC" } });
          expect(reported(carried)).toEqual([]);
       });
-   });
-
-   it("hands the bind's givens to the page's own givens.set handler instead of the built-in", async () => {
-      const page = boot();
-      const got: Json[] = [];
-      page.Publisher.on("givens.set", (p: Json, meta: Json) => {
-         got.push({ p: plain(p), meta: plain(meta) });
-      });
-      const h = page.hello();
-      await page.bind(h, { givens: { a: 1 } });
-      expect(got).toEqual([
-         {
-            p: { givens: { a: 1 } },
-            meta: { type: "givens.set", origin: HOST },
-         },
-      ]);
-      expect(plain(page.Publisher.givens)).toEqual({});
-      expect(page.postedOfType("givens.changed")).toEqual([]);
-   });
-
-   it("reports nothing back for the givens a page's own handler took, until the handler sets its store, once", async () => {
-      const page = boot();
-      page.Publisher.on("givens.set", async (p: Json) => {
-         await flush();
-         page.Publisher.setGivens({ ...p.givens, extra: 1 });
-      });
-      await page.bind(page.hello(), { givens: { a: 1 } });
-      expect(page.postedOfType("givens.changed")).toEqual([]);
-      await flush();
-      expect(
-         page.postedOfType("givens.changed").map((p) => p.msg.payload),
-      ).toEqual([{ givens: { a: 1, extra: 1 } }]);
-   });
-
-   it("still tells the host what its own handler's page set earlier when the bind carried no givens", async () => {
-      const page = boot();
-      page.Publisher.on("givens.set", () => {});
-      page.Publisher.setGivens({ region: "EMEA" });
-      await page.bind(page.hello(), {});
-      expect(
-         page.postedOfType("givens.changed").map((p) => p.msg.payload),
-      ).toEqual([{ givens: { region: "EMEA" } }]);
    });
 
    it("never reports a store nothing has set, at a bind or after one", async () => {
@@ -1741,24 +1705,33 @@ describe("the seed", () => {
       expect(seen).toEqual([{ a: 1, b: 3, c: 4 }]);
    });
 
-   it("is handed to the first Publisher.on('givens.set') in one call, and is not the store", async () => {
+   it("keeps a given named __proto__ through the bind, the seed, the store, a report and a query", async () => {
+      // JSON.parse makes it an own property, as a message off a port does.
+      const own = (json: string) => JSON.parse(json);
+      const keys = (g: Json) => Object.keys(g).sort();
       const page = boot();
-      await page.bind(page.hello(), { givens: { a: 1 } });
-      await page.toPage(
-         envelope("givens.set", { payload: { givens: { b: 2 } } }),
-      );
-      const got: Json[] = [];
-      page.Publisher.on("givens.set", (p: Json, meta: Json) => {
-         got.push({ p: plain(p), meta: plain(meta) });
+      await page.bind(page.hello(), {
+         givens: own('{"__proto__":{"x":1},"a":1}'),
       });
-      expect(got).toEqual([
-         {
-            p: { givens: { a: 1, b: 2 } },
-            meta: { type: "givens.set", origin: HOST },
-         },
+      await page.toPage(
+         envelope("givens.set", {
+            payload: { givens: own('{"__proto__":{"y":2}}') },
+         }),
+      );
+      page.Publisher.onGivensChange(() => {});
+      expect(keys(page.Publisher.givens)).toEqual(["__proto__", "a"]);
+      expect(JSON.stringify(page.Publisher.givens)).toBe(
+         '{"__proto__":{"y":2},"a":1}',
+      );
+      page.Publisher.setGivens(own('{"__proto__":{"z":3}}'));
+      expect(
+         keys(page.postedOfType("givens.changed").at(-1)!.msg.payload.givens),
+      ).toEqual(["__proto__", "a"]);
+      await page.Publisher.query("m.malloy", "run: x");
+      expect(keys(JSON.parse(page.fetched[0].init.body).givens)).toEqual([
+         "__proto__",
+         "a",
       ]);
-      expect(plain(page.Publisher.givens)).toEqual({});
-      expect(reports(page)).toEqual([]);
    });
 
    it("carries across a remount: a givens.set from the first host, the second host's bind and sends, a null removing a key", async () => {
@@ -1892,25 +1865,6 @@ describe("the seed", () => {
       } finally {
          spy.mockRestore();
       }
-   });
-
-   it("goes to a page's own handler without the page reporting the store, which its handler reports through setGivens", async () => {
-      const silent = boot();
-      await silent.bind(silent.hello(), { givens: { a: 1 } });
-      silent.posted.length = 0;
-      silent.Publisher.on("givens.set", () => {});
-      await flush();
-      expect(reports(silent)).toEqual([]);
-
-      const mirror = boot();
-      await mirror.bind(mirror.hello(), { givens: { a: 1 } });
-      mirror.Publisher.setGivens({ b: 2 });
-      mirror.posted.length = 0;
-      mirror.Publisher.on("givens.set", (p: Json) =>
-         mirror.Publisher.setGivens(p.givens),
-      );
-      await flush();
-      expect(reports(mirror)).toEqual([{ givens: { a: 1, b: 2 } }]);
    });
 
    it("is empty for a page that has a handler at the bind, so a later handler applies nothing", async () => {
@@ -2877,6 +2831,29 @@ describe("auth over the bus", () => {
       expect(page.clock.pending()).toBe(0);
    });
 
+   it("builds the retry's body again, so the givens a late bind brings ride it with the token, and query.ran reports the attempt that ran", async () => {
+      const page = boot();
+      page.Publisher.onGivensChange(() => {});
+      const h = page.hello();
+      page.replies.push(unauthorized, rowsResult(1));
+      const pending = page.Publisher.query("m.malloy", "run: x");
+      await flush();
+      await page.clock.advance(5000); // the bind wait is over: the first attempt goes out on the page's defaults
+      expect(page.fetched).toHaveLength(1);
+      expect(JSON.parse(page.fetched[0].init.body).givens).toBeUndefined();
+      await page.bind(h, { token: "tok-late", givens: { region: "EMEA" } });
+      expect(await pending).toEqual([{ i: 0 }]);
+      expect(page.fetched[1].init.headers.Authorization).toBe(
+         "Bearer tok-late",
+      );
+      expect(JSON.parse(page.fetched[1].init.body).givens).toEqual({
+         region: "EMEA",
+      });
+      expect(page.postedOfType("query.ran")[0].msg.payload.givens).toEqual({
+         region: "EMEA",
+      });
+   });
+
    it("asks the host for a token, rather than retry with the one that got the 401, when the reply to the outstanding proof brings none", async () => {
       const page = boot();
       const h = page.hello();
@@ -3608,10 +3585,13 @@ describe("the page runtime wired to each host, through the fake channel", () => 
                .catch(() => {});
             const page = pageIn(link, host.src);
             page.Publisher.onGivensChange(() => {});
+            page.Publisher.on("app.ping", () => "pong");
             const query = page.Publisher.query("m.malloy", "run: x");
             await settleTasks(); // the offer, the hello, the proof
             host.load(); // the iframe's load: a second hello from the same host
+            const ping = host.send("app.ping"); // posted only once the page answers that hello with hello.seen
             await settleTasks();
+            expect(await ping).toBe("pong");
             expect(page.fetched).toEqual([]);
             token.resolve("tok-1");
             await settleTasks();
@@ -3623,6 +3603,23 @@ describe("the page runtime wired to each host, through the fake channel", () => 
             expect(JSON.parse(page.fetched[0].init.body).givens).toEqual({
                region: "EMEA",
             });
+            host.destroy();
+         });
+
+         it("applies a send queued before the proof and the same givens in the bind once: the store's listener fires once", async () => {
+            const hostPage = bootHost();
+            const link = frameLink(hostPage.win, HOST, APP_ORIGIN);
+            const host = mountHost(hostPage, link, { getToken: () => "tok" });
+            host
+               .send("givens.set", { givens: { region: "EMEA" } })
+               .catch(() => {});
+            const page = pageIn(link, host.src);
+            const seen: Json[] = [];
+            page.Publisher.onGivensChange((g: Json) => seen.push(plain(g)));
+            await settleTasks();
+            host.load();
+            await settleTasks();
+            expect(seen).toEqual([{ region: "EMEA" }]);
             host.destroy();
          });
 
@@ -3737,37 +3734,37 @@ describe("the page runtime wired to each host, through the fake channel", () => 
             host.destroy();
          });
 
-         it("hands what the host sent to each reload's own givens.set handler, which keeps it itself, and hears no report back", async () => {
+         it("hands what the host sent to each reload's store through its bind, and hears one report of it, from the document that applied the send", async () => {
             const hostPage = bootHost();
             const link = frameLink(hostPage.win, HOST, APP_ORIGIN);
             const host = mountHost(hostPage, link, { getToken: () => "tok" });
             const heard: unknown[] = [];
             host.on("givens.changed", (p) => heard.push(plain(p)));
-            const got: unknown[] = [];
+            const stores: unknown[] = [];
             const document = async () => {
                const page = pageIn(link, host.src);
-               page.Publisher.on("givens.set", (p: unknown) => {
-                  got.push(plain(p));
-               });
+               page.Publisher.onGivensChange(() => {});
                await settleTasks();
                host.load();
                await settleTasks();
+               return page;
             };
-            await document();
+            const first = await document();
             await host.send("givens.set", { givens: { region: "EMEA" } });
             await settleTasks();
-            await document();
-            await document(); // the third still has region: the second reported nothing that wiped the host's hold
-            expect(got).toEqual([
-               { givens: { region: "EMEA" } },
-               { givens: { region: "EMEA" } },
-               { givens: { region: "EMEA" } },
+            stores.push(plain(first.Publisher.givens));
+            stores.push(plain((await document()).Publisher.givens));
+            stores.push(plain((await document()).Publisher.givens)); // the third still has region: nothing the second reported wiped it
+            expect(stores).toEqual([
+               { region: "EMEA" },
+               { region: "EMEA" },
+               { region: "EMEA" },
             ]);
-            expect(heard).toEqual([]);
+            expect(heard).toEqual([{ givens: { region: "EMEA" } }]);
             host.destroy();
          });
 
-         it("a page with its own givens.set handler that also calls setGivens replaces held with its store: the host's sends are not in the next bind", async () => {
+         it("a page that sets a startup default and registers onGivensChange late reports its store with the host's sends in it: the next bind carries both", async () => {
             const hostPage = bootHost();
             const link = frameLink(hostPage.win, HOST, APP_ORIGIN);
             const host = mountHost(hostPage, link, { getToken: () => "tok" });
@@ -3784,32 +3781,32 @@ describe("the page runtime wired to each host, through the fake channel", () => 
             await settleTasks();
             host.load();
             await settleTasks();
-            // bound with no handler: the bind's givens wait in the seed, and the page's store is its report, which the host keeps apart
+            // bound with no listener: the bind's givens wait in the seed, and the page's store is its report, which the host keeps apart
             expect(plain(first.Publisher.givens)).toEqual({ year: 2024 });
             expect(reports).toEqual([{ givens: { year: 2024 } }]);
 
-            const got: unknown[] = [];
-            first.Publisher.on("givens.set", (p: unknown) => {
-               got.push(plain(p));
-            });
+            first.Publisher.onGivensChange(() => {});
             await settleTasks();
-            expect(got).toEqual([{ givens: { region: "EMEA" } }]);
-            expect(plain(first.Publisher.givens)).toEqual({ year: 2024 });
-            expect(reports).toEqual([{ givens: { year: 2024 } }]); // none at registration
+            expect(plain(first.Publisher.givens)).toEqual({
+               year: 2024,
+               region: "EMEA",
+            });
+            expect(reports.at(-1)).toEqual({
+               givens: { year: 2024, region: "EMEA" },
+            });
             expect(handles).toEqual([{ handles: ["givens.set"] }]);
 
-            // the reload: the bind carries the store the page reported, and the host's region is gone
+            // the reload: the bind carries the store the page reported, the host's region in it
             const second = pageIn(link, host.src);
-            const bound: unknown[] = [];
-            second.Publisher.on("givens.set", (p: unknown) => {
-               bound.push(plain(p));
-            });
+            second.Publisher.onGivensChange(() => {});
             second.Publisher.setGivens({ year: 2024 });
             await settleTasks();
             host.load();
             await settleTasks();
-            expect(bound).toEqual([{ givens: { year: 2024 } }]);
-            expect(plain(second.Publisher.givens)).toEqual({ year: 2024 });
+            expect(plain(second.Publisher.givens)).toEqual({
+               year: 2024,
+               region: "EMEA",
+            });
             host.destroy();
          });
       });
