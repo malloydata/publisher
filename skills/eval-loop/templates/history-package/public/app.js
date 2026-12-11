@@ -1897,6 +1897,8 @@ function partLink(p) {
     setTimeout(() => showInTable(document, ANSWERS, p.key), 400)
   } })
 }
+// Issues of questions this try did not get right (a diagnosis row names its question by qid).
+const notRightHere = (issues, answers) => { const ok = new Set(arr(answers).filter((a) => verdictKey(a) === 'right').map((a) => a.qid)); return issues.filter((r) => !ok.has(r.qid)) }
 function measurementPage(s) {
   const id = s.id
   // A replay has no answers and no diagnosis: its first block hides their folds once it knows the kind.
@@ -1912,9 +1914,11 @@ function measurementPage(s) {
   ))
   const diagnosisFold = fold('What the diagnosis found', blocks(
       tableBlock({
-        kicker: 'Diagnosed issues', queries: () => [Q.issues(id)], hideEmpty: true, open: { entity: 'question', key: 'qid' },
-        what: 'What the diagnosis of this measurement’s wrong answers found: each issue in words, the kind of gap, who owns the fix, and the question it explains. The diagnosis prose is not stored; the run’s pull request or reply carries it.',
-        rows: ([rows]) => rows.map((r) => ({ ...r, issue: issueWords(r.issue_id), kind: GAP_WORDS[r.code] || cap(String(r.code || '').toLowerCase().replace(/[-_]/g, ' ')), who: OWNER[r.owner] || cap(String(r.owner || '').replace(/[-_]/g, ' ')) })),
+        kicker: 'Diagnosed issues', queries: () => [Q.issues(id), Q.answers(id)], hideEmpty: true, open: { entity: 'question', key: 'qid' },
+        what: 'What the diagnosis of this measurement’s wrong answers found: each issue in words, the kind of gap, who owns the fix, and the question it explains. A diagnosis reads both tries’ wrong answers; only the issues of answers this try did not get right are listed. The diagnosis prose is not stored; the run’s pull request or reply carries it.',
+        // audit N-24: the diagnosis covers both tries, so a question this try got right is left out, and said so.
+        cut: ([rows, ans]) => { const all = arr(rows), kept = notRightHere(all, ans); return kept.length < all.length ? `The diagnosis read the wrong answers of both tries: ${plural(new Set(all.map((r) => r.issue_id)).size, 'issue')} across ${plural(new Set(all.map((r) => r.qid)).size, 'question')}. Listed: the ${kept.length} for answers this try did not get right.` : null },
+        rows: ([rows, ans]) => notRightHere(arr(rows), ans).map((r) => ({ ...r, issue: issueWords(r.issue_id), kind: GAP_WORDS[r.code] || cap(String(r.code || '').toLowerCase().replace(/[-_]/g, ' ')), who: OWNER[r.owner] || cap(String(r.owner || '').replace(/[-_]/g, ' ')) })),
         columns: [{ key: 'qid', label: 'Question', format: questionText }, { key: 'issue', label: 'Issue' }, { key: 'kind', label: 'Kind of gap' }, { key: 'who', label: 'Who fixes it' }],
       }),
   ))
@@ -2021,7 +2025,8 @@ function measurementSearch(rows) {
   const checked = arr(rows).filter((a) => SEARCH_GROUPS.some((g) => g.key === a.retrieval_group) && a.entities_needed)
   const needed = checked.reduce((t, a) => t + Number(a.entities_needed), 0)
   const found = checked.reduce((t, a) => t + Number(a.entities_found || 0), 0)
-  return needed ? `Search found ${pct(found / needed)} of the things the answers needed (${found} of ${needed}).` : null
+  const rest = arr(rows).length - checked.length
+  return needed ? `Search returned ${found} of the ${needed} things the ${plural(checked.length, 'checked answer')} needed (${pct(found / needed)}).${rest ? ` ${plural(rest, 'answer')} ${rest === 1 ? 'was' : 'were'} not checked: the right answer names nothing in the model, or no search was recorded.` : ''}` : null
 }
 
 // ---- A key, shown to the person ----

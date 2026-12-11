@@ -242,15 +242,15 @@ test('an edit shows its token change beside its effect, and a large rise is said
 test('what search found leads, in the words of score_retrieval.split_line', () => {
   // The same example as score_retrieval_test.py's Split test: the two must say the same sentence.
   const p = { found_right: 37, found_wrong: 4, missed_right: 2, missed_wrong: 7, not_checkable: 0, checked: 50, found: 41, entities_needed: 250, entities_found: 210 }
-  assert.equal(searchLine(p), 'Search found 84% of the things the answers needed (210 of 250, over 50 questions). It found every one for 41 questions; 37 of those were answered right. For the other 9 it missed something; 2 of those were right anyway.')
+  assert.equal(searchLine(p), 'Search returned 210 of the 250 things the answers to 50 questions needed (84%). It found every one for 41 questions; 37 of those were answered right. For the other 9 it missed something; 2 of those were right anyway.')
   assert.equal(searchLine({ found_right: 1, found_wrong: 1, missed_right: 0, missed_wrong: 0, not_checkable: 0, checked: 2, found: 2, entities_needed: 3, entities_found: 3 }, 'case'),
-    'Search found 100% of the things the answers needed (3 of 3, over 2 cases). It found every one for 2 cases; 1 of those was answered right.')
+    'Search returned 3 of the 3 things the answers to 2 cases needed (100%). It found every one for 2 cases; 1 of those was answered right.')
   assert.ok(searchLine({ found_right: 1, found_wrong: 0, missed_right: 0, missed_wrong: 0, not_checkable: 1, checked: 1, found: 1, entities_needed: 2, entities_found: 2 })
     .endsWith('1 question could not be checked: the right answer names nothing in the model, or a search response was not recorded.'))
-  assert.equal(searchLine({ checked: 0, not_checkable: 1 }), 'Search was not checked: for the 1 question scored, the key names nothing in the model or no search response was recorded.')
+  assert.equal(searchLine({ checked: 0, not_checkable: 1 }), 'Search was not checked: for the 1 question scored, the right answer names nothing in the model or no search response was recorded.')
   assert.equal(searchLine({ checked: 0, not_checkable: 0 }), 'Search was not checked: no answer was scored.')
   assert.equal(searchLine(null), null)
-  assert.equal(searchHead(p), 'Search found 84% of the things the answers needed (210 of 250, over 50 questions).')
+  assert.equal(searchHead(p), 'Search returned 210 of the 250 things the answers to 50 questions needed (84%).')
   assert.equal(entitiesFound(2, 3), '2 of 3 things found')
   assert.equal(entitiesFound(1, 1), '1 of 1 thing found')
   assert.equal(entitiesFound(0, 0), null)

@@ -516,8 +516,9 @@ export function searchHead(p, noun = 'question') {
   if (!p) return null
   const n = (k) => plural(k, noun)
   const unknown = p.not_checkable || 0
-  if (!p.checked || !p.entities_needed) return `Search was not checked: ${unknown ? `for the ${n(unknown)} scored, the key names nothing in the model or no search response was recorded.` : 'no answer was scored.'}`
-  return `Search found ${pct(p.entities_found / p.entities_needed)} of the things the answers needed (${p.entities_found} of ${p.entities_needed}, over ${n(p.checked)}).`
+  if (!p.checked || !p.entities_needed) return `Search was not checked: ${unknown ? `for the ${n(unknown)} scored, the right answer names nothing in the model or no search response was recorded.` : 'no answer was scored.'}`
+  // A pooled count: the things each checked answer's right answer needs, added over the answers (audit N-27).
+  return `Search returned ${p.entities_found} of the ${p.entities_needed} things the answers to ${n(p.checked)} needed (${pct(p.entities_found / p.entities_needed)}).`
 }
 /** The rest of searchLine: the four groups as a breakdown, and what could not be checked. Empty when nothing. */
 export function searchRest(p, noun = 'question') {
