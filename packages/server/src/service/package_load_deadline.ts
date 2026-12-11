@@ -197,7 +197,11 @@ export async function withPackageLoadDeadline<T>(
             const result = await fn();
             // A load cancelled while it finished (a dry run's cleanup) is
             // answered as cancelled, unless it committed before.
-            if (!load.committed) load.signal.throwIfAborted();
+            if (!load.committed) {
+               // Past its deadline though its timer has not run yet: as late.
+               load.expire();
+               load.signal.throwIfAborted();
+            }
             return result;
          }),
       );

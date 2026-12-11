@@ -186,6 +186,17 @@ describe("withPackageLoadDeadline", () => {
       expect(committed).toBe(false);
    });
 
+   it("answers a load that finished past its deadline, before its timer ran, as late", async () => {
+      // Started 150 ms ago against a 100 ms deadline; it finishes with no
+      // macrotask in between, so the timer has not fired.
+      const failure = await withPackageLoadDeadline(
+         "sales",
+         async () => "preview",
+         { startedAt: performance.now() - 150 },
+      ).catch((error: unknown) => error);
+      expect(failure).toBeInstanceOf(PackageLoadTimeoutError);
+   });
+
    it("refuses a commit past its deadline though the timer has not fired yet", async () => {
       // Started 150 ms ago against a 100 ms deadline: the timer is due, but
       // no macrotask has run it before the commit.
@@ -360,6 +371,7 @@ describe("work a load schedules for later", () => {
          inherited: AbortSignal | undefined;
          sessionSignal: AbortSignal | undefined;
          deadlineAt: number | undefined;
+         dispatchedAt: number;
          result: unknown;
       }) => void;
       const retry = new Promise<Parameters<typeof retried>[0]>(
@@ -376,16 +388,30 @@ describe("work a load schedules for later", () => {
                const inherited = packageLoadSignal();
                const sessionSignal = currentSessionScope()?.signal;
                let deadlineAt: number | undefined;
+               let dispatchedAt = 0;
                void withPackageLoadDeadline("pkg", async () => {
+                  dispatchedAt = performance.now();
                   deadlineAt = loadDispatchHandle()!();
                   await sleep(50);
                   enterLoadPhase("discovering reports");
                   return "loaded";
                }).then(
                   (result) =>
-                     retried({ inherited, sessionSignal, deadlineAt, result }),
+                     retried({
+                        inherited,
+                        sessionSignal,
+                        deadlineAt,
+                        dispatchedAt,
+                        result,
+                     }),
                   (result) =>
-                     retried({ inherited, sessionSignal, deadlineAt, result }),
+                     retried({
+                        inherited,
+                        sessionSignal,
+                        deadlineAt,
+                        dispatchedAt,
+                        result,
+                     }),
                );
             });
             throw new Error("53300");
@@ -397,7 +423,9 @@ describe("work a load schedules for later", () => {
       expect(seen.inherited).toBeUndefined();
       expect(seen.sessionSignal).toBeUndefined();
       expect(seen.result).toBe("loaded");
-      expect(seen.deadlineAt!).toBeGreaterThan(performance.now() + 50);
+      // A fresh deadline, counted from the retry's own dispatch, not the
+      // failed load's (whose deadline passed before the retry started).
+      expect(seen.deadlineAt!).toBeGreaterThanOrEqual(seen.dispatchedAt + 200);
       expect(failedLoad).toBeDefined();
    });
 
