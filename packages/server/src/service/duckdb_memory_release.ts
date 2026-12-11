@@ -42,15 +42,22 @@ import {
    DuckDBInstance,
    type DuckDBConnection as NativeConnection,
 } from "@duckdb/node-api";
-import { DuckDBConnection } from "@malloydata/db-duckdb";
 import { logger } from "../logger";
 import { lazyCounter } from "../telemetry";
 import {
-   duckDBInstanceCallsInFlight,
-   hasActiveDBs,
+   type DuckDBActiveInstance,
+   duckDBInstanceCarriesCatalog,
+   duckDBInstanceUse,
+   instanceIdOf,
    isDeadDuckDBInstance,
+   isStrandedDuckDBInstance,
+   withFreshDuckDBConnection,
 } from "./duckdb_hard_close";
-import { duckDBInstanceId, isNativeInstanceLocked } from "./duckdb_lockdown";
+import {
+   holdDuckDBInstanceOpen,
+   openDuckDBInstances,
+} from "./duckdb_instance_sharing";
+import { isNativeInstanceLocked } from "./duckdb_lockdown";
 import { escapeSQL, runSQLRows } from "./duckdb_session_setup";
 
 /** The `memory_limit` an idle instance is squeezed to, before its own is restored. */
@@ -178,77 +185,129 @@ export async function squeezeNativeInstance(
 ): Promise<{ beforeBytes: number; afterBytes: number }> {
    const connection = await instance.connect();
    try {
-      const [settings] = runSQLRows(
-         (
-            await connection.runAndReadAll(
-               "SELECT current_setting('memory_limit') AS memory_limit, current_setting('lock_configuration') AS locked",
-            )
-         ).getRowObjects(),
-      );
-      // A lock Publisher did not record (Malloy's, as a sandbox opens).
-      if (settings?.locked === true || settings?.locked === "true") {
-         throw new Error("Skipped: the configuration has been locked");
-      }
-      const read = String(settings?.memory_limit ?? "");
-      if (read === "") throw new Error("memory_limit could not be read");
-      // DuckDB renders a limit rounded (`953.6 MiB`) and reads that back a
-      // little lower, so restoring each pass's reading would shrink the limit
-      // pass by pass. The text this module restored last is reused while the
-      // instance still reads as it left it; a different reading is a limit
-      // something else set since, and is taken as the one to restore.
-      const last = restoredLimits.get(instance);
-      const limit = last && last.readsAs === read ? last.restored : read;
-      const beforeBytes = await usedBytes(connection);
-      if (busy()) throw new InstanceBecameBusyError();
-      try {
-         await connection.run(
-            `SET GLOBAL memory_limit = '${escapeSQL(SQUEEZE_MEMORY_LIMIT)}'`,
-         );
-      } catch (error) {
-         // A locked configuration refuses this and the restore alike.
-         if (isLockedConfigurationError(error)) throw error;
-         // Otherwise DuckDB could not evict down to the target: it evicted what
-         // it could and kept the old limit.
-      }
-      await connection.run(`SET GLOBAL memory_limit = '${escapeSQL(limit)}'`);
-      const [restoredAs] = runSQLRows(
-         (
-            await connection.runAndReadAll(
-               "SELECT current_setting('memory_limit') AS memory_limit",
-            )
-         ).getRowObjects(),
-      );
-      restoredLimits.set(instance, {
-         restored: limit,
-         readsAs: String(restoredAs?.memory_limit ?? ""),
-      });
-      return { beforeBytes, afterBytes: await usedBytes(connection) };
+      return await squeezeOn(connection, instance, busy);
    } finally {
       connection.disconnectSync();
    }
 }
 
-/** The open db-duckdb instances of this thread, each once, as squeeze targets. */
-export function openSqueezeTargets(): SqueezeTarget[] {
-   if (!hasActiveDBs()) return [];
-   let activeDBs: (typeof DuckDBConnection.activeDBs)[string][];
-   try {
-      activeDBs = [...new Set(Object.values(DuckDBConnection.activeDBs))];
-   } catch {
-      return [];
+/** {@link squeezeNativeInstance}'s statements, on `connection`, a fresh native connection to the instance `key` names. */
+async function squeezeOn(
+   connection: NativeConnection,
+   key: object,
+   busy: () => boolean,
+): Promise<{ beforeBytes: number; afterBytes: number }> {
+   const [settings] = runSQLRows(
+      (
+         await connection.runAndReadAll(
+            "SELECT current_setting('memory_limit') AS memory_limit, current_setting('lock_configuration') AS locked",
+         )
+      ).getRowObjects(),
+   );
+   // A lock Publisher did not record (Malloy's, as a sandbox opens).
+   if (settings?.locked === true || settings?.locked === "true") {
+      throw new Error("Skipped: the configuration has been locked");
    }
-   return activeDBs
-      .filter((activeDB) => !isDeadDuckDBInstance(activeDB))
+   const read = String(settings?.memory_limit ?? "");
+   if (read === "") throw new Error("memory_limit could not be read");
+   // DuckDB renders a limit rounded (`953.6 MiB`) and reads that back a
+   // little lower, so restoring each pass's reading would shrink the limit
+   // pass by pass. The text this module restored last is reused while the
+   // instance still reads as it left it; a different reading is a limit
+   // something else set since, and is taken as the one to restore.
+   const last = restoredLimits.get(key);
+   const limit = last && last.readsAs === read ? last.restored : read;
+   const beforeBytes = await usedBytes(connection);
+   if (busy()) throw new InstanceBecameBusyError();
+   try {
+      await connection.run(
+         `SET GLOBAL memory_limit = '${escapeSQL(SQUEEZE_MEMORY_LIMIT)}'`,
+      );
+   } catch (error) {
+      // A locked configuration refuses this and the restore alike.
+      if (isLockedConfigurationError(error)) throw error;
+      // Otherwise DuckDB could not evict down to the target: it evicted what
+      // it could and kept the old limit.
+   }
+   await connection.run(`SET GLOBAL memory_limit = '${escapeSQL(limit)}'`);
+   const [restoredAs] = runSQLRows(
+      (
+         await connection.runAndReadAll(
+            "SELECT current_setting('memory_limit') AS memory_limit",
+         )
+      ).getRowObjects(),
+   );
+   restoredLimits.set(key, {
+      restored: limit,
+      readsAs: String(restoredAs?.memory_limit ?? ""),
+   });
+   return { beforeBytes, afterBytes: await usedBytes(connection) };
+}
+
+/** Who holds an instance open while it is squeezed (holdDuckDBInstanceOpen). */
+const SQUEEZER = {};
+
+/**
+ * The open db-duckdb instances of this thread, each once, as squeeze targets.
+ * As the memory reader does (duckdb_instance_memory.ts): an instance that is
+ * dead, stranded, carries a catalog (DuckLake, MotherDuck: it is not touched
+ * outside its own sessions), or is closing is left out; one still opening (no
+ * bound wrapper yet) or with a call running or queued on any of its wrappers,
+ * a retired one draining included, is busy. The squeeze holds the instance
+ * open on a fresh native connection, as that reader does, so it never races
+ * the instance's close.
+ */
+export function openSqueezeTargets(): SqueezeTarget[] {
+   return openDuckDBInstances()
+      .map(({ activeDB }) => activeDB)
+      .filter(
+         (activeDB) =>
+            !isDeadDuckDBInstance(activeDB) &&
+            !isStrandedDuckDBInstance(activeDB) &&
+            !duckDBInstanceCarriesCatalog(activeDB) &&
+            activeDB.connections.length > 0,
+      )
       .map((activeDB) => {
-         const instance = activeDB.instance as DuckDBInstance;
-         const busy = () => duckDBInstanceCallsInFlight(instance) > 0;
+         const busy = () => {
+            const use = duckDBInstanceUse(activeDB);
+            // Unknown (the count is off) is never read as idle.
+            return (
+               use === undefined ||
+               use.callsInFlight > 0 ||
+               use.wrappers.length === 0
+            );
+         };
          return {
-            id: duckDBInstanceId(undefined, instance),
-            locked: () => isNativeInstanceLocked(instance),
+            id: instanceIdOf(activeDB),
+            locked: () => isNativeInstanceLocked(activeDB.instance),
             busy,
-            squeeze: () => squeezeNativeInstance(instance, busy),
+            squeeze: () => squeezeActiveInstance(activeDB, busy),
          };
       });
+}
+
+/** Squeeze `activeDB` held open, on a fresh native connection. */
+async function squeezeActiveInstance(
+   activeDB: DuckDBActiveInstance,
+   busy: () => boolean,
+): Promise<{ beforeBytes: number; afterBytes: number }> {
+   const release = holdDuckDBInstanceOpen(activeDB, SQUEEZER);
+   // Closing: nothing is left to squeeze.
+   if (!release) throw new InstanceBecameBusyError();
+   let outcome:
+      | { value: { beforeBytes: number; afterBytes: number } }
+      | { error: unknown };
+   try {
+      outcome = await withFreshDuckDBConnection(activeDB, (fresh) =>
+         squeezeOn(fresh, activeDB.instance, busy),
+      );
+   } finally {
+      // A fresh connection that failed to disconnect keeps the instance open,
+      // as the memory reader leaves it: closing it could free what it uses.
+      if (!isStrandedDuckDBInstance(activeDB)) release();
+   }
+   if ("error" in outcome) throw outcome.error;
+   return outcome.value;
 }
 
 let janitor:

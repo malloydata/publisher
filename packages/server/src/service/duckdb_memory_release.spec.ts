@@ -11,13 +11,12 @@ import { describe, expect, it } from "bun:test";
 import fs from "fs";
 import os from "os";
 import path from "path";
-import {
-   duckDBInstanceCallsInFlight,
-   installDuckDBHardClose,
-} from "./duckdb_hard_close";
+import { instanceIdOf, installDuckDBHardClose } from "./duckdb_hard_close";
+import { installDuckDBInstanceSharing } from "./duckdb_instance_sharing";
 import {
    flushDuckDBAllocator,
    isLockedConfigurationError,
+   openSqueezeTargets,
    type MemoryReleaseDeps,
    pickVersionToUnload,
    releaseDuckDBMemory,
@@ -316,8 +315,9 @@ describe("squeezeNativeInstance, against a real DuckDB", () => {
    });
 });
 
-describe("duckDBInstanceCallsInFlight", () => {
-   it("counts a statement on any connection of the instance until it ends", async () => {
+describe("openSqueezeTargets", () => {
+   it("reads an instance as busy while a statement runs on any of its connections", async () => {
+      installDuckDBInstanceSharing();
       installDuckDBHardClose();
       const connection = new DuckDBConnection({
          name: "inflight",
@@ -327,15 +327,19 @@ describe("duckDBInstanceCallsInFlight", () => {
          await connection.runSQL("SELECT 1");
          const shareKey = (connection as unknown as { shareKey: string })
             .shareKey;
-         const instance = DuckDBConnection.activeDBs[shareKey].instance;
-         expect(duckDBInstanceCallsInFlight(instance)).toBe(0);
+         const id = instanceIdOf(DuckDBConnection.activeDBs[shareKey]);
+         const target = () => openSqueezeTargets().find((t) => t.id === id)!;
+         expect(target().busy()).toBe(false);
          const rows = connection.runSQLStream(
             "SELECT range AS i FROM range(100000)",
          );
          await rows.next();
-         expect(duckDBInstanceCallsInFlight(instance)).toBe(1);
+         expect(target().busy()).toBe(true);
          await rows.return?.(undefined);
-         expect(duckDBInstanceCallsInFlight(instance)).toBe(0);
+         expect(target().busy()).toBe(false);
+         // Unlocked and idle: squeezed through the instance's own hold.
+         const squeezed = await target().squeeze();
+         expect(squeezed.afterBytes).toBeLessThanOrEqual(squeezed.beforeBytes);
       } finally {
          await connection.close();
       }

@@ -306,38 +306,10 @@ const liveStreams = new WeakMap<object, Set<LiveStream>>();
 /** Who hears of each native call a wrapper starts (a session pool's picks). */
 const enterListeners = new WeakMap<object, Set<() => void>>();
 
-/** Native calls running or queued per instance, over every wrapper on it. */
-const instanceInFlight = new WeakMap<object, number>();
-
-/** The instance a wrapper is on now, by its share key; undefined before it opens. */
-function instanceNow(connection: object): object | undefined {
-   if (!hasActiveDBs()) return undefined;
-   const shareKey = (connection as { shareKey?: unknown }).shareKey;
-   return typeof shareKey === "string"
-      ? (DuckDBConnection.activeDBs[shareKey]?.instance as object | undefined)
-      : undefined;
-}
-
-/** Count a call on `connection`; returns the instance it was counted on, which its {@link exit} takes. */
-function enter(connection: object): object | undefined {
+function enter(connection: object): void {
    inFlight.set(connection, (inFlight.get(connection) ?? 0) + 1);
-   const instance = instanceNow(connection);
-   if (instance) {
-      instanceInFlight.set(instance, (instanceInFlight.get(instance) ?? 0) + 1);
-   }
    const listeners = enterListeners.get(connection);
    if (listeners) for (const listener of [...listeners]) listener();
-   return instance;
-}
-
-/**
- * Native calls running or queued on any wrapper on the native `instance`
- * (`DuckDBConnection.activeDBs[key].instance`); 0 when the count is off. A
- * call counts from its start, before it waits on the statement gate, to its
- * end, a stream to its last row.
- */
-export function duckDBInstanceCallsInFlight(instance: object): number {
-   return instanceInFlight.get(instance) ?? 0;
 }
 
 /** Native calls running or queued on the connections `owner` owns ({@link ownDuckDBConnection}). */
@@ -379,13 +351,7 @@ export function onDuckDBCallStart(
    };
 }
 
-function exit(connection: object, instance: object | undefined): void {
-   if (instance) {
-      instanceInFlight.set(
-         instance,
-         Math.max(0, (instanceInFlight.get(instance) ?? 1) - 1),
-      );
-   }
+function exit(connection: object): void {
    const count = (inFlight.get(connection) ?? 1) - 1;
    inFlight.set(connection, count);
    if (count > 0) return;
@@ -466,7 +432,7 @@ const invalidationOff = new WeakMap<object, boolean>();
 const attachingWrappers = new WeakSet<object>();
 /** Instances that ran any ATTACH, or open as a catalog (MotherDuck); never cleared, since a dead instance cannot say what it held. */
 const carriesCatalog = new WeakSet<DuckDBActiveInstance>();
-/** Instances a death probe's connection failed to disconnect from: it is in no handle set, so only this record keeps their close from running with it open. */
+/** Instances a fresh connection of this module's (a death probe's, or a memory read's) failed to disconnect from: it is in no handle set, so only this record keeps their close from running with it open. */
 const strandedProbes = new WeakSet<DuckDBActiveInstance>();
 /** Instances a watched step's own statement killed: a failure of the connection's configuration, which its death listeners must not list as down. */
 const setupKilledInstances = new WeakSet<DuckDBActiveInstance>();
@@ -551,6 +517,48 @@ export function instanceOfHandle(
    handle: object,
 ): DuckDBActiveInstance | undefined {
    return handleInstance.get(handle);
+}
+
+/**
+ * The wrappers bound to `activeDB` whose handles are not yet disconnected,
+ * retired ones still draining included, and the native calls running or
+ * queued on them. Undefined when the count is off (db-duckdb's internals
+ * changed shape), so a reader cannot take an unknown for idle.
+ */
+export function duckDBInstanceUse(
+   activeDB: DuckDBActiveInstance,
+): { wrappers: object[]; callsInFlight: number } | undefined {
+   if (!available) return undefined;
+   const wrappers: object[] = [];
+   let callsInFlight = 0;
+   for (const ref of boundHandles.get(activeDB)?.values() ?? []) {
+      const wrapper = ref.deref();
+      if (!wrapper) continue;
+      wrappers.push(wrapper);
+      callsInFlight += inFlight.get(wrapper) ?? 0;
+   }
+   return { wrappers, callsInFlight };
+}
+
+/** The shared instance `wrapper` was bound to when its open settled, dead or alive, even after it closed. */
+export function boundDuckDBInstanceOf(
+   wrapper: object,
+): DuckDBActiveInstance | undefined {
+   return wrapperInstance.get(wrapper);
+}
+
+/** Whether `activeDB` ran an ATTACH or opened as a catalog (MotherDuck): a DuckLake's lost-catalog reopen counts any other holder of it. */
+export function duckDBInstanceCarriesCatalog(
+   activeDB: DuckDBActiveInstance,
+): boolean {
+   return carriesCatalog.has(activeDB);
+}
+
+/** Whether a fresh connection of this module's on `activeDB` failed to disconnect, leaving native state unknown. */
+export function isStrandedDuckDBInstance(
+   activeDB: DuckDBActiveInstance,
+): boolean {
+   return strandedProbes.has(activeDB);
 }
 
 /** Whether `activeDB` died of a statement a watched lookup step ran itself: its connection's own configuration crashes it. */
@@ -801,20 +809,42 @@ function streamedPart(sql: string): string {
    return at < 0 ? sql : sql.slice(at + DUCKDB_STATEMENT_SEPARATOR.length);
 }
 
-/** `SELECT 1` on a fresh native connection to `instance`, opened and disconnected before it returns: the error DuckDB answered, or undefined. Never throws, and never goes through the wrapped `runDuckDBQuery`, so its own error cannot recurse into {@link statementFailed}. */
+/** A native connection of `@duckdb/node-api`, as `instance.connect()` resolves it. */
+export type FreshDuckDBConnection = Awaited<
+   ReturnType<DuckDBActiveInstance["instance"]["connect"]>
+>;
+
+/** `SELECT 1` on a fresh native connection to `instance`: the error DuckDB answered, or undefined. Never throws, and never goes through the wrapped `runDuckDBQuery`, so its own error cannot recurse into {@link statementFailed}. */
 async function probeInstance(instance: DuckDBActiveInstance): Promise<unknown> {
    // The sharing module holds an instance open while a call is in flight on a wrapper that detached from it, so this connect never races a close (which segfaults).
-   let fresh: Awaited<ReturnType<DuckDBActiveInstance["instance"]["connect"]>>;
+   const outcome = await withFreshDuckDBConnection(instance, async (fresh) => {
+      await fresh.run("SELECT 1");
+   });
+   return "error" in outcome ? outcome.error : undefined;
+}
+
+/**
+ * `work` on a fresh native connection to `instance`, opened and disconnected
+ * before this returns: its value, or the error the connect or `work` threw.
+ * Never throws, and never goes through the wrapped `runDuckDBQuery`. The
+ * caller keeps the instance open meanwhile (a connect racing its close
+ * segfaults). A connection that fails to disconnect is recorded, so the
+ * instance is abandoned rather than closed under it if it dies.
+ */
+export async function withFreshDuckDBConnection<T>(
+   instance: DuckDBActiveInstance,
+   work: (fresh: FreshDuckDBConnection) => Promise<T>,
+): Promise<{ value: T } | { error: unknown }> {
+   let fresh: FreshDuckDBConnection;
    try {
       fresh = await instance.instance.connect();
    } catch (connectError) {
-      return connectError;
+      return { error: connectError };
    }
    try {
-      await fresh.run("SELECT 1");
-      return undefined;
-   } catch (selectError) {
-      return selectError;
+      return { value: await work(fresh) };
+   } catch (workError) {
+      return { error: workError };
    } finally {
       try {
          fresh.disconnectSync();
@@ -1040,7 +1070,7 @@ async function* countedStream(
       connection.connection ??
       lastDetachedHandle.get(connection) ??
       null;
-   const countedOn = enter(connection);
+   enter(connection);
    // Registered once started: a stream never pulled has no call in flight and nothing to return.
    const live = liveStreams.get(connection) ?? new Set<LiveStream>();
    liveStreams.set(connection, live);
@@ -1054,7 +1084,7 @@ async function* countedStream(
       throw await statementFailed(connection, ranOn(), error);
    } finally {
       live.delete(stream);
-      exit(connection, countedOn);
+      exit(connection);
    }
 }
 
@@ -1110,13 +1140,13 @@ export function installDuckDBHardClose(): void {
       noteAttach(this, sql);
       // The handle this statement runs on: a retired wrapper's error says nothing of the instance that replaced it.
       const handle = this.connection;
-      const countedOn = enter(this);
+      enter(this);
       try {
          return await runDuckDBQuery.call(this, sql);
       } catch (error) {
          throw await statementFailed(this, handle, error);
       } finally {
-         exit(this, countedOn);
+         exit(this);
       }
    };
 
