@@ -356,7 +356,7 @@ source: pb is raw2 -> { group_by: id, e }
          const { c } = await packages.plan({
             "m.malloy": `${TWO(spelling)}source: r is pb extend {
   join_one: pa on pa.id = id
-  #(rollup) grain=["e"]
+  #(rollup) grain=["e", "pa.c"]
   measure: n is count()
 }
 `,
@@ -365,6 +365,23 @@ source: pb is raw2 -> { group_by: id, e }
             planned: true,
             upstreams: ["pa", "pb"],
             edges: ["pa", "pb"],
+            refused: [],
+         });
+      });
+
+      it(`builds a rollup over a source joining two ${spelling} sources over the one table it reads`, async () => {
+         const { c } = await packages.plan({
+            "m.malloy": `${TWO(spelling)}source: r is pb extend {
+  join_one: pa on pa.id = id
+  #(rollup) grain=["e"]
+  measure: n is count()
+}
+`,
+         });
+         expect(downstreamOf(c, /^r__rollup__/)).toEqual({
+            planned: true,
+            upstreams: ["pb"],
+            edges: ["pb"],
             refused: [],
          });
       });
