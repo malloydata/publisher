@@ -104,7 +104,9 @@ describe("otherFileBases, when one file's build targets cannot be walked", () =>
       companions.set(
          "/pkg/bad.malloy",
          companion(async () => {
-            throw new Error("walk failed");
+            throw Object.assign(new Error("walk failed"), {
+               code: "walk_unavailable",
+            });
          }),
       );
       companions.set(
@@ -131,12 +133,14 @@ describe("otherFileBases, when one file's build targets cannot be walked", () =>
             code: d.code,
             level: d.level,
             parentFile: d.fields.parentFile,
+            cause: d.fields.code,
          })),
       ).toEqual([
          {
             code: "cross_file_parent_unplanned",
             level: "warn",
             parentFile: "bad.malloy",
+            cause: "walk_unavailable",
          },
       ]);
    });
@@ -165,9 +169,14 @@ describe("otherFileBases, when another file's companion cannot be compiled", () 
          diagnostics.map((d) => ({
             code: d.code,
             parentFile: d.fields.parentFile,
+            cause: d.fields.code,
          })),
       ).toEqual([
-         { code: "cross_file_parent_unplanned", parentFile: "a.malloy" },
+         {
+            code: "cross_file_parent_unplanned",
+            parentFile: "a.malloy",
+            cause: "runtime_unavailable",
+         },
       ]);
    });
 });
