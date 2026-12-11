@@ -5433,7 +5433,9 @@ components:
             attaches.
         inUse:
           type: integer
-          description: Sessions lent out now, every lane together.
+          description: >-
+            Sessions taken now, every lane together: lent to a statement,
+            logging in for one, or reserved by a DuckDB attach.
         waiting:
           type: integer
           description: Statements waiting for a session now.
