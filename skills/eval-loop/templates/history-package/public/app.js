@@ -2166,7 +2166,8 @@ function answerPage(s) {
         what: 'The judge’s verdict and the first sentence of its reason, then the agent’s answer beside the right answer. The right answer is a value worked out ahead of time on the raw data; the judge compares the answer’s result with it.',
         headline: ([[a]]) => {
           if (!a) return 'This answer is not in the history.'
-          const first = a.judge_reason ? firstSentence(a.judge_reason)[0] : ''
+          // The judge's word for the right answer is 'golden': the headline uses the page's word (the full reasoning keeps its own).
+          const first = a.judge_reason ? firstSentence(a.judge_reason)[0].replace(/\b(the )?golden\b/gi, (m, the) => (the ? `${the}right answer` : 'the right answer')) : ''
           return [b(`${cap(verdictWords(a))}.`), first ? ` ${first}` : '']
         },
         draw: ([[a], revs], body) => {
