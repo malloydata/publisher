@@ -358,14 +358,14 @@ export function resourcesExhaustedOf(
             "engine could not spill to disk: a package's sandboxed DuckDB cannot write the " +
             "encrypted temp file a spill needs. Raise PUBLISHER_DUCKDB_MEMORY_LIMIT, or narrow " +
             "the query.",
-         { spillRefused: true, cause: err },
+         { exhaustion: "spill_refused", cause: err },
       );
    }
    if (isDuckDBOutOfMemory(message)) {
       return new QueryResourcesExhaustedError(
          `${prefix}: this query needed more memory than the server allows. Raise ` +
             `${memoryLimitToRaise(readsStoredData)}, or narrow the query.`,
-         { cause: err },
+         { exhaustion: "memory", cause: err },
       );
    }
    return undefined;
@@ -478,8 +478,8 @@ export function mapRunError(err: unknown, ctx: RunErrorContext): never {
       logger.warn("A query exceeded the database engine's memory", {
          packageName: ctx.packageName,
          modelPath: ctx.modelPath,
-         spillRefused: exhausted.spillRefused,
-         ...(exhausted.spillRefused
+         spillRefused: exhausted.exhaustion === "spill_refused",
+         ...(exhausted.exhaustion === "spill_refused"
             ? {}
             : { duckdbError: errorMessage.split("\n")[0] }),
       });
