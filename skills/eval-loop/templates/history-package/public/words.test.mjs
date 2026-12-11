@@ -1229,3 +1229,12 @@ test('a change is said in one sentence, and a query inside the noise is about th
   assert.equal(storedWords({ before: 16, after: 18, saved: -2, base_min_ms: 15, base_max_ms: 19, candidate_min_ms: 17, candidate_max_ms: 20 }), '16 ms → 18 ms, about the same (inside the noise)')
   assert.match(storedWords({ before: 4080, after: 20, saved: 4060, base_min_ms: 4000, base_max_ms: 4200, candidate_min_ms: 19, candidate_max_ms: 22 }), /saved$/)
 })
+
+test('a set of tables is named by its change, and its reasons lose their codes', async () => {
+  const { plainReason, optionTitle, leftLive } = await import('./words.js')
+  assert.equal(plainReason('DISTINCT_NOT_IN_GRAIN: a distinct count needs SUB_ID'), 'A distinct count needs SUB_ID')
+  assert.equal(plainReason(null), '')
+  assert.equal(optionTitle({ option: 'fastest' }, 'Latency change 1'), 'The tables Latency change 1 chose')
+  assert.equal(optionTitle({ option: 'all' }), 'A set of tables the simulator scored: all')
+  assert.deepEqual(leftLive([{ why_not: 'AB: x' }, { why_not: 'AB: x' }, { why_not: null }]), [{ reason: 'X', n: 2 }, { reason: 'No reason was recorded', n: 1 }])
+})

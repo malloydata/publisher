@@ -1957,3 +1957,15 @@ export function storedWords(p) {
   if (overlap || p.saved <= 0) return `${secsChange(p.before, p.after)}, about the same${overlap ? ' (inside the noise)' : ''}`
   return `${secsChange(p.before, p.after)}, ${secs(p.saved)} saved`
 }
+
+// ---- A query, and a set of tables ----
+/** A simulator's reason without its code: "DISTINCT_NOT_IN_GRAIN: a distinct count needs …" -> "A distinct count needs …". */
+export const plainReason = (why) => (why ? cap1(String(why).replace(/^[A-Z][A-Z_]+:\s*/, '').trim()) : '')
+/** A set of tables, named by the change that chose it when one did: "The tables Latency change 1 chose". */
+export const optionTitle = (o, changeName = null) => (changeName ? `The tables ${changeName} chose` : `A set of tables the simulator scored: ${o?.option ?? ''}`)
+/** The queries a set of tables leaves live, grouped by reason, the largest group first: [{ reason, n }]. */
+export function leftLive(rows) {
+  const by = new Map()
+  for (const r of rows || []) { const k = plainReason(r.why_not) || 'No reason was recorded'; by.set(k, (by.get(k) || 0) + 1) }
+  return [...by].map(([reason, n]) => ({ reason, n })).sort((x, y) => y.n - x.n)
+}

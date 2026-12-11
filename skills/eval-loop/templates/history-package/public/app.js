@@ -42,7 +42,7 @@ import { GLOSSARY, when, clock, day, dur, secs, secsRange, secsChange, pairWords
   servedFromWords, queryShort, timeShares, topShareLine, moreShareLine, isTile, latencyResult, resultLine, savedWords, UNCHANGED_LIVE, unchangedWords, lostWords, liveNow, slowReasons, slowReasonLine, firstSentence, DETAIL_PAGES, crumbText, backText, backFromGlossary,
   workloadCard, replaysCard, optionsCard, tablesCard, queriesCard, slowCard, questionsCard, scoreCard, failuresCard, candidatesCard,
   qualityOverTime, latencyOverTime, repairMarks, placeRepairs, rateFloor, rateTicks, xAnchor, pointLabel, shortLabel, qualityTrendLine, latencyTrendLine, overviewTrendSentence, firstLatest, sparkPoints, TERMS, plainOf, STORY, QUALITY_LOOP, LATENCY_LOOP, HOW_WORDS,
-  measurementTitle, verdictParts, verdictKey, verdictText, NEAR_MATCH, NEEDS_HUMAN, notRightReason, HOLDOUT_WORDS, issueWords, GAP_WORDS, neededRows, readableValue, workedOutLine, runLead, rightOnAverage, averageOfTries, changeLead, storedWords } from './words.js'
+  measurementTitle, verdictParts, verdictKey, verdictText, NEAR_MATCH, NEEDS_HUMAN, notRightReason, HOLDOUT_WORDS, issueWords, GAP_WORDS, neededRows, readableValue, workedOutLine, runLead, rightOnAverage, averageOfTries, changeLead, storedWords, plainReason, optionTitle, leftLive } from './words.js'
 
 const MODEL = 'history.malloy'
 // The target this page shows: ?target=<package> in the address, kept as links move between pages (they change only
@@ -2458,7 +2458,8 @@ function questionPage(s) {
 
 // ---- Latency ----
 // Where a replayed query was answered from (words.js servedFromWords), with the stored table's name when one did.
-const answeredBy = (t) => (t.error ? '' : t.stored_table ? `${cap(servedFromWords(t.served_tier || 'database'))}: ${t.stored_table}` : cap(servedFromWords(null)))
+// A stored_table that only names where it was served from (database, storage) is not a table's name: it is left out.
+const answeredBy = (t) => (t.error ? '' : t.stored_table ? `${cap(servedFromWords(t.served_tier || (['database', 'storage'].includes(t.stored_table) ? t.stored_table : 'database')))}${['database', 'storage'].includes(t.stored_table) ? '' : `: ${t.stored_table}`}` : cap(servedFromWords(null)))
 // A bar from `from` to `to` on a track that ends at `max`: a share of time, or a noise band.
 const bar = (from, to, max, cls = '') => h('span', { class: `bar ${cls}`, 'aria-hidden': 'true' }, h('i', { style: { left: `${max ? (from / max) * 100 : 0}%`, width: `${max && to > from ? Math.max(1.5, ((to - from) / max) * 100) : 0}%` } }))
 // The goal of the latency loop, in the words every latency page and run story uses.
@@ -2496,8 +2497,8 @@ function replayBytes(m) {
 }
 /** What became of a simulated option, and why it was or was not chosen. */
 function optionOutcome(o) {
-  if (isTrue(o.chosen)) return `Chosen: ${o.candidate_status_label || 'a candidate wrote it'}.`
-  if (o.why_not) return `Not chosen: ${o.why_not}.`
+  if (isTrue(o.chosen)) return `Chosen by a change: ${o.candidate_status_label || 'a change wrote it'}.`
+  if (o.why_not) return `Not chosen: ${plainReason(o.why_not).replace(/^./, (c) => c.toLowerCase())}.`
   if (o.feasible === 'false' || o.feasible === 'no') return 'Not chosen: it could not be built.'
   if (o.option === 'baseline') return 'The model as it is, with no table: what every set of tables is compared with.'
   if (o.faster_queries === 0) return 'Not chosen: it is not predicted to make any query faster by more than the noise.'
@@ -2569,27 +2570,45 @@ function queryTimes(id, { hideEmpty = false } = {}) {
 }
 // Why no table of an option answers a query, in a few words.
 const notCovered = (o) => o.why_not || 'its tables are over another source, or keep other fields than this query reads'
+// A change's short name, "Latency change 1", for a set of tables it chose.
+const shortChange = (id) => candidateName(id).split(':')[0]
+const queryTitles = new Map()
 function queryPage(s) {
   const id = String(s.id)
   const latest = (rows) => rows.at(-1)
   // The newest simulation that forecast this query: its options, the baseline left out.
   const forecast = (rows) => rows.filter((o) => o.simulation_id === rows[0]?.simulation_id && o.option !== 'baseline')
+  const top = head({ crumbs: () => [['latency', null, 'Latency'], ['latency-queries', null, 'Queries']], title: () => queryTitles.get(id) || id })
   return [
-    head({ crumbs: () => [['latency', null, 'Latency']], title: () => `Query ${id}` }),
+    top,
     blocks(
       block({
-        kicker: 'The query', period: false, allowEmpty: true, reserve: 200, queries: () => [Q.query(id)],
-        what: 'The workload query as it was replayed: the source it reads, how long it took at the latest replay, and what answered it. An older replay did not store its text.',
-        headline: ([rows]) => { const t = latest(rows); return t ? (t.error ? [b('It failed'), ` at the latest replay: ${errorText(t.error)}`] : [b(`${secs(t.median_ms)} at the latest replay`), `${secsRange(t.min_ms, t.max_ms) ? ` (noise band ${secsRange(t.min_ms, t.max_ms)})` : ''}, answered ${t.stored_table ? `by ${servedFromWords(t.served_tier || 'database')}, ${t.stored_table}` : servedFromWords(null)}.`]) : 'No replay has run this query.' },
+        kicker: 'What happened to it', period: false, allowEmpty: true, reserve: 200, queries: () => [Q.query(id)],
+        what: 'The query’s time at the first replay that ran it and at the latest, and what answers it now: a stored table, or the raw data (live). A time is the middle of three cold runs. Its text, and its time in every replay, are below.',
+        headline: ([rows]) => {
+          const t = latest(rows)
+          if (!t) return 'This query is not in any recorded workload.'
+          if (t.error) return [b('It failed'), ` at the latest replay: ${errorText(t.error)}`]
+          const first = rows[0]
+          const change = rows.length > 1 ? `${secsChange(first.median_ms, t.median_ms)} from the first replay to the latest` : `${secs(t.median_ms)} at its only replay`
+          return [b(`${cap(change)}.`), ` ${t.stored_table ? 'A stored table answers it now.' : 'It still runs live, on the raw data.'}${rows.every((r) => r.stable !== false) ? ' Its rows were the same every time.' : ''}`]
+        },
         draw: ([rows], body) => {
           const t = latest(rows)
-          if (!t) return put(body, state('No replay in the history ran this query. It may belong to a workload that was replaced.'))
+          if (!t) return put(body, h('p', { class: 'lead2__say' }, 'No replay in this recording ran it. ', link('latency-queries', null, 'Every query that was replayed'), ' is on the Queries page.'))
           const text = rows.findLast((r) => r.query_text)?.query_text
-          put(body, facts([['Reads the source', t.source_name], ['Runs in the workload', t.times_run], ['Share of the latest replay’s time', t.share == null ? null : pct(t.share)],
-            ['Bytes read, one run', bytes(t.bytes)], ['Bytes read a day', bytes(t.weighted_bytes)], ['Rows changed between repeats', t.stable === false ? 'Yes: its answer is not stable' : null], ['Id in storage', t.query_id]]),
-            part('Its text', text ? h('pre', { class: 'text', text }) : missing('Its text was not stored: these replays are older ones that did not record it. The next replay stores it.')))
+          queryTitles.set(id, text && text.trim().length <= 70 ? text.trim() : queryShort({ ...t, query_text: text }) || id)
+          const name = top.querySelector('h1')
+          if (name) name.textContent = queryTitles.get(id)
+          put(body, plainTable(rows, [{ label: 'Replay', cell: (r) => stamp(r.measured_at, measurementTitle(r.measurement_label) || '') || r.run_id }, { label: 'Time', cell: (r) => secs(r.median_ms) ?? '', num: true },
+            { label: 'Noise band', cell: (r) => secsRange(r.min_ms, r.max_ms) ?? '' }, { label: 'Answered by', cell: answeredBy }, { label: 'Where it ran', cell: hostWords }, { label: 'Error', optional: true, cell: (r) => errorText(r.error) }], { open: (r) => ['measurement', r.run_id] }),
+            more('Its text, and its facts', text ? h('pre', { class: 'text', text }) : missing('Its text was not stored: these replays are older ones that did not record it.'),
+              facts([['Reads the source', t.source_name], ['Runs in the workload', t.times_run], ['Share of the latest replay’s time', t.share == null ? null : pct(t.share)],
+                ['Bytes read, one run', bytes(t.bytes)], ['Bytes read a day', bytes(t.weighted_bytes)], ['Rows changed between repeats', t.stable === false ? 'Yes: its answer is not stable' : null], ['Id', t.query_id]])))
         },
       }),
+    ),
+    fold('Could it get faster, and every call each replay sent', blocks(
       block({
         kicker: 'Can this query get faster?', period: false, allowEmpty: true, reserve: 220, queries: () => [Q.query(id), Q.optionRows(id), Q.options],
         what: `For this one query: its forecast time with each set of tables the newest simulation scored. A set covers the query when one of its tables can answer it; otherwise it runs live (raw data), and the row says why. The set a candidate wrote is marked as chosen. An older simulation stored how many queries a set of tables covers and not which ones: for it, the sets of tables over this query’s source are listed instead, and one of them may not cover it.`,
@@ -2598,11 +2617,12 @@ function queryPage(s) {
           const mine = forecast(pred)
           if (!mine.length) return 'The simulations so far did not store each query’s predicted time.'
           const covering = mine.filter((o) => isTrue(o.covered))
-          const chosen = mine.find((o) => isTrue(o.chosen))
+          // Two changes may choose the same set: the one that was kept speaks for it.
+          const chosen = mine.filter((o) => isTrue(o.chosen)).sort((x, y) => Number(/^kept/i.test(y.candidate_status_label || '')) - Number(/^kept/i.test(x.candidate_status_label || '')))[0]
           const best = [...covering].sort((a, z) => a.predicted_ms - z.predicted_ms)[0]
           const faster = (o) => o && isTrue(o.covered) && o.saves_ms > 0
-          if (faster(chosen)) return [b(`Yes: ${secsChange(chosen.before_ms, chosen.predicted_ms)} predicted`), ` with the chosen set of tables, ${chosen.option}.`]
-          if (chosen && faster(best)) return [b('Not with the chosen set of tables'), `: no table of ${chosen.option} makes it faster. ${best.option} is predicted to take it from ${secs(best.before_ms)} to ${secs(best.predicted_ms)}.`]
+          if (faster(chosen)) return [b(`Yes: ${secsChange(chosen.before_ms, chosen.predicted_ms)} predicted`), ` with the tables ${chosen.candidate_id ? shortChange(chosen.candidate_id) : 'a change'} chose.`]
+          if (chosen && faster(best)) return [b('Not with the chosen set of tables'), `: no table ${chosen.candidate_id ? shortChange(chosen.candidate_id) : 'the change'} chose makes it faster. ${best.option} is predicted to take it from ${secs(best.before_ms)} to ${secs(best.predicted_ms)}.`]
           if (faster(best)) return [b(`It could: ${secsChange(best.before_ms, best.predicted_ms)} predicted`), ` with ${best.option}, which no candidate wrote.`]
           return [b('Not with any set of tables simulated'), covering.length ? ': the tables that could answer it are not predicted faster than running it live.' : `: none of the ${plural(mine.length, 'set of tables', 'sets of tables')} builds a table that answers it.`]
         },
@@ -2617,7 +2637,7 @@ function queryPage(s) {
             return put(body, h('div', { class: 'options' }, part(`Sets of tables over ${src}, the source it reads (one of them may not cover this query)`, plainTable(over, [{ label: 'Tables', cell: (o) => o.option }, { label: 'What it builds', cell: (o) => o.builds }, { label: 'Queries it covers', cell: (o) => o.covered, num: true },
               { label: 'Typical query of the workload (p50), before → after', cell: (o) => o.p50 }, { label: 'Build time, against the budget', cell: (o) => o.build }, { label: 'Refreshed', cell: (o) => o.refreshed }, { label: 'Chosen or not, and why', cell: (o) => o.outcome }], { open: (o) => ['option', o.key], limit: 10 }))))
           }
-          const mark = (o) => (isTrue(o.chosen) ? [o.option, ' ', tone('✓ chosen', 'good')] : o.option)
+          const mark = (o) => (isTrue(o.chosen) && o.candidate_id ? [`${shortChange(o.candidate_id)}’s tables`, ' ', tone('✓ chosen', 'good')] : o.option)
           const outcome = (o) => optionOutcome({ ...o, why_not: o.option_why_not })
           const covering = mine.filter((o) => isTrue(o.covered)).sort((a, z) => a.predicted_ms - z.predicted_ms)
           const not = mine.filter((o) => !isTrue(o.covered))
@@ -2627,21 +2647,15 @@ function queryPage(s) {
             part('Sets of tables that cover it: its predicted time with each', covering.length ? plainTable(covering, [{ label: 'Tables', cell: mark }, { label: 'What it builds', cell: builds }, { label: 'This query, now → predicted', cell: (o) => secsChange(o.before_ms, o.predicted_ms) ?? '' },
               { label: 'Answered by', cell: (o) => (o.stored_table ? `Stored table ${o.stored_table}` : 'One of its tables') }, { label: 'Build time, against the budget', cell: (o) => buildWords(o) ?? '' }, { label: 'Refreshed', cell: (o) => cadence(o) ?? '' }, { label: 'Chosen or not, and why', cell: outcome }],
             { open: (o) => ['option', o.option_key], limit: 12 }) : missing('No set of tables builds a table that can answer this query.')),
-            not.length ? part('Sets of tables that do not cover it, and why', plainTable(not, [{ label: 'Tables', cell: mark }, { label: 'What it builds', cell: builds }, { label: 'Why no table of it answers this query', cell: notCovered }], { open: (o) => ['option', o.option_key], limit: 8 })) : null)
+            not.length ? part('Sets of tables that do not cover it, and why', plainTable(not, [{ label: 'Tables', cell: mark }, { label: 'What it builds', cell: builds }, { label: 'Why no table of it answers this query', cell: (o) => plainReason(notCovered(o)) }], { open: (o) => ['option', o.option_key], limit: 8 })) : null)
         },
       }),
-      block({
-        kicker: 'Its time in every replay', period: false, allowEmpty: true, reserve: 140, headline: null, queries: () => [Q.query(id)],
-        what: 'The query’s median time, noise band and bytes read in each replay that ran it, oldest first, and where each ran: a replay on this machine and one on a host read different data and hardware, so compare like with like. A later time inside an earlier band is noise, not a difference.',
-        draw: ([rows], body) => (rows.length ? put(body, plainTable(rows, [{ label: 'Replay', cell: (t) => stamp(t.measured_at, t.measurement_label) || t.run_id }, { label: 'Where it ran', cell: hostWords }, { label: 'Median time', cell: (t) => secs(t.median_ms) ?? '', num: true }, { label: 'Noise band', cell: (t) => secsRange(t.min_ms, t.max_ms) ?? '' },
-          { label: 'Share of that replay’s time', cell: (t) => (t.share == null ? '' : pct(t.share)), num: true }, bytesKnown(rows.map((t) => t.bytes)) === 'none' ? null : { label: 'Bytes read, one run', cell: (t) => bytesCell(t.bytes) }, { label: 'Answered by', cell: answeredBy }, { label: 'Error', optional: true, cell: (t) => errorText(t.error) }], { open: (t) => ['measurement', t.run_id] })) : hide(body)),
-      }),
       tableBlock({
-        kicker: 'With each candidate, against its base', queries: () => [Q.queryPairs(id), Q.names], hideEmpty: true, open: { entity: 'candidate', key: 'candidate_id' },
+        kicker: 'Before and with the tables a change built', queries: () => [Q.queryPairs(id), Q.names], hideEmpty: true, open: { entity: 'candidate', key: 'candidate_id' },
         what: 'Each latency candidate’s After replay of this query against the base replayed beside it. A difference whose two noise bands overlap is within the noise.',
         rows: ([rows]) => rows.map((p) => ({ ...p, cand: candidateName(p.candidate_id), replay: measurementName(p.candidate_run_id), moved: pairWords(p) ?? errorText(p.candidate_error || p.base_error) ?? '',
           rowsSame: p.base_ms == null || p.candidate_ms == null ? '' : isTrue(p.same_rows) ? 'Same' : 'Changed', answered: cap(servedFromWords(p.candidate_tier)), passedOver: passedOver(p.candidate_skipped) })),
-        columns: [{ key: 'cand', label: 'Candidate' }, { key: 'replay', label: 'After' }, { key: 'moved', label: 'Before → with it' }, { key: 'rowsSame', label: 'Rows' }, { key: 'answered', label: 'What answered it' }, { key: 'passedOver', label: 'Tables passed over, and why' }],
+        columns: [{ key: 'cand', label: 'Change' }, { key: 'replay', label: 'After' }, { key: 'moved', label: 'Before → with it' }, { key: 'rowsSame', label: 'Rows' }, { key: 'answered', label: 'What answered it' }, { key: 'passedOver', label: 'Tables passed over, and why' }],
       }),
       tableBlock({
         kicker: 'Each call a replay sent', queries: () => [Q.calls(id), Q.names], hideEmpty: true, open: { entity: 'measurement', key: 'run_id' },
@@ -2649,36 +2663,55 @@ function queryPage(s) {
         rows: ([rows]) => rows.map((c) => ({ ...c, replay: measurementName(c.run_id), what: CALL_ROLE[c.role] || c.role, server: secs(c.ms) ?? '', from: c.role === 'warmup' ? '' : cap(servedFromWords(c.tier || (c.table_id ? 'database' : null))), trip: secs(c.round_trip_ms) ?? '', failed: errorText(c.error) ?? '' })),
         columns: [{ key: 'replay', label: 'Replay' }, { key: 'seq', label: 'Call', align: 'right' }, { key: 'what', label: 'What it was' }, { key: 'server', label: 'Server time' }, { key: 'trip', label: 'Round trip' }, { key: 'from', label: 'Answered by' }, { key: 'failed', label: 'Error' }, { key: 'correlation_id', label: 'Id' }],
       }),
-    ),
+    )),
   ]
 }
 function optionPage(s) {
   const key = String(s.id)
+  let title = optionName(key)
+  const top = head({ crumbs: () => [['latency', null, 'Latency'], ['latency-options', null, 'Options simulated']], title: () => title })
   return [
-    head({ crumbs: () => [['latency', null, 'Latency']], title: () => `Tables ${optionName(key)}` }),
+    top,
     blocks(
       block({
-        kicker: 'The set of tables', period: false, allowEmpty: true, reserve: 260, queries: () => [Q.option(key)],
-        what: `One set of tables the simulator scored: what it builds, its forecast for the workload, its build time against the budget, and how often it is refreshed. ${FORECAST_METHOD}`,
-        headline: ([[o]]) => (o ? optionOutcome(o) : 'This set of tables is not in the history.'),
-        draw: ([[o]], body) => {
-          if (!o) return put(body, state('This set of tables is not in the history this version of the app reads. It may have been simulated after this version was built.'))
-          put(body, optionFacts(o), h('p', { class: 'lead2__say' }, 'Simulated in the run ', link('run', o.workflow_run_id, runName(o.workflow_run_id)), o.run_id ? [', on the replay ', link('measurement', o.run_id, measurementName(o.run_id))] : '', '.',
-            o.candidate_id ? [' The candidate that wrote it: ', link('candidate', o.candidate_id, candidateName(o.candidate_id)), '.'] : ''))
+        kicker: 'What it was predicted to do', period: false, allowEmpty: true, reserve: 200, queries: () => [Q.option(key), Q.optionQueries(key)],
+        what: `A set of tables the simulator scored before anything was built: its forecast for the whole workload, and the queries one of its tables would answer. ${FORECAST_METHOD}`,
+        headline: ([[o], rows]) => {
+          if (!o) return 'This set of tables is not in the history.'
+          const covered = rows.filter((r) => isTrue(r.covered)).length
+          return [b(`Predicted: ${forecastWords(o) || 'no forecast stored'}.`), rows.length ? ` ${covered} of ${plural(rows.length, 'query', 'queries')} answered by its tables.` : '']
         },
-      }),
-      block({
-        kicker: 'Each query with these tables', period: false, allowEmpty: true, reserve: 240, queries: () => [Q.optionQueries(key)],
-        what: 'Every workload query: its time now, its predicted time with this set of tables, and whether one of its tables answers it. A query no table answers runs live (raw data), at the time it has now, and the row says why. The query the set of tables saves the most time on is first.',
-        headline: ([rows]) => (rows.length ? [b(`${rows.filter((r) => isTrue(r.covered)).length} of ${plural(rows.length, 'query', 'queries')}`), ` answered by its tables; ${rows.filter((r) => r.saves_ms > 0).length} predicted faster.`] : 'Each query’s predicted time was not stored for this set of tables.'),
-        draw: ([rows], body) => {
-          if (!rows.length) return put(body, state('This set of tables was simulated by an older run that stored no per-query predictions, so only its totals above are known.'))
-          put(body, plainTable(rows, [{ label: 'Query', cell: (r) => `Query ${r.query_id}` }, { label: 'Reads the source', cell: (r) => r.source_name ?? '' }, { label: 'Runs in the workload', cell: (r) => r.times_run ?? '', num: true },
-            { label: 'Now → predicted', cell: (r) => secsChange(r.before_ms, r.predicted_ms) ?? '' }, { label: 'Answered by', cell: (r) => (isTrue(r.covered) ? (r.stored_table ? `${cap(servedFromWords('database'))}: ${r.stored_table}` : 'One of its tables') : `${cap(servedFromWords(null))}: ${notCovered(r)}`) }],
-          { open: (r) => ['query', r.query_id], limit: 40 }))
+        draw: ([[o], rows], body) => {
+          if (!o) return put(body, state('This set of tables is not in the history this version of the app reads. It may have been simulated after this version was built.'))
+          title = optionTitle(o, o.candidate_id ? shortChange(o.candidate_id) : null)
+          const name = top.querySelector('h1')
+          if (name) name.textContent = title
+          const covered = rows.filter((r) => isTrue(r.covered)).sort((x, y) => (y.saves_ms || 0) - (x.saves_ms || 0))
+          put(body, h('p', { class: 'lead2__say' }, optionOutcome(o), o.candidate_id ? [' ', link('candidate', o.candidate_id, `Open ${shortChange(o.candidate_id)}`), ' for what was measured once it was built.'] : ''),
+            covered.length ? part(`The ${plural(covered.length, 'query', 'queries')} its tables answer`, plainTable(covered, [{ label: 'Query', cell: (r) => r.query_id }, { label: 'Now → predicted', cell: (r) => secsChange(r.before_ms, r.predicted_ms) ?? '' },
+              { label: 'Runs in the workload', cell: (r) => r.times_run ?? '', num: true }, { label: 'The table that answers it', cell: (r) => (r.stored_table ? cap(r.stored_table) : 'One of its tables') }], { open: (r) => ['query', r.query_id], limit: 15 }))
+              : rows.length ? missing('None of its tables answers a workload query.') : missing('This set of tables was simulated by an older run that stored no per-query predictions.'))
         },
       }),
     ),
+    fold('The queries it leaves live, and its build cost', blocks(
+      block({
+        kicker: 'The queries it leaves live, and why', period: false, allowEmpty: true, reserve: 120, queries: () => [Q.optionQueries(key)],
+        what: 'Every workload query no table of this set answers, grouped by the reason the simulator gave. A query left live runs on the raw data, at the time it has now.',
+        headline: ([rows]) => { const n = rows.filter((r) => !isTrue(r.covered)).length; return n ? `${plural(n, 'query', 'queries')} left live.` : null },
+        draw: ([rows], body) => {
+          const live = rows.filter((r) => !isTrue(r.covered))
+          if (!live.length) return hide(body)
+          put(body, h('ul', { class: 'story' }, leftLive(live).map((g) => h('li', {}, b2(plural(g.n, 'query', 'queries')), `: ${g.reason}`))),
+            more('Each of them', plainTable(live, [{ label: 'Query', cell: (r) => r.query_id }, { label: 'Reads the source', cell: (r) => r.source_name ?? '' }, { label: 'Time now', cell: (r) => secs(r.before_ms) ?? '' }, { label: 'Why no table answers it', cell: (r) => plainReason(notCovered(r)) }], { open: (r) => ['query', r.query_id], limit: 40 })))
+        },
+      }),
+      block({
+        kicker: 'What it would build, and what that costs', period: false, allowEmpty: true, reserve: 160, headline: null, queries: () => [Q.option(key)],
+        what: 'What the set stores or builds, over which sources, its build time against the day’s budget, how often it is refreshed, and its size.',
+        draw: ([[o]], body) => (o ? put(body, optionFacts(o), h('p', { class: 'lead2__say' }, 'Simulated in ', link('run', o.workflow_run_id, runName(o.workflow_run_id)), o.run_id ? [', on the replay ', link('measurement', o.run_id, measurementName(o.run_id))] : '', '.')) : hide(body)),
+      }),
+    )),
   ]
 }
 
