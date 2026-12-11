@@ -44,7 +44,7 @@ into <out> and prints one JSON line per CSV, to load into storage.
   R decide [--no-auto]
                     quality: the keep rule, by eval.py accept: kept, rejected,
                     inconclusive, or more runs needed. When R can serve each
-                    model (eval.toml [optimize] serve, or [model] repo) it
+                    model ($R_SERVE, or eval.toml's [model] repo) it
                     runs the reruns itself, inside the budget, and decides;
                     with an agent set ($R_AGENT) it repairs each doubted key
                     and says when a rejected candidate can be reopened
@@ -1348,6 +1348,13 @@ def run_dir(a, label: str) -> pathlib.Path:
     return workdir(a) / "runs" / label
 
 
+def eval_run(a, label: str) -> list[str]:
+    """The start of every `EVAL run` R makes. The run folder is passed as
+    --out: the eval run otherwise writes under eval.toml's workdir, and R
+    reads it under --workdir when one is given."""
+    return ["EVAL", "run", "--set", str(a.set_dir), "--label", label, "--out", str(run_dir(a, label))]
+
+
 def set_aside_unfinished(a, run: pathlib.Path) -> None:
     """Move a run that ended incomplete or aborted out of runs/, so the next
     R measure runs it again under the same label instead of re-reading it.
@@ -1753,17 +1760,47 @@ def take_lock(a, wf: str | None) -> None:
     if held:
         raise lock_refusal(held)
     me = holder_name()
-    for place in lock_places(a):
-        old = read_lock(place)
-        if old and old.get("holder") != me:
-            print(f"# took over a stale lock of {old.get('holder')} in {place} (no R command for "
-                  f"{int(lock_age(old) // 60)} min)", file=sys.stderr)
-        try:
-            place.mkdir(parents=True, exist_ok=True)
-            (place / LOCK_NAME).write_text(json.dumps({"holder": me, "workflow": wf, "out": str(a.out),
-                                                       "at": now(), "pid": os.getpid()}))
-        except OSError as exc:
-            print(f"# could not write the lock in {place}: {exc}", file=sys.stderr)
+    taken = []  # the places this call took: given back if a later one is refused
+    try:
+        for place in lock_places(a):
+            old = read_lock(place)
+            if old and old.get("holder") != me:
+                print(f"# took over a stale lock of {old.get('holder')} in {place} (no R command for "
+                      f"{int(lock_age(old) // 60)} min)", file=sys.stderr)
+            body = json.dumps({"holder": me, "workflow": wf, "out": str(a.out), "at": now(), "pid": os.getpid()})
+            path = place / LOCK_NAME
+            try:
+                place.mkdir(parents=True, exist_ok=True)
+                if old is None:
+                    # No lock was here when read: create it only if no other
+                    # conductor created one since, so two begins cannot both win.
+                    try:
+                        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
+                    except FileExistsError:
+                        now_lock = read_lock(place)
+                        if now_lock and now_lock.get("holder") != me:
+                            raise lock_refusal([(place, now_lock)]) from None
+                        path.write_text(body)
+                    else:
+                        with os.fdopen(fd, "w") as f:
+                            f.write(body)
+                else:
+                    path.write_text(body)
+                if (old or {}).get("holder") != me:
+                    taken.append(place)
+            except OSError as exc:
+                if place == pathlib.Path(a.out):
+                    # The out folder's lock is the one every R command checks.
+                    raise Refused(f"could not write the lock in {place}: {exc}.",
+                                  "make the out folder writable, then run the command again") from exc
+                print(f"# could not write the lock in {place}: {exc}", file=sys.stderr)
+    except Refused:
+        # Refused part way: give back what this call took, so a conductor that
+        # lost the race blocks no one. A lock this conductor held before stays.
+        for place in taken:
+            if (read_lock(place) or {}).get("holder") == me:
+                (place / LOCK_NAME).unlink(missing_ok=True)
+        raise
 
 
 def check_lock(a) -> None:
@@ -1800,8 +1837,25 @@ def cmd_unlock(a) -> int:
 
 
 def cmd_begin(a) -> int:
+    if a.resume and getattr(a, "print_queries", False):
+        # Only prints what to fetch: it changes nothing, so it takes no lock.
+        return print_resume_queries(a.resume.strip())
     seal_held_out(a)
+    me = holder_name()
+    held_before = any((lk or {}).get("holder") == me for lk in map(read_lock, lock_places(a)))
+    step_before = State.load(a.out).get("step")
     take_lock(a, State.load(a.out).get("workflow") if (a.mark or not a.new) else None)
+    try:
+        return begin(a)
+    except Refused:
+        # A begin refused before it opened a step gives back the lock it took,
+        # so another conductor is not blocked by a run that never started.
+        if not held_before and State.load(a.out).get("step") == step_before:
+            release_lock(a)
+        raise
+
+
+def begin(a) -> int:
     if a.mark:
         st = State.load(a.out)
         st.wf
@@ -1943,6 +1997,7 @@ def configured_retrieval(a) -> str | None:
     index (serve.read_index): semantic, lexical or error. None when the
     server is not reachable here, or is named by address."""
     try:
+        import config
         import serve
         cfg = config.load(a.set_dir)
         if cfg.get("model", "publisher"):
@@ -2002,14 +2057,21 @@ def table_of(f: pathlib.Path) -> str | None:
     return stem if stem in SCHEMA and f.suffix in (".jsonl", ".json") else None
 
 
+def name_order(f: pathlib.Path) -> list:
+    """A file's place in name order, with each run of digits compared as a
+    number: a batch's tenth rewrite (`_caveat10`, `_w10`) comes after its
+    ninth, where plain text order put it before."""
+    return [int(x) if x.isdigit() else x for x in re.split(r"(\d+)", str(f))]
+
+
 def read_rows(rows_dir: pathlib.Path, table: str, **where: str) -> list[dict]:
     """One table's rows in a folder of rows, one per key (the last read
     wins: files are read in name order, and a later batch or store file holds
     the later row), kept where every `where` column equals its value."""
     keys = SCHEMA[table][0]
     out: dict[tuple, dict] = {}
-    files = sorted(f for f in rows_dir.rglob("*") if f.is_file() and f.suffix in (".csv", ".jsonl", ".json")
-                   and table_of(f) == table and not f.name.startswith("."))
+    files = sorted((f for f in rows_dir.rglob("*") if f.is_file() and f.suffix in (".csv", ".jsonl", ".json")
+                    and table_of(f) == table and not f.name.startswith(".")), key=name_order)
     for f in files:
         if f.suffix == ".csv":
             with f.open(newline="") as fh:
@@ -2422,7 +2484,9 @@ def key_audit_gate(a, st: State) -> list[dict]:
               + (", ".join(f.name for f in own if "tool-results" not in f.parts) or "none yet"), file=sys.stderr)
         # Only reads made before a decision count: a read after the run was
         # decided (copying a recording, say) informed nothing it decided.
-        hits = key_audit.audit(a.set_dir, own, since, scoped=True, before_decision=True)
+        # An agent session's transcript is cut at its last decision; an
+        # optimize call's is read whole, since optimize decides, never the call.
+        hits = key_audit.audit(a.set_dir, own, since, scoped=True, before_decision=agents is None)
     except key_audit.NotFound as exc:
         raise AuditUnavailable(
             f"{exc}.", "run R begin --mark in the agent that conducts this run, with its output shown "
@@ -2480,6 +2544,36 @@ from check_contamination import STORED_TABLE  # noqa: E402
 import publisher_rest  # noqa: E402
 
 
+
+def serve_kept_again(a, st: State) -> None:
+    """Serve the kept edits a question repair could not serve again
+    (reanswer_base), or refuse. With the model's files in a repository, they
+    are written only over the files the repair left (the model before the kept
+    edits), never over an edit made since: the conductor's open candidate, or
+    a side R served for a rerun. Files that are the kept edits already need
+    nothing more."""
+    if not st.get("kept_unserved"):
+        return
+    kept = next((c for c in st.cands().values() if c["id"] == st["kept_unserved"]), None)
+    first = min(st.cands().items(), key=lambda kv: int(kv[0]), default=(None, None))[1]
+    now_tree = snapshot_tree(a)
+    if kept and now_tree and now_tree == kept.get("cand_tree"):
+        pass
+    elif now_tree and not (first and now_tree == first.get("base_tree")):
+        raise Refused(f"the kept edits ({st['kept_unserved']}) were not served again after a reworded question "
+                      f"was answered on the model before them, and the model's files have changed since, so R "
+                      f"will not write over them.",
+                      "make the model's files the kept edits again (put aside any edit made since), then "
+                      "measure again")
+    elif not kept or not serve_model(a, st, kept, "candidate"):
+        raise Refused(f"the kept edits ({st['kept_unserved']}) were not served again after a reworded "
+                      f"question was answered on the model before them, so a measurement now would "
+                      f"measure the wrong model.",
+                      "fix what stopped R serving them (the serve command, or git in the model's "
+                      "repository), then measure again: R serves them first")
+    st.pop("kept_unserved")
+    st.save()
+
 def served_guards(a, st: State, role: str) -> None:
     """Before every measurement, from what the model server serves:
 
@@ -2493,7 +2587,10 @@ def served_guards(a, st: State, role: str) -> None:
        A host may hand a run an open draft of the package, so an unmerged
        edit can be on the draft before this run made one.
 
-    Skipped, with a note, when the set has no eval.toml (no server named)."""
+    Skipped, with a note, when the set has no eval.toml (no server named).
+    First of all, kept edits a repair could not serve again are served
+    (reanswer_base); until they are, nothing is measured."""
+    serve_kept_again(a, st)
     try:
         import config
         cfg = config.load(a.set_dir)
@@ -3449,9 +3546,15 @@ def auto_recover(a, st: State, labels: list[str]) -> None:
         meta = json.loads((run / "run.json").read_text())
         print(f"# {label}: answering {len(todo)} voided answer(s) once more before the check: "
               + ", ".join(f"{q} ({voided[q]})" for q in todo), file=sys.stderr)
-        call(["EVAL", "run", "--set", str(a.set_dir), "--label", label, "--rebuild", "--recover",
+        call([*eval_run(a, label), "--rebuild", "--recover",
               "--skip-golden-check", "--no-coverage", "--parallel", "5",
               "--max-turns", str(meta.get("maxTurns") or 30)], a.env_file)
+        # As R check --recover: answers given on another model make the run mixed.
+        after = json.loads((run / "run.json").read_text())
+        if (after.get("packageSha") or meta.get("packageSha")) != meta.get("packageSha"):
+            raise Refused(f"{label} was measured on one model and its voided answers were answered on another "
+                          f"(packageSha {meta.get('packageSha')} then {after.get('packageSha')}).",
+                          "R check --abandon, serve the model to measure, and measure again")
 
 
 def measure_quality(a, st: State, role: str, cand: int | None, cid: str, extra: list[str]) -> int:
@@ -3500,7 +3603,7 @@ def measure_quality(a, st: State, role: str, cand: int | None, cid: str, extra: 
         len((json.loads(a.set_dir.joinpath("slices.json").read_text()).get(a.slice) or {}).get("qids") or [])
         if a.slice and (a.set_dir / "slices.json").is_file() else count_lines(a.set_dir / "cases.jsonl"))
     budget_refusal(a, st, size * answer_cost(a), f"run {side} of check {p['n']}")
-    words = with_cap(a, ["EVAL", "run", "--set", str(a.set_dir), "--label", label, "--skip-golden-check",
+    words = with_cap(a, [*eval_run(a, label), "--skip-golden-check",
                          "--no-coverage", "--parallel", "5", "--recover",
                          *(["--slice", a.slice] if a.slice else []),
                          *(["--only", ",".join(p["members"])] if p.get("selection") == "focus" else []), *extra],
@@ -3606,7 +3709,7 @@ def measure_rerun(a, st: State, extra: list[str]) -> int:
     print(f"# rerun {i} of {RERUNS}, round {plan['round']}, on {model}. Serve it before this run.",
           file=sys.stderr)
     budget_refusal(a, st, len(plan[side]) * answer_cost(a), f"rerun {i} on the {side}")
-    words = with_cap(a, ["EVAL", "run", "--set", str(a.set_dir), "--label", label, "--skip-golden-check",
+    words = with_cap(a, [*eval_run(a, label), "--skip-golden-check",
                          "--no-coverage", "--parallel", "5", "--recover", "--only", ",".join(plan[side]), *extra],
                      len(plan[side]))
     rc = 0
@@ -3717,8 +3820,11 @@ def measure_latency(a, st: State, role: str, cand: int | None, cid: str, extra: 
         if getattr(a, "baseline_package", None) or getattr(a, "baseline_version", None):
             # The untouched package (or version) on the same host, replayed
             # now, right before the candidate: the two run side by side on
-            # the same data, which an old baseline cannot.
-            base = side_by_side_baseline(a, st, label, workload, extra)
+            # the same data, which an old baseline cannot. A rewritten
+            # workload holds the candidate's new query text, which the
+            # untouched package cannot run: it replays the set's own.
+            base = side_by_side_baseline(a, st, label, a.set_dir / "workload.jsonl"
+                                         if getattr(a, "rewritten", None) else workload, extra)
             if base is None:
                 return 1
             write(a.out, "candidate_run", f"{base}_{role_code(role, cand)}", [{
@@ -3726,12 +3832,23 @@ def measure_latency(a, st: State, role: str, cand: int | None, cid: str, extra: 
                 "paired_with": label}])
     elif role != "baseline":
         base = st.get("baseline_replay")
+    if role == "confirm" and not base:
+        # With no baseline the replay compares nothing, and an empty
+        # comparison would read as confirmed.
+        raise Refused(f"{cid} has no baseline replay known here, so its confirm would compare nothing.",
+                      "confirm a candidate this out folder opened, or replay the untouched package beside it "
+                      "with --baseline-package <package>")
     # A candidate published as its own package (or a version not made
     # latest) is replayed there. These come after `extra`, because
     # query_replay keeps the last --package it is given.
     served = [*(["--package", a.candidate_package] if getattr(a, "candidate_package", None) else []),
               *(["--target-version", a.candidate_version] if getattr(a, "candidate_version", None) else [])]
+    if base and run_dir(a, base).is_dir():
+        # The baseline's folder, as the replay below is written to: a bare
+        # label is looked up under eval.toml's workdir, not --workdir.
+        base = str(run_dir(a, base))
     words = ["EVAL", "query-replay", "--set", str(a.set_dir), "--queries", str(workload), "--label", label,
+             "--out", str(run_dir(a, label)),
              "--cold", "--repeats", "3", *(["--baseline", base] if base else []),
              *(["--rewritten", a.rewritten] if getattr(a, "rewritten", None) and base else []),
              *extra, *served]
@@ -4019,6 +4136,7 @@ def side_by_side_baseline(a, st: State, label: str, workload: pathlib.Path, extr
     # The flags after `--` name the candidate's package or version when it is
     # served apart; the baseline is never replayed there.
     words = ["EVAL", "query-replay", "--set", str(a.set_dir), "--queries", str(workload), "--label", blabel,
+             "--out", str(run_dir(a, blabel)),
              "--cold", "--repeats", "3", *without_flags(extra, ("--package", "--target-version")),
              *(["--package", a.baseline_package] if a.baseline_package else []),
              *(["--target-version", a.baseline_version] if a.baseline_version else [])]
@@ -4255,7 +4373,7 @@ def recover_check(a, st: State, p: dict | None, slices: dict[str, str]) -> dict:
         meta = json.loads((run / "run.json").read_text())
         print(f"# {label}: answering {len(todo)} voided answer(s) once more: "
               + ", ".join(f"{q} ({voided[q]})" for q in todo), file=sys.stderr)
-        words = ["EVAL", "run", "--set", str(a.set_dir), "--label", label, "--rebuild", "--recover",
+        words = [*eval_run(a, label), "--rebuild", "--recover",
                  "--skip-golden-check", "--no-coverage", "--parallel", "5",
                  "--max-turns", str(meta.get("maxTurns") or 30)]
         rc, _ = call(words, a.env_file)
@@ -5037,9 +5155,8 @@ def after_decision(a, st: State, c: dict, r: dict) -> None:
 
 # ---------------------------------------------------------------- serving a model for R itself
 # R decide runs the reruns the keep rule asks for when it can serve each
-# model itself: with a `serve` command (eval.toml [optimize] serve, or
-# $R_SERVE: "{side}" is candidate or baseline, "{tree}" the git tree of the
-# model's files), or, with eval.toml's [model] repo, by writing the files of
+# model itself: with a `serve` command ($R_SERVE: "{side}" is candidate or
+# baseline, "{tree}" the git tree of the model's files), or, with eval.toml's [model] repo, by writing the files of
 # the tree R recorded for that side into the repo (watch mode reloads them)
 # and asking the model server to reload. Otherwise it asks the conductor.
 
@@ -5068,24 +5185,57 @@ def write_tree(a, tree: str) -> bool:
         return False
     if now_tree == tree:
         return True
-    diff = git(repo, "diff-tree", "-r", "--no-renames", "--name-status", now_tree, tree, "--",
+    # -z: each path as it is, NUL-separated. Without it git quotes a path
+    # with a non-ASCII character ("caf\303\251.malloy"), which names no file.
+    # The raw form gives each entry's new mode too: 120000 is a symlink.
+    diff = git(repo, "diff-tree", "-r", "-z", "--no-renames", "--raw", now_tree, tree, "--",
                *model_paths(a, repo))
     # diff-tree names each path from the repository's root, and [model] repo
     # may be a folder inside it, so a path is joined to the root, not the folder.
     top = (git(repo, "rev-parse", "--show-toplevel") or "").strip()
     if diff is None or not top:
         return False
-    for line in diff.splitlines():
-        status, _, path = line.partition("\t")
-        f = pathlib.Path(top) / path
+    fields = diff.split("\0")
+    changes = [(meta.split()[-1], meta.split()[1], path) for meta, path in zip(fields[0::2], fields[1::2])]
+    # Every blob is read before any file is written, so a failure leaves the
+    # files as they were rather than half of each tree.
+    bodies = {}
+    for status, _, path in changes:
         if status.startswith("D"):
-            f.unlink(missing_ok=True)
             continue
-        body = subprocess.run(["git", "-C", str(repo), "show", f"{tree}:{path}"], capture_output=True)
+        body = subprocess.run(["git", "-C", str(repo), "cat-file", "blob", f"{tree}:{path}"], capture_output=True)
         if body.returncode != 0:
             return False
+        bodies[path] = body.stdout
+    root = pathlib.Path(top)
+
+    def prune(d: pathlib.Path) -> None:
+        """Remove `d` and each parent left empty, up to the repository's root."""
+        while d != root and d.is_dir() and not d.is_symlink() and not any(d.iterdir()):
+            d.rmdir()
+            d = d.parent
+
+    # Every removal first, deepest first, so a file an edit turned into a
+    # folder (or a folder into a file) has its place free before it is written.
+    for status, mode, path in sorted(changes, key=lambda c: -c[2].count("/")):
+        f = root / path
+        if f.is_symlink() or mode == "120000":
+            # Never written through: a link left in a file's place would
+            # write the file it points at, wherever that is.
+            f.unlink(missing_ok=True)
+        if path not in bodies:
+            f.unlink(missing_ok=True)
+            prune(f.parent)
+    for status, mode, path in changes:
+        if path not in bodies:
+            continue
+        f = root / path
+        prune(f)  # a folder the removals emptied, where this file goes
         f.parent.mkdir(parents=True, exist_ok=True)
-        f.write_bytes(body.stdout)
+        if mode == "120000":
+            os.symlink(os.fsdecode(bodies[path]), f)
+        else:
+            f.write_bytes(bodies[path])
     return True
 
 
@@ -5155,7 +5305,7 @@ def fill_reruns(a, st: State, n: int, c: dict) -> bool:
         side = nxt[0]
         if c.get("serving") != side and not serve_model(a, st, c, side):
             if nxt == ("candidate", 1) or nxt[1] == 1:
-                print("# R cannot serve each model itself here (no [optimize] serve, no [model] repo): "
+                print("# R cannot serve each model itself here (no $R_SERVE, no [model] repo): "
                       "you serve each before its rerun.", file=sys.stderr)
             return False
         served_guards(a, st, "rerun")
@@ -5171,7 +5321,7 @@ def fill_reruns(a, st: State, n: int, c: dict) -> bool:
 # `eval.py optimize`, and R decide when one is set, call an agent for the
 # judgement a script cannot make: the conductor (choose and write an edit,
 # explain a trade) and the repair agent (a doubted key). The command is
-# $R_AGENT or eval.toml [optimize] agent. It is run as
+# $R_AGENT. It is run as
 #   <command> --role conductor|repair --request <file> --response <file> --transcript <file>
 # and writes one JSON object to --response, and its own transcript (stream
 # JSON) to --transcript. The conductor's transcripts are what the key audit
@@ -5211,6 +5361,9 @@ def agent_call(a, st: State, role: str, request: dict, name: str) -> dict | None
                      stem.with_suffix(".jsonl"))
     req.write_text(json.dumps({"role": role, "set": str(a.set_dir), "out": str(a.out),
                                "workdir": str(workdir(a)), **request}, indent=1))
+    # A response left at this name by an earlier run in this out folder (the
+    # count starts again with each new workflow) must never pass as this call's.
+    resp.unlink(missing_ok=True)
     rc = run_agent([*cmd, "--role", role, "--request", str(req), "--response", str(resp), "--transcript", str(tr)])
     try:
         got = json.loads(resp.read_text())
@@ -5612,13 +5765,21 @@ def record_change(a, st: State, c: dict) -> None:
     model's files from the commit `R candidate` opened it on. When the edit
     is committed and the model's files are clean, the diff is to that commit
     and the commit is stored; otherwise it is the working tree's, with no
-    commit. Nothing is stored when there is no git repository to read."""
+    commit. Nothing is stored when there is no git repository to read.
+    When R served the candidate itself, the edit is the tree it recorded
+    then: the checkout may hold the base now, after the reruns on it."""
     repo = model_repo(a)
     if not repo or not c.get("base_commit"):
         return
-    clean = git(repo, "status", "--porcelain", "--", *model_paths(a, repo)) == ""
     head = repo_point(repo)
-    diff = model_diff(a, repo, c["base_commit"], head["commit"] if clean else None)
+    if c.get("cand_tree"):
+        paths = model_paths(a, repo)
+        diff = git(repo, "diff", "--no-color", "--no-ext-diff", c["base_commit"], c["cand_tree"], "--", *paths)
+        clean = bool(head["commit"]) and git(repo, "diff", "--quiet", head["commit"], c["cand_tree"],
+                                             "--", *paths) == ""
+    else:
+        clean = git(repo, "status", "--porcelain", "--", *model_paths(a, repo)) == ""
+        diff = model_diff(a, repo, c["base_commit"], head["commit"] if clean else None)
     if diff is None:
         print(f"# {c['id']}: git could not diff {repo}; its change is not stored", file=sys.stderr)
         return
@@ -6241,6 +6402,11 @@ def cmd_judge_check(a) -> int:
         "judge_model": r.get("judgeModel"), "repeat": r.get("repeat"), "sampled": r.get("sampled"),
         "sure": r.get("sure"), "sure_changed": r.get("sureChanged"), "changed": r.get("changed"),
         "unstable": r.get("unstable")}])
+    if r.get("costUsd"):
+        # The judge check writes no run of its own, so spent_usd cannot find
+        # its spend in runs/: it is charged here, once per check.
+        st["extra_usd"] = round(float(st.get("extra_usd") or 0) + float(r["costUsd"]), 4)
+        st.save()
     print(f"# judge check on {label}: {r.get('sureChanged')} of {r.get('sure')} sure verdicts changed, "
           f"{r.get('unstable')} of {r.get('sampled')} split across {r.get('repeat')} judgements"
           + ("" if r.get("costUsd") is None else f", judge spend ${r['costUsd']:.2f}") + ".",
@@ -6636,7 +6802,7 @@ def rejudge_runs(a, st: State, labels: list[str], qids: list[str], suffix: str) 
         dst = run_dir(a, new)
         if not dst.exists():
             shutil.copytree(src, dst)
-            rc, _ = call(["EVAL", "run", "--set", str(a.set_dir), "--label", new, "--rejudge", "--only",
+            rc, _ = call([*eval_run(a, new), "--rejudge", "--only",
                           ",".join(qids), "--skip-golden-check", "--no-coverage"], a.env_file)
             if rc != 0:
                 shutil.rmtree(dst, ignore_errors=True)
@@ -6694,40 +6860,85 @@ def reanswer_base(a, st: State, qid: str, k: int, reason: str) -> None:
     question, so each base run answers it again: that one question alone,
     once per run (`<run>-rq<k>a`), spliced into a copy of the run
     (`<run>-rq<k>`) that comparisons read from then on. Every other answer
-    is kept as it was. Nothing else is answered again."""
+    is kept as it was. Nothing else is answered again. Each run answers it
+    on the model it measured: after a kept edit, the baseline check of every
+    question measured the model before it, which R serves for those runs
+    and then serves the kept edits again."""
     import shutil
     from ledger import read_jsonl
     m = dict(st.get("rejudged") or {})
     done = 0
-    for lab in dict.fromkeys(rejudged(st, base_labels_now(st))):
-        src = run_dir(a, lab)
-        if not (src / "run.json").is_file():
-            continue
-        tiny, new = f"{lab}-rq{k}a", f"{lab}-rq{k}"
-        budget_refusal(a, st, answer_cost(a), f"answering the reworded {qid} again")
-        rc, _ = call(with_cap(a, ["EVAL", "run", "--set", str(a.set_dir), "--label", tiny, "--only", qid,
-                                  "--skip-golden-check", "--no-coverage"], 1), a.env_file)
-        t = run_dir(a, tiny)
-        if rc != 0 or not (t / "events.jsonl").is_file():
-            print(f"# {lab}: {qid} not answered again (exit {rc}); that run sets the question aside", file=sys.stderr)
-            continue
-        dst = run_dir(a, new)
-        if dst.exists():
-            shutil.rmtree(dst)
-        shutil.copytree(src, dst)
-        kept = [e for e in read_jsonl(dst / "events.jsonl") if e.get("qid") != qid]
-        fresh = [e for e in read_jsonl(t / "events.jsonl") if e.get("qid") == qid]
-        (dst / "events.jsonl").write_text("".join(json.dumps(e) + "\n" for e in kept + fresh))
-        if (t / "artifacts" / qid).is_dir():
-            shutil.rmtree(dst / "artifacts" / qid, ignore_errors=True)
-            shutil.copytree(t / "artifacts" / qid, dst / "artifacts" / qid)
-        m[lab] = new
-        done += 1
+    bck = st["checks"].get(str(st.get("baseline_check") or "")) or {}
+    now_ = set(rejudged(st, st.get("base_labels") or (bck.get("a") or []) + (bck.get("b") or [])))
+    labels = list(dict.fromkeys(rejudged(st, base_labels_now(st))))
+    labels.sort(key=lambda lab: lab not in now_)  # the served model's runs first
+    back = None
+    try:
+        for lab in labels:
+            src = run_dir(a, lab)
+            if not (src / "run.json").is_file():
+                continue
+            if lab not in now_ and back is None:
+                back = serve_origin_model(a, st) or {}
+                if back:
+                    # Held before the wait, so a refused index still serves
+                    # the kept edits again below.
+                    wait_for_index(a, st)
+            tiny, new = f"{lab}-rq{k}a", f"{lab}-rq{k}"
+            budget_refusal(a, st, answer_cost(a), f"answering the reworded {qid} again")
+            rc, _ = call(with_cap(a, [*eval_run(a, tiny), "--only", qid,
+                                      "--skip-golden-check", "--no-coverage"], 1), a.env_file)
+            t = run_dir(a, tiny)
+            if rc != 0 or not (t / "events.jsonl").is_file():
+                print(f"# {lab}: {qid} not answered again (exit {rc}); that run sets the question aside", file=sys.stderr)
+                continue
+            dst = run_dir(a, new)
+            if dst.exists():
+                shutil.rmtree(dst)
+            shutil.copytree(src, dst)
+            kept = [e for e in read_jsonl(dst / "events.jsonl") if e.get("qid") != qid]
+            fresh = [e for e in read_jsonl(t / "events.jsonl") if e.get("qid") == qid]
+            (dst / "events.jsonl").write_text("".join(json.dumps(e) + "\n" for e in kept + fresh))
+            if (t / "artifacts" / qid).is_dir():
+                shutil.rmtree(dst / "artifacts" / qid, ignore_errors=True)
+                shutil.copytree(t / "artifacts" / qid, dst / "artifacts" / qid)
+            m[lab] = new
+            done += 1
+    finally:
+        if back and not serve_model(a, st, back, "candidate"):
+            # Every measurement from here would measure the model before the
+            # kept edits: served_guards refuses until they are served again.
+            st["kept_unserved"] = back["id"]
+            st.save()
+            print(f"# the kept edits ({back['id']}) could not be served again after {qid}'s answers on the "
+                  f"model before them: R measures nothing until they are", file=sys.stderr)
     st["rejudged"] = m
     st.setdefault("repairs", []).append({"qid": qid, "changed": "question", "reason": reason, "at": now(),
                                          "base_runs": done})
     st.save()
     print(f"# {qid}: reworded, so the base answered it again: {done} run(s), that question alone", file=sys.stderr)
+
+
+def serve_origin_model(a, st: State) -> dict | None:
+    """Serve the model the baseline check of every question measured: the
+    base of this run's first candidate. Returns the kept candidate whose
+    edits to serve again afterwards; None when R cannot serve models itself
+    here, and the runs are then answered on the model served now (said).
+    The caller waits for the index after holding what it returns."""
+    first = min(st.cands().items(), key=lambda kv: int(kv[0]), default=(None, None))[1]
+    kept = next((c for c in st.cands().values() if c["id"] == st.get("base_candidate")), None)
+    if not first or not kept or not first.get("base_tree"):
+        print("# the baseline check measured the model before the kept edits, and R cannot serve it here: "
+              "its runs answer the reworded question on the model served now", file=sys.stderr)
+        return None
+    if not kept.get("cand_tree"):
+        kept["cand_tree"] = snapshot_tree(a)  # the model served now: the kept edits
+        st.save()
+    if not serve_model(a, st, {"id": first["id"], "base_tree": first["base_tree"]}, "baseline"):
+        print("# the model before the kept edits could not be served: the baseline check's runs answer the "
+              "reworded question on the model served now", file=sys.stderr)
+        return None
+    return kept
 
 
 def append_cases(src: pathlib.Path, dst: pathlib.Path) -> int:

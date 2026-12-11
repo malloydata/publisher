@@ -67,6 +67,7 @@ import config  # noqa: E402
 import ledger  # noqa: E402
 import publisher_rest  # noqa: E402
 import query_replay as qr  # noqa: E402
+import rules  # noqa: E402
 import run_baseline as rb  # noqa: E402
 
 
@@ -185,6 +186,27 @@ def fmt_table(levels: list[dict[str, Any]], surface: str, n_tiles: int) -> list[
     return lines
 
 
+def surface_tiles(path: pathlib.Path, rows: list[dict[str, Any]], surface: str,
+                  model: str | None) -> list[dict[str, Any]]:
+    """The surface's tiles: one per workload line whose `surface` is this one.
+    qr.workload merges two lines of the same query into one row (their
+    counts add), but two identical tiles on a page are two requests, so a
+    row is repeated once per line of it on this surface. A line with no
+    surface is on the "(not named)" surface, as rules.by_surface reports it. `rows` is qr.workload's reading of `path`, which
+    has checked every line."""
+    by_qid = {q["qid"]: q for q in rows}
+    tiles = []
+    for line in path.read_text().splitlines():
+        if not line.strip():
+            continue
+        r = json.loads(line)
+        q = by_qid[qr.line_qid(r, model)]
+        on = (r.get("surface") or "").strip() or rules.UNNAMED_SURFACE
+        if on == surface:
+            tiles.append(q)
+    return tiles
+
+
 def parse_users(text: str) -> list[int]:
     try:
         users = [int(x) for x in text.split(",") if x.strip()]
@@ -236,8 +258,9 @@ def main(argv: list[str] | None = None) -> int:
     a.publisher = cfg.model_publisher()
     if not a.queries.is_file():
         raise SystemExit(f"no workload file at {a.queries}")
-    rows = qr.workload(a.queries, a.model_path or cfg.set_meta.get("targetModelPath"))
-    tiles = [q for q in rows if a.surface in (q.get("surfaces") or {})]
+    model = a.model_path or cfg.set_meta.get("targetModelPath")
+    rows = qr.workload(a.queries, model)
+    tiles = surface_tiles(a.queries, rows, a.surface, model)
     if not tiles:
         named = sorted({s for q in rows for s in q.get("surfaces") or {}})
         raise SystemExit(f"Invalid --surface {a.surface!r}: no row of {a.queries} has that surface. "
@@ -262,7 +285,7 @@ def main(argv: list[str] | None = None) -> int:
 
     warm = []
     if not a.no_warmup:
-        for q in tiles:
+        for q in {q["qid"]: q for q in tiles}.values():
             w = fire(a, q)
             if not w["ok"]:
                 warm.append({"qid": q["qid"], "status": w["status"], "error": w["error"]})

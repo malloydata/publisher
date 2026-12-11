@@ -128,7 +128,8 @@ paths:
             `name` and `status` only. Off by default: a listed package has
             always meant one that can serve here, and only a caller that reads
             `Package.status` can tell the two apart. A package being reloaded
-            while it serves is listed either way.
+            while it serves is listed either way. `true` or `false`; any other
+            value (`1`, `TRUE`) is a 400 quoting it.
       responses:
         "200":
           description: Returns server status
@@ -4425,14 +4426,18 @@ paths:
           schema:
             type: integer
             minimum: 1
-          description: Maximum number of materializations to return
+          description: Maximum number of materializations to return, in base-10
+            digits. Any other value (`0`, `abc`, an empty one) is a 400 quoting
+            it.
         - name: offset
           in: query
           required: false
           schema:
             type: integer
             minimum: 0
-          description: Number of materializations to skip
+          description: Number of materializations to skip, in base-10 digits.
+            Any other value (`abc`, `-1`, `1.5`, an empty one) is a 400 quoting
+            it.
         - $ref: "#/components/parameters/versionId"
       responses:
         "200":
@@ -9000,8 +9005,9 @@ components:
         sourceInfos:
           type: array
           description:
-            Array of JSON strings containing source information for each data
-            source
+            Array of JSON strings, one Malloy `SourceInfo` for each source the
+            model can resolve. A named query is not a source and is listed in
+            `queries` only.
           items:
             type: string
         queries:
@@ -9266,8 +9272,9 @@ components:
           type: string
           description: >-
             One of `dimension`, `column`, `measure`, `view`, `join` or
-            `hidden`. `column` is a dimension read straight from the table;
-            `dimension` is one the model defines with `is`. `hidden` is a field
+            `hidden`. `column` is a dimension read straight from the table or
+            query the source reads, a `rename:` included; `dimension` is one
+            the model computes with an expression. `hidden` is a field
             the source hides with a `# hidden` tag. A later release may add a
             kind: skip a field whose kind you do not know.
         dataType:
@@ -9527,7 +9534,8 @@ components:
           type: string
           description: >-
             One of `dimension`, `column`, `measure`, `view` or `join`; a later
-            release may add one.
+            release may add one. `column` is a field read straight from the
+            table or query the source reads, a `rename:` included.
         name:
           type: string
         type:
@@ -9951,16 +9959,19 @@ components:
       properties:
         query:
           type: string
-          description:
+          description: >-
             Query string to execute on the model. If the query parameter is
-            set, the queryName parameter must be empty. It may hold one run
-            statement, after any source or query definitions; text with more
-            than one run statement is a 400, since only the last would run.
+            set, `sourceName` and `queryName` must be empty: ad-hoc text names
+            its own source and view, and a request carrying either beside it
+            is a 400 naming the field. It may hold one run statement, after
+            any source or query definitions; text with more than one run
+            statement is a 400, since only the last would run.
         sourceName:
           type: string
           description: |
             Name of the source in the model to use for queryName, search, and
-            topValue requests.
+            topValue requests. Sent with `query`, or without `queryName`, it is
+            a 400 naming it.
 
             A NAME, not Malloy code: a single source name exactly as the model
             response's `sources` listing returns it. The server quotes it as a
@@ -10937,7 +10948,9 @@ components:
             `ducklakeConnection.readableSchemas` lists, so a SELECT reads only
             those schemas' files; another schema's files, and any other object
             in the bucket, are unsigned (403). Absent or false is the
-            pre-existing behavior.
+            pre-existing behavior. Only a `ducklake` connection takes `true`:
+            on any other type the connection is refused when its configuration
+            loads, naming it.
         fingerprint:
           type: string
           description: >
@@ -12029,6 +12042,14 @@ components:
             known to be unbuilt; retry shortly. The refusal is the
             destination's, not this pod's.
 
+            EXTRACT_DECLARATIONS_UNREADABLE, on a 503 with no `Retry-After`,
+            means a package-scoped route on a managed connection (its
+            connection, schema, table and SQL routes) was refused because the
+            package's `#(extract)` declarations
+            could not be read, so which tables are its extract targets is not
+            known. A retry fails the same way until the package reloads with
+            models that load.
+
             CONNECTION_UNRECOVERABLE, on a 503 with no `Retry-After`, means
             the connection's DuckDB instance was invalidated by a fatal error
             and could not be closed safely, so this server does not reopen
@@ -12353,6 +12374,7 @@ components:
             Known values: TABLE_NOT_FOUND, CONNECTION_FAILED,
             CONNECTION_AUTH_FAILED, CONNECTION_NOT_FOUND,
             CONNECTION_REPLACING, DUCKDB_STREAM_STALLED, EXTRACT_CATALOG_UNREADABLE,
+            EXTRACT_DECLARATIONS_UNREADABLE,
             CONNECTION_UNRECOVERABLE, STORE_UNRECOVERABLE,
             CONNECTION_CRASHED_BY_QUERY, CONNECTION_SETUP_CRASHED, RESULT_TRUNCATED,
             RESULT_SHAPE_MISMATCH, STORAGE_ACCESS_DENIED, PATH_ACCESS_DENIED,
@@ -14381,13 +14403,16 @@ components:
             produced.
         physicalTableName:
           type: string
-          description:
+          description: >-
             Logical, fully-qualified (but unquoted) table name to create — an
             optional dialect container path plus the table name, e.g.
             `mydataset.engaged_events_<sourceEntityId>_v0`. The publisher dialect-quotes
             each segment when it emits the DDL, so quote-requiring names (a
             hyphenated BigQuery project id, a container path) are valid, and
-            echoes this logical name back in the manifest.
+            echoes this logical name back in the manifest. Each segment is
+            case-exact, in the DDL and in every read of the table:
+            `analytics.orders` is `"analytics"."orders"` on Snowflake, never
+            `ANALYTICS.ORDERS`.
         realization:
           allOf:
             - $ref: "#/components/schemas/Realization"

@@ -3,7 +3,7 @@
 
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { registerTool } from "../register_tool";
-import { BadRequestError, modelNotQueryable } from "../../errors";
+import { InvalidQueryRequestError, modelNotQueryable } from "../../errors";
 import { ErrorCode, McpError } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod/v3";
 import type { GivenValue } from "@malloydata/malloy";
@@ -28,7 +28,6 @@ import { jsonResource, jsonToolError } from "../tool_response";
 import { buildQueryEnvelope } from "../query_envelope";
 import { compactQueryPath, type QueryProvenance } from "../query_provenance";
 import { bigIntReplacer } from "../../json_utils";
-import { MCP_ERROR_MESSAGES } from "../mcp_constants";
 import { recordDeprecatedFilterUsage } from "../../filter_deprecation";
 
 /**
@@ -68,7 +67,7 @@ const executeQueryShape = {
       .string()
       .optional()
       .describe(
-         `Ad-hoc Malloy query code with exactly one run: statement; source: and query: definitions may come before it. Text with more than one run: is refused, so send each as its own call. Runs in restricted mode: it may not use ${RESTRICTED_CONSTRUCTS} — put those in a model file and reload instead.`,
+         `Ad-hoc Malloy query code with exactly one run: statement; source: and query: definitions may come before it. Text with more than one run: is refused, so send each as its own call. Send it without sourceName and queryName: either one beside it is refused. Runs in restricted mode: it may not use ${RESTRICTED_CONSTRUCTS} — put those in a model file and reload instead.`,
       ),
    sourceName: z
       .string()
@@ -149,9 +148,6 @@ const MCP_QUERY_OPTIONS: QueryTransportOptions = {
    // PUBLISHER_MAX_CONCURRENT_QUERIES; the label separates MCP load on the
    // dashboard. Taken after the model resolves.
    querySlotLabel: "mcp:executeQuery",
-   // The two call modes differ only in which arguments carry the query.
-   // Ad-hoc text runs on its own: a sourceName sent beside it is not passed on.
-   adHocRunsAlone: true,
    noLayersLogMessage:
       "[MCP Tool executeQuery] No query-metadata layers for connection",
 };
@@ -190,14 +186,6 @@ export function registerExecuteQueryTool(
 
          logger.debug("[MCP Tool executeQuery] Received params", { params });
 
-         const hasAdhocQuery = !!query;
-         const hasNamedQuery = !!queryName;
-         const argumentError =
-            !hasAdhocQuery && !hasNamedQuery
-               ? MCP_ERROR_MESSAGES.MISSING_REQUIRED_PARAMS
-               : hasAdhocQuery && hasNamedQuery
-                 ? MCP_ERROR_MESSAGES.MUTUALLY_EXCLUSIVE_PARAMS
-                 : undefined;
          let refusal: ErrorDetails | undefined;
          let pkg: Package | undefined;
          try {
@@ -218,11 +206,6 @@ export function registerExecuteQueryTool(
                },
                {
                   ...MCP_QUERY_OPTIONS,
-                  // Inside the record, so a refused call is recorded; thrown
-                  // below as the protocol error.
-                  precondition: argumentError
-                     ? new BadRequestError(argumentError)
-                     : undefined,
                   // A setup refusal answers with the details worded here, in
                   // the catch below.
                   modelNotFound: (command) => {
@@ -321,8 +304,10 @@ export function registerExecuteQueryTool(
                },
             );
          } catch (queryError) {
-            if (argumentError) {
-               throw new McpError(ErrorCode.InvalidParams, argumentError);
+            // The request's shape (query_target.ts), refused inside the
+            // record and answered as the protocol error.
+            if (queryError instanceof InvalidQueryRequestError) {
+               throw new McpError(ErrorCode.InvalidParams, queryError.message);
             }
             if (refusal) {
                return jsonToolError(

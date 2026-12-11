@@ -160,7 +160,8 @@ export function renderControls(el, s) {
   const filterBtn = h('button', { type: 'button', class: 'ghost', 'aria-haspopup': 'menu', 'aria-expanded': 'false' }, icon('filter'), 'Filter')
   filterBtn.onclick = () => menuAt(filterBtn, (m) => filterMenu(m, store.state))
   const copy = h('button', { type: 'button', class: 'ghost' }, icon('link'), h('span', { text: 'Copy link' }))
-  copy.onclick = () => Promise.resolve(navigator.clipboard?.writeText(location.href)).then(() => flash('Copied'), () => flash('Copy the address bar'))
+  // The clipboard exists only on a secure page (https or localhost): without it, say so rather than "Copied".
+  copy.onclick = () => (navigator.clipboard?.writeText ? navigator.clipboard.writeText(location.href) : Promise.reject(new Error('no clipboard'))).then(() => flash('Copied'), () => flash('Copy the address bar'))
   const flash = (t) => {
     copy.lastChild.textContent = t
     setTimeout(() => (copy.lastChild.textContent = 'Copy link'), 1800)

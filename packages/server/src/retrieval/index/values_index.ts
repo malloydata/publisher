@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * The value index: the stored values of `#(index)` dimensions on ungated
- * sources, plus every value list a doc gives, searchable by spelling.
+ * The value index: the stored values of `#(index)` dimensions, plus every
+ * value list a doc gives, searchable by spelling.
  *
  * Only a `dimensional_value` target reads it: its text ("Denver") nominates
  * the dimensions that store that value and answers with the stored string. A
@@ -19,7 +19,15 @@
  * its key: a search returns it only to a caller whose givens name that key
  * and whom the source's own `#(authorize)` admits. Any other gated source is
  * reachable only through the query-time lookup with the caller's givens
- * (../search/values.ts). Tagging a dimension `#(index)` is the author's
+ * (../search/values.ts).
+ *
+ * A joined copy (`species.species_name` on `obs`, held when the package does
+ * not serve `species`) is read through the source that holds it, as
+ * `run: obs -> { group_by: species.species_name }`, so only that source's
+ * gate decides, by the rules above: a gate on `species` does not fire
+ * through a join the model declares (docs/authorize.md). A copy whose join
+ * path passes a source whose gate denies every caller is never read.
+ * Tagging a dimension `#(index)` is the author's
  * consent for its values to be searched, so the stored values go to
  * whatever provider the operator configured: the judge sees those that
  * matched, `retrieval.fcj.valueEmbeddings` (on by default) embeds them, and
@@ -63,6 +71,7 @@ import {
    type ValueQueryDeps,
 } from "../search/values";
 import type { Catalog, CatalogNode, PartitionKey } from "../model/catalog";
+import { fieldPathOf } from "../model/package_entities";
 import type { DocParts } from "./doc_parts";
 import { dot } from "./vectors";
 import { type DesiredRow, type RowDiffSpec, writeRowDiff } from "./row_diff";
@@ -204,7 +213,8 @@ export interface IndexValueRequest {
    packageName: string;
    modelPath: string;
    source: string;
-   dimension: string;
+   /** The dimension's name, or its path through a join (`["species", "species_name"]`). */
+   dimension: string | readonly string[];
    /** Most values to read; one more is asked for to learn whether there are more. */
    limit: number;
    timeoutMs: number;
@@ -232,10 +242,11 @@ const VALUE_READ_TIMEOUT_MS = 60_000;
 const VALUE_READ_BUDGET_MS = 300_000;
 
 /**
- * How long a stored read is reused while its source's definition is
- * unchanged (`dimension_value_reads`). A model edit, a reload and a restart
- * all reuse it; past this age the data is read again, so values still follow
- * the warehouse.
+ * How long a stored read is reused while its source's definition, and the
+ * bound tables it reads, are unchanged (`dimension_value_reads`). A model
+ * edit, a reload and a restart all reuse it; a run that binds new data for
+ * a table it reads does not; past this age the data is read again, so
+ * values still follow the warehouse.
  */
 const VALUE_REUSE_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 
@@ -741,7 +752,18 @@ function readable(
    packageName: string | undefined,
 ): { ok: true } | { ok: false; reason: string } {
    if (!node.indexed) return { ok: false, reason: "not tagged #(index)" };
-   if (node.joinPath) return { ok: false, reason: "a field of a join" };
+   // A joined copy (`joinPath`) is read through the source that holds it, so
+   // only that source's gate decides: the joined source's own gate does not
+   // fire on a query that enters through a join (docs/authorize.md). The one
+   // exception is a deny-all source on the path: the catalog blanks the
+   // copy's doc, so its values stay out too.
+   if (node.passesDenyAll) {
+      return {
+         ok: false,
+         reason:
+            "a field reached through a join to a source whose gate denies every caller; its values are not read",
+      };
+   }
    const owner = catalog.sources.get(node.sourceKey);
    const unlisted = owner?.partitionKey
       ?.map((p) => p.given)
@@ -780,12 +802,20 @@ export async function buildValueIndex(args: {
       packageName: string;
       /** The read; indexValueFetcherFor in production, a stand-in in a spec. */
       fetcher: IndexValueFetcher;
+      /**
+       * Which bound data a dimension's values are read from now, as text
+       * that changes when a run binds new data on its reach (a new extract
+       * generation, a rebuilt stored table); "" when it reads none. Part of
+       * the read key, so a stored read is read again once what it read from
+       * is replaced, and kept while it is not.
+       */
+      boundData?: (node: CatalogNode) => string;
    };
    /**
     * Where the index is written, and where each read is stored and found
     * again: a read stored by an earlier build is reused while its source's
-    * definition, the dimension, the cap and the givens are unchanged and it
-    * is younger than {@link VALUE_REUSE_MAX_AGE_MS}.
+    * definition, the dimension, the cap, the givens and the bound data it
+    * read are unchanged and it is younger than {@link VALUE_REUSE_MAX_AGE_MS}.
     */
    db?: DuckDBConnection;
    shouldStop?: () => boolean;
@@ -868,6 +898,7 @@ export async function buildValueIndex(args: {
               args.cap,
               partitionKey,
               connections,
+              args.read.boundData?.(node) ?? "",
            )
          : undefined;
       const combinations = combinationsFor(
@@ -913,7 +944,9 @@ export async function buildValueIndex(args: {
                   packageName: args.read!.packageName,
                   modelPath: node.modelPaths[0],
                   source: node.source,
-                  dimension: node.name,
+                  dimension: node.joinPath
+                     ? (node.fieldPath ?? fieldPathOf(node.entities[0] ?? node))
+                     : node.name,
                   limit: args.cap,
                   timeoutMs: VALUE_READ_TIMEOUT_MS,
                   ...(givens ? { givens } : {}),
@@ -1083,13 +1116,18 @@ async function connectionsDigest(read: {
    }
 }
 
-/** What a stored read of `node` must match to be reused. */
+/**
+ * What a stored read of `node` must match to be reused. `boundData` is
+ * appended only when the dimension reads bound data, so the key of one that
+ * reads none is the one stored before it was added.
+ */
 function readKeyOf(
    readDefinition: string,
    node: CatalogNode,
    cap: number,
    partitionKey: PartitionKey | undefined,
    connections: string,
+   boundData: string,
 ): string {
    return createHash("sha256")
       .update(
@@ -1101,6 +1139,7 @@ function readKeyOf(
             cap,
             (partitionKey ?? []).map((p) => [p.column, p.type]),
             connections,
+            ...(boundData ? [boundData] : []),
          ]),
          "utf8",
       )

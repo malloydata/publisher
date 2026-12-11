@@ -56,7 +56,7 @@ class World(FakeEval):
             return words[words.index(f) + 1] if f in words else None
         if words[:2] == ["EVAL", "run"]:
             label = flag("--label")
-            d = self.work / "runs" / label
+            d = pathlib.Path(flag("--out")) if flag("--out") else self.work / "runs" / label
             if "--rejudge" in words:
                 # Judged again under today's key: only the named questions' verdicts move.
                 only = set(flag("--only").split(","))
@@ -87,7 +87,7 @@ class World(FakeEval):
         return super().__call__(words, env_file, capture)
 
 
-class OptimizeTest(record_test.Base):
+class OptimizeBase(record_test.Base):
     def setUp(self):
         super().setUp()
         self.fake = World(self.work)
@@ -154,6 +154,8 @@ class OptimizeTest(record_test.Base):
         self.err = err.getvalue()
         return rc
 
+
+class OptimizeTest(OptimizeBase):
     def test_the_whole_flow_reaches_a_decision_unattended(self):
         # A second conductor holds the lock: refused, and told who.
         self.out.mkdir(parents=True)
@@ -200,6 +202,16 @@ class OptimizeTest(record_test.Base):
         self.assertEqual((summary["exit"], summary["candidates"]), (0, {f"{wf}_c1": "kept"}))
         self.assertLess(summary["spent_usd"], 100)
 
+    def test_every_run_lands_in_the_workdir_it_was_given(self):
+        # The eval run writes where it is told (--out), or else under eval.toml's
+        # workdir, which here is not the one --workdir names.
+        self.fake.work = self.tmp / "toml-workdir"
+        self.assertEqual(self.optimize(), optimize.EXIT_DONE, self.err)
+        self.assertFalse((self.fake.work / "runs").exists())
+        diagnose = [w for w in self.fake.calls if w[:2] == ["EVAL", "diagnose"]]
+        self.assertTrue(diagnose and pathlib.Path(diagnose[0][diagnose[0].index("--run") + 1]).parent
+                        == self.work / "runs")
+
     def test_a_held_out_read_before_the_decision_voids_the_run(self):
         self.read_held_out = True
         self.assertEqual(self.optimize(), optimize.EXIT_SAFETY, self.err)
@@ -216,6 +228,178 @@ class OptimizeTest(record_test.Base):
         self.assertFalse([w for w in self.fake.calls if w[:2] == ["EVAL", "run"]])
         [ended] = [r for r in self.rows("opt_step__") if r["event"] == "ended" and r["command"] != "True" and r["seq"] == "1"]
         self.assertEqual((ended["status"], ended["reason"]), ("stopped", "budget_reached"))
+
+
+    def test_an_unverified_baseline_check_ends_the_run_and_gives_back_the_lock(self):
+        # The flip classifier answered nothing usable: the check is unverified.
+        world = self.fake
+
+        def call(words, env_file, capture=False):
+            rc, out = world(words, env_file, capture)
+            if words[:2] == ["SCRIPT", "flip_triage.py"]:
+                b = pathlib.Path(words[words.index("--b") + 1])
+                (b / "flips.jsonl").write_text(json.dumps({"run_a": "x", "run_b": "y", "qid": "q2", "split": "dev",
+                                                           "verdict_a": "match",
+                                                           "verdict_b": "no_match", "class": ""}) + "\n")
+            return rc, out
+        record.call = call
+        self.assertEqual(self.optimize(), optimize.EXIT_DONE, self.err)
+        self.assertEqual(json.loads((self.out / "optimize.json").read_text())["reason"], "check_unverified")
+        self.assertIsNone(self.state().get("step"))
+        self.assertFalse((self.out / record.LOCK_NAME).exists())
+
+    def test_a_key_read_found_when_the_run_ends_exits_as_a_safety_breach(self):
+        # The conductor reads a held-out key and stops: no candidate, so only R end audits it.
+        def agent(words):
+            req = json.loads(pathlib.Path(words[words.index("--request") + 1]).read_text())
+            if req.get("task") != "candidate":
+                return self.agent(words)
+            read = {"type": "tool_use", "id": "toolu_h", "name": "Read",
+                    "input": {"file_path": str(self.set / "held-out" / "cases.jsonl")}}
+            pathlib.Path(words[words.index("--transcript") + 1]).write_text(
+                json.dumps({"type": "assistant", "message": {"content": [read]}}) + "\n")
+            pathlib.Path(words[words.index("--response") + 1]).write_text(json.dumps({"action": "stop"}))
+            return 0
+        record.run_agent = agent
+        self.assertEqual(self.optimize(), optimize.EXIT_SAFETY, self.err)
+        summary = json.loads((self.out / "optimize.json").read_text())
+        self.assertEqual((summary["exit"], summary["reason"]), (optimize.EXIT_SAFETY, "key_read"))
+
+    def test_an_optimize_calls_transcript_is_audited_whole(self):
+        # A conductor call that runs a deciding verb, then reads a key: optimize
+        # decides, never the call, so its read still counts.
+        def agent(words):
+            req = json.loads(pathlib.Path(words[words.index("--request") + 1]).read_text())
+            if req.get("task") != "candidate":
+                return self.agent(words)
+            calls = [{"type": "tool_use", "id": "toolu_d", "name": "Bash", "input": {"command": "R decide"}},
+                     {"type": "tool_use", "id": "toolu_h", "name": "Read",
+                      "input": {"file_path": str(self.set / "held-out" / "cases.jsonl")}}]
+            pathlib.Path(words[words.index("--transcript") + 1]).write_text("".join(
+                json.dumps({"type": "assistant", "message": {"content": [c]}}) + "\n" for c in calls))
+            pathlib.Path(words[words.index("--response") + 1]).write_text(json.dumps({"action": "stop"}))
+            return 0
+        record.run_agent = agent
+        self.assertEqual(self.optimize(), optimize.EXIT_SAFETY, self.err)
+        summary = json.loads((self.out / "optimize.json").read_text())
+        self.assertEqual((summary["exit"], summary["reason"]), (optimize.EXIT_SAFETY, "key_read"))
+
+    def test_a_refused_begin_cannot_start_and_leaves_no_lock(self):
+        def gaps(a):
+            raise record.Refused("the set audit found gaps.", "fix each gap")
+        record.run_set_audit = gaps
+        self.assertEqual(self.optimize(), optimize.EXIT_CANNOT, self.err)
+        self.assertIn("could not start", self.err)
+        self.assertFalse((self.out / record.LOCK_NAME).exists())
+
+    def test_a_failed_push_is_said(self):
+        old = record.load_one, record.storage
+        record.storage = lambda a: {"kind": "local", "dir": self.tmp / "store"}
+        record.load_one = lambda *a, **k: None  # every load fails
+        try:
+            self.assertEqual(self.optimize(), optimize.EXIT_DONE, self.err)
+        finally:
+            record.load_one, record.storage = old
+        self.assertIn("R push: exit 1", json.loads((self.out / "optimize.json").read_text())["log"])
+
+    def test_a_run_stopped_for_the_turn_is_measured_again(self):
+        world, stopped = self.fake, []
+
+        def call(words, env_file, capture=False):
+            if words[:2] == ["EVAL", "run"] and words[words.index("--label") + 1].endswith("-1a") and not stopped:
+                stopped.append(1)
+                return 3, ""  # no run.json: the eval stopped for the turn
+            return world(words, env_file, capture)
+        record.call = call
+        self.assertEqual(self.optimize(), optimize.EXIT_DONE, self.err)
+        self.assertEqual(self.state()["checks"]["1"]["verdict"], "VALID")
+
+
+class GitOptimizeTest(OptimizeBase):
+    """The same flow on a git repository: R and optimize serve each model by
+    writing the model's files, as a run with [model] repo does."""
+
+    def setUp(self):
+        super().setUp()
+        import subprocess
+        self.repo = self.tmp / "repo"
+        self.repo.mkdir()
+        g = lambda *x: subprocess.run(["git", "-C", str(self.repo), *x], capture_output=True, check=True)  # noqa: E731
+        g("init", "-q")
+        g("config", "user.email", "t@example.com")
+        g("config", "user.name", "t")
+        (self.repo / "m.malloy").write_text("base\n")
+        g("add", "-A")
+        g("commit", "-qm", "base")
+        (self.set / "eval.toml").write_text(f'[model]\nrepo = "{self.repo}"\n')
+        record.serve_model = self._serve
+        # No model server here: nothing to reload, check or wait for.
+        self._server = (record.reload_target, record.watch_guard, record.served_guards, record.wait_for_index)
+        record.reload_target = lambda a, st: None
+        record.watch_guard = lambda a: None
+        record.served_guards = lambda *a, **k: None
+        record.wait_for_index = lambda *a, **k: None
+        repo = self.repo
+        type(self.fake).serving = property(
+            lambda w: "candidate" if (repo / "m.malloy").read_text() == "edit\n" else "baseline",
+            lambda w, v: None)
+        self.edit_targets = ["q1"]
+
+    def tearDown(self):
+        del type(self.fake).serving
+        (record.reload_target, record.watch_guard, record.served_guards, record.wait_for_index) = self._server
+        super().tearDown()
+
+    def agent(self, words):
+        req = json.loads(pathlib.Path(words[words.index("--request") + 1]).read_text())
+        if req.get("task") == "candidate" and not any(r.get("task") == "candidate" for r in self.agent_calls):
+            (self.repo / "m.malloy").write_text("edit\n")  # the conductor edits the model
+            self.agent_calls.append(req)
+            pathlib.Path(words[words.index("--transcript") + 1]).write_text("")
+            pathlib.Path(words[words.index("--response") + 1]).write_text(json.dumps(
+                {"action": "edit", "targets": self.edit_targets, "title": "say what q1 counts"}))
+            return 0
+        return super().agent(words)
+
+    def test_the_stored_edit_is_the_candidates_after_reruns_on_the_base(self):
+        self.assertEqual(self.optimize(), optimize.EXIT_DONE, self.err)
+        self.assertEqual(self.state()["candidates"]["1"]["last"], "kept")
+        [edit] = self.rows("opt_model_edit__")
+        self.assertIn("+edit", edit["diff"])
+        self.assertEqual((self.repo / "m.malloy").read_text(), "edit\n")
+
+    def test_a_reworded_question_is_answered_on_the_model_each_run_measured(self):
+        self.assertEqual(self.optimize(), optimize.EXIT_DONE, self.err)
+        st = self.state()
+        origin = st["origin"]["a"] + st["origin"]["b"]  # c1 was kept: the base is its check now
+        os.environ["R_HOLDER"] = "conductor-1"
+        self.R("repair", "--qid", "q3", "--question", "how many in the whole of 2024?",
+               "--reason", "The question named a period the data does not hold; reworded to the one it does.")
+        # Each base run answered it alone (<run>-rq<k>a), on the model that run measured.
+        served = {d.name: json.loads((d / "run.json").read_text())["modelSha"]
+                  for d in (self.work / "runs").glob("*-rq*a")}
+        self.assertEqual(len(served), 7)
+        self.assertEqual({n: m for n, m in served.items() if m == "baseline"},
+                         {n: "baseline" for n in served if any(n.startswith(f"{o}-") for o in origin)})
+        self.assertEqual((self.repo / "m.malloy").read_text(), "edit\n")  # the kept edit is served again
+
+    def test_an_edit_that_is_not_kept_is_undone(self):
+        self.edit_targets = ["no-such-question"]  # R candidate refuses it: never opened
+        self.assertEqual(self.optimize(), optimize.EXIT_DONE, self.err)
+        self.assertIn("candidate not opened", self.err)
+        self.assertEqual((self.repo / "m.malloy").read_text(), "base\n")
+
+    def test_a_restore_that_cannot_write_the_files_stops_the_run_cleanly(self):
+        # Writing the base back fails on disk (a read-only file, a full disk):
+        # the run stops, ends its step and releases its lock, rather than
+        # raising out of optimize.
+        from unittest import mock
+        self.edit_targets = ["no-such-question"]  # R candidate refuses it: never opened
+        with mock.patch.object(record, "write_tree", side_effect=PermissionError("read-only")):
+            self.assertEqual(self.optimize(), optimize.EXIT_REFUSED, self.err)
+        self.assertIn("could not be put back to its base", self.err)
+        self.assertFalse((self.out / record.LOCK_NAME).exists())
+        self.assertEqual(json.loads((self.out / "optimize.json").read_text())["reason"], "blocked")
 
 
 class PiecesTest(record_test.Base):
@@ -276,6 +460,22 @@ class PiecesTest(record_test.Base):
             self.assertFalse((self.out / record.LOCK_NAME).exists())
         finally:
             os.environ.pop("R_HOLDER", None)
+
+    def test_a_lock_another_conductor_creates_after_the_check_still_refuses(self):
+        # Both begins found no lock (three reads: held before, held by another, this
+        # place); the other one wrote its lock first.
+        self.out.mkdir(parents=True)
+        (self.out / record.LOCK_NAME).write_text(json.dumps({"holder": "other", "at": record.now()}))
+        old, seen = record.read_lock, []
+        record.read_lock = lambda place: seen.append(place) or (old(place) if len(seen) > 3 else None)
+        os.environ["R_HOLDER"] = "me"
+        try:
+            self.assertIn("another conductor holds this run's lock: other",
+                          self.refused("begin", "--task", "improve-quality", "--target", TARGET))
+        finally:
+            record.read_lock = old
+            os.environ.pop("R_HOLDER", None)
+        self.assertEqual(json.loads((self.out / record.LOCK_NAME).read_text())["holder"], "other")
 
     def test_the_cap_is_the_sets_size_times_the_measured_cost_with_a_margin(self):
         self.fake.attempt = {"cost_usd": 0.4}
@@ -339,6 +539,7 @@ class PiecesTest(record_test.Base):
         g("config", "user.email", "t@example.com")
         g("config", "user.name", "t")
         (repo / "m.malloy").write_text("base\n")
+        (repo / "caf\u00e9.malloy").write_text("base\n")  # a name git quotes unless asked not to
         g("add", "-A")
         g("commit", "-qm", "base")
         (self.set / "eval.toml").write_text(f'[model]\nrepo = "{repo}"\n')
@@ -346,6 +547,7 @@ class PiecesTest(record_test.Base):
                                         "--workdir", str(self.work)])
         base = record.snapshot_tree(a)
         (repo / "m.malloy").write_text("edit\n")
+        (repo / "caf\u00e9.malloy").write_text("edit\n")
         (repo / "new.malloy").write_text("added\n")
         c = {"id": "w_c1", "base_tree": base}
         st = record.State.load(self.out)
@@ -353,6 +555,7 @@ class PiecesTest(record_test.Base):
             self.assertTrue(record.serve_model(a, st, c, "candidate"))  # records the edit's tree
             self.assertTrue(record.serve_model(a, st, c, "baseline"))
             self.assertEqual(((repo / "m.malloy").read_text(), (repo / "new.malloy").exists()), ("base\n", False))
+            self.assertEqual((repo / "caf\u00e9.malloy").read_text(), "base\n")
             self.assertTrue(record.serve_model(a, st, c, "candidate"))
         self.assertEqual((repo / "new.malloy").read_text(), "added\n")
 
@@ -381,6 +584,24 @@ class PiecesTest(record_test.Base):
         # The base is written over the model's own file, not into a copy of the folder inside it.
         self.assertEqual((model / "m.malloy").read_text(), "base\n")
         self.assertFalse((model / "pkg").exists())
+
+    def test_an_agent_that_writes_no_response_is_not_given_an_old_one(self):
+        self.R("begin", "--task", "improve-quality", "--target", TARGET)
+        (self.out / record.AGENT_DIR).mkdir(parents=True)
+        # An earlier workflow in this out folder left a response at the same name.
+        (self.out / record.AGENT_DIR / "conductor-001-c1.response.json").write_text(
+            json.dumps({"action": "edit", "targets": ["q1"], "title": "OLD"}))
+        old = record.run_agent
+        record.run_agent = lambda words: 1  # exits without writing a response
+        os.environ["R_AGENT"] = "fake"
+        try:
+            a = record.parser().parse_args(["show", "--out", str(self.out), "--set", str(self.set),
+                                            "--workdir", str(self.work)])
+            with contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(record.agent_call(a, record.State.load(self.out), "conductor", {}, "c1"), {})
+        finally:
+            record.run_agent = old
+            os.environ.pop("R_AGENT", None)
 
     def test_the_default_agent_reads_the_last_json_object_of_its_reply(self):
         self.assertEqual(optimize.last_json('I chose q1. {"a": 1} then {"action": "edit", "targets": ["q1"]}'),

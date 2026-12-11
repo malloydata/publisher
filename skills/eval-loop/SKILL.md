@@ -88,7 +88,8 @@ happened: edits made by hand and published, then checked by re-running the
 whole arm, with the answer key repaired at the same time. The ledger had no
 `candidate`, `acceptance_check` or `checkpoint` event, so the change could not
 be traced to the model, the key or the answerer. The acceptance check replaces
-that re-run: it scores the edit on every question, for less than the arm.
+that re-run: it answers every question and scores the edit on the working
+ones, for less than the arm.
 
 ### Scrape, minimally
 
