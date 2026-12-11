@@ -588,6 +588,10 @@ A schema DELETE is refused there too, since it would drop every build table. A l
 itself, with `400 SCHEMA_RESERVED`: every managed connection reads `main`, and a destination with no
 `destinationSchema` builds there.
 
+The target is that the check no longer depends on which process answers: a destination records its claim
+on its schema in the catalog itself, in a marker the build writes, and every writer of the catalog checks
+the marker. Until then the check is only as complete as the memory of the process that receives the write.
+
 A table a build wrote is refused whatever its schema: a table PUT that would replace a table, or a load into
 one, answers `409 TABLE_OWNED_ELSEWHERE` when the table carries the ownership mark a database-tier build
 writes as its comment ([whose table it is](materialization.md#whose-table-it-is)), and `detail.owner` is the
@@ -599,11 +603,8 @@ an extract's generation tables, which carry no mark, so on an admin-only listene
 table whose build could not write its mark (the mark is best-effort); and a compaction or a schema DELETE, which
 only `SCHEMA_IS_DESTINATION` refuses. A build that replaces the table in the instant between the check and the
 write's own transaction is not caught; a build that commits after the transaction began fails the write with
-`409 LOAD_CONFLICT`.
-
-The target is that the check no longer depends on which process answers: a destination records its claim
-on its schema in the catalog itself, in a marker the build writes, and every writer of the catalog checks
-the marker. Until then the check is only as complete as the memory of the process that receives the write.
+`409 LOAD_CONFLICT`. The main API's `TABLE_OWNED_ELSEWHERE` ([the drop route](materialization.md#the-drop-route))
+hides who holds a table; the admin API, the operator's surface, names the holder in `detail.owner`.
 
 A connection's `readableSchemas` may not list a schema a storage destination of its environment builds
 into, when both name the same catalog (database and metadata schema; a connection that only shares a data

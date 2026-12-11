@@ -141,7 +141,11 @@ const notFound = (name: string) =>
 const badRequest = (message: string) =>
    new CatalogAdminError(400, "INVALID_REQUEST", message);
 /** A refusal to write a table a build marked as its own, naming the drop that clears it. */
-const tableOwnedElsewhere = (schema: string, table: string, owner: string) => {
+export const tableOwnedElsewhere = (
+   schema: string,
+   table: string,
+   owner: string,
+) => {
    const [environment = "", pkg = ""] = owner.split("/");
    return new CatalogAdminError(
       409,

@@ -18,6 +18,7 @@ import {
    CatalogAdmin,
    CatalogAdminError,
    readFilesSince,
+   tableOwnedElsewhere,
 } from "./catalog_admin";
 import { metadataCatalogRef } from "./dialects/ducklake_catalog";
 import {
@@ -1389,6 +1390,9 @@ describe("the admin API's documented reasons", () => {
       expect(Object.keys(unreadable!.detail!).sort()).toEqual(
          [...schemas.ObjectUnreadableDetail.required].sort(),
       );
+      expect(
+         Object.keys(tableOwnedElsewhere("s", "t", "env/pkg").detail!).sort(),
+      ).toEqual([...schemas.TableOwnedElsewhereDetail.required].sort());
       const table = read(
          resolve(
             SERVER_SRC,

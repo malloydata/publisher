@@ -1785,7 +1785,9 @@ components:
             It does not cover an extract's generation tables, which carry no
             mark, a build whose mark write failed, or a compaction or a schema
             DELETE. A build that replaces the table at the moment the write
-            starts can still be overwritten. `LOAD_BUSY` (503): the write was refused as busy and nothing
+            starts can still be overwritten. The main API's
+            `TABLE_OWNED_ELSEWHERE` hides who holds a table; this API is the
+            operator's surface, so it names the holder. `LOAD_BUSY` (503): the write was refused as busy and nothing
             was written, so retry; `detail` is a `LoadBusyDetail` whose `cause` says what was busy.
             `LOAD_IN_PROGRESS` (409, with `Retry-After: 10`): the request's `Idempotency-Key`
             is held by a write that has not ended, past the 30-second wait, or an earlier write of the
@@ -1845,6 +1847,16 @@ components:
             - $ref: "#/components/schemas/ObjectUnreadableDetail"
             - $ref: "#/components/schemas/FilesLostDetail"
             - $ref: "#/components/schemas/LoadBusyDetail"
+            - $ref: "#/components/schemas/TableOwnedElsewhereDetail"
+
+    TableOwnedElsewhereDetail:
+      type: object
+      description: The `detail` of `TABLE_OWNED_ELSEWHERE`
+      required: [owner]
+      properties:
+        owner:
+          type: string
+          description: The `<environment>/<package>` whose materialization build wrote the table
 
     LoadBusyDetail:
       type: object
