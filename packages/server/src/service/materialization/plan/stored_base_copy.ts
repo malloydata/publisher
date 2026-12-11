@@ -16,7 +16,7 @@ import { fileURLToPath, pathToFileURL } from "url";
 import type { PersistSource } from "@malloydata/malloy";
 import { ownLevelNotes, type AnnotationsDef } from "../../annotations";
 import { declaredNotes } from "../../governance/ir/declared_notes";
-import { SourceMap } from "../text/source_map";
+import { SourceMap, reachableSourceIDs } from "../text/source_map";
 import { optedOutBeyond, reachedSourceIDsOf } from "./downstream_upstreams";
 import { overlayKey } from "../../overlay_key";
 import {
@@ -37,7 +37,7 @@ import {
    tableOwnerOf,
 } from "./declaration";
 import { storedSourcesCopyText } from "./materialize_build_copy";
-import { importRewrites } from "../text/declaration_text";
+import { applyEdits, importRewrites } from "../text/declaration_text";
 import { declarationOf } from "./materialize_read_time";
 
 /**
@@ -224,6 +224,29 @@ export async function storedBaseCopies(
          copies.set(file, url);
       }
       if (copies.size !== byFile.size) continue;
+      // A `#@ persist` base's file the model reaches only through another
+      // file's import (`m` imports `b`, whose source extends `a`'s): each
+      // file on that path is copied with its import pointed at the next
+      // copy, as Malloy's own persistence read such a table. A
+      // `#(materialize)` base must be imported by the model itself.
+      const throughCopies = await passThroughCopies(
+         copies,
+         new Set(
+            [...byFile]
+               .filter(([, inFile]) =>
+                  inFile.every((b) => b.plan.persistSynonym === true),
+               )
+               .map(([file]) => file),
+         ),
+         own,
+         key,
+         read,
+         copyURL,
+      );
+      for (const [file, { url, text: t }] of throughCopies) {
+         overlay.set(url, t);
+         copies.set(file, url);
+      }
       // The copies an import of the model itself was pointed at, by URL:
       // read from the callback, never back out of the generated literal.
       const rewritten = new Set<string>();
@@ -240,11 +263,17 @@ export async function storedBaseCopies(
                  rewritten.add(to);
                  return relativeImport(own, fileURLToPath(to));
               });
-      // Every other file is imported by the model itself, or its copy is
-      // not reached.
+      // Every base's file is imported by the model itself, or through the
+      // copies of the files between them; else its copy is not reached.
+      const reached = new Set(rewritten);
+      for (const [file, { reaches }] of throughCopies) {
+         if (reached.has(copies.get(file)!)) {
+            for (const u of reaches) reached.add(u);
+         }
+      }
       if (
          rewrites === undefined ||
-         [...copies.values()].some((u) => !rewritten.has(u))
+         [...byFile.keys()].some((f) => !reached.has(copies.get(f)!))
       ) {
          continue;
       }
@@ -255,6 +284,86 @@ export async function storedBaseCopies(
       );
       if (copy === undefined) continue;
       out.set(key, { url: copyURL(own, key), text: copy, overlay });
+   }
+   return out;
+}
+
+/** How many files deep a pass-through import path is followed. */
+const PASS_THROUGH_DEPTH = 8;
+
+/**
+ * The copies of the files between the model `own` and the files in
+ * `through` (a `#@ persist` base's file the model does not import
+ * itself), each with its imports of a copied file pointed at that file's
+ * copy (`copies`), by file: its URL, its text, and the copies it reaches,
+ * through its own imports. Bounded and cycle-safe; a file whose import
+ * cannot be rewritten is not copied.
+ */
+export async function passThroughCopies(
+   copies: ReadonlyMap<string, string>,
+   through: ReadonlySet<string>,
+   own: string,
+   key: string,
+   read: (url: URL) => Promise<string | undefined>,
+   copyURL: (file: string, key: string) => string,
+): Promise<Map<string, { url: string; text: string; reaches: Set<string> }>> {
+   const out = new Map<
+      string,
+      { url: string; text: string; reaches: Set<string> }
+   >();
+   if (through.size === 0) return out;
+   const importsOf = async (file: string) => {
+      const text = await read(pathToFileURL(file));
+      if (text === undefined) return undefined;
+      const imports: string[] = [];
+      importRewrites(text, (written) => {
+         imports.push(path.resolve(path.dirname(file), written));
+         return undefined;
+      });
+      return { text, imports };
+   };
+   // Whether `file` reaches a file of `through`, copying it on the way.
+   const visit = async (
+      file: string,
+      stack: ReadonlySet<string>,
+   ): Promise<Set<string> | undefined> => {
+      if (through.has(file)) return new Set([copies.get(file)!]);
+      const done = out.get(file);
+      if (done) return done.reaches;
+      if (stack.has(file) || stack.size >= PASS_THROUGH_DEPTH) return undefined;
+      const src = await importsOf(file);
+      if (!src) return undefined;
+      const next = new Set([...stack, file]);
+      const reaches = new Set<string>();
+      const targets = new Map<string, string>();
+      for (const imported of src.imports) {
+         const r = await visit(imported, next);
+         if (!r) continue;
+         for (const u of r) reaches.add(u);
+         targets.set(
+            imported,
+            through.has(imported)
+               ? copies.get(imported)!
+               : out.get(imported)!.url,
+         );
+      }
+      if (targets.size === 0 || file === own) {
+         return targets.size === 0 ? undefined : reaches;
+      }
+      const rewrites = importRewrites(src.text, (written) => {
+         const to = targets.get(path.resolve(path.dirname(file), written));
+         return to === undefined
+            ? undefined
+            : relativeImport(file, fileURLToPath(to));
+      });
+      const text = rewrites ? applyEdits(src.text, rewrites) : undefined;
+      if (text === undefined) return undefined;
+      out.set(file, { url: copyURL(file, key), text, reaches });
+      return reaches;
+   };
+   const model = await importsOf(own);
+   for (const imported of model?.imports ?? []) {
+      await visit(imported, new Set([own]));
    }
    return out;
 }
@@ -330,6 +439,23 @@ export function storedMaterializeUpstreams(
       }
       return tableOwnerOf(def, contents) === "materialize";
    });
+   // A stored source another file plans that the root reads only through a
+   // further file's import (`m` imports `b`, whose source extends `a`'s):
+   // this compile holds no declaration of it to build over, so the
+   // downstream cannot be built from its table, and never recomputes it.
+   const unseen = [...reachableSourceIDs([root], modelDef)].filter(
+      (id) => !reached.has(id) && !blocked.has(id) && planned.has(id),
+   );
+   if (unseen.length > 0) {
+      return {
+         unusable:
+            `it reads persisted upstream ${unseen
+               .map((id) => `'${parseSourceID(id)?.name ?? id}'`)
+               .join(", ")} only through another file's import, so its ` +
+            `build cannot read that table; import the upstream's file and ` +
+            `declare the source it reads over it`,
+      };
+   }
    if (ids.length === 0) return undefined;
    // The root's own table when it has one (an extension table chains on
    // its parent's), else the sources it extends or joins that have one.

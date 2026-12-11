@@ -29,6 +29,7 @@ import { refusalKey } from "./refusal_key";
 import { isFailedRead, type RefusedReason } from "../domain/types";
 import { errorCodeOf } from "../../../error_code";
 import { stepsOutside } from "../../../path_safety";
+import { importRewrites } from "../text/declaration_text";
 import type { KeyCheckCompiler } from "../domain/key_check";
 import {
    modelDefIfAny,
@@ -167,6 +168,7 @@ import {
 import { tryCompilePersistedViewCompanion } from "./persisted_view_compile";
 import { overStoredProven } from "./over_stored_proof";
 import {
+   reachedSourceIDsOf,
    reachedUpstreams,
    UPSTREAM_TABLE_UNUSABLE_REASON,
 } from "./downstream_upstreams";
@@ -2382,8 +2384,17 @@ async function withOtherFileBases(
    for (const entry of Object.values(modelDef.contents ?? {})) {
       const at = (entry as { location?: { url?: unknown } }).location?.url;
       if (typeof at !== "string" || overlayKey(at) !== own) continue;
-      for (const up of reachedUpstreams(entry, modelDef, map)) {
-         const url = parseSourceID(up.sourceID)?.url;
+      // Each stored upstream this model's compile can attribute, and each
+      // other file a reached source is declared in: this model's compile
+      // cannot attribute the notes of a source it reaches only through
+      // another file's import, so that file's own compile (one per package,
+      // shared) decides what it plans.
+      const ids = [
+         ...reachedUpstreams(entry, modelDef, map).map((u) => u.sourceID),
+         ...reachedSourceIDsOf(entry, modelDef, map),
+      ];
+      for (const id of ids) {
+         const url = parseSourceID(id)?.url;
          if (url === undefined || overlayKey(url) === own) continue;
          try {
             files.add(path.resolve(fileURLToPath(url)));
@@ -2393,6 +2404,7 @@ async function withOtherFileBases(
       }
    }
    if (files.size === 0) return materialized;
+   await withImportedFiles(files, args);
    const others = await otherFileBases(args, files).catch(
       () => new Map<string, never>(),
    );
@@ -2402,6 +2414,41 @@ async function withOtherFileBases(
       files: materialized?.files ?? new Map(),
       others,
    };
+}
+
+/** How many imports deep {@link withImportedFiles} follows a file. */
+const IMPORT_WALK_DEPTH = 8;
+
+/**
+ * `files` with every package file they import, transitively (bounded,
+ * cycle-safe): a stored base reached only through another file's import
+ * (`m` imports `b`, whose source extends `a`'s) is declared in a file this
+ * model's compile cannot attribute, so that file's own companion decides
+ * what it plans, as for a file the model imports itself.
+ */
+async function withImportedFiles(
+   files: Set<string>,
+   args: Pick<CollectArgs, "getRuntime" | "packagePath">,
+): Promise<void> {
+   const reader = GeneratedFiles.over(args.getRuntime);
+   let frontier = [...files];
+   for (let depth = 0; depth < IMPORT_WALK_DEPTH && frontier.length; depth++) {
+      const next: string[] = [];
+      for (const file of frontier) {
+         const text = await reader.readIfAny(pathToFileURL(file));
+         if (text === undefined) continue;
+         importRewrites(text, (written) => {
+            const imported = path.resolve(path.dirname(file), written);
+            const relative = path.relative(args.packagePath, imported);
+            if (!stepsOutside(relative) && !files.has(imported)) {
+               files.add(imported);
+               next.push(imported);
+            }
+            return undefined;
+         });
+      }
+      frontier = next;
+   }
 }
 
 /**
