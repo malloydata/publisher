@@ -71,10 +71,16 @@ The Postgres path, on main:
   (`materialization/run/upstream_schema_read.ts`), bind and catalog reads
   (`materialization/run/database_column_read.ts`, `BIND_READ_CONCURRENCY = 4` at `:56`) and schema
   search (`service/db_utils.ts`, `SCHEMA_READ_CONCURRENCY = 8` at `:39`).
-- A DuckDB `ATTACH ... (TYPE postgres)` (`service/dialects/postgres.ts`) keeps its own pool inside
-  DuckDB, with no `pg_connection_limit` set, so it is outside `postgres.poolMax`. A DuckLake load's
-  advisory-lock client (`service/postgres_conninfo.ts`, `connectPgClient`) is a single unpooled
-  session.
+- DuckDB opens Postgres sessions itself, from its own pool inside the `postgres` extension, outside
+  `postgres.poolMax`, in five places:
+  - a `TYPE postgres` attach of a Postgres connection (`service/dialects/postgres.ts`);
+  - a DuckLake catalog whose metadata lives in Postgres (`service/dialects/ducklake.ts:697`);
+  - the DuckLake catalog read attach (`service/dialects/ducklake.ts:418`);
+  - the admin API's `admin_pg` attach (`service/catalog_admin.ts:2142`);
+  - storage-destination attaches (`service/postgres_conninfo.ts:979`-`1007`).
+
+  None sets a pool limit. On the pinned DuckDB the extension's acquire mode defaults to `force`,
+  which ignores the limit, and a parallel scan can open more sessions than the pool holds.
 - Timeouts that race a promise stop waiting but do not cancel the statement on the server.
 - `query.maxConcurrent` (default 32) caps in-flight work per process, across every database.
 
@@ -131,9 +137,16 @@ a credential rotation is picked up.
 - schema, catalog, collation and bind reads;
 - connection tests and connection edits (an edited connection's pool takes over the old one's
   budget; it does not add to it);
-- a DuckDB `TYPE postgres` attach, which reserves `k` sessions from the broker and is opened with
-  `pg_connection_limit` set to `k` and its connection cache off: `k` is 1 for a long-lived attach,
-  and 2 for each build or extract attach, released when the build ends;
+- every place DuckDB opens Postgres sessions itself ([§2](#2-today)): a `TYPE postgres` attach, a
+  DuckLake catalog's Postgres metadata, the DuckLake catalog read attach, the admin API's
+  `admin_pg` attach and storage-destination attaches. Each reserves `k` sessions from the broker:
+  1 for a long-lived attach, 2 for each build or extract attach, released when the attach ends. The
+  attach is capped at `k` with `postgres_configure_pool(catalog_name, max_connections)` (or
+  `pg_pool_max_connections`), not the deprecated `pg_connection_limit`, and
+  `pg_pool_acquire_mode = 'wait'`, so a scan that wants more waits instead of opening one. Parallel
+  scans are bounded (DuckDB's threads, or the extension's scan parallelism) so the pool cannot
+  overshoot. The pool's connection cache stays on: turning it off logs in once per transaction;
+
 - a DuckLake load's advisory-lock session.
 
 ## 4. Login rate
@@ -332,9 +345,11 @@ Decided:
     `sessions.perDatabase`.
 13. **No replica hint and no `max_connections` check.** The sizing formula is documented (§9);
     sizing is the host's job.
-14. **The DuckDB attach reservation:** `k` is 1 for a long-lived attach and 2 for each build or
-    extract attach, reserved from the broker, with `pg_connection_limit` set to `k` and the
-    connection cache off.
+14. **The DuckDB attach reservation:** every attach DuckDB makes to Postgres reserves `k` from the
+    broker, 1 for a long-lived attach and 2 for each build or extract attach. It is capped per
+    catalog at `max_connections = k` with `pg_pool_acquire_mode = 'wait'`, parallel scans are
+    bounded so the pool cannot overshoot, and the pool's connection cache stays on.
+
 15. **Three lanes now.** Builds keep running in serving workers for the next releases, and the
     `build` lane is the per-database cap on concurrent builds. When builds move to per-build
     runners, serving workers drop to two lanes; a runner has its own broker with a cap of 3 per
