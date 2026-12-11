@@ -60,7 +60,7 @@ function isDeclaredParent(value: unknown): boolean {
    );
 }
 
-type Expect ="string" | "number" | "boolean" | "object" | "array" | "string[]";
+type Expect = "string" | "number" | "boolean" | "object" | "array" | "string[]";
 
 function matches(value: unknown, expect: Expect): boolean {
    switch (expect) {
