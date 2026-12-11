@@ -96,7 +96,7 @@ import {
    keptAncestorChainOrDeclared,
    type DeclaringModelLookup,
 } from "../text/kept_ancestors";
-import { declaredParentID, declaredParentOf } from "../text/declared_parent";
+import { declaredParentID, declaredParentIn } from "../text/declared_parent";
 import { classificationFindingsBySource } from "../../classification_findings";
 import { readCompiledSourceClassifications } from "../../classification";
 import { LegDecline, type ServedCopyDeclineCode } from "../domain/leg_decline";
@@ -1847,18 +1847,27 @@ export class ServedCopyServe {
          // compared by `sourceID`: another file's namesake is not it. Only
          // a parent that cannot be resolved is matched by name, which can
          // only leave the source as written (answered live).
+         const fileText = (u: string) => lift.fileText(u);
+         const declaringModels = [
+            this.declaringModelOf?.(c.reroot.sourceID),
+            map.model(),
+         ];
          const parentID = declaredParentID(
             c.reroot.sourceID,
-            (u) => lift.fileText(u),
-            [this.declaringModelOf?.(c.reroot.sourceID), map.model()],
+            fileText,
+            declaringModels,
          )?.sourceID;
-         const text =
-            parentID === undefined ? lift.fileText(c.reroot.url) : undefined;
+         // The name alone, as the load worker recorded it: the file is
+         // parsed here only when no compiled model of it carries a record.
          const base =
-            text === undefined
-               ? undefined
-               : declaredParentOf(text, c.reroot.url, c.reroot.sourceName)
-                    ?.name;
+            parentID === undefined
+               ? declaredParentIn(
+                    c.reroot.url,
+                    c.reroot.sourceName,
+                    fileText,
+                    declaringModels,
+                 )?.name
+               : undefined;
          const reads =
             refinesRerootedSource(c.reroot.sourceID) ||
             (parentID !== undefined && rerootedIDs.has(parentID)) ||

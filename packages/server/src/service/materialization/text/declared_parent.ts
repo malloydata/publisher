@@ -99,8 +99,13 @@ function recordedParentsOf(
    return undefined;
 }
 
-/** `name`'s parent in the file at `url`: as recorded, else as parsed here. */
-function declaredParentIn(
+/**
+ * `name`'s parent in the file at `url`, by the name its declaration reads:
+ * as the load worker recorded it on whichever of `declaringModels` was
+ * compiled from that file, else as parsed here from its text. A file the
+ * worker recorded is never parsed, even when `name` has no parent in it.
+ */
+export function declaredParentIn(
    url: string,
    name: string,
    fileText: (url: string) => string | undefined,
