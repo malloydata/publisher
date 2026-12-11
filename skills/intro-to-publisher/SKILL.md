@@ -256,6 +256,11 @@ points to make. In short:
 
 ### Step 6: who sees what
 
+Before the question, say in a couple of sentences of your own: access rules live in the model,
+beside each field's meaning and its `#(doc)`, so every app, report and agent gets the same rules;
+FeederWatch has no real analysts or coordinators, so the tour makes up two roles for the demo.
+Then name them.
+
 Ask one question with the question tool: "Use the usual setup? Analysts see only their own
 state's data. Coordinators see everything. Nobody sees a participant's exact home location."
 (recommended) or "Let me choose". Ask about the people, rows and fields one by one only after "Let

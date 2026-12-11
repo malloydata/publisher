@@ -261,8 +261,10 @@ http://localhost:4000/environments/default/packages/feederwatch-reference/.
 
 ## Step 6: "Decide who sees what."
 
-**Goal:** each person sees only what they should. Picture two kinds of people: analysts, who
-each work on one state, and coordinators, who run the project.
+**Goal:** each person sees only what they should. Access rules live in the model, beside each
+field's meaning and description, so every app, report and agent gets the same rules. FeederWatch
+has no real roles, so the tour makes up two for the demo: analysts, who each work on one state,
+and coordinators, who run the project.
 
 - The model offers only the sources people should use. It hides the raw tables and the pieces
   it builds from them.
