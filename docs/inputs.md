@@ -53,12 +53,17 @@ version reads is its **inputs**, and the read that lists them is `…/inputs` ([
 | **Pin-time flag** | a per-handle "refused" mark a query reads when it is pinned to a version, changed without a recompile |
 
 **Interfaces carry no producer.** Two dlt syncs, a dbt model and a fixture can each implement one
-`ChargesT`, so the type names none of them. Shared types live in a contracts file in the package,
-which providers and readers both import. A contracts package shared across packages would be a
-cross-package reference, which is on ice ([§9](#9-decided-and-open), item 3).
+`ChargesT`, so the type names none of them. Shared types live in the package's authored contracts
+files, one per connection, `contracts/<connection>.malloy`: types only, each named `<Relation>T`,
+with no connection and no table, which providers and readers both import (the layout
+[semantic-interop](semantic-interop.md#3-every-import-emits-contracts) decides for every importer
+and for hand-written models). These authored files are not the version's stored `contracts.malloy`,
+the contract Publisher captures or infers at publish and keeps with the version, outside the
+package ([§2](#2-contracts)). A contracts package shared across packages would be a cross-package
+reference, which is on ice ([§9](#9-decided-and-open), item 3).
 
 ```malloy
-// contracts/orders.malloy
+// contracts/shop.malloy: every type the package reads on connection `shop`
 ##! experimental.virtual_source
 type: OrdersT is {
   order_id :: string,
@@ -72,14 +77,19 @@ type: OrdersT is {
 ```malloy
 // orders.malloy
 ##! experimental.virtual_source
-import "contracts/orders.malloy"
+import "contracts/shop.malloy"
 
 #(dbt) unique_id="model.jaffle_shop.orders"
-source: orders is shop.virtual('model.jaffle_shop.orders')::OrdersT extend {
+source: orders is shop.table('main.orders')::OrdersT extend {
   primary_key: order_id
   measure: revenue is order_total.sum()
 }
 ```
+
+The injection point reads through the type with `conn.table('…')::T`. For a dbt node, the literal
+virtual form, `shop.virtual('model.jaffle_shop.orders')::OrdersT`, replaces it once Malloy's
+`virtual()` graduates (Appendix D, ask 5); a plain table read keeps `conn.table('…')::T`
+([§2](#2-contracts)).
 
 One handle's life, in time order:
 
@@ -129,7 +139,9 @@ as of publish. A table read through raw SQL expressions or a `%{}` embed widens 
 columns.
 
 **One capture, stored twice.** The version stores the contract as a generated Malloy file,
-`contracts.malloy`, with one `type:` per handle. Authors see it in the dry run and on the version,
+`contracts.malloy`, with one `type:` per handle. It is the version's stored contract, kept with
+the version outside the package, and is distinct from the authored `contracts/<connection>.malloy`
+files in the package ([§1](#1-the-rule-and-its-terms)). Authors see it in the dry run and on the version,
 and can copy it into their model to declare it. Where the type text loses information, a comment
 says so (`id :: number  // bigint`, `amount :: number  // DECIMAL(18,2)`). Beside it, the version
 stores the machine form, Malloy's serialized table schema with number kinds and native types, which
@@ -737,7 +749,8 @@ Decided:
     answers live under `live` with a healthy upstream, and an extract or ingest source is refused:
     [§5](#5-serving-and-refusal).
 14. **Codes:** [Appendix A](#appendix-a-codes-and-warnings).
-15. **The contract is stored twice:** a generated `contracts.malloy` (one `type:` per handle, with
+15. **The contract is stored twice:** a generated `contracts.malloy`, stored with the version and
+    distinct from the package's authored `contracts/<connection>.malloy` files (one `type:` per handle, with
     comments where type text loses a native type) that authors can read and copy, and the machine
     form Publisher compiles against. The machine form goes when #3216 and #3330 land.
 16. **A declared contract that omits a column the model reads rejects the publish.** A version

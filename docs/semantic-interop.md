@@ -153,10 +153,11 @@ What `bindings/` held is two things inputs already names: an **interface** (the 
 - **Why per connection, not per importer or per model.** A dbt mart and a Snowflake semantic view can read the
   same table. One table gets one type, declared once, whichever front end found it first. The
   per-connection file also lines up with fixture names (`tests/fixtures/<set>/<connection>.<handle>.csv`)
-  and cannot collide with the `contracts.malloy` that inputs generates per version, which lives
-  with the version, not in the package. Inputs' own example ([§1](inputs.md#1-the-rule-and-its-terms))
-  shows `contracts/orders.malloy`, a file per type; it must change to a per-connection contracts
-  file (`contracts/shop.malloy`), in a follow-up to inputs.
+  and cannot collide with the version's stored `contracts.malloy`, the contract Publisher captures
+  or infers at publish ([inputs §2](inputs.md#2-contracts)), which lives with the version, not in
+  the package. The two are different things: `contracts/` holds what an author or importer
+  declares; `contracts.malloy` is what Publisher recorded. Inputs' own example
+  ([§1](inputs.md#1-the-rule-and-its-terms)) uses this layout.
 - **Naming.** `<Relation>T` is the relation's name in PascalCase (`orders` → `OrdersT`), as in
   inputs and the #2447 proposal; the dbt roadmap's `orders_shape` spelling goes. Two relations
   with one name in different schemas of one connection prefix the schema (`StagingOrdersT`,
@@ -650,8 +651,9 @@ Decided by Kyle on the draft (2026-12-11), each with the reason the other option
    Per connection, not per model or per importer: one table gets one type across front ends.
    Keeping `bindings/` lost because a binding is the runtime's choice, not a file; putting sources
    in the contracts file lost because a contract names no connection; a separate importer-owned
-   contracts file lost to one file per connection. Inputs' §1 example (`contracts/orders.malloy`)
-   must change to a per-connection file.
+   contracts file lost to one file per connection. Inputs' §1 example now uses this layout. The
+   authored `contracts/` files are distinct from the version's stored `contracts.malloy`, which
+   Publisher captures or infers at publish ([inputs §2](inputs.md#2-contracts)).
 10. **Declared `::T` from P2, the first import;** generated and contracts files carry
     `##! experimental.virtual_source`. Waiting for P4 lost because the offline `dbt check` and
     fixture checks need the type from the start.
