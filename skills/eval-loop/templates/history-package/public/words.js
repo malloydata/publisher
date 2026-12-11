@@ -345,8 +345,8 @@ export function errorText(error) {
  * else is the candidate's earlier baseline, from another server session.
  */
 export const baselineLine = (basis) => (basis === 'beside' || basis === 'same_run'
-  ? 'Compared with the baseline replayed on the same server, in the same run.'
-  : 'Compared with the earlier baseline, from another server session. Part of the difference may be the server, not the candidate.')
+  ? 'Compared with the model without it, replayed on the same server, in the same run.'
+  : 'Compared with an earlier replay of the model without it, from another server session. Part of the difference may be the server, not the change.')
 /**
  * Why a confirm replay refused a change, one line per query: a query that ran on the base and failed with the new
  * tables, or returned different rows. `pairs` are candidate_pairs rows. Empty when no query explains it.
@@ -461,7 +461,7 @@ export const isScored = (q) => ['verified', 'repaired'].includes(q?.key_status)
 export function repairedLine(n) {
   if (!n) return null
   const one = n === 1
-  return `${one ? '1 question’s answer key was' : `${n} questions’ answer keys were`} repaired by an agent. ${one ? 'Its' : 'Their'} answers are scored, and count in the numbers here. A person still reviews the repair, in the run’s pull request; until then, the run’s check also prints each number without ${one ? 'it' : 'them'}.`
+  return `${one ? '1 question’s right answer was' : `${n} questions’ right answers were`} corrected by an agent during a run. ${one ? 'Its' : 'Their'} answers are scored, and count in the numbers here. A person still reviews the correction, in the run’s pull request; until then, the run’s check also prints each number without ${one ? 'it' : 'them'}.`
 }
 export function notScored(q, latest) {
   if (!q || isScored(q)) return null
@@ -857,21 +857,21 @@ export const whyNotTitle = () => 'Why not all right'
  */
 export function missWords(a, issues = []) {
   const owners = new Set((issues || []).map((i) => i.owner))
-  const owner = isTrue(a.doubted) || owners.has('dataset') ? 'The answer key (suspect)'
+  const owner = isTrue(a.doubted) || owners.has('dataset') ? 'The right answer (suspect)'
     : owners.has('model') ? 'The model’s docs'
     : owners.has('retrieval') ? 'Search'
     : 'The agent’s judgement'
   // The judge's first sentence that says what differs (it often starts with what matched), its "golden" said as "key".
-  const reason = String(a.judge_reason || '').trim().replace(/\bgolden(\Ws)?\b/gi, (m, s) => `key${s || ''}`)
+  const reason = String(a.judge_reason || '').trim().replace(/\bgolden(\Ws)?\b/gi, (m, s) => `right answer${s || ''}`)
   const sentences = reason.match(/[^.!?]+[.!?]+(?=\s|$)/g)?.map((x) => x.trim()) ?? (reason ? [reason] : [])
   const first = sentences.find((x) => /\b(not|no|differs?|against|wrong|miss(es|ed)?|instead|rather than|but)\b/i.test(x)) ?? sentences[0] ?? ''
-  const what = a.no_golden ? 'It has no answer key to score against.' : first ? (first.length > 220 ? `${first.slice(0, 219).trimEnd()}…` : first) : `The judge marked it ${a.outcome || 'wrong'} and gave no reason.`
+  const what = a.no_golden ? 'It has no right answer to score against.' : first ? (first.length > 220 ? `${first.slice(0, 219).trimEnd()}…` : first) : `The judge marked it ${a.outcome || 'wrong'} and gave no reason.`
   const act = a.split === 'holdout' ? 'No: holdout questions are never targeted, by design.'
     : a.split === 'test' ? 'No: test questions are never targeted, by design.'
-    : owner === 'The answer key (suspect)' ? 'Not until a person checks its key.'
-    : owner === 'The model’s docs' ? 'Yes: a candidate can target it.'
-    : owner === 'Search' ? 'Not by a candidate alone: search ranked what it needed too low.'
-    : 'Not by a candidate: the agent chose wrong.'
+    : owner === 'The right answer (suspect)' ? 'Not until a person checks its right answer.'
+    : owner === 'The model’s docs' ? 'Yes: a change to the model can aim at it.'
+    : owner === 'Search' ? 'Not by a change to the model alone: search ranked what it needed too low.'
+    : 'Not by a change to the model: the agent chose wrong.'
   return { split: a.split, what, owner, act }
 }
 /**
@@ -919,14 +919,14 @@ export const RETIRED_WORDS = [['change tried', 'candidate'], ['changes tried', '
  */
 export function qualityRules(c) {
   const n = (s) => (c?.splits || []).find((x) => x.split === s)?.n || 0
-  const uses = [n('dev') && `${n('dev')} dev questions are read to choose a candidate`, n('holdout') && `${n('holdout')} holdout questions catch a candidate that breaks something else`,
+  const uses = [n('dev') && `${n('dev')} working questions are read, with their right answers, to choose a change`, n('holdout') && `${n('holdout')} holdout questions are never read while choosing a change: they check that a change helps beyond the questions it studied`,
     n('test') && `${n('test')} test questions are never used to decide, so theirs is the honest number`].filter(Boolean)
   return [
-    c?.live ? `Questions: ${plural(c.live, 'question')}${c.scorable < c.live ? `, ${c.scorable} with a key that can be scored` : ''}. A key is the right answer, found by two queries that agree.` : null,
+    c?.live ? `Questions: ${plural(c.live, 'question')}${c.scorable < c.live ? `, ${c.scorable} with a right answer that can be scored` : ''}. Each right answer is worked out two ways from the raw data, and the two must agree.` : null,
     uses.length ? `${cap1(uses.join('. '))}.` : null,
-    c?.live && !n('holdout') && !n('test') ? `${NO_HOLDOUT_WORDS} What guards against an edit that only fits these questions: a person reviews every kept candidate in its pull request, a check refuses a doc that pastes an answer in, and each candidate is measured on the whole set.` : null,
+    c?.live && !n('holdout') && !n('test') ? `${NO_HOLDOUT_WORDS} What guards against an edit that only fits these questions: a person reviews each kept change in its pull request, a check refuses a doc that pastes an answer in, and a change is always measured on the whole set.` : null,
     'Every model is measured twice, so a lucky answer is not taken for a real change.',
-    'Keep rule: a candidate is kept only when the questions it targets pass more often with it, and no question that always passed starts to fail.',
+    'Keep rule: a change is kept only when the questions it aims at pass more often with it, and no question that always passed starts to fail.',
     `A rate is never shown over fewer than ${MIN_HEADLINE} questions.`,
   ].filter(Boolean)
 }
@@ -953,7 +953,7 @@ export function latencyRules(o, domains = []) {
   const tails = [...new Set((domains || []).map((d) => d.tail_ms).filter((v) => v != null).map(Number))]
   return [
     `Goal: lower the typical query time (p50), the slow-query time (p95), and the share of runs over ${slow}.`,
-    'Answers must not change: a candidate that alters any query’s rows is not kept.',
+    'Answers must not change: a change that alters any query’s rows is not kept.',
     o?.max_build_ms_per_day != null ? `Build budget: at most ${hoursWords(o.max_build_ms_per_day)} of table builds a day.` : null,
     cadence ? `Freshness: tables refresh ${cadence}${fresh.length === 1 ? `, so data is at most ${fresh[0]} hours old` : ''}.` : null,
     tails.length === 1 ? `Each source’s target: its slowest 5% of runs under ${secs(tails[0]).replace(/^1\.00 s$/, '1 second')}.` : tails.length > 1 ? 'Each source has its own target for its slowest 5% of runs.' : null,
@@ -1322,7 +1322,7 @@ export function noHoldoutLine(splits, outOf) {
   return `These runs used a split of ${parts.slice(0, -1).join(', ')} and ${parts.at(-1)} questions when they were decided; the app now shows them rescored as one group.`
 }
 /** Why "Before" differs between two pairs of the same model: one line, shown under the pairs. */
-export const BEFORE_LINE = 'Before is measured again beside each candidate, on the same server. The same model ran faster in one session than in the other, so compare each pair only with itself.'
+export const BEFORE_LINE = 'Before is measured again beside the change it is compared with, on the same server. The same model can run faster in one server session than another, so compare each pair only with itself.'
 
 // ---- The lead of each page: one before-and-after chart and one plain sentence ----
 /** A lead sentence is at most this many words. */
@@ -1555,7 +1555,7 @@ export const DETAIL_PAGES = [
   { id: 'quality-questions', parent: 'quality', name: 'Questions' },
   { id: 'quality-score', parent: 'quality', name: 'Score over time' },
   { id: 'quality-failures', parent: 'quality', name: 'Why answers failed' },
-  { id: 'quality-candidates', parent: 'quality', name: 'Candidates' },
+  { id: 'quality-candidates', parent: 'quality', name: 'Changes' },
 ]
 const PARENT_NAME = { latency: 'Latency', quality: 'Quality' }
 /** "Latency › Replays". */

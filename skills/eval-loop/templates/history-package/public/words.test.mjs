@@ -386,12 +386,12 @@ test('a missed question says what went wrong, who owns the fix, and whether the 
   assert.deepEqual(slip, { split: 'holdout', what: 'The answer filtered on the wrong season.', owner: 'The agent’s judgement', act: 'No: holdout questions are never targeted, by design.' })
   // The sentence that says what differs, not the one that says what matched; "golden" is said as "key".
   assert.equal(missWords({ split: 'dev', judge_reason: 'The five species match the golden. The counts do not: 154,160 against the golden’s 150,231.' }).what,
-    'The counts do not: 154,160 against the key’s 150,231.')
+    'The counts do not: 154,160 against the right answer’s 150,231.')
   const key = missWords({ split: 'dev', judge_reason: 'Close. 2.6% off.', doubted: true }, [{ owner: 'model' }])
-  assert.equal(key.owner, 'The answer key (suspect)')
-  assert.equal(key.act, 'Not until a person checks its key.')
+  assert.equal(key.owner, 'The right answer (suspect)')
+  assert.equal(key.act, 'Not until a person checks its right answer.')
   const docs = missWords({ split: 'dev', judge_reason: '' , outcome: 'wrong' }, [{ owner: 'model' }])
-  assert.deepEqual([docs.owner, docs.act, docs.what], ['The model’s docs', 'Yes: a candidate can target it.', 'The judge marked it wrong and gave no reason.'])
+  assert.deepEqual([docs.owner, docs.act, docs.what], ['The model’s docs', 'Yes: a change to the model can aim at it.', 'The judge marked it wrong and gave no reason.'])
   assert.equal(missWords({ split: 'test', judge_reason: 'x.' }).act, 'No: test questions are never targeted, by design.')
 })
 // The source of app.js or words.js, less the RETIRED_WORDS list itself: that list names every retired word, and is the
@@ -463,7 +463,7 @@ test('the rules are read from the recorded run, and a value not recorded is left
   const rules = latencyRules({ slow_query_ms: 1000, max_build_ms_per_day: 3600000, refreshes_per_day: 1 }, [{ freshness_hours: 24, tail_ms: 1000 }, { freshness_hours: 24, tail_ms: 1000 }])
   assert.deepEqual(rules, [
     'Goal: lower the typical query time (p50), the slow-query time (p95), and the share of runs over 1 second.',
-    'Answers must not change: a candidate that alters any query’s rows is not kept.',
+    'Answers must not change: a change that alters any query’s rows is not kept.',
     'Build budget: at most 1 hour of table builds a day.',
     'Freshness: tables refresh once a day, so data is at most 24 hours old.',
     'Each source’s target: its slowest 5% of runs under 1 second.',
@@ -477,8 +477,8 @@ test('the rules are read from the recorded run, and a value not recorded is left
   assert.equal(workloadLine({ queries: 18, runs: 104 }), '18 different queries, 104 runs a day. Each is timed 3 times, cold (no result cache).')
   assert.equal(workloadLine({ queries: 0 }), null)
   const q = qualityRules({ live: 12, scorable: 10, splits: [{ split: 'dev', n: 6 }, { split: 'holdout', n: 3 }, { split: 'test', n: 3 }] })
-  assert.equal(q[0], 'Questions: 12 questions, 10 with a key that can be scored. A key is the right answer, found by two queries that agree.')
-  assert.equal(q[1], '6 dev questions are read to choose a candidate. 3 holdout questions catch a candidate that breaks something else. 3 test questions are never used to decide, so theirs is the honest number.')
+  assert.equal(q[0], 'Questions: 12 questions, 10 with a right answer that can be scored. Each right answer is worked out two ways from the raw data, and the two must agree.')
+  assert.equal(q[1], '6 working questions are read, with their right answers, to choose a change. 3 holdout questions are never read while choosing a change: they check that a change helps beyond the questions it studied. 3 test questions are never used to decide, so theirs is the honest number.')
   assert.equal(q.at(-1), 'A rate is never shown over fewer than 10 questions.')
 })
 test('bytes read are shown only where the database reported them', () => {
@@ -508,9 +508,9 @@ test('the pages are Overview, Quality, Latency and Runs, and the old addresses s
 
 test('a confirm says which baseline it is compared with', async () => {
   const { baselineLine } = await import('./words.js')
-  assert.equal(baselineLine('same_run'), 'Compared with the baseline replayed on the same server, in the same run.')
+  assert.equal(baselineLine('same_run'), 'Compared with the model without it, replayed on the same server, in the same run.')
   assert.equal(baselineLine('beside'), baselineLine('same_run'))
-  assert.match(baselineLine(null), /^Compared with the earlier baseline, from another server session\./)
+  assert.match(baselineLine(null), /^Compared with an earlier replay of the model without it, from another server session\./)
 })
 
 test('a refused confirm names each query that failed or changed, and nothing else', async () => {
@@ -549,8 +549,8 @@ test('a key an agent repaired is scored, and the line says a person still review
   assert.equal(isScored(null), false)
   assert.equal(notScored({ key_status: 'repaired' }), null)
   assert.equal(repairedLine(0), null)
-  assert.equal(repairedLine(1), '1 question’s answer key was repaired by an agent. Its answers are scored, and count in the numbers here. A person still reviews the repair, in the run’s pull request; until then, the run’s check also prints each number without it.')
-  assert.match(repairedLine(2), /^2 questions’ answer keys were repaired by an agent\. Their answers are scored.*without them\.$/)
+  assert.equal(repairedLine(1), '1 question’s right answer was corrected by an agent during a run. Its answers are scored, and count in the numbers here. A person still reviews the correction, in the run’s pull request; until then, the run’s check also prints each number without it.')
+  assert.match(repairedLine(2), /^2 questions’ right answers were corrected by an agent during a run\. Their answers are scored.*without them\.$/)
 })
 
 test('"Show them" presses the chip of the named table and scrolls to that table, not to the top', () => {
