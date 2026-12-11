@@ -25,6 +25,7 @@
 import { routeOfNote } from "../../annotation_reader";
 import { overlayKey } from "../../overlay_key";
 import { lexAll } from "../../malloy_lexer_core";
+import { identifier } from "../../malloy_text";
 import { offsetOf } from "./malloy_lexer";
 import { SourceMap } from "./source_map";
 
@@ -215,8 +216,6 @@ export function exportListsWith(
    if (lists === 0) return text;
    const missing = [...new Set(planned)].filter((name) => !listed.has(name));
    if (missing.length === 0) return text;
-   const names = missing.map((name) =>
-      /^[A-Za-z_][A-Za-z0-9_]*$/.test(name) ? name : `\`${name}\``,
-   );
+   const names = missing.map(identifier);
    return `${text}${text.endsWith("\n") ? "" : "\n"}export { ${names.join(", ")} }\n`;
 }

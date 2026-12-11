@@ -335,6 +335,30 @@ export async function tryCompileMaterializeCompanion(args: {
 type CompanionArgs = Parameters<typeof tryCompileMaterializeCompanion>[0];
 
 /**
+ * `authorFiles` with each source `modelFile` plans exported from it, so the
+ * companion imports it whether the author exported it or not; no other name
+ * is added, so a file that imports the model binds what it always did.
+ */
+async function withPlannedExported(
+   authorFiles: Map<string, string>,
+   contents: Readonly<Record<string, unknown>>,
+   modelFile: string,
+   generatedFiles: GeneratedFiles,
+): Promise<void> {
+   const modelKey = overlayKey(pathToFileURL(modelFile));
+   const modelText =
+      authorFiles.get(modelKey) ??
+      (await generatedFiles.readIfAny(pathToFileURL(modelFile)));
+   const exported =
+      modelText === undefined
+         ? undefined
+         : exportListsWith(modelText, plannedNamesIn(contents, modelFile));
+   if (exported !== undefined && exported !== modelText) {
+      authorFiles.set(modelKey, exported);
+   }
+}
+
+/**
  * The names of the sources `modelFile` declares that store a table
  * (`#(materialize)` or its `#@ persist` synonym): what its companion must
  * be able to import from it.
@@ -806,20 +830,12 @@ async function compileCompanion(
    const authorFiles =
       (await generatedFiles.blanked({ contents: args.contents })) ??
       new Map<string, string>();
-   // And each source the model plans exported, so the companion imports it
-   // whether the author exported it or not; no other name is added, so a
-   // file that imports this one binds what it always did.
-   const modelKey = overlayKey(pathToFileURL(modelFile));
-   const modelText =
-      authorFiles.get(modelKey) ??
-      (await generatedFiles.readIfAny(pathToFileURL(modelFile)));
-   const exported =
-      modelText === undefined
-         ? undefined
-         : exportListsWith(modelText, plannedNamesIn(args.contents, modelFile));
-   if (exported !== undefined && exported !== modelText) {
-      authorFiles.set(modelKey, exported);
-   }
+   await withPlannedExported(
+      authorFiles,
+      args.contents,
+      modelFile,
+      generatedFiles,
+   );
    const overlay = new Map([...authorFiles, [url.href, text]]);
    const dir = path.dirname(modelFile);
    // The companions of the files a cross-file parent is declared in, which
