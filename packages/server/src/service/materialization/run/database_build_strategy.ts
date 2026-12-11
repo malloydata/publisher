@@ -69,7 +69,7 @@ async function assertContainerExists(args: {
    const reading = await readTargetContainerOrUnread(
       async () => args.connection,
       target,
-      { runOptions: args.runOptions },
+      { runOptions: args.runOptions, throwPoolExhausted: true },
    );
    if ("notFound" in reading || "otherLocation" in reading) {
       throw new ContainerNotFoundError(

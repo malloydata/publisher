@@ -80,8 +80,13 @@ async function federateSourceForPassthrough(
    return handle;
 }
 afterEach(async () => {
+   // Every handle is closed, then a close that failed is reported.
+   const failures: unknown[] = [];
    for (const handle of opened.splice(0)) {
-      await handle.close?.().catch(() => undefined);
+      await handle.close?.().catch((error: unknown) => failures.push(error));
+   }
+   if (failures.length > 0) {
+      throw new AggregateError(failures, "a federated handle did not close");
    }
 });
 

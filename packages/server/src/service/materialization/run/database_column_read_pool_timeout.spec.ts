@@ -98,4 +98,23 @@ describe("a catalog read that times out", () => {
       // A catalog read goes in the metadata lane.
       expect(lane).toBe("metadata");
    });
+
+   it("is a timeout, not a failed query, when the database cancelled it for its statement timeout", async () => {
+      const observed = await readTableColumns({
+         tables: [table],
+         connection: async () =>
+            ({
+               dialectName: "postgres",
+               runSQL: async () => {
+                  throw Object.assign(
+                     new Error("canceling statement due to statement timeout"),
+                     { code: "57014" },
+                  );
+               },
+            }) as never,
+         timeoutMs: 5_000,
+      });
+      // So the upstream read does not try again with a spent budget.
+      expect(observed.get("t")).toMatchObject({ unread: "timed_out" });
+   });
 });

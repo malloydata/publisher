@@ -117,6 +117,8 @@ function member(
       groupKey: extra.group ?? "g1",
       connectionName: extra.name ?? "pg",
       reuse: extra.reuse ?? true,
+      // reuse: false here stands for a transaction-mode pooler.
+      ...(extra.reuse === false ? { loginRateExempt: true } : {}),
       driver,
       ...(extra.sessionLimit !== undefined
          ? { sessionLimit: extra.sessionLimit }
@@ -337,6 +339,69 @@ describe("SessionBroker", () => {
          timers.mockRestore();
       }
       await m.close();
+   });
+
+   it("takes a login token for a connection test's fresh login", async () => {
+      let logins = 0;
+      const f = fakeDriver({
+         failOpen: () => {
+            logins += 1;
+            return false;
+         },
+      });
+      const broker = new SessionBroker(
+         limits({ loginsPerSecond: 0.001, loginBurst: 1, waitMs: 50 }),
+      );
+      // A probe: never reused, but not behind a pooler.
+      const probe = broker.register<FakeSession>({
+         databaseKey: "db1",
+         groupKey: "probe:1",
+         connectionName: "pg",
+         reuse: false,
+         driver: f.driver,
+      });
+      (await probe.acquire("query", "q")).release();
+      const second = await probe.acquire("query", "q").catch((e) => e);
+      expect((second as ConnectionPoolExhaustedError).pool?.cause).toBe(
+         "login_rate",
+      );
+      expect(logins).toBe(1);
+      await probe.close();
+   });
+
+   it("keeps a caller waiting, not refused as breaker, in the back-off with the breaker off", async () => {
+      let refuse = false;
+      const f = fakeDriver({ refuse: () => refuse });
+      const broker = new SessionBroker(
+         limits({ perDatabase: 5, waitMs: 2_000, breaker: false }),
+         "throw",
+         undefined,
+         { refusedLoginBackoffMs: 100 },
+      );
+      const a = member(broker, f.driver, { group: "a" });
+      const b = member(broker, f.driver, { group: "b" });
+      const c = member(broker, f.driver, { group: "c" });
+      // The build lane's one session, held.
+      const building = await withSessionScope({ lane: "build" }, () =>
+         a.acquire("build", "b"),
+      );
+      // A refused login starts the back-off.
+      refuse = true;
+      const refused = b.acquire("query", "q").catch(() => undefined);
+      await tick();
+      refuse = false;
+      // Another build waits for the lane rather than failing at once.
+      const waiting = withSessionScope({ lane: "build" }, () =>
+         c.acquire("build", "b"),
+      );
+      await tick();
+      building.release();
+      const lease = await waiting;
+      lease.release();
+      (await refused)?.release();
+      await a.close();
+      await b.close();
+      await c.close();
    });
 
    it("spends a token per login, refused ones included", async () => {
@@ -1042,17 +1107,20 @@ describe("SessionBroker", () => {
          breaker: "open",
          capEffective: 1,
       });
-      // One step per cool-down, never all at once.
-      await new Promise((r) => setTimeout(r, 300));
-      expect(broker.status()[0]).toMatchObject({
-         breaker: "open",
-         capEffective: 2,
-      });
-      await new Promise((r) => setTimeout(r, 200));
-      expect(broker.status()[0]).toMatchObject({
-         breaker: "closed",
-         capEffective: 3,
-      });
+      // One step per cool-down, never all at once: every cap seen on the
+      // way back, sampled far more often than a cool-down, whenever the
+      // timers happen to fire.
+      const seen: number[] = [1];
+      const until = Date.now() + 3_000;
+      while (broker.status()[0].breaker === "open" && Date.now() < until) {
+         const cap = broker.status()[0].capEffective;
+         if (cap !== seen[seen.length - 1]) seen.push(cap);
+         await new Promise((r) => setTimeout(r, 5));
+      }
+      const last = broker.status()[0].capEffective;
+      if (last !== seen[seen.length - 1]) seen.push(last);
+      expect(seen).toEqual([1, 2, 3]);
+      expect(broker.status()[0].breaker).toBe("closed");
       for (const l of held) l.release();
       await m.close();
    });
@@ -1091,6 +1159,12 @@ describe("SessionBroker", () => {
          expect(classifyBuildError(err)).toBe(true);
          expect(brokerRefusalFields(err)).toBeUndefined();
          expect(isTransientDatabaseMessage((err as Error).message)).toBe(true);
+         // A connection name with a quote in it reads the same.
+         expect(
+            isTransientDatabaseMessage(
+               "Connection 'ware'house' did not finish logging in to its database within 10 s (sessions.waitMs)",
+            ),
+         ).toBe(true);
          expect(databaseBusyMarker((err as Error).message)).toBeUndefined();
          // The login carries on, and its session goes to the pool.
          slow.finish();
