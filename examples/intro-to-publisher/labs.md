@@ -210,7 +210,8 @@ builds it in several minutes, and tells you when it is done.
    agent's search reads to find the right field when you ask a question in plain words (step 4).
 4. **Look at it.** On the model page, you run the nested view and see its few lines of Malloy
    beside the much longer SQL Publisher wrote for it: the **<>** (Malloy) and **SQL** buttons on
-   the open view.
+   the open view. The SQL keeps only the rows FeederWatch marks valid, though the Malloy never
+   says so: the rule is written once in the model, and every query, yours or an agent's, gets it.
 5. **Your own definition.** Some terms the data does not define. Which states and provinces make
    up the Pacific Northwest? Is British Columbia in it? The agent offers a few such terms, and
    **you decide** one, with one question about its edge case. The agent writes it as a

@@ -66,6 +66,10 @@ these kinds of things:
 - A **ratio measure** beside the plain totals, for instance birds per checklist beside birds
   counted and checklists.
 - A **`#(doc)` on every field**, in plain words, with an example value.
+- **Valid rows only, written once.** Rows FeederWatch has not validated (`VALID` is 0) hold
+  impossible counts, such as 266,666,666 House Finches. Put `where: VALID = 1` on the base
+  source, as `examples/feederwatch/observations_base.malloy` does, never in each measure or view,
+  and say it in the source's `#(doc)`. 2d shows it in the SQL.
 - **A count of species counts full species only.** The species table holds more than species:
   "this or that" pairs (a slash in the name), "sp." entries, hybrids, and subspecies groups
   that belong to a parent species. Counting every code gives 472 where 394 are full species.
@@ -140,14 +144,13 @@ The names below are the ones you wrote in `modeling-notes.md`.
 - The list:
   1. Under **Views**, click `<the nested view>` to run it.
   2. On the open view, click the **<>** (Malloy) button, then **SQL**.
-  3. Click `feederwatch` in the path at the top, then under **Models** click the model file, or
-     in Claude Code type *next* and I'll open it.
+  3. In the SQL, find the `WHERE` line on `VALID`. Then, in Claude Code, type *done*.
 - If the open view has no **SQL** button, paste the view's Malloy and the SQL's real line count
-  in the chat instead.
-- On the model file (clicked, or on *next*, show
-  http://localhost:4000/default/feederwatch/feederwatch.malloy?view=code), give the list: "1.
-  Find `<the computed dimension>`, `<the ratio measure>` and `<the join>`. 2. Read the `#(doc)`
-  line above each."
+  in the chat instead, with the SQL's line that keeps valid rows.
+- **The rule the model remembers.** Make this a moment of its own: the view's Malloy never
+  mentions valid rows, yet its SQL keeps only them. The point, in your own words: a rule written
+  once in the model is applied to every query, by people and agents alike, so nobody has to
+  remember it.
 
 ### 2e. A definition the data does not give
 
@@ -160,7 +163,8 @@ definition lives, so every report, app and agent uses the same one.
   - a **region**: a group of states and provinces, such as the Pacific Northwest, from
     `state_province` codes such as `US-WA` and `CA-BC`;
   - **early, mid or late winter**, from the month of `observation_date`;
-  - a **well-stocked yard**: a site with at least some number of feeders, from the site's `total_feeders`.
+  - a **well-stocked yard**: a site with at least some number of feeders, from the site's
+    `total_feeders`.
 - Then ask ONE question, about the edge case that makes it a decision, with your recommendation
   first: "Is British Columbia in the Pacific Northwest?", "Is April late winter?", "How many
   feeders make a yard well stocked?".

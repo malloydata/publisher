@@ -276,9 +276,9 @@ points to make. In short:
 - **Step 2, model the data.** The person looks at the raw columns and the starter model while
   you build the model: a few dimensions, measures and joins, a few views and one nested view.
   Then say what each kind of field is, point at one of each by name, and say why descriptions
-  matter. The person runs the nested view and sees its Malloy beside its SQL. Then they pick
-  one term the data does not define, such as a region, decide its edge case, and run a view on
-  it.
+  matter. The person runs the nested view and sees its Malloy beside its SQL, and in the SQL the
+  valid-rows rule the Malloy never mentions. Then they pick one term the data does not define,
+  such as a region, decide its edge case, and run a view on it.
 - **Step 3, build a report.** Write a grid report on the model's views and open it. The person
   edits it in Publisher and sees the lines that changed.
 - **Step 4, ask questions.** Suggest a few questions in the chat and answer the person's. Then,
