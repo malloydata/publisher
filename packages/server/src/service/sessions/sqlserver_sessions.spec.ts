@@ -10,6 +10,10 @@ import {
    classifyDriverError,
    isCredentialRejection,
 } from "../../driver_errors";
+import {
+   buildEnvironmentMalloyConfig,
+   testConnectionConfig,
+} from "../connection";
 import { EnvironmentSQLServerConnection } from "../sqlserver_connection";
 import { type BrokerLimits, SessionBroker } from "./broker";
 import { sessionBroker } from "./instance";
@@ -822,6 +826,54 @@ describe("Malloy's SQL Server connection over the broker", () => {
       }
    });
 
+   it("logs a connection test in fresh, though the live connection holds an idle session", async () => {
+      const original = BrokeredSqlServerPool.prototype as unknown as {
+         _poolCreate: () => Promise<TdsConnection>;
+      };
+      const saved = original._poolCreate;
+      original._poolCreate = async () => new FakeTds();
+      const sqlserverConnection = {
+         server: "probe.example.com",
+         database: "d",
+         user: "u",
+         password: "p",
+      };
+      const live = buildEnvironmentMalloyConfig(
+         [
+            {
+               name: "mssql_live_probe",
+               type: "sqlserver",
+               sqlserverConnection,
+            } as never,
+         ],
+         "/tmp",
+      );
+      try {
+         const connection =
+            (await live.malloyConfig.connections.lookupConnection(
+               "mssql_live_probe",
+            )) as EnvironmentSQLServerConnection;
+         await connection.runRawSQL("SELECT 1");
+         await tick();
+         expect(FakeTds.made.length).toBe(1);
+         const result = await testConnectionConfig({
+            name: "mssql_probe_fresh",
+            type: "sqlserver",
+            sqlserverConnection,
+         } as never);
+         expect(result.status).toBe("ok");
+         await tick();
+         // A login of its own, closed after the test; the live idle session
+         // was not lent to it and is still open.
+         expect(FakeTds.made.length).toBe(2);
+         expect(FakeTds.made[1].closed).toBe(true);
+         expect(FakeTds.made[0].closed).toBe(false);
+      } finally {
+         await live.releaseConnections();
+         original._poolCreate = saved;
+      }
+   });
+
    it("uses the one mssql the connector does, so its types are the pool's", () => {
       const fromServer = createRequire(import.meta.url).resolve("mssql");
       const connector = createRequire(
@@ -1097,6 +1149,70 @@ describe.skipIf(!sqlserverUrl)(
             expect(next.db_user).toBe("dbo");
          } finally {
             await connection.close();
+         }
+      });
+      it("logs a connection test in fresh, though the live connection holds an idle session", async () => {
+         const url = new URL(sqlserverUrl!);
+         const sqlserverConnection = {
+            server: url.hostname,
+            port: Number(url.port || 1433),
+            user: decodeURIComponent(url.username),
+            password: decodeURIComponent(url.password),
+            database: "master",
+            trustServerCertificate: true,
+         };
+         const live = buildEnvironmentMalloyConfig(
+            [
+               {
+                  name: "mssql_real_live_probe",
+                  type: "sqlserver",
+                  sqlserverConnection,
+               } as never,
+            ],
+            "/tmp",
+         );
+         try {
+            const connection =
+               (await live.malloyConfig.connections.lookupConnection(
+                  "mssql_real_live_probe",
+               )) as EnvironmentSQLServerConnection;
+            const [{ id: liveId }] = (
+               await connection.runRawSQL(
+                  "SELECT CAST(connection_id AS varchar(36)) AS id FROM sys.dm_exec_connections WHERE session_id = @@SPID",
+               )
+            ).rows as { id: string }[];
+            const logins = () =>
+               sessionBroker()
+                  .status()
+                  .find((d) => d.connections.includes("mssql_real_live_probe"))
+                  ?.open;
+            expect(logins()).toBe(1);
+            const result = await testConnectionConfig({
+               name: "mssql_real_probe_fresh",
+               type: "sqlserver",
+               sqlserverConnection,
+            } as never);
+            expect(result.status).toBe("ok");
+            // The live connection's session is still the one it had, idle.
+            const [{ id: after }] = (
+               await connection.runRawSQL(
+                  "SELECT CAST(connection_id AS varchar(36)) AS id FROM sys.dm_exec_connections WHERE session_id = @@SPID",
+               )
+            ).rows as { id: string }[];
+            expect(after).toBe(liveId);
+            expect(logins()).toBe(1);
+            // A test with wrong credentials fails though the live session is idle.
+            const refused = await testConnectionConfig({
+               name: "mssql_real_probe_wrong",
+               type: "sqlserver",
+               sqlserverConnection: {
+                  ...sqlserverConnection,
+                  password: "not-the-password",
+               },
+            } as never);
+            expect(refused.status).not.toBe("ok");
+         } finally {
+            await live.releaseConnections();
          }
       });
    },

@@ -2915,6 +2915,7 @@ export function buildEnvironmentMalloyConfig(
                            unknown
                         >,
                         metadata.apiConnection,
+                        { probe: metadata.probe === true },
                      ))();
                   sqlserverConnectionCache.set(name!, connectionPromise);
                   // Evict a rejected build so a later lookup can retry.

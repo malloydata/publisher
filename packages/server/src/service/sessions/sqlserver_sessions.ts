@@ -620,9 +620,18 @@ export interface BrokeredSqlServerPoolArgs {
    sessionLimit?: number;
    /** Ignored, with a warning: there is no transaction-mode pooler for SQL Server. */
    pooler?: "none" | "transaction";
+   /**
+    * A connection test's: a session group of its own, never reused, so every
+    * session is a fresh login (under the database's cap) and the test proves
+    * the credentials it was given, never lent a live connection's session.
+    */
+   probe?: boolean;
    /** Replaces the login (a spec's fake driver). */
    connect?: SqlServerSessionSpec["connect"];
 }
+
+/** Numbers each connection test's own session group. */
+let probeGroups = 0;
 
 /** Connections already warned that `pooler` means nothing for SQL Server. */
 const warnedPooler = new Set<string>();
@@ -686,17 +695,23 @@ export class BrokeredSqlServerPool extends MssqlPool {
       }
       // Numbered again at each join: a drain retires the old number with its
       // group, and an identical pool joining later must find this one's.
-      const groupKey = sqlserverGroupKey(this.config);
+      const probe = this.args.probe === true;
+      const groupKey = probe
+         ? `sqlserver-probe-${++probeGroups}`
+         : sqlserverGroupKey(this.config);
       const requestTimeout = this.config.requestTimeout ?? 0;
       this.member = sessionBroker().register<SqlServerSession>({
          databaseKey: this.databaseKey,
          groupKey,
-         onGroupRetired: () => retireSqlServerGroupKey(groupKey),
+         ...(probe
+            ? {}
+            : { onGroupRetired: () => retireSqlServerGroupKey(groupKey) }),
          connectionName: this.args.connectionName,
          ...(this.args.sessionLimit !== undefined
             ? { sessionLimit: this.args.sessionLimit }
             : {}),
-         reuse: true,
+         // A probe's session is closed after its statement, never kept.
+         reuse: !probe,
          driver: sqlserverSessionDriver({
             requestTimeoutMs: requestTimeout,
             connect: this.args.connect ?? ((observe) => this.login(observe)),

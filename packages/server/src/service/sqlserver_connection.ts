@@ -30,6 +30,8 @@ type ApiConnection = components["schemas"]["Connection"];
 export interface SqlServerSessionOptions {
    sessionLimit?: number;
    pooler?: "none" | "transaction";
+   /** A connection test's: a group of its own, every session a fresh login, closed after use. */
+   probe?: boolean;
 }
 
 /** The `metadata` lane, keeping the caller's path when it already reads in that lane. */
@@ -181,8 +183,10 @@ export function sqlserverConfigFromEntry(
 /** A SQL Server connection's session fields, for the broker. */
 export function sqlserverSessionOptions(
    api: ApiConnection,
+   { probe = false }: { probe?: boolean } = {},
 ): SqlServerSessionOptions {
    return {
+      ...(probe ? { probe: true } : {}),
       ...(api.sessionLimit !== undefined && api.sessionLimit !== null
          ? { sessionLimit: api.sessionLimit }
          : {}),
@@ -195,10 +199,11 @@ export function buildEnvironmentSqlServerConnection(
    name: string,
    entry: Record<string, unknown>,
    api: ApiConnection,
+   options: { probe?: boolean } = {},
 ): EnvironmentSQLServerConnection {
    return new EnvironmentSQLServerConnection(
       name,
       sqlserverConfigFromEntry(entry),
-      sqlserverSessionOptions(api),
+      sqlserverSessionOptions(api, options),
    );
 }
