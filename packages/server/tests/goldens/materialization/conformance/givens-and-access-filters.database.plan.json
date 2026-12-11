@@ -4,20 +4,20 @@
       {
         "code": "deprecated-persist-keys",
         "key": "name",
-        "message": "#@ persist source \"gated\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release",
+        "message": "#@ persist source \"gated\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. This will fail the load in a future release",
         "model": "m.malloy",
         "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"gated\"` in place of the `#@ persist` line. A query-shaped source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "rewrite": "write `#(materialize) name=\"gated\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
         "route": "@",
         "subject": "gated"
       },
       {
         "code": "deprecated-persist-keys",
         "key": "name",
-        "message": "#@ persist source \"scoped\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release",
+        "message": "#@ persist source \"scoped\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. This will fail the load in a future release",
         "model": "m.malloy",
         "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"scoped\"` in place of the `#@ persist` line. A query-shaped source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "rewrite": "write `#(materialize) name=\"scoped\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
         "route": "@",
         "subject": "scoped"
       }
@@ -236,14 +236,14 @@
   "loadWarnings": [
     {
       "code": "deprecated-persist-keys",
-      "message": "#@ persist source \"gated\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release; write `#(materialize) name=\"gated\"` in place of the `#@ persist` line. A query-shaped source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+      "message": "#@ persist source \"gated\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. This will fail the load in a future release; write `#(materialize) name=\"gated\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
       "model": "m.malloy",
       "severity": "warn",
       "subject": "gated"
     },
     {
       "code": "deprecated-persist-keys",
-      "message": "#@ persist source \"scoped\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source builds and serves as written, read as that `#(materialize)` line. This will fail the load in a future release; write `#(materialize) name=\"scoped\"` in place of the `#@ persist` line. A query-shaped source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+      "message": "#@ persist source \"scoped\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. This will fail the load in a future release; write `#(materialize) name=\"scoped\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
       "model": "m.malloy",
       "severity": "warn",
       "subject": "scoped"

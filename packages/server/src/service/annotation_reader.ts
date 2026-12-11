@@ -1851,8 +1851,8 @@ export function persistKeysRetiredFindings(
             route: "@",
             outcome: "deprecated",
             code: PERSIST_KEYS_DEPRECATED_CODE,
-            message: `${named} on \`#@ persist\` is deprecated: Publisher's keys are written on \`#(materialize)\`. The source builds and serves as written, read as that \`#(materialize)\` line. This will fail the load in a future release`,
-            rewrite: `write \`${line}\` in place of the \`#@ persist\` line. A query-shaped source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild`,
+            message: `${named} on \`#@ persist\` is deprecated: Publisher's keys are written on \`#(materialize)\`. Publisher reads it as that \`#(materialize)\` line, under every \`#(materialize)\` rule. This will fail the load in a future release`,
+            rewrite: `write \`${line}\` in place of the \`#@ persist\` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild`,
             key: keys[0],
          },
       ];
