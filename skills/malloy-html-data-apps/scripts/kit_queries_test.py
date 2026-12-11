@@ -63,7 +63,7 @@ class EveryCardShowsItsQueries(unittest.TestCase):
     def test_the_back_lists_every_query_with_its_malloy_and_sql(self):
         fns = dict(functions(os.path.join(KIT, "blocks.js")))
         self.assertIn("queryList(qs, results, labels)", fns["howMade"])
-        self.assertIn("codeSwitch(q, label)", fns["queryList"])
+        self.assertIn("codeSwitch(q, label, a)", fns["queryList"])
         self.assertIn("sqlFor(q)", fns["codeSwitch"])
         self.assertIn("'Malloy'", fns["codeSwitch"])
         self.assertIn("'SQL'", fns["codeSwitch"])

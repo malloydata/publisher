@@ -188,10 +188,12 @@ export function query(q) {
 }
 
 /**
- * The SQL Publisher ran for `q` under the givens now: a string, or null when the answer carried none. Asked only when
- * a reader opens a query's SQL, and once per query and givens. It is read from the query route's full result (query()
- * asks for compact rows, which leave the SQL out), so it is the SQL that ran: with the givens, the source's access
- * filter and the table that answered. Never the compile route, which leaves the access filter out.
+ * The SQL Publisher ran for `q` under the givens now, with where that run was answered from: { sql, servedFrom, path },
+ * sql null when the answer carried none. Asked only when a reader opens a query's SQL, and once per query and givens.
+ * It is read from the query route's full result (query() asks for compact rows, which leave the SQL out), so it is the
+ * SQL that ran: with the givens, the source's access filter and the table that answered. Never the compile route,
+ * which leaves the access filter out. It is a second run of the query, so a stored table built or dropped between the
+ * two can answer it from somewhere else than the rows on screen: sameServing() says whether it did.
  */
 const sqlCache = new Map()
 export function sqlFor(q) {
@@ -199,10 +201,11 @@ export function sqlFor(q) {
   const key = answerKey(q, givens)
   if (!sqlCache.has(key)) {
     const p = new Promise((resolve, reject) => {
+      const meta = {}
       queue.push(() =>
         Promise.resolve()
-          .then(() => Publisher.queryFull(config.model, q, givens ? { givens } : {}))
-          .then((full) => resolve(typeof full?.sql === 'string' && full.sql.trim() ? full.sql.trim() : null), reject),
+          .then(() => Publisher.queryFull(config.model, q, givens ? { meta, givens } : { meta }))
+          .then((full) => resolve({ sql: typeof full?.sql === 'string' && full.sql.trim() ? full.sql.trim() : null, servedFrom: meta.servedFrom ?? null, path: meta.path ?? null }), reject),
       )
       pump()
     })
@@ -210,6 +213,14 @@ export function sqlFor(q) {
     sqlCache.set(key, p)
   }
   return sqlCache.get(key)
+}
+
+/** Whether two runs of a query were answered from the same place: live, or the same stored table. Either unknown
+ *  (a runtime older than `meta`) counts as the same, since nothing says otherwise. */
+export function sameServing(a, b) {
+  if (!a || !b) return true
+  const at = (x) => [x.servedFrom ?? null, x.path?.servedBy?.kind ?? null, x.path?.servedBy?.tableId ?? null].join('|')
+  return at(a) === at(b)
 }
 
 /** d3, loaded once beside the first queries rather than ahead of them; nothing draws before it is in. */
@@ -262,13 +273,17 @@ export const host = () => theHost
 
 // Code a page shows (a query, a model's source: `is not null`) is not a value the page failed to draw.
 const CODE = 'pre, code, kbd, samp, textarea, [data-code]'
-/** The words a page shows a reader, without the code it shows: what ?check=1 reads for "null", "NaN" and the like. */
+/** The words a page shows a reader, without the code it shows: what ?check=1 reads for "null", "NaN" and the like.
+ *  Code is left out by where it sits, not by deleting its text from the page's: a value that happens to match some
+ *  code's text ("undefined" beside a hidden "defined") is still read. A part that is not drawn (display: none) says
+ *  nothing, as innerText would have it. */
 export function pageWords(root) {
-  let text = root.innerText ?? root.textContent ?? ''
-  for (const c of root.querySelectorAll(CODE)) {
-    if (c.parentElement?.closest(CODE)) continue
-    const said = c.innerText ?? c.textContent ?? ''
-    if (said) text = text.replace(said, ' ')
+  const drawn = (el) => !el.isConnected || typeof el.checkVisibility !== 'function' || el.checkVisibility()
+  const words = (el) => {
+    if (el.matches(CODE) || !drawn(el)) return ''
+    if (!el.querySelector(CODE)) return el.innerText ?? el.textContent ?? ''
+    // An element with code inside: its own text and each child's words, the code children saying nothing.
+    return [...el.childNodes].map((n) => (n.nodeType === 3 ? n.data : n.nodeType === 1 ? words(n) : '')).join(' ')
   }
-  return text
+  return words(root)
 }

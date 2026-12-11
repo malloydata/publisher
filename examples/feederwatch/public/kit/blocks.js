@@ -6,7 +6,7 @@
 // loading, empty and error to itself, and draws again in place when the state changes. Every chart in one does
 // something when clicked: it filters the app, opens an entity's page, or zooms the period.
 
-import { h, prose, asText, query, sqlFor, reason, answeredFor, modelDocs, servedTables, builtTables, host, sameControl } from './core.js'
+import { h, prose, asText, query, sqlFor, sameServing, reason, answeredFor, modelDocs, servedTables, builtTables, host, sameControl } from './core.js'
 import * as S from './state.js'
 import * as P from './period.js'
 import * as F from './format.js'
@@ -98,9 +98,13 @@ export function block(spec) {
   back.addEventListener('keydown', (e) => e.key === 'Escape' && open(false))
   const fillBack = () => {
     const { spec: sp, st, qs, labels, results } = shown || { spec: current, st: store.state, ...split(current.queries(store.state)), results: [] }
+    // The drawer is drawn again when the page updates while it is open: focus inside it stays inside it, on the same
+    // control or else on Close, so Escape still closes it. Focus the reader moved outside is left there.
+    const was = back.contains(document.activeElement) ? document.activeElement : null
     back.replaceChildren(
       h('div', { class: 'back__head' }, h('h3', { text: `How “${blockName(sp)}” is made` }), h('button', { type: 'button', class: 'back__close', 'aria-label': 'Close', title: 'Close', onclick: () => open(false) }, icon('close'))),
       ...howMade(sp, qs, results, title.textContent, st, labels))
+    if (was) (sameControl(back, was) || back.querySelector('.back__close'))?.focus({ preventScroll: true })
   }
   el.__spec = spec
   const run = (updating) => {
@@ -113,7 +117,12 @@ export function block(spec) {
     try {
       ;({ qs, labels } = split(s.queries(st)))
     } catch (err) {
-      return Promise.resolve(fail(err, []))
+      // A queries() that throws settles the block as a failed query does: drawn as an error, no longer updating, and
+      // counted by markReady.
+      el.classList.remove('is-updating')
+      fail(err, [])
+      markReady()
+      return Promise.resolve()
     }
     return Promise.all(qs.map(query))
       .then((rs) => {
@@ -121,8 +130,11 @@ export function block(spec) {
         const results = rs
         shown = { spec: s, st, qs, labels, results }
         const was = body.offsetHeight
+        // A control in the body that had the focus (a row a reader pressed Enter on to filter) gets it back in the new
+        // drawing, found by its data-focus key, unless the reader has moved the focus elsewhere by then.
+        let focused = null
         if (updating) {
-          if (body.contains(document.activeElement)) document.activeElement.blur()
+          if (body.contains(document.activeElement)) (focused = document.activeElement).blur()
           body.style.minHeight = `${was}px`
         }
         body.replaceChildren()
@@ -142,7 +154,11 @@ export function block(spec) {
           setTitle(null)
           console.error(`[${s.kicker}] headline`, err)
         }
-        return Promise.resolve(drawn).then(() => (body.style.minHeight = ''))
+        return Promise.resolve(drawn).then(() => {
+          body.style.minHeight = ''
+          const now = document.activeElement
+          if (focused && (!now || now === document.body)) sameControl(body, focused)?.focus({ preventScroll: true })
+        })
       })
       .then(() => {
         if (mine !== epoch) return
@@ -305,27 +321,38 @@ export function queryList(qs, results = [], labels = []) {
     const rows = flatRows(results[i] || [])
     const cols = rows.length ? Object.keys(rows[0]) : []
     const a = answeredFor(q)
-    const sb = a?.path?.servedBy
     const skipped = (a?.path?.considered || []).filter((c) => c.outcome !== 'used').map((c) => `${c.kind} skipped: ${c.reason}${c.detail ? ` (${c.detail})` : ''}`)
     const label = labels[i] || (qs.length > 1 ? `Query ${i + 1} of ${qs.length}` : null)
     return h('div', { class: 'back__query' },
       label && h('h5', { class: 'back__label', text: label }),
-      a && h('p', { class: 'back__path', text: `Answered from ${sb?.kind || (a.servedFrom ? 'a stored table' : 'live')}${sb?.tableId ? ` ${sb.tableId.slice(0, 12)}` : ''}${a.ms !== null ? ` in ${a.ms} ms` : ''}${skipped.length ? `; ${skipped.join('; ')}` : ''}.` }),
-      codeSwitch(q, label),
+      a && h('p', { class: 'back__path', text: `Answered from ${servedWords(a)}${a.ms !== null ? ` in ${a.ms} ms` : ''}${skipped.length ? `; ${skipped.join('; ')}` : ''}.` }),
+      codeSwitch(q, label, a),
       results[i] && h('div', { class: 'back__meta' }, h('span', { text: `${rows.length} row${rows.length === 1 ? '' : 's'}` }), cols.length > 0 && h('button', { type: 'button', class: 'ghost ghost--small', text: 'Download CSV', onclick: () => downloadCsv(rows, cols, `query-${i + 1}`) })),
       cols.length > 0 && h('div', { class: 'back__rows' }, h('table', {}, h('thead', {}, h('tr', {}, ...cols.map((c) => h('th', { text: c })))),
         h('tbody', {}, ...rows.slice(0, 30).map((r) => h('tr', {}, ...cols.map((c) => h('td', { text: r[c] === null || r[c] === undefined ? '∅' : typeof r[c] === 'number' ? String(Number(r[c].toPrecision(6))) : String(r[c]) }))))))))
   })
 }
 
-/** One query as its Malloy or the SQL Publisher ran for it: two pressed-or-not buttons over one scrolling block of code. */
-function codeSwitch(q, label) {
+/** Where a run was answered from, in words: "live", or the stored table's kind and the start of its id. */
+function servedWords(a) {
+  const sb = a?.path?.servedBy
+  return `${sb?.kind || (a?.servedFrom ? 'a stored table' : 'live')}${sb?.tableId ? ` ${sb.tableId.slice(0, 12)}` : ''}`
+}
+
+/**
+ * One query as its Malloy or the SQL Publisher ran for it: two pressed-or-not buttons over one scrolling block of code.
+ * The SQL comes from a second run (sqlFor); `a` is where the run behind the rows on screen was answered from. When the
+ * two differ, a note says the SQL is not what produced those rows, rather than showing it as if it were.
+ */
+function codeSwitch(q, label, a) {
   const code = h('pre', { class: 'back__code', tabindex: '0', 'data-lang': 'malloy', 'aria-label': `${label ? `${label}: ` : ''}Malloy`, text: q })
+  const differs = h('p', { class: 'back__path back__differs', hidden: true })
   let sql = null
   let on = 'malloy'
   const tab = (lang, text) => h('button', { type: 'button', class: 'back__tab', 'data-lang': lang, 'aria-pressed': String(lang === on), text, onclick: () => show(lang) })
   const tabs = [tab('malloy', 'Malloy'), tab('sql', 'SQL')]
   const put = (lang, text) => {
+    differs.hidden = !(lang === 'sql' && differs.textContent)
     code.dataset.lang = lang
     code.setAttribute('aria-label', `${label ? `${label}: ` : ''}${lang === 'sql' ? 'SQL' : 'Malloy'}`)
     code.textContent = text
@@ -337,14 +364,15 @@ function codeSwitch(q, label) {
     if (sql !== null) return put('sql', sql)
     put('sql', 'Loading the SQL…')
     sqlFor(q).then(
-      (text) => {
-        sql = text || 'Publisher sent no SQL for this query.'
+      (run) => {
+        sql = run.sql || 'Publisher sent no SQL for this query.'
+        if (!sameServing(a, run)) differs.textContent = `This SQL is from a new run of the query, answered from ${servedWords(run)}. The rows here were answered from ${servedWords(a)}, so this is not the SQL that produced them.`
         if (on === 'sql') put('sql', sql)
       },
       (err) => on === 'sql' && put('sql', `Could not load the SQL: ${reason(err)}`),
     )
   }
-  return h('div', { class: 'back__code-wrap' }, h('div', { class: 'back__tabs', role: 'group', 'aria-label': 'Show this query as' }, ...tabs), code)
+  return h('div', { class: 'back__code-wrap' }, h('div', { class: 'back__tabs', role: 'group', 'aria-label': 'Show this query as' }, ...tabs), differs, code)
 }
 
 /** What to call a block: its kicker, else its first metric (a subject has no kicker of its own). */
@@ -592,6 +620,7 @@ function rankList(body, rows, { col, n, field, entity, name, compare = true, ext
       const tr = h('tr', { class: on ? 'is-on' : off ? 'is-off' : null }, ...cells)
       if (act && v !== null && v !== undefined) {
         tr.tabIndex = 0
+        tr.dataset.focus = `row:${String(v)}`
         tr.setAttribute('role', 'button')
         tr.setAttribute('aria-pressed', act.kind === 'filter' ? String(on) : null)
         tr.setAttribute('aria-label', `${label}: ${F.fmtMetric(n, r[n])}. ${act.kind === 'open' ? 'Open its page' : on ? 'Remove the filter' : 'Filter the app to it'}`)
@@ -679,7 +708,7 @@ export function share({ field, entity, metric: n, top = 6, kicker, headline, spa
         const act = actionFor(fieldName, entity)
         body.append(h('table', { class: `rank${act ? ' rank--act' : ''}` }, h('tbody', {}, ...shown.map((r) => {
           const tr = h('tr', {}, h('td', { class: 'rank__name' }, act?.kind === 'open' ? h('a', { href: act.href(r[col]), text: name(r[col]) }) : name(r[col])), h('td', { class: 'rank__v', text: F.fmtMetric(n, r[n], { compact: true }) }), h('td', { class: 'rank__d' }, Number.isFinite(r[`${n}__cmp`]) ? changeText(n, r[n], r[`${n}__cmp`]) : ''))
-          if (act) (tr.tabIndex = 0, tr.setAttribute('role', 'button'), tr.addEventListener('click', () => act.go(r[col])), tr.addEventListener('keydown', (ev) => ev.key === 'Enter' && act.go(r[col])))
+          if (act) (tr.tabIndex = 0, (tr.dataset.focus = `row:${String(r[col])}`), tr.setAttribute('role', 'button'), tr.addEventListener('click', () => act.go(r[col])), tr.addEventListener('keydown', (ev) => ev.key === 'Enter' && act.go(r[col])))
           return tr
         }))))
         return
@@ -718,6 +747,7 @@ export function share({ field, entity, metric: n, top = 6, kicker, headline, spa
             h('td', { class: 'rank__d' }, Number.isFinite(r[`${n}__cmp`]) ? changeText(n, r[n], r[`${n}__cmp`]) : ''))
           if (act) {
             tr.tabIndex = 0
+            tr.dataset.focus = `row:${String(r[col])}`
             tr.setAttribute('role', 'button')
             tr.addEventListener('click', () => act.go(r[col]))
             tr.addEventListener('keydown', (ev) => ev.key === 'Enter' && act.go(r[col]))
