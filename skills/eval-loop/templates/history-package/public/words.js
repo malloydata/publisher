@@ -1742,6 +1742,14 @@ export function placeRepairs(points, marks) {
 /** A measurement's title, from its label: "Before any change · try 1 of 2". Null for no label. */
 export const measurementTitle = (label) => (String(label ?? '').trim() ? cap1(String(label).trim()) : null)
 /**
+ * A voided measurement (`R void --run`), said on its own page: why, and who set it aside. Null when it was not voided.
+ * "This measurement does not count: ran on the wrong model (set aside by a person). It is left out of every number,
+ * chart and latest measurement."
+ */
+export const voidedWords = (m) => (isTrue(m?.voided)
+  ? `This measurement does not count: ${m.void_why || 'no reason was given'}${m.voided_by ? ` (set aside by ${m.voided_by})` : ''}. It is left out of every number, chart and latest measurement.`
+  : null)
+/**
  * One measurement's answers, as parts that add up to the whole: right, near match, wrong, and no verdict, each part
  * left out when it has none (right is always said). `rows` are answers with `outcome` in words.
  */

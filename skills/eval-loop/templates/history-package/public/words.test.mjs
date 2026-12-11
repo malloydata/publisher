@@ -462,6 +462,12 @@ test('a candidate status never reads Rejected, Void or Refused', async () => {
   assert.equal(markWords({ kind: 'quality', status: 'rejected' }), 'Change tried, not kept')
   assert.equal(markWords({ kind: 'quality', status: 'key_read' }), 'Change not measured: its run was voided')
 })
+test('a voided measurement says why it does not count, and who set it aside', async () => {
+  const { voidedWords } = await import('./words.js')
+  assert.equal(voidedWords({ voided: 'true', void_why: 'ran on the wrong model', voided_by: 'james' }),
+    'This measurement does not count: ran on the wrong model (set aside by james). It is left out of every number, chart and latest measurement.')
+  assert.equal(voidedWords({ voided: false }), null)
+})
 test('the rules are read from the recorded run, and a value not recorded is left out', () => {
   const rules = latencyRules({ slow_query_ms: 1000, max_build_ms_per_day: 3600000, refreshes_per_day: 1 }, [{ freshness_hours: 24, tail_ms: 1000 }, { freshness_hours: 24, tail_ms: 1000 }])
   assert.deepEqual(rules, [

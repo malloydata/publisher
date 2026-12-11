@@ -187,6 +187,42 @@ class ModelInUse(unittest.TestCase):
         self.assertEqual(out, "q-t_2612100000-2b")
 
 
+class Voided(unittest.TestCase):
+    """plan B5: a voided measurement counts in no number, and a voided step says so with its reason."""
+
+    def setUp(self):
+        if not shutil.which("duckdb"):
+            self.skipTest("no DuckDB CLI")
+        self.d = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.d)
+
+    def test_a_voided_measurement_is_left_out_of_every_number_but_its_own_page(self):
+        three_checks(self.d)
+        wf = "t_2612100000"
+        write(self.d, "measurement_void", [{"run_id": f"q-{wf}-2b", "workflow_run_id": wf, "by": "a person",
+                                            "at": "2026-12-10T05:00:00+00:00", "why": "ran on the wrong model"}])
+        write(self.d, "case", [{"qid": q, "revision": 1, "question": q} for q in ("q1", "q2", "q3", "q4")])
+        write(self.d, "check_run", [{"workflow_run_id": wf, "check_n": n, "side": sd, "position": 0,
+                                     "run_id": f"q-{wf}-{n}{sd}"} for n in (1, 2, 3) for sd in "ab"])
+        self.assertNotIn(f"q-{wf}-2b", run_sql(self.d, "quality_tries", "select string_agg(run_id, ',') from {x}"))
+        # 6 tries of 4 questions, less the voided try's 4
+        self.assertEqual(run_sql(self.d, "question_status", "select sum(answers_scored) from {x}"), "20")
+        # its check counts in no point of the trend; the kept change's check was the latest
+        self.assertEqual(run_sql(self.d, "quality_points", "select check_n from {x} where split = 'all'"), "1")
+        self.assertEqual(run_sql(self.d, "measurement_totals", f"select label, voided, void_why from {{x}} "
+                                                               f"where run_id = 'q-{wf}-2b'"),
+                         '"with Quality change 1 · try 2 of 2 · voided",true,ran on the wrong model')
+
+    def test_a_voided_step_reads_voided_with_its_reason(self):
+        wf = "t_2612100000"
+        write(self.d, "step", [{"workflow_run_id": wf, "seq": 3, "event": e, "status": st, "why": why, "task": "measure-quality",
+                                "command": True, "at": f"2026-12-10T0{i}:00:00+00:00"}
+                               for i, (e, st, why) in enumerate((("started", "", ""), ("ended", "done", ""),
+                                                                 ("voided", "", "redone under a new label")))])
+        self.assertEqual(run_sql(self.d, "steps_labelled", "select status, status_label, reason_label from {x}"),
+                         "voided,\"voided, not counted\",redone under a new label")
+
+
 class OptionChosen(unittest.TestCase):
     def test_an_option_two_candidates_chose_is_one_row_named_by_the_kept_one(self):
         """audit N-9: two candidates on one option doubled the option and every forecast row under it."""

@@ -246,7 +246,10 @@ STEPS = f"""with g0 as (
         max("at") as last_at,
         max(case when event = 'ended' then reason end) as reason,
         max(nullif(run_id, '')) as run_id,
-        max(nullif(label, '')) as label
+        max(nullif(label, '')) as label,
+        -- `R void --step`: a row of its own, so the started and ended rows stay
+        bool_or(event = 'voided') as voided,
+        max(case when event = 'voided' then nullif(why, '') end) as void_why
       from ({{step}}) group by workflow_run_id, seq),
     -- A step stored before `command` existed counts as a command when the
     -- step before it has the same task: only the first step of a task is
@@ -255,6 +258,7 @@ STEPS = f"""with g0 as (
                    lag(task) over (partition by workflow_run_id order by seq) is not distinct from task) as command
           from g0),
     s0 as (select workflow_run_id, seq, step_key, target, task, kind, command, started_at, ended_at, label,
+      voided, void_why,
       date_diff('second', started_at, ended_at) as seconds,
       coalesce(ended_status,
                case when exists (select 1 from g later where later.workflow_run_id = g.workflow_run_id
@@ -267,15 +271,19 @@ STEPS = f"""with g0 as (
     -- `retried`: a command that stopped, and a later command of the same run
     -- did the same thing and ended done: the same label, or, for a step
     -- stored before labels, the same measurement. It is not a stop.
+    -- `voided`: a person said the step must not count (`void_why` says why).
     select s0.* exclude (status0),
-      case when s0.command and s0.status0 = 'stopped' and exists (
+      case when s0.voided then 'voided'
+           when s0.command and s0.status0 = 'stopped' and exists (
              select 1 from s0 later where later.workflow_run_id = s0.workflow_run_id and later.seq > s0.seq
                and later.command and later.status0 = 'done'
                and ((s0.label is not null and later.label = s0.label)
                     or (s0.label is null and nullif(s0.run_id, '') is not null and later.run_id = s0.run_id)))
            then 'retried' else s0.status0 end as status
     from s0"""
-STEPS_LABELLED = """select s.*, {kind} as kind_label, {status} as status_label, {reason} as reason_label
+STEPS_LABELLED = """select s.*, {kind} as kind_label,
+      case when s.status = 'voided' then 'voided, not counted' else {status} end as status_label,
+      case when s.status = 'voided' then coalesce(s.void_why, 'no reason was given') else {reason} end as reason_label
     from ({{steps}}) s""".format(
     kind=label("s.kind", KIND_LABEL), status=label("s.status", STATUS_LABEL), reason=step_reason_sql("s.reason"))
 
@@ -374,7 +382,7 @@ CANDIDATE_STATUS = """with ro as (
     -- same questions
     fm as (select cr.candidate_id, a.qid
            from ({candidate_run}) cr
-           join (select run_id from ({measurement_totals}) where rerun is null and selection = 'focus') m
+           join (select run_id from ({measurement_counted}) where rerun is null and selection = 'focus') m
              using (run_id)
            join ({answer}) a on a.run_id = cr.run_id
            where cr.role = 'candidate' group by all),
@@ -389,7 +397,7 @@ CANDIDATE_STATUS = """with ro as (
         sum(m.answers_with_tokens) as token_answers
       from ({candidate_run}) cr
       -- a rerun answers a few chosen questions, not the set: not an effect
-      join (select * from ({measurement_totals}) where rerun is null) m using (run_id)
+      join (select * from ({measurement_counted}) where rerun is null) m using (run_id)
       where cr.role not in ('baseline', 'candidate') or cr.candidate_id not in (select candidate_id from fm)
       group by all
       union all
@@ -398,7 +406,7 @@ CANDIDATE_STATUS = """with ro as (
         sum(coalesce(a.input_tokens, 0) + coalesce(a.output_tokens, 0)) filter (where a.input_tokens is not null),
         count(a.input_tokens)
       from ({candidate_run}) cr
-      join (select * from ({measurement_totals}) where rerun is null) m using (run_id)
+      join (select * from ({measurement_counted}) where rerun is null) m using (run_id)
       join ({answer}) a on a.run_id = cr.run_id
       join fm on fm.candidate_id = cr.candidate_id and fm.qid = a.qid
       where cr.role in ('baseline', 'candidate')
@@ -408,7 +416,7 @@ CANDIDATE_STATUS = """with ro as (
       select cr.candidate_id, 'baseline_every', coalesce(nullif(m.side, ''), 'a'), sum(m.passed), sum(m.decided), null,
         null, null, null, null
       from ({candidate_run}) cr
-      join (select * from ({measurement_totals}) where rerun is null) m using (run_id)
+      join (select * from ({measurement_counted}) where rerun is null) m using (run_id)
       where cr.role = 'baseline'
       group by all),
     r as (
@@ -452,13 +460,13 @@ CANDIDATE_STATUS = """with ro as (
     -- which: a baseline from another server session can differ by more than
     -- the change itself.
     lc as (select cr.candidate_id, arg_max(m.run_id, m.started_at) as confirm_run_id
-           from ({candidate_run}) cr join ({measurement_totals}) m using (run_id)
+           from ({candidate_run}) cr join ({measurement_counted}) m using (run_id)
            where cr.role = 'confirm' and m.kind = 'latency' and coalesce(m.status, '') <> 'aborted'
              and coalesce(m.from_storage, 0) > 0
            group by cr.candidate_id),
     sr as (select lc.candidate_id, arg_max(s.run_id, s.started_at) as run_id
-           from lc join ({measurement_totals}) c on c.run_id = lc.confirm_run_id
-           join ({measurement_totals}) s on s.workflow_run_id = c.workflow_run_id and s.kind = 'latency'
+           from lc join ({measurement_counted}) c on c.run_id = lc.confirm_run_id
+           join ({measurement_counted}) s on s.workflow_run_id = c.workflow_run_id and s.kind = 'latency'
              and s.run_id <> c.run_id and coalesce(s.status, '') <> 'aborted' and s.total_ms is not null
              -- a replay another candidate measured with its tables is not a base; a run's own
              -- baseline replay is, though candidate_run links it to its candidates as `baseline`
@@ -471,11 +479,11 @@ CANDIDATE_STATUS = """with ro as (
              c.test_package_words as confirm_test_package_words,
              c.total_ms as lv_confirm_total_ms, c.p50_ms as lv_confirm_p50_ms, c.p95_ms as lv_confirm_p95_ms,
              b.total_ms as lv_baseline_total_ms, b.p50_ms as lv_baseline_p50_ms, b.p95_ms as lv_baseline_p95_ms
-           from lc join ({measurement_totals}) c on c.run_id = lc.confirm_run_id
+           from lc join ({measurement_counted}) c on c.run_id = lc.confirm_run_id
            left join ({candidate_run}) bc on bc.candidate_id = lc.candidate_id and bc.role = 'beside_confirm'
              and bc.paired_with = lc.confirm_run_id
            left join sr on sr.candidate_id = lc.candidate_id
-           left join ({measurement_totals}) b on b.run_id = coalesce(bc.run_id, sr.run_id)),
+           left join ({measurement_counted}) b on b.run_id = coalesce(bc.run_id, sr.run_id)),
     -- whether a candidate's run is still going, and the last reason a step of it stored
     w as (select workflow_run_id, bool_or(status = 'running') as running,
             -- why the run stopped: the code its last workflow step was ended
@@ -593,7 +601,8 @@ MEASUREMENT_LABELLED = """select m.* replace (coalesce(nullif(m.selection, ''), 
                                                            over (partition by m.workflow_run_id, m.check_n))
                when m.side = 'b' then ' · try 2 of 2'
                else '' end)
-      || (case when m.selection = 'focus' then ' · focus questions' else '' end) as label,
+      || (case when m.selection = 'focus' then ' · focus questions' else '' end)
+      || (case when m.voided then ' · voided' else '' end) as label,
       {test_package} as test_package_words,
       case when nullif(m.slice, '') is not null then
         dense_rank() over (partition by m.workflow_run_id, m.check_n, m.side order by m.slice) end as part,
@@ -612,9 +621,10 @@ MEASUREMENT_LABELLED = """select m.* replace (coalesce(nullif(m.selection, ''), 
       on cf.confirm_run_id = m.run_id and m.role = 'candidate'"""
 
 # A replay that measured something: not aborted, and fewer than half of its
-# queries failed. One where most failed is no number for a run.
+# queries failed. One where most failed is no number for a run, nor is one
+# that was voided.
 USABLE_REPLAY = ("m.kind = 'latency' and coalesce(m.status, '') <> 'aborted' and t.p50_ms is not null"
-                 " and coalesce(t.failed, 0) * 2 < coalesce(t.queries, 0)")
+                 " and coalesce(t.failed, 0) * 2 < coalesce(t.queries, 0) and not m.voided")
 
 # A measurement of a package other than its target (a candidate published as
 # a test package beside the untouched one), in words; null otherwise.
@@ -635,9 +645,21 @@ VERSION_WORDS = """(case when m.published = false
 # existed the same test: no rerun, every question (an empty selection is
 # `all`; `focus` is not), and run to the end (`complete`). Every reader that
 # wants "the model's number" reads `full`, never its own copy of the test.
+# A measurement voided by `R void --run` is `voided`, with who voided it,
+# when and why. Its rows stay, and its own page shows them; every number,
+# chart and "latest" leaves it out (`measurement_counted`, `answer_counted`,
+# a check's `voided`, USABLE_REPLAY).
 MEASUREMENT_READ = """select m.* replace (coalesce(m."full", m.rerun is null
-        and coalesce(nullif(m.selection, ''), 'all') = 'all' and {complete}) as "full")
-    from ({measurement_stored}) m"""
+        and coalesce(nullif(m.selection, ''), 'all') = 'all' and {complete}) as "full"),
+      v.run_id is not null as voided, v.why as void_why, v."at" as voided_at, v."by" as voided_by
+    from ({measurement_stored}) m
+    left join ({measurement_void}) v on v.run_id = m.run_id"""
+
+# The measurements every number reads: none that was voided.
+MEASUREMENT_COUNTED = """select * from ({measurement_totals}) where not voided"""
+# The answers every count over questions reads: none of a voided measurement.
+ANSWER_COUNTED = """select a.* from ({answer}) a
+    where a.run_id not in (select run_id from ({measurement_void}))"""
 
 # A measurement with its numbers. A try that measured the set in parts also
 # carries the whole try: `try_passed` of `try_questions`, over its parts.
@@ -737,7 +759,7 @@ QUESTION_STATUS = """with v as (
       and (nullif(r.golden_sha, '') is null or nullif(g.content_sha, '') is null or r.golden_sha = g.content_sha)
     left join (select target, qid, count(*) filter (where outcome = 'pass') as answers_right,
                       count(*) filter (where {scored}) as answers_scored
-               from ({answer}) group by target, qid) a on a.target = c.target and a.qid = c.qid
+               from ({answer_counted}) group by target, qid) a on a.target = c.target and a.qid = c.qid
     left join (select target, qid, sum(asks) as asks, max(users) as users, min(first_seen) as first_seen,
                       max(last_seen) as last_seen
                from ({case_ask}) group by target, qid) k on k.target = c.target and k.qid = c.qid) q"""
@@ -766,7 +788,7 @@ SET_VERSIONS = """select v.*, m.first_measured, m.last_measured, coalesce(m.meas
     from ({set_version}) v
     left join (select target, set_sha, min(started_at) as first_measured, max(started_at) as last_measured,
                       count(*) as measurements
-               from ({measurement}) where nullif(set_sha, '') is not null group by target, set_sha) m
+               from ({measurement}) where nullif(set_sha, '') is not null and not voided group by target, set_sha) m
       using (target, set_sha)"""
 
 # A check or measurement of the model as it is, never an edit: a baseline, or
@@ -822,7 +844,7 @@ SET_NOISE = """select c.target, c.workflow_run_id, c.check_n, c.at, c.compared, 
                  max(coalesce(nullif(m.content_hash, ''), m.base_version)) as model_key
           from ({check_run}) cr join ({measurement}) m on m.run_id = cr.run_id
           group by cr.workflow_run_id, cr.check_n) r using (workflow_run_id, check_n)
-    where {unedited_c} and c.verdict = 'VALID'"""
+    where {unedited_c} and c.verdict = 'VALID' and not c.voided"""
 
 # An answer is scored when it has an outcome other than `none`
 # (record.ANSWER_OUTCOMES): a near match is scored and did not pass. Every
@@ -839,7 +861,7 @@ SCORED = "outcome in ('pass', 'fail', 'near')"
 QUESTION_STABILITY = """with m as (
       select m.run_id, m.target, coalesce(nullif(m.content_hash, ''), m.base_version) as model_key, m.set_sha,
         m.started_at
-      from ({measurement}) m where m.kind = 'quality' and {in_use_m} and {complete}),
+      from ({measurement}) m where m.kind = 'quality' and not m.voided and {in_use_m} and {complete}),
     -- each target's own latest model and set: two targets are never compared
     latest as (select target, model_key, set_sha from m
                qualify row_number() over (partition by target order by started_at desc nulls last, run_id desc) = 1),
@@ -950,7 +972,7 @@ RETRIEVAL_POINTS = """select p.*, p.found * 1.0 / nullif(p.checked, 0) as found_
             coalesce(sum(a.entities_found) filter (where a.retrieval_group in ({groups})), 0) as entities_found
           from ({measurement_labelled}) m
           join ({answer_retrieval}) a on a.run_id = m.run_id
-          where m.kind = 'quality'
+          where m.kind = 'quality' and not m.voided
           group by 1) p"""
 
 # One measurement's pass rate per split (`all` is every question it
@@ -979,7 +1001,7 @@ QUALITY_POINTS = """select workflow_run_id, target, check_n, split, workflow_run
                  sum(s.passed) as passed, sum(s.scored) as scored, max(s.scored) as questions
           from ({check_split}) s
           join ({check}) k on k.workflow_run_id = s.workflow_run_id and k.check_n = s.check_n
-          where k.verdict = 'VALID' and {in_use_k}
+          where k.verdict = 'VALID' and not k.voided and {in_use_k}
           group by all)"""
 # ---- Before and after, defined once ----
 # "Before" is the first measurement in the record of the model people use,
@@ -997,7 +1019,7 @@ KEPT_CHANGES = """with k as (
       select candidate_id, min("at") as kept_at from ({candidate_event})
       where event in ({kept}) group by candidate_id),
     m as (select candidate_id, min(started_at) as measured_at, min(run_id) filter (where started_at = mt) as first_run_id
-          from (select *, min(started_at) over (partition by candidate_id) as mt from ({measurement_totals})
+          from (select *, min(started_at) over (partition by candidate_id) as mt from ({measurement_counted})
                 where nullif(candidate_id, '') is not null and "full" and role in ('candidate', 'confirm'))
           group by candidate_id)
     select c.candidate_id, c.target, c.workflow_run_id, c.kind, nullif(c.title, '') as title,
@@ -1021,7 +1043,8 @@ KEPT_MODELS = """select x.candidate_id, x.target, x.change_n,
       coalesce(nullif(m.package, ''), m.target) as package, nullif(m.model_sha, '') as model_sha,
       nullif(m.content_hash, '') as content_hash
     from ({kept_changes}) x
-    join ({measurement}) m on m.candidate_id = x.candidate_id and m.role in ('candidate', 'confirm')"""
+    join ({measurement}) m on m.candidate_id = x.candidate_id and m.role in ('candidate', 'confirm')
+    where not m.voided"""
 
 # Which model a measurement measured, from the kept changes: for a kept
 # candidate's own check or replay, that change; else the kept change measured
@@ -1078,7 +1101,7 @@ QUALITY_TRIES = """select coalesce(m.workflow_run_id || '|' || m.check_n::varcha
       count(*) filter (where a.split = 'holdout' and a.outcome = 'pass') as holdout_right
     from ({measurement_labelled}) m
     join ({answer}) a on a.run_id = m.run_id
-    where m.kind = 'quality' and m."full"
+    where m.kind = 'quality' and m."full" and not m.voided
     group by 1, 2"""
 
 # One row per full quality measurement (a check: its tries together), with
@@ -1135,7 +1158,7 @@ LATENCY_HISTORY = """with u as (select m.run_id, m.target, m.workflow_run_id, m.
             nullif(m.content_hash, '') as content_hash,
             m.share_instant, m.share_slow, {in_use_m} as in_use, s.title as candidate_name,
             s.status_label as candidate_status_label
-          from ({measurement_totals}) m
+          from ({measurement_counted}) m
           left join ({candidate_status}) s on s.candidate_id = m.candidate_id
           where m.kind = 'latency' and m.usable_replay),
     n as (select u.*, {state_n} as state_n from u)
@@ -1166,7 +1189,7 @@ MIN_HEADLINE = 10
 # questions, so two checks are compared only by whether their ranges overlap.
 RECENTLY_ASKED = """with k as (select k.workflow_run_id, k.target, k.check_n, k.role, k.candidate_id, k.verdict, k."at",
             {in_use_k} as in_use
-          from ({check}) k),
+          from ({check}) k where not k.voided),
     r as (select workflow_run_id, check_n, run_id from ({check_run})),
     q as (select r.workflow_run_id, r.check_n, a.qid, max(coalesce(nullif(a.split, ''), 'none')) as split,
             bool_and(a.outcome = 'pass') as passed
@@ -1299,7 +1322,7 @@ RUN_FACTS = """select w.workflow_run_id,
                  max(cases) filter (where role = 'baseline') as baseline_out_of,
                  count(*) filter (where role = 'baseline' and verdict = 'VALID') as baseline_valid,
                  count(*) filter (where role = 'baseline') as baseline_checks
-               from ({check_labelled}) group by workflow_run_id) k using (workflow_run_id)
+               from ({check_labelled}) where not voided group by workflow_run_id) k using (workflow_run_id)
     -- a run's latency is its latest replay that measured something: not
     -- aborted, and fewer than half of its queries failed (one where most
     -- failed timed the few that ran, and is no headline)
@@ -1312,7 +1335,7 @@ RUN_FACTS = """select w.workflow_run_id,
                  -- where its measurements ran, from the rows that say (`host`): one
                  -- run may replay here and on a host
                  string_agg(distinct nullif(host, ''), '|' order by nullif(host, '')) as measured_hosts
-               from ({measurement_totals}) group by workflow_run_id) m using (workflow_run_id)
+               from ({measurement_counted}) group by workflow_run_id) m using (workflow_run_id)
     left join (select workflow_run_id, count(*) as flip_total from ({flip}) group by workflow_run_id) f
       using (workflow_run_id)
     left join (select workflow_run_id,
@@ -1463,8 +1486,10 @@ ANSWER_WITH_OVERRIDE = """select a.* replace (
       a.outcome as judge_outcome, o.reviewer as overridden_by, o.reason as override_reason
     from ({answer_stored}) a
     left join ({answer_override}) o on o.run_id = a.run_id and o.qid = a.qid and o.attempt = a.attempt"""
-CHECK_WITH_RUNS = """select k.*, r.run_a, r.run_b, r.first_run from ({check_stored}) k
+CHECK_WITH_RUNS = """select k.*, r.run_a, r.run_b, r.first_run, coalesce(r.voided, false) as voided from ({check_stored}) k
     left join (select workflow_run_id, check_n,
+                      -- a check one of whose runs was voided counts in no number
+                      bool_or(run_id in (select run_id from ({measurement_void}))) as voided,
                       string_agg(run_id, ',' order by "position") filter (where side = 'a') as run_a,
                       string_agg(run_id, ',' order by "position") filter (where side = 'b') as run_b,
                       arg_min(run_id, "position") filter (where side = 'a') as first_run
@@ -1597,7 +1622,7 @@ ENTITY_NEEDS = """select n.*, c.split, c.question, n.target || '|' || n.qid || '
                        regexp_split_to_array(trim(coalesce(entities_delivered, '')), '[[:space:]]*,[[:space:]]*')
                          as delivered,
                        trim(unnest(string_split(entities_required, ','))) as entity
-                from ({answer}) where coalesce(entities_required, '') != '')
+                from ({answer_counted}) where coalesce(entities_required, '') != '')
           where entity != ''
           group by all) n
     left join ({case}) c on c.target = n.target and c.qid = n.qid
@@ -2379,7 +2404,8 @@ source: measurements is {db}.sql(\"\"\"{measurement_totals}\"\"\") extend {{
       answerer_model, judge_model, max_turns, questions, passed, decided, not_scored, try_passed,
       try_questions, turns_total, input_tokens, output_tokens, answers_with_tokens, queries,
       total_ms, failed, p50_ms, p95_ms, share_instant, share_slow, bytes_once, bytes_weighted, bytes_recorded,
-      `package`, host, environment, published, test_package_words, from_storage, usable_replay
+      `package`, host, environment, published, test_package_words, from_storage, usable_replay,
+      voided, void_why, voided_at, voided_by
   }}
   // One workflow run's measurements, filtered by workflow_run_id.
   view: in_run is {{
@@ -2387,13 +2413,14 @@ source: measurements is {db}.sql(\"\"\"{measurement_totals}\"\"\") extend {{
       base_version, started_at, status, rerun, selection, selection_label, selection_requested,
       selection_reason_label, selection_members, confirms_kept,
       passed, decided, questions, try_passed, try_questions, turns_total, input_tokens, output_tokens,
-      total_ms, queries, failed, p50_ms, p95_ms, bytes_weighted, bytes_recorded, `seconds`, usable_replay
+      total_ms, queries, failed, p50_ms, p95_ms, bytes_weighted, bytes_recorded, `seconds`, usable_replay,
+      voided, void_why
     order_by: seq, started_at
     limit: 2000
   }}
-  // Every replay, oldest first: the latency total over time.
+  // Every replay, oldest first: the latency total over time. A voided one is no point.
   view: latency_trend is {{
-    where: kind = 'latency'
+    where: kind = 'latency' and not voided
     select: run_id, label, workflow_run_id, role, candidate_id, base_version, started_at, total_ms, queries,
       failed, p50_ms, p95_ms, share_instant, share_slow, bytes_once, bytes_weighted, bytes_recorded, usable_replay
     order_by: started_at
@@ -2960,6 +2987,12 @@ source: steps is {db}.sql(\"\"\"{steps_labelled}\"\"\") extend {{
   primary_key: step_key
 }}
 
+// Each measurement voided with `R void --run`: who voided it, when and why.
+// The measurement's own rows stay; every number leaves it out.
+source: measurement_voids is {db}.sql(\"\"\"{measurement_void}\"\"\") extend {{
+  primary_key: run_id
+}}
+
 source: kind_status is {db}.sql(\"\"\"{kind_status_labelled}\"\"\") extend {{
   primary_key: kind_key
 }}
@@ -3241,8 +3274,8 @@ def sources(batches: dict[str, list[str]], target: str | None = None) -> dict[st
         body[name] = template.format(**{r: "select * from " + CTE.format(r) for r in needs[name]},
                                      scored=SCORED, scored_a="a." + SCORED, **words)
 
-    part("check", CHECK_WITH_RUNS, "check_stored check_run")
-    part("measurement", MEASUREMENT_READ, "measurement_stored", complete=complete("m.status"))
+    part("check", CHECK_WITH_RUNS, "check_stored check_run measurement_void")
+    part("measurement", MEASUREMENT_READ, "measurement_stored measurement_void", complete=complete("m.status"))
     part("answer", ANSWER_WITH_OVERRIDE, "answer_stored answer_override")
     part("candidate", CANDIDATE_WITH_TARGETS, "candidate_stored candidate_target workflow")
     part("steps", STEPS, "step")
@@ -3250,7 +3283,7 @@ def sources(batches: dict[str, list[str]], target: str | None = None) -> dict[st
     part("steps_labelled", STEPS_LABELLED, "steps")
     part("kind_status_labelled", KIND_STATUS_LABELLED, "kind_status")
     part("question_status", QUESTION_STATUS,
-         "set_version set_member case case_every golden golden_every review answer case_ask",
+         "set_version set_member case case_every golden golden_every review answer_counted case_ask",
          key_label=label("q.key_status", KEY_STATUS_LABEL))
     part("key_history", KEY_HISTORY, "golden_all review")
     part("set_versions", SET_VERSIONS, "set_version measurement")
@@ -3264,10 +3297,12 @@ def sources(batches: dict[str, list[str]], target: str | None = None) -> dict[st
          reason_label=label("nullif(m.selection_reason, '')", FALLBACK_LABEL))
     part("measurement_totals", MEASUREMENT_TOTALS, "measurement_labelled answer timing", usable=USABLE_REPLAY)
     part("timing_detail", TIMING_DETAIL, "timing measurement_labelled latency_history")
-    part("entity_needs", ENTITY_NEEDS, "answer case")
+    part("entity_needs", ENTITY_NEEDS, "answer_counted case")
     part("set_events", SET_EVENTS, "case_all golden_all review")
     part("set_measured", SET_MEASURED, "check")
-    part("candidate_status", CANDIDATE_STATUS, "candidate_event candidate_run answer measurement_totals candidate steps",
+    part("measurement_counted", MEASUREMENT_COUNTED, "measurement_totals")
+    part("answer_counted", ANSWER_COUNTED, "answer measurement_void")
+    part("candidate_status", CANDIDATE_STATUS, "candidate_event candidate_run answer measurement_counted candidate steps",
          rank=EVENT_RANK, is_outcome=IS_OUTCOME, undecided_label=label("outcome_reason", UNDECIDED_LABEL),
          stop_reason_label=step_reason_sql("stop_reason"),
          status_label=label("coalesce(status, 'open')", STATUS_LABEL),
@@ -3288,13 +3323,13 @@ def sources(batches: dict[str, list[str]], target: str | None = None) -> dict[st
     part("flip_labelled", FLIP_LABELLED, "flip", cause_label=label("f.cause", FLIP_LABEL))
     part("measurement_splits", MEASUREMENT_SPLITS, "answer", low=low, high=high)
     kept_words = ", ".join(f"'{k}'" for k in KEPT)
-    part("kept_changes", KEPT_CHANGES, "candidate_event measurement_totals candidate candidate_status",
+    part("kept_changes", KEPT_CHANGES, "candidate_event measurement_counted candidate candidate_status",
          kept=kept_words)
     part("quality_tries", QUALITY_TRIES, "measurement_labelled answer")
     part("kept_models", KEPT_MODELS, "kept_changes measurement")
     part("quality_history", QUALITY_HISTORY, "quality_tries check candidate_status kept_changes kept_models",
          in_use_c=in_use("c"), state_n=state_sql(STATE_N, "u"), state_label=state_sql(STATE_LABEL, "n"))
-    part("latency_history", LATENCY_HISTORY, "measurement_totals candidate_status kept_changes kept_models",
+    part("latency_history", LATENCY_HISTORY, "measurement_counted candidate_status kept_changes kept_models",
          in_use_m=in_use("m"), state_n=state_sql(STATE_N, "u"), state_label=state_sql(STATE_LABEL, "n"))
     part("quality_points", QUALITY_POINTS, "check_split check candidate_status", low=low, high=high,
          in_use_k=in_use("k"))
@@ -3311,7 +3346,7 @@ def sources(batches: dict[str, list[str]], target: str | None = None) -> dict[st
     part("candidate_evidence", CANDIDATE_EVIDENCE, "decision_question decision candidate_run answer case",
          stable_tries=REGRESSION_ATTEMPTS)
     part("workflow_named", WORKFLOW_NAMED, "workflow steps", task_label=label("task", TASK_LABEL))
-    part("run_facts", RUN_FACTS, "workflow check_labelled measurement_totals flip steps log_sample option")
+    part("run_facts", RUN_FACTS, "workflow check_labelled measurement_counted flip steps log_sample option")
     part("names", NAMES, "workflow_named measurement_labelled case candidate", candidate_title=CANDIDATE_TITLE)
     part("timeline", TIMELINE, "steps_labelled measurement_totals check candidate_event candidate candidate_run workflow",
          task_label=label("s.task", TASK_LABEL), event_label=label("e.event", STATUS_LABEL),
