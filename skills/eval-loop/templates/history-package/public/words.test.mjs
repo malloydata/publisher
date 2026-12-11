@@ -27,7 +27,7 @@ test('a missing number is null, never zero', () => {
   assert.equal(range(null, null), '')
 })
 test('numbers', () => {
-  assert.equal(secs(840), '0.84 s')
+  assert.equal(secs(840), '840 ms')
   assert.equal(secs(12300), '12.3 s')
   assert.equal(count(950), '950')
   assert.equal(count(45200), '45k')
@@ -46,7 +46,7 @@ test('numbers', () => {
 test('a candidate effect says whether it was measured or predicted', () => {
   assert.equal(effectText({}), null)
   assert.equal(effectText({ effect_kind: 'measured', effect_from: 'confirm', effect_unit: 'questions', effect_before: 9, effect_before_of: 10, effect_after: 10, effect_after_of: 10 }), '9 of 10 → 10 of 10 on the published version')
-  assert.equal(effectText({ effect_kind: 'predicted', effect_unit: 'ms', effect_before: 600, effect_after: 240 }), 'predicted 0.60 s → 0.24 s')
+  assert.equal(effectText({ effect_kind: 'predicted', effect_unit: 'ms', effect_before: 600, effect_after: 240 }), 'predicted 600 ms → 240 ms')
 })
 test('an answer key splits into its measurement and question', () => {
   assert.deepEqual(answerKey('q-w-1a|some-question|0'), { run: 'q-w-1a', qid: 'some-question', attempt: '0' })
@@ -65,9 +65,9 @@ test('a range of times carries its unit once, and never runs into the next word'
   assert.equal(secsRange(null, 7603), 'up to 7.60 s')
   assert.equal(secsRange(5820, null), 'from 5.82 s')
   assert.equal(secsRange(null, null), null)
-  assert.equal(secsRange(840, 840), '0.84 s')
+  assert.equal(secsRange(840, 840), '840 ms')
   assert.equal(secsRange(9000, 12300), '9.00–12.3 s')
-  assert.equal(secsChange(930, 610), '0.93 s → 0.61 s')
+  assert.equal(secsChange(930, 610), '930 ms → 610 ms')
   assert.equal(secsChange(null, 610), null)
   for (const r of [secsRange(5820, 7603), secsRange(null, 7603)]) assert.doesNotMatch(r, /\d s[a-z]/)
 })
@@ -105,7 +105,7 @@ test('a query is named by its first line, else its source and id', () => {
 })
 test('the histogram counts each query as often as it runs, and skips a query with no time', () => {
   const h = histogram([50, 900, 950, 4000, null], [1, 1, 2, 1, 9])
-  assert.equal(h[0].label, 'under 0.1 s')
+  assert.equal(h[0].label, 'under 100 ms')
   assert.deepEqual(h.map((b) => b.n), [1, 0, 3, 0, 1, 0, 0])
   assert.equal(h.at(-1).label, '30 s or more')
   assert.equal(h[2].share, 0.6)
@@ -153,7 +153,7 @@ test('no word or number format of the app is in dollars', async () => {
 test('a latency effect is said in the numbers the latency goal is in', () => {
   assert.equal(effectText({ effect_kind: 'predicted', effect_unit: 'ms', predicted_metric: 'p95_ms', effect_before: 4167, effect_after: 2100 }), 'predicted slowest 5% of queries 4.17 s → 2.10 s')
   assert.equal(effectText({ effect_kind: 'measured', effect_from: 'confirm', effect_unit: 'ms', effect_before: 9000, effect_after: 5000, baseline_p50_ms: 1082, confirm_p50_ms: 620, baseline_p95_ms: 4167, confirm_p95_ms: 2100 }),
-    'typical query 1.08 s → 0.62 s, slowest 5% 4.17 s → 2.10 s on the published version')
+    'typical query 1.08 s → 620 ms, slowest 5% 4.17 s → 2.10 s on the published version')
 })
 test('the headline is never a rate over fewer than ten questions', () => {
   const point = (split, passed, scored, questions) => ({ workflow_run_id: 'w', check_n: 1, split, passed, scored, questions, rate: passed / scored })
@@ -263,8 +263,8 @@ test('every group of the split has words, and the four are score_retrieval.SPLIT
 })
 
 test('a query before and with a candidate says which way it moved, and when that is noise', () => {
-  assert.equal(pairWords({ base_ms: 680, candidate_ms: 2407, saved_ms: -1727, bands_overlap: false }), 'Slower, outside the noise: 0.68 s → 2.41 s')
-  assert.equal(pairWords({ base_ms: 340, candidate_ms: 67, saved_ms: 273, bands_overlap: 'false' }), 'Faster, outside the noise: 0.34 s → 0.07 s')
+  assert.equal(pairWords({ base_ms: 680, candidate_ms: 2407, saved_ms: -1727, bands_overlap: false }), 'Slower, outside the noise: 680 ms → 2.41 s')
+  assert.equal(pairWords({ base_ms: 340, candidate_ms: 67, saved_ms: 273, bands_overlap: 'false' }), 'Faster, outside the noise: 340 ms → 67 ms')
   assert.equal(pairWords({ base_ms: 1708, candidate_ms: 3518, saved_ms: -1810, bands_overlap: true }), 'Within the noise: 1.71 s → 3.52 s')
   assert.equal(pairWords({ base_ms: null, candidate_ms: 3518 }), null)
   assert.deepEqual(Object.keys(CALL_ROLE), ['warmup', 'timed', 'other'])
@@ -325,7 +325,7 @@ test('the Overview tells traffic, then quality, then latency, each in one senten
   assert.equal(qualityNow({ passed: 18, scored: 20, entities_needed: 50, entities_found: 42 }), '18 of 20 answers right (90%). Search found 84% of what they needed.')
   assert.equal(qualityNow({ passed: 18, scored: 20, entities_needed: 0 }), '18 of 20 answers right (90%).')
   assert.equal(qualityNow({ scored: 0 }), null)
-  assert.equal(latencyNow({ p50_ms: 840, p95_ms: 3200, share_instant: 0.78 }), 'Typical query 0.84 s, slowest 5% 3.20 s; 22% of runs take over 1 second.')
+  assert.equal(latencyNow({ p50_ms: 840, p95_ms: 3200, share_instant: 0.78 }), 'Typical query 840 ms, slowest 5% 3.20 s; 22% of runs take over 1 second.')
   assert.equal(latencyNow({ p50_ms: null }), null)
 })
 test('a candidate is marked by what was tried and whether it was kept, never by a stored state name', () => {
@@ -367,7 +367,7 @@ test('the Overview says what each loop is measured on, where it is now, and what
   assert.equal(overviewQualityLine({ base_a: 37, base_b: 37, cand_a: 37, cand_b: 37, out_of: 40 }), '37 of 40 answers right, the same as before.')
   assert.equal(overviewQualityLine({ cand_a: null }), null)
   assert.equal(overviewLatencyLine({ baseline_p50_ms: 98, confirm_p50_ms: 11, baseline_p95_ms: 1850, confirm_p95_ms: 400 }),
-    'A typical query takes 0.01 s, down from 0.10 s. The slowest 5%: 0.40 s, down from 1.85 s.')
+    'A typical query takes 11 ms, down from 98 ms. The slowest 5%: 400 ms, down from 1.85 s.')
   assert.equal(overviewLatencyLine({ baseline_p50_ms: null }), null)
   const doc = '--- a/m.malloy\n+++ b/m.malloy\n@@ -1 +1 @@\n-    #(doc) Old words.\n+    #(doc) New words.\n'
   const tables = '--- a/m.malloy\n+++ b/m.malloy\n@@ -1 +1,3 @@\n+    #(rollup) grain=["season"]\n+#(materialize) freshness.window="24h"\n+import "base.malloy"\n'
@@ -586,7 +586,7 @@ test('a kept or confirmed change leads the headline only when it came after the 
   assert.equal(keptQualityLine({ ...q, cand_a: null }), null)
   const l = { kind: 'latency', candidate_id: 'w_l1', title: 'Candidate 1', status: 'confirmed', last_event_at: '2026-12-09T19:10:09Z', baseline_p50_ms: 98, baseline_p95_ms: 1849, confirm_p50_ms: 11, confirm_p95_ms: 400 }
   assert.equal(keptAfter([l], 'latency', '2026-12-09T19:05:00Z'), l)
-  assert.equal(keptLatencyLine(l), 'Kept: Candidate 1, built and checked: typical query 0.10 s → 0.01 s, slowest 5% 1.85 s → 0.40 s, each against a replay without it on the same server.')
+  assert.equal(keptLatencyLine(l), 'Kept: Candidate 1, built and checked: typical query 98 ms → 11 ms, slowest 5% 1.85 s → 400 ms, each against a replay without it on the same server.')
   assert.equal(keptLatencyLine({ ...l, confirm_p50_ms: null }), null)
 })
 
@@ -766,10 +766,10 @@ test('each page leads with one plain sentence of at most about 25 words', async 
   const pair = (more) => ({ kept: true, label: 'kept: same answers, faster', before: { p50: 98, p95: 1849 }, after: { p50: 11, p95: 400 }, ...more })
   assert.equal(qualitySentence(q({ status: 'kept' }), 'a fix to one field’s description'), 'A fix to one field’s description took answers right from 33–35 to 37 of 40.')
   assert.equal(qualitySentence(q({ status: 'rejected', screened_on_focus: true, base_a: 12, base_b: 13, cand_a: 13, cand_b: 13, out_of: 15 })), 'Not kept: answers right went from 12–13 to 13 of 15 focus questions.')
-  assert.equal(latencySentence(pair()), 'Stored tables made queries faster: typical 0.10 s to 0.01 s, slowest 5% 1.85 s to 0.40 s.')
-  assert.equal(latencySentence(pair({ kept: false, label: 'not kept: a query was refused' })), 'Not kept because a query was refused, though the typical query went from 0.10 s to 0.01 s.')
-  assert.equal(overviewSentence(q({ status: 'kept' }), pair()), 'Answers right went from 33–35 to 37 of 40, and the typical query from 0.10 s to 0.01 s.')
-  assert.equal(overviewSentence(null, pair()), 'The typical query went from 0.10 s to 0.01 s.')
+  assert.equal(latencySentence(pair()), 'Stored tables made queries faster: typical 98 ms to 11 ms, slowest 5% 1.85 s to 400 ms.')
+  assert.equal(latencySentence(pair({ kept: false, label: 'not kept: a query was refused' })), 'Not kept because a query was refused, though the typical query went from 98 ms to 11 ms.')
+  assert.equal(overviewSentence(q({ status: 'kept' }), pair()), 'Answers right went from 33–35 to 37 of 40, and the typical query from 98 ms to 11 ms.')
+  assert.equal(overviewSentence(null, pair()), 'The typical query went from 98 ms to 11 ms.')
   assert.equal(overviewSentence(null, null), 'No candidate has been kept yet.')
   // Every shape a lead takes, at its longest: one sentence, short.
   const leads = [
@@ -833,22 +833,22 @@ test('every detail page has a card on its page and a renderer', async () => {
 
 test('two times that round to the same seconds show milliseconds, and only differing numbers are called faster', async () => {
   const { timesShown, sameShown, secsChange, pairWords, latencySentence, overviewSentence } = await import('./words.js')
-  assert.deepEqual(timesShown(930, 610), ['0.93 s', '0.61 s'])
+  assert.deepEqual(timesShown(930, 610), ['930 ms', '610 ms'])
   assert.deepEqual(timesShown(12, 7), ['12 ms', '7 ms'])
   assert.deepEqual(timesShown(7.4, 7.2), ['7.4 ms', '7.2 ms'])
-  assert.deepEqual(timesShown(7, 7), ['0.01 s', '0.01 s'])
+  assert.deepEqual(timesShown(7, 7), ['7 ms', '7 ms'])
   assert.equal(timesShown(null, 7), null)
   assert.equal(secsChange(12, 7), '12 ms → 7 ms')
-  assert.equal(secsChange(930, 610), '0.93 s → 0.61 s')
+  assert.equal(secsChange(930, 610), '930 ms → 610 ms')
   assert.equal(sameShown(7, 7), true)
   assert.equal(sameShown(12, 7), false)
   assert.equal(pairWords({ base_ms: 12, candidate_ms: 7, saved_ms: 5, bands_overlap: false }), 'Faster, outside the noise: 12 ms → 7 ms')
-  assert.equal(pairWords({ base_ms: 7, candidate_ms: 7, saved_ms: 0.001, bands_overlap: false }), 'The same: 0.01 s → 0.01 s')
+  assert.equal(pairWords({ base_ms: 7, candidate_ms: 7, saved_ms: 0.001, bands_overlap: false }), 'The same: 7 ms → 7 ms')
   const pair = (more) => ({ kept: true, label: 'kept: same answers, faster', before: { p50: 12, p95: 400 }, after: { p50: 7, p95: 333 }, ...more })
-  assert.equal(latencySentence(pair()), 'Stored tables made queries faster: typical 12 ms to 7 ms, slowest 5% 0.40 s to 0.33 s.')
-  assert.equal(latencySentence(pair({ before: { p50: 7, p95: 333 } })), 'Stored tables kept the same answers, and query times did not change: typical 0.01 s to 0.01 s, slowest 5% 0.33 s to 0.33 s.')
+  assert.equal(latencySentence(pair()), 'Stored tables made queries faster: typical 12 ms to 7 ms, slowest 5% 400 ms to 333 ms.')
+  assert.equal(latencySentence(pair({ before: { p50: 7, p95: 333 } })), 'Stored tables kept the same answers, and query times did not change: typical 7 ms to 7 ms, slowest 5% 333 ms to 333 ms.')
   assert.equal(overviewSentence(null, pair()), 'The typical query went from 12 ms to 7 ms.')
-  assert.equal(overviewSentence(null, pair({ before: { p50: 7, p95: 333 } })), 'The typical query stayed at 0.01 s.')
+  assert.equal(overviewSentence(null, pair({ before: { p50: 7, p95: 333 } })), 'The typical query stayed at 7 ms.')
 })
 
 test('a one-group chart says which split its runs were decided on', async () => {
@@ -904,13 +904,13 @@ test('the result splits table-answered queries from live ones, on one scale, bef
   assert.equal(r.stored[1].before, 3859)
   assert.equal(r.max, 16234)
   assert.deepEqual(r.total, { before: 11477 + 459 + 3859, after: 51 + 456 + 14, n: 3, of: 'tiles' })
-  assert.equal(resultLine(r.total), 'The dashboard’s 3 tiles, added up: 15.8 s → 0.52 s.')
+  assert.equal(resultLine(r.total), 'The dashboard’s 3 tiles, added up: 15.8 s → 521 ms.')
   const all = latencyResult(pairs, new Set(['dash-a']))
   assert.equal(all.total.of, 'workload')
   assert.equal(resultLine(all.total), 'The 4 workload queries, each run once, added up: 32.0 s → 16.6 s.')
   assert.equal(resultLine(null), null)
-  assert.equal(savedWords(r.stored[0]), '11.5 s → 0.05 s, 11.4 s saved')
-  assert.equal(unchangedWords(r.live[1]), `0.46 s → 0.46 s, ${UNCHANGED_LIVE}`)
+  assert.equal(savedWords(r.stored[0]), '11.5 s → 51 ms, 11.4 s saved')
+  assert.equal(unchangedWords(r.live[1]), `459 ms → 456 ms, ${UNCHANGED_LIVE}`)
   assert.equal(UNCHANGED_LIVE, 'unchanged (still live)')
 })
 test('a tile is a timing row tagged dashboard', () => {
@@ -926,7 +926,7 @@ test('what a set of tables left slow: one line a reason, the costliest first', (
   assert.deepEqual(g.map((x) => [x.code, x.n, x.ms]), [['DISTINCT_NOT_IN_GRAIN', 1, 16000], ['NOT_MERGEABLE', 1, 800], ['SOMETHING_NEW', 1, 450], ['UNKNOWN', 1, 300]])
   assert.equal(g[0].words, SLOW_REASON.DISTINCT_NOT_IN_GRAIN)
   assert.equal(g[2].words, 'The router said no.')
-  assert.equal(slowReasonLine(g[1]), `1 query, 0.80 s together: ${SLOW_REASON.NOT_MERGEABLE}`)
+  assert.equal(slowReasonLine(g[1]), `1 query, 800 ms together: ${SLOW_REASON.NOT_MERGEABLE}`)
   assert.equal(reasonCode('JOINED_FIELD: …'), 'JOINED_FIELD')
   assert.equal(reasonCode('no code here'), null)
 })
@@ -958,14 +958,14 @@ test('the Latency cards say two or three numbers and one sentence', () => {
   const w = workloadCard(32, 444, 444)
   assert.deepEqual(w.numbers, [['Queries', '32'], ['Runs a day', '444'], ['Optimized for', '444 runs a day']])
   assert.match(workloadCard(32, 500, 444).say, /differs from the 444 runs a day/)
-  assert.deepEqual(replaysCard({ p50_ms: 709, p95_ms: 11562 }, { p50_ms: 26, p95_ms: 2020 }).numbers, [['First replay', '0.71 s typical, 11.6 s slowest 5%'], ['Latest replay', '0.03 s typical, 2.02 s slowest 5%']])
-  assert.deepEqual(replaysCard({ p50_ms: 709, p95_ms: 11562 }, null).numbers, [['First replay', '0.71 s typical, 11.6 s slowest 5%']])
-  const o = optionsCard({ option: 'fastest', p50_before_ms: 709, p50_after_ms: 103.6 }, 21, '0.71 s → 0.03 s')
-  assert.deepEqual(o.numbers, [['Chosen', 'fastest'], ['Forecast, typical query', '0.71 s → 0.10 s'], ['Measured', '0.71 s → 0.03 s']])
+  assert.deepEqual(replaysCard({ p50_ms: 709, p95_ms: 11562 }, { p50_ms: 26, p95_ms: 2020 }).numbers, [['First replay', '709 ms typical, 11.6 s slowest 5%'], ['Latest replay', '26 ms typical, 2.02 s slowest 5%']])
+  assert.deepEqual(replaysCard({ p50_ms: 709, p95_ms: 11562 }, null).numbers, [['First replay', '709 ms typical, 11.6 s slowest 5%']])
+  const o = optionsCard({ option: 'fastest', p50_before_ms: 709, p50_after_ms: 103.6 }, 21, '709 ms → 26 ms')
+  assert.deepEqual(o.numbers, [['Chosen', 'fastest'], ['Forecast, typical query', '709 ms → 104 ms'], ['Measured', '709 ms → 26 ms']])
   assert.match(o.say, /21 sets of tables/)
   // Named by the change that chose it, and said in the number it was chosen on (N-25).
-  const o95 = optionsCard({ option: 'fastest', p95_before_ms: 2017, p95_after_ms: 464 }, 15, '2.02 s → 0.82 s', 'p95', 'Latency change 3')
-  assert.deepEqual(o95.numbers, [['Chosen', 'Latency change 3’s tables'], ['Forecast, slowest 5%', '2.02 s → 0.46 s'], ['Measured', '2.02 s → 0.82 s']])
+  const o95 = optionsCard({ option: 'fastest', p95_before_ms: 2017, p95_after_ms: 464 }, 15, '2.02 s → 823 ms', 'p95', 'Latency change 3')
+  assert.deepEqual(o95.numbers, [['Chosen', 'Latency change 3’s tables'], ['Forecast, slowest 5%', '2.02 s → 464 ms'], ['Measured', '2.02 s → 823 ms']])
   assert.match(o95.say, /cut the slowest 5% most/)
   assert.deepEqual(tablesCard([{ build_ms: 14044, rows: 4072905 }, { build_ms: 3190, rows: 109 }, { build_ms: 1, status: 'failed' }]).numbers, [['Tables', '2'], ['Build time', '17 s'], ['Rows stored', '4.1M']])
   assert.deepEqual(tablesCard([{ build_ms: 1000, stored_bytes: 12400 }]).numbers[2], ['Size', '12 KB'])
@@ -999,7 +999,7 @@ test('a latency line says faster only of a measure that moved', async () => {
   assert.equal(movedBy(2020, 820), 'faster')
   assert.equal(movedBy(30, 240), 'slower')
   assert.equal(latencySentence({ kept: true, label: 'confirmed', before: { p50: 25, p95: 2020 }, after: { p50: 26, p95: 820 } }),
-    'With the stored tables, the slowest 5% got faster, 2.02 s to 0.82 s; the typical query stayed about the same (25 ms to 26 ms).')
+    'With the stored tables, the slowest 5% got faster, 2.02 s to 820 ms; the typical query stayed about the same (25 ms to 26 ms).')
 })
 
 // ---- Fixes from review (issue 2450) ----
@@ -1038,7 +1038,7 @@ test('a query a stored table answered before, and that ran live with the candida
   const { lostWords, LOST_TABLE } = await import('./words.js')
   const r = latencyResult([pair('dash-decade', 14, 3583), pair('heavy', 16234, 16039), pair('dash-a', 11477, 51)], new Set(['dash-a']), new Set(), new Set(['dash-decade', 'dash-a']))
   assert.deepEqual([r.stored, r.live, r.lost].map((g) => g.map((p) => p.query_id)), [['dash-a'], ['heavy'], ['dash-decade']])
-  assert.equal(lostWords(r.lost[0]), `0.01 s → 3.58 s, ${LOST_TABLE}`)
+  assert.equal(lostWords(r.lost[0]), `14 ms → 3.58 s, ${LOST_TABLE}`)
   assert.deepEqual(queriesCard(r).numbers, [['Faster, from a stored table', '1'], ['Unchanged, still live', '1'], ['Live now, from a table before', '1']])
 })
 test('a query that lost its stored table counts as slow, with its reason', async () => {
@@ -1159,7 +1159,7 @@ test('a run is said in a sentence, a measurement of two tries as their average',
   const q = [{ candidate_id: 'c1', kind: 'quality', status: 'kept', base_a: 81, base_b: 74, cand_a: 84, cand_b: 83, out_of: 88 }]
   assert.equal(runLead(q, () => 'Quality change 1'), 'Before its change the model got 77.5 of 88 right on average (two tries: 81 and 74). It tried 1 change and kept it: Quality change 1, which got 83.5 of 88 right on average (two tries: 84 and 83).')
   const l = [{ candidate_id: 'a', kind: 'latency', status: 'slower', baseline_p50_ms: 25 }, { candidate_id: 'b', kind: 'latency', status: 'confirmed', baseline_p50_ms: 25, confirm_p50_ms: 26 }]
-  assert.equal(runLead(l, (c) => c.candidate_id), 'Before its change the typical query took 0.03 s. It tried 2 changes and kept one: b, with which the typical query took 0.03 s.')
+  assert.equal(runLead(l, (c) => c.candidate_id), 'Before its change the typical query took 25 ms. It tried 2 changes and kept one: b, with which the typical query took 26 ms.')
   assert.equal(runLead([{ candidate_id: 'x', kind: 'quality', status: 'rejected' }]), 'It tried 1 change and kept none.')
   assert.equal(runLead([]), null)
 })
@@ -1168,7 +1168,7 @@ test('a change is said in one sentence, and a query inside the noise is about th
   const { changeLead, storedWords } = await import('./words.js')
   assert.equal(changeLead({ kind: 'quality', base_a: 84, base_b: 83, cand_a: 87, cand_b: 86, out_of: 88 }, { edit: { files: 'a,b,c,d', added: 22, removed: 3 } }),
     'It changed 4 files (22 lines added, 3 removed) and took answers right from 83.5 to 86.5 of 88.')
-  assert.equal(changeLead({ kind: 'latency', status: 'confirmed', baseline_p50_ms: 709, confirm_p50_ms: 26 }, { built: 12 }), 'It built 12 stored tables; the typical query went from 0.71 s to 0.03 s, every answer the same.')
+  assert.equal(changeLead({ kind: 'latency', status: 'confirmed', baseline_p50_ms: 709, confirm_p50_ms: 26 }, { built: 12 }), 'It built 12 stored tables; the typical query went from 709 ms to 26 ms, every answer the same.')
   assert.equal(changeLead({ kind: 'latency', status: 'slower' }, { r: { total: { of: 'tiles', n: 10, before: 1480, after: 15000 }, lost: [1, 2, 3, 4, 5] } }),
     'It made the dashboard’s 10 tiles slower, 1.48 s → 15.0 s, because 5 queries that a stored table answered before ran live with it, so it was not kept.')
   assert.equal(storedWords({ before: 16, after: 18, saved: -2, base_min_ms: 15, base_max_ms: 19, candidate_min_ms: 17, candidate_max_ms: 20 }), '16 ms → 18 ms, about the same (inside the noise)')
@@ -1212,8 +1212,8 @@ test('the headline is first → latest, each the average of its tries, with the 
   // Query time, first → latest; the slowest 5% on the line under it.
   const l = [{ is_first: true, p50_ms: 709, p95_ms: 11477 }, { is_latest: true, p50_ms: 26, p95_ms: 823 }]
   const lw = latencyHeadWords(l)
-  assert.deepEqual([lw.first, lw.latest], ['0.71 s', '0.03 s'])
-  assert.equal(slowestLine(l), 'The slowest 5% went from 11.5 s to 0.82 s.')
+  assert.deepEqual([lw.first, lw.latest], ['709 ms', '26 ms'])
+  assert.equal(slowestLine(l), 'The slowest 5% went from 11.5 s to 823 ms.')
   assert.equal(slowestLine(l.slice(0, 1)), null)
   assert.equal(latencyHeadWords([]), null)
   // A chart's x labels: the time alone when every point is on one day.
@@ -1227,7 +1227,7 @@ test('the headline is first → latest, each the average of its tries, with the 
   assert.equal(runTries(rq, 'a'), 'Each number is the average of its tries: 81 and 74, then 84 and 83.')
   assert.equal(runChange(rq, 'b', 'quality'), null)
   const rl = [{ workflow_run_id: 'b', p50_ms: 25, p95_ms: 2017 }, { workflow_run_id: 'b', p50_ms: 26, p95_ms: 823 }]
-  assert.equal(runChange(rl, 'b', 'latency'), 'typical query about the same (25 ms → 26 ms), slowest 5% 2.02 s → 0.82 s')
+  assert.equal(runChange(rl, 'b', 'latency'), 'typical query about the same (25 ms → 26 ms), slowest 5% 2.02 s → 823 ms')
 })
 
 // ---- The guides (guide.js): which question and which query they follow ----

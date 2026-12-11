@@ -109,9 +109,14 @@ export function dur(s) {
   if (n < 3600) return `${Math.floor(n / 60)} min ${n % 60} s`
   return `${Math.floor(n / 3600)} h${n % 3600 >= 60 ? ` ${Math.floor((n % 3600) / 60)} min` : ''}`
 }
-/** Milliseconds as "0.84 s" or "12.3 s"; null for none. */
-export const secs = (ms) => (ms === null || ms === undefined ? null : `${secNumber(ms)} s`)
-const secNumber = (ms) => (ms / 1000).toFixed(ms < 10000 ? 2 : 1)
+/**
+ * The one way the app writes a time: below one second in milliseconds ("26 ms", "709 ms"), from one second up in
+ * seconds ("2.02 s", "11.5 s"). Null for none. A column or sentence never mixes "0.03 s" with "25 ms".
+ */
+export const secs = (ms) => (ms === null || ms === undefined || !Number.isFinite(Number(ms)) ? null
+  : Math.round(Number(ms)) < 1000 ? `${msNumber(ms)} ms` : `${secNumber(Number(ms))} s`)
+const msNumber = (ms, digits = 0) => Number(ms).toFixed(digits)
+const secNumber = (ms, extra = 0) => (ms / 1000).toFixed((ms < 10000 ? 2 : ms < 100000 ? 1 : 0) + extra)
 /**
  * A range of times with its unit once: "5.82–7.60 s". With no low end, "up to 7.60 s"; with neither, null.
  * Every range with a unit goes through here, so a number never runs into the next word.
@@ -120,19 +125,24 @@ export function secsRange(lowMs, highMs) {
   const none = (v) => v === null || v === undefined
   if (none(highMs)) return none(lowMs) ? null : `from ${secs(lowMs)}`
   if (none(lowMs)) return `up to ${secs(highMs)}`
-  return lowMs === highMs ? secs(lowMs) : `${secNumber(lowMs)}–${secNumber(highMs)} s`
+  if (lowMs === highMs || secs(lowMs) === secs(highMs)) return secs(lowMs)
+  const ms = (x) => Math.round(Number(x)) < 1000
+  if (ms(lowMs) && ms(highMs)) return `${msNumber(lowMs)}–${msNumber(highMs)} ms`
+  if (!ms(lowMs) && !ms(highMs)) return `${secNumber(lowMs)}–${secNumber(highMs)} s`
+  return `${secs(lowMs)} to ${secs(highMs)}`
 }
 /**
- * Two times as the text shown for each, precise enough to tell them apart: "0.93 s" and "0.61 s"; "12 ms" and "7 ms"
- * when both round to "0.01 s"; more digits of milliseconds when those match too. Equal texts mean the shown numbers
- * do not differ, so nothing may call one faster. Null when either is missing.
+ * Two times as the text shown for each (`secs`), precise enough to tell them apart: "709 ms" and "26 ms"; "25.4 ms"
+ * and "25.6 ms", or "2.021 s" and "2.024 s", when the usual digits match. Equal texts mean the shown numbers do not
+ * differ, so nothing may call one faster. Null when either is missing.
  */
 export function timesShown(beforeMs, afterMs) {
   if (secs(beforeMs) === null || secs(afterMs) === null) return null
   if (secs(beforeMs) !== secs(afterMs)) return [secs(beforeMs), secs(afterMs)]
-  for (const digits of [0, 1, 2]) {
-    const ms = (x) => `${Number(x).toFixed(digits)} ms`
-    if (ms(beforeMs) !== ms(afterMs)) return [ms(beforeMs), ms(afterMs)]
+  const small = Math.round(Number(beforeMs)) < 1000
+  for (const digits of [1, 2]) {
+    const one = (x) => (small ? `${msNumber(x, digits)} ms` : `${secNumber(Number(x), digits)} s`)
+    if (one(beforeMs) !== one(afterMs)) return [one(beforeMs), one(afterMs)]
   }
   return [secs(beforeMs), secs(afterMs)]
 }
@@ -383,7 +393,7 @@ export function histogram(times, weights = []) {
     bins.find((b) => ms >= b.lo && ms < b.hi).n += w
     total += w
   })
-  const s = (ms) => `${ms / 1000} s`
+  const s = (ms) => (ms < 1000 ? `${ms} ms` : `${ms / 1000} s`)
   return bins.map((b) => ({ ...b, share: total ? b.n / total : 0, label: b.lo === 0 ? `under ${s(b.hi)}` : b.hi === Infinity ? `${s(b.lo)} or more` : `${s(b.lo)} to ${s(b.hi)}` }))
 }
 /** Parse stored JSON text; null when it is empty or not JSON. */
