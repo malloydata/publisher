@@ -3,6 +3,7 @@
 
 import { describe, expect, it } from "bun:test";
 import net from "node:net";
+import { Client } from "pg";
 import { BrokeredPgPool, postgresTarget } from "./postgres_sessions";
 import { SessionBroker } from "./broker";
 import { postgresSessionDriver, type PgSession } from "./postgres_sessions";
@@ -130,6 +131,73 @@ describe.skipIf(!url)("a brokered Postgres statement", () => {
          await client.end();
       } finally {
          await connection.close();
+      }
+   });
+
+   it("resets everything a caller left on a session, on the same backend", async () => {
+      const driver = postgresSessionDriver({
+         clientConfig: { connectionString: url },
+         setup: async (client) => {
+            await client.query("SET TIME ZONE 'UTC'");
+         },
+      });
+      const session = await driver.open();
+      const c = session.client;
+      const pid = (await c.query("SELECT pg_backend_pid() AS pid")).rows[0].pid;
+      const role = `reset_spec_${process.pid}`;
+      await c.query(`DROP ROLE IF EXISTS ${role}`);
+      await c.query(`CREATE ROLE ${role} NOLOGIN`);
+      try {
+         // Everything a caller can leave behind on its session.
+         await c.query("SET search_path = nowhere");
+         await c.query("CREATE TEMP TABLE left_behind (x int)");
+         await c.query("PREPARE left_plan AS SELECT 1");
+         await c.query("SELECT pg_advisory_lock(4242)");
+         await c.query("LISTEN left_channel");
+         await c.query("SELECT set_config('left.behind', 'yes', false)");
+         await c.query("BEGIN");
+         await c.query("DECLARE left_cursor CURSOR WITH HOLD FOR SELECT 1");
+         await c.query("COMMIT");
+         await c.query("SET default_transaction_read_only = on");
+         await c.query(`SET ROLE ${role}`);
+         await c.query("BEGIN");
+         await c.query("SELECT 1");
+
+         await driver.reset(session);
+
+         const { rows } = await c.query(`SELECT
+            pg_backend_pid() AS pid,
+            current_user AS who,
+            current_setting('search_path') AS search_path,
+            to_regclass('pg_temp.left_behind') IS NULL AS no_temp,
+            (SELECT count(*)::int FROM pg_prepared_statements) AS prepared,
+            (SELECT count(*)::int FROM pg_locks WHERE locktype = 'advisory' AND pid = pg_backend_pid()) AS advisory,
+            (SELECT count(*)::int FROM pg_listening_channels()) AS listening,
+            coalesce(current_setting('left.behind', true), '') AS custom,
+            (SELECT count(*)::int FROM pg_cursors) AS cursors,
+            current_setting('default_transaction_read_only') AS read_only,
+            now() = statement_timestamp() AS no_open_transaction`);
+         expect(rows[0]).toEqual({
+            pid,
+            who: "postgres",
+            search_path: '"$user", public',
+            no_temp: true,
+            prepared: 0,
+            advisory: 0,
+            listening: 0,
+            custom: "",
+            cursors: 0,
+            read_only: "off",
+            no_open_transaction: true,
+         });
+      } finally {
+         driver.close(session);
+         const cleanup = new Client({ connectionString: url });
+         await cleanup.connect();
+         await cleanup
+            .query(`DROP ROLE IF EXISTS ${role}`)
+            .catch(() => undefined);
+         await cleanup.end();
       }
    });
 });
