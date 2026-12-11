@@ -1032,7 +1032,7 @@ query: sibling_extract is pg.table('main.src_orders') -> { select: id }
             modelPath: "r.malloy",
             subject: "tagged_extract",
             message:
-               "r.malloy:2: [extract-type-unmapped] tagged_extract.tags is MAP on pg; no DuckDB type holds it exactly: it keeps serving the generation it has, and its next build fails until this is fixed",
+               'r.malloy:2: [extract-type-unmapped] tagged_extract.tags is MAP on pg; no DuckDB type holds it exactly: it keeps serving the generation it has for now; until this is fixed a build may not replace it, and a standalone run of every source may leave it refused (docs/extracts.md, "Findings")',
          },
       ]);
    });
@@ -2820,6 +2820,50 @@ query: q_extract is pg.table('data/*.csv') -> { select: * }
       };
       await expect(
          binder.packageFilesChanged(["data/*.csv"], bug),
+      ).rejects.toThrow("not the filesystem's");
+   });
+
+   it("names the pattern when the load's own copy of its files rejects at check time, as when the files cannot be read again", async () => {
+      const dir = writePackage("loadcopy", {
+         "q.malloy": `#(extract) into="credible.q"
+query: q_extract is pg.table('data/*.csv') -> { select: * }
+`,
+         "data/a.csv": "id\n1\n",
+      });
+      const binder = binderFor("loadcopy", dir);
+      await binder.lookup("credible", await binder.scan());
+      // The load's read is cached as a promise; one that rejects when the
+      // check awaits it is guarded as the read of the files now is: the
+      // same package-relative pattern, so the build's refusal
+      // (extract_build.ts, checkFiles) is the same non-retryable
+      // ExtractBuildRefusedError, never the filesystem's absolute path.
+      const loadFiles = (
+         binder as unknown as { loadFiles: Map<string, Promise<unknown>> }
+      ).loadFiles;
+      expect(loadFiles.has("data/*.csv")).toBe(true);
+      // The load's copy is awaited first, so this is never reached.
+      const notReached = async (): Promise<never> => {
+         throw new TypeError("read the files now before the load's copy");
+      };
+      for (const code of ["ENOENT", "EACCES", "EIO"]) {
+         const rejected = Promise.reject(
+            Object.assign(
+               new Error(`${code}: open '${path.join(dir, "data/a.csv")}'`),
+               { code, syscall: "open" },
+            ),
+         );
+         rejected.catch(() => undefined);
+         loadFiles.set("data/*.csv", rejected);
+         expect(
+            await binder.packageFilesChanged(["data/*.csv"], notReached),
+         ).toBe("data/*.csv");
+      }
+      // Any other rejection is a bug, and is let through.
+      const bug = Promise.reject(new TypeError("not the filesystem's"));
+      bug.catch(() => undefined);
+      loadFiles.set("data/*.csv", bug);
+      await expect(
+         binder.packageFilesChanged(["data/*.csv"], notReached),
       ).rejects.toThrow("not the filesystem's");
    });
 
