@@ -9,7 +9,6 @@
  * through the broker.
  */
 
-import { createHash } from "node:crypto";
 import net from "node:net";
 import { Client, type ClientConfig, type QueryResult } from "pg";
 import { settings } from "../../settings";
@@ -229,7 +228,7 @@ export function postgresTarget(config: ClientConfig): {
    };
 }
 
-/** What makes two connections' sessions interchangeable: a digest, never logged. */
+/** What makes two connections' sessions interchangeable: an opaque key, never logged. */
 export function postgresGroupKey(
    config: ClientConfig,
    setupSQL: string | undefined,
@@ -246,8 +245,19 @@ export function postgresGroupKey(
       setupSQL ?? "",
       pooler,
    ]);
-   return createHash("sha256").update(parts).digest("hex");
+   // Numbered, never hashed: the credentials stay in this process's memory,
+   // where the connection already holds them, and no digest of a password
+   // is made that could be read or logged.
+   let key = groupKeys.get(parts);
+   if (key === undefined) {
+      key = `pg-group-${groupKeys.size + 1}`;
+      groupKeys.set(parts, key);
+   }
+   return key;
 }
+
+/** Each distinct session identity seen, by its parts, to its group key. */
+const groupKeys = new Map<string, string>();
 
 /** The lane and path a statement goes in: its scope's, else the given ones. */
 function laneOf(defaultLane: Lane, defaultPath: string): [Lane, string] {
