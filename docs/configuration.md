@@ -853,8 +853,10 @@ those of a package the config no longer lists.
 build plan's `indexes` lists for it) keeps its read only while the same build of each is bound. When a
 run binds new data for one (a new extract generation, a rebuilt table), the index is built again in the
 background once the bind commits, with no reload, reading only the dimensions whose bound tables
-changed, while the old index keeps answering. A dimension whose reach the plan cannot say is read again
-after any such bind.
+changed, while the old index keeps answering. A dimension the plan lists as `null` or does not list, or
+any dimension while the served plan cannot be read (during an extract-plan refresh), is keyed on every
+bound table: it is read again after any such bind, and once after upgrading if the package has bound
+tables.
 
 **Access.** A value is data, and a gate applies to it as it does to `execute_query`.
 

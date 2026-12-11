@@ -305,6 +305,22 @@ describe.skipIf(!url)("an index over an extract's reader", () => {
       });
    }
 
+   it("xonly: the load worker's reach is used as computed, never walked again on the main thread", () => {
+      // The worker counts the package's extracts as the main thread does,
+      // so its stored-nothing verdict agrees and its reach is taken.
+      const line = server
+         .output()
+         .split("\n")
+         .find(
+            (l) =>
+               l.includes("Package index reaches recorded") &&
+               l.includes('"packageName":"xonly"'),
+         );
+      expect(line).toBeDefined();
+      expect(line).toContain('"indexedSources":3');
+      expect(line).toContain('"walkedOnMainThread":0');
+   });
+
    it("xmat: the stored source's index lists its own table, never the extract", async () => {
       const p = await plan("xmat");
       expect(reads(p, "stored", "stored_region")).toEqual([idOf(p, "stored")]);

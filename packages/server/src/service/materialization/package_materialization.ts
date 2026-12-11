@@ -85,6 +85,7 @@ import {
    indexesReadAny,
    indexReachesYielding,
    renderIndexes,
+   rootReachKey,
    workerRootReaches,
 } from "./plan/index_upstreams";
 import { type DeploymentFacts, ServeVerdicts } from "./serve_verdicts";
@@ -307,7 +308,8 @@ export class PackageMaterialization {
     *
     * `computed` is the load worker's reach of each indexed source, used when
     * it was computed against what is in force here (`workerRootReaches`);
-    * any source it lacks is walked here, one per task.
+    * any source it lacks is walked here, one per task, and logs how many
+    * were.
     */
    async recordIndexUpstreams(
       dimensions: readonly IndexedDimension[],
@@ -323,11 +325,24 @@ export class PackageMaterialization {
          declaredSource: (sourceID: string) => this.declaredSource(sourceID),
          storesNothing: this.plan.storesNothing(),
       };
+      const fromWorker = workerRootReaches(computed, inputs);
+      if (dimensions.length > 0) {
+         const roots = new Set(
+            dimensions.map((d) => rootReachKey(d.modelPath, d.sourceName)),
+         );
+         logger.info("Package index reaches recorded", {
+            packageName: this.owner.packageName(),
+            indexedSources: roots.size,
+            // Sources the worker's reach did not cover, walked on this thread.
+            walkedOnMainThread: [...roots].filter((k) => !fromWorker?.has(k))
+               .length,
+         });
+      }
       try {
          this.indexEntries = await indexReachesYielding(
             dimensions,
             inputs,
-            workerRootReaches(computed, inputs),
+            fromWorker,
          );
       } catch {
          this.indexEntries = dimensions.map(
