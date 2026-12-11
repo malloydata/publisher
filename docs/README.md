@@ -43,7 +43,6 @@ of them, and each example's README points back to the docs.
 | [package-versions.md](package-versions.md) | Publish immutable versions, read one by `versionId`, move `latest`, archive, and build per version.      |
 | [scaffolding.md](scaffolding.md)           | Scaffold a package with `npm create` — the `@latest` rule, the workspace it writes, seeding from a file. |
 | [dbt-roadmap.md](dbt-roadmap.md)           | See how Malloy and dbt fit together, where the gaps are, and the plan to close them.                     |
-| [semantic-interop.md](semantic-interop.md) | _Proposed:_ import other semantic layers, reconcile the numbers, and export back.                        |
 
 ## Use it
 
@@ -119,6 +118,7 @@ Skeletons, nothing shipped: each records what is decided elsewhere and lists the
 | [freshness.md](freshness.md) | See the freshness and scheduling pass: the keys every stored-table annotation carries, what is decided, and what is open. |
 | [build-runner.md](build-runner.md) | See the proposed build runner: a Publisher started for exactly one build, which never serves queries. |
 | [materialization-architecture.md](materialization-architecture.md) | See the runtime contracts every built table shares (plan, instruction, run, manifest, status, serve verdict) and where today's code departs from them. |
+| [semantic-interop.md](semantic-interop.md) | See how other semantic layers (MetricFlow, Apache Ossie, Snowflake semantic views, Databricks metric views) import into Malloy, reconcile, and export back. |
 
 ## Full public docs
 

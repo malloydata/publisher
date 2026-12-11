@@ -61,7 +61,7 @@ Three rules hold across every front end. Each is stated here once; the sections 
 
 | Front end | Reads | Reconciles against | Exports to | Where it is planned |
 | --- | --- | --- | --- | --- |
-| **MetricFlow** | `semantic_manifest.json` (dbt-core 1.12, dbt-oss 2.x); `manifest.json` for docs and tests, `catalog.json` for column types | `mf query`, run outside Publisher in v1 | not planned (dbt gets exposures, [S8](dbt-roadmap.md#the-open-source-primitives)) | [P2](dbt-roadmap.md#phases), first, because it is lossless |
+| **MetricFlow** | `semantic_manifest.json`, as dbt-core 1.12 and dbt-oss 2.x write it ([the importer](dbt-roadmap.md#the-importer)); `manifest.json` for docs and tests, `catalog.json` for column types | `mf query`, run outside Publisher in v1 | not planned (dbt gets exposures, [S8](dbt-roadmap.md#the-open-source-primitives)) | [P2](dbt-roadmap.md#phases), first, because it is lossless |
 | **Apache Ossie** (formerly OSI) | `osi_document.json`, 0.1.1 and 0.3, through a thin adapter each | whatever engine produced the document, if it has one | `osi_document.json` | [P2b](dbt-roadmap.md#phases) |
 | **Snowflake semantic views** | the Ossie front end over `SYSTEM$READ_OSSIE_YAML_FROM_SEMANTIC_VIEW`, plus a Snowflake profile filled from the document's `SNOWFLAKE` custom extension, or from `DESCRIBE SEMANTIC VIEW` / `GET_DDL` where the extension does not carry it | `SEMANTIC_VIEW(...)` queries on the same connection | `CREATE OR ALTER SEMANTIC VIEW`, or an Ossie document for `SYSTEM$CREATE_SEMANTIC_VIEW_FROM_OSSIE_YAML` ([SV3](#7-export)) | [SV1–SV3](dbt-roadmap.md#the-snowflake-semantic-view-track) |
 | **Databricks metric views** (new) | the metric view's own YAML, read with `DESCRIBE TABLE EXTENDED … AS JSON` | `SELECT … MEASURE(m) … GROUP BY` on the same connection | `CREATE OR REPLACE VIEW … WITH METRICS LANGUAGE YAML` | MV1–MV3 (name pending: Kyle), [below](#8-databricks-metric-views) |
@@ -163,8 +163,8 @@ What `bindings/` held is two things inputs already names: an **interface** (the 
   with one name in different schemas of one connection prefix the schema (`StagingOrdersT`,
   `MartsOrdersT`); a collision that still remains stops the import (exit 2), with
   `dbt-name-collision` for a dbt import, which the roadmap fixes among its could-not-check codes.
-- **The importer's block.** An importer owns a marked region of a contracts file (a comment pair
-  naming the front end and the upstream document's hash; spelling name pending: Kyle), so a
+- **The importer's block.** An importer owns a marked region of a contracts file, a comment pair
+  naming the front end and the upstream document's hash (name pending: Kyle), so a
   re-import rewrites only its own types. A hand-written type for a relation the importer also
   reads is a finding, not an overwrite.
 - **The provider tag.** Only a front end whose upstream also produces the relation has a provider:
@@ -293,7 +293,8 @@ still worth knowing about, and one that does not is the finding that matters.
 (`expect.rows`) or a reviewed golden file (`expect.file`). Upstream engines split into two kinds:
 
 - **An engine outside Publisher in v1: MetricFlow.** Running `mf query` inside Publisher's dbt
-  runner is future work, not v1: it needs its own image and its own security review. In v1 the
+  runner is future work, not v1: it would run in the dbt child's `-dbt` image, after its own
+  security review. In v1 the
   expected value is captured outside Publisher (by the CLI, in the developer's environment or CI,
   where MetricFlow is installed) into a golden file the test names with `expect.file`. This needs
   nothing new from the test runner.
@@ -382,7 +383,7 @@ on an imported measure, a `#(classification)` on an imported dimension, or a `#(
 overrides an imported one all attach to a field that lives in `generated/`, which is never edited
 by hand, and a hand-written `extend` cannot re-annotate a field it inherits: redefining it fails
 with "Cannot redefine". So the author writes those annotations in a committed annotations file
-(name and format pending: Kyle), and the importer reads it and writes each annotation into the
+(name pending: Kyle; its format is set with the name), and the importer reads it and writes each annotation into the
 generated files at import. The generated text carries every annotation, so a reader sees them in
 the model, and the staleness check (`import-generated-stale`) covers an edit to the file that was
 not re-imported. Letting an `extend` annotate an inherited field would be a Malloy language change;
@@ -648,7 +649,7 @@ Decided (carried from the dbt roadmap and inputs, or by this page's three rules)
 8. **The importer never writes a materialization annotation on its own initiative;** it may
    suggest one as a `fix`, whose edit is a line in the annotations file (decision 18).
 
-Decided by Kyle on the draft (2026-12-11), each with the reason the other options lost:
+Decided on the draft (2026-12-11), each with the reason the other options lost:
 
 9. **Layout.** `contracts/<connection>.malloy` holds types only, `<Relation>T`, with no connection
    and no table; `generated/<front end>/<object>.malloy` holds the semantics, with the
@@ -671,7 +672,7 @@ Decided by Kyle on the draft (2026-12-11), each with the reason the other option
 12. **MetricFlow expected values: both** committed goldens over pinned data, and an expected
     directory supplied per run for live projects, through a runner flag (name pending: Kyle).
     Either alone fails one of the two cases. This is v1: running `mf query` in Publisher's dbt
-    runner is future work, with its own image and security review.
+    runner is future work, in the `-dbt` image, after its own security review.
 13. **Reconciliation tests per import:** every metric at the total and by its time grain, plus a
     capped sample of dimensions, with untested slices reported as a finding; the cap's form is
     designed with testing T7. Every metric by every dimension lost on large models.
@@ -688,8 +689,8 @@ Decided by Kyle on the draft (2026-12-11), each with the reason the other option
 17. **An upstream expression that does not translate is skipped and reported,** quoting the
     expression; raw SQL is never embedded. Embedding lost because it widens the contract to every
     column and hides dialect from fixture runs.
-18. **Annotations on imported fields come from a committed annotations file** (name and format
-    pending: Kyle) that the importer reads and writes into the generated files at import. A
+18. **Annotations on imported fields come from a committed annotations file** (name
+    pending: Kyle; its format is set with the name) that the importer reads and writes into the generated files at import. A
     load-time overlay lost because the model text would no longer show every annotation. No Malloy
     language change is asked for now; letting an `extend` annotate an inherited field is at most a
     possible future alternative.
@@ -708,8 +709,8 @@ Decided by Kyle on the draft (2026-12-11), each with the reason the other option
 
 Open: no design choice. Names still pending: `expect.sql=`, the per-run expected-directory flag,
 the annotations file's name and format, the importer's marked-block spelling in a contracts file,
-the `malloy-pub import` and `malloy-pub export` commands, and the MV1–MV3 labels (each name
-pending: Kyle). SV3 chooses between DDL and an Ossie document in its own design
+the `malloy-pub import` and `malloy-pub export` commands, and the MV1–MV3 labels, each marked
+(name pending: Kyle) where it appears. SV3 chooses between DDL and an Ossie document in its own design
 ([section 7](#7-export)).
 
 Not verified for this draft: Databricks metric views' overall release status (the pages read label

@@ -356,7 +356,7 @@ contract, so the test proves the definition, not the build; checking the build i
 #### Declared shapes, and what Malloy does today
 
 ```malloy
-// bindings/orders.malloy (sketch: #(test) is reserved and unread on main)
+// contracts/shop.malloy (sketch: #(test) is reserved and unread on main)
 ##! experimental.virtual_source
 type: OrdersT is {
   #(test) unique not_null
@@ -365,6 +365,13 @@ type: OrdersT is {
   ordered_at :: timestamp,
   region :: string
 }
+```
+
+```malloy
+// generated/dbt/orders.malloy (sketch; layout from semantic-interop.md §3)
+##! experimental.virtual_source
+import "../../contracts/shop.malloy"
+
 source: orders is shop.table('orders')::OrdersT extend {
   primary_key: order_id
   measure: revenue is order_total.sum()
