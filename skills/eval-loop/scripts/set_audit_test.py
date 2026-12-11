@@ -246,6 +246,18 @@ class Cli(unittest.TestCase):
         whats = [g["what"] for g in A.audit(A.read_cases(d))["gaps"] if g["check"] == "duplicates"]
         self.assertEqual(whats, ["d0 and d1 have the same key query"])
 
+    def test_a_line_that_is_not_a_case_is_skipped_and_named(self):
+        import contextlib
+        import io
+        d = pathlib.Path(tempfile.mkdtemp())
+        rows = [json.dumps(c) for c in two_groups()]
+        rows[1:1] = ["[]"]
+        (d / "cases.jsonl").write_text("\n".join(rows) + "\n")
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(A.main(["--set", str(d)]), 0)
+            self.assertEqual(len(A.read_tags(d)), 40)
+        self.assertEqual(err.getvalue().count("line 2 is not a case"), 2, err.getvalue())
 
 if __name__ == "__main__":
     unittest.main()

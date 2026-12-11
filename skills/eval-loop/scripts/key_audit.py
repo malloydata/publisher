@@ -409,8 +409,9 @@ def decision_line(f: pathlib.Path) -> int | None:
     return decision_point(f)[0]
 
 
-def decision_point(f: pathlib.Path) -> tuple[int | None, Any]:
-    """`decision_line`, with the time its line carries (None without one).
+def decision_point(f: pathlib.Path) -> tuple[int | None, Any, bool]:
+    """`decision_line`, with the time its line carries (None without one)
+    and whether it is a deciding command (False for the `R end` fallback).
 
     The line of the last deciding harness command in a transcript (`R
     decide`, `eval.py optimize`), else of the last `R end`; None when it has
@@ -423,7 +424,7 @@ def decision_point(f: pathlib.Path) -> tuple[int | None, Any]:
     try:
         lines = f.open(errors="replace")
     except OSError:
-        return None, None
+        return None, None, False
     with lines:
         for n, line in enumerate(lines, 1):
             if "tool_use" not in line:
@@ -448,7 +449,7 @@ def decision_point(f: pathlib.Path) -> tuple[int | None, Any]:
                 m = TS.search(line[:4000]) or TS.search(line)
                 at[n] = parse_time(m[1]) if m else None
     n = last_decide or last_end
-    return n, at.get(n) if n else None
+    return n, at.get(n) if n else None, last_decide is not None
 
 
 def audit(set_dir: pathlib.Path, files: list[pathlib.Path], since=None, until=None,
@@ -461,7 +462,8 @@ def audit(set_dir: pathlib.Path, files: list[pathlib.Path], since=None, until=No
     own reads made before it decided. Several transcripts of one conductor
     (a run resumed in a new session) share one cutoff: a read counts up to the
     latest decision in any of them, by time, so a read after one session's
-    decision still counts when a later session decided again."""
+    decision still counts when a later session decided again. A session that
+    only ended does not move that cutoff when another session decided."""
     conductor = None
     if marks is not None:
         files = conductor_files(files, marks)
@@ -471,12 +473,13 @@ def audit(set_dir: pathlib.Path, files: list[pathlib.Path], since=None, until=No
     set_cases = (given, given.resolve()) if unsealed(set_dir) else ()
     hits: list[dict] = []
     points = {f: decision_point(f) for f in files} if before_decision else {}
-    timed = [(t, f) for f, (_, t) in points.items() if t]
+    timed = [(t, f, d) for f, (_, t, d) in points.items() if t]
+    timed = [(t, f) for t, f, d in timed if d] or [(t, f) for t, f, _ in timed]
     latest, last_file = max(timed, key=lambda x: x[0]) if timed else (None, None)
     for f in files:
         if f.suffix != ".jsonl" or "tool-results" in f.parts:
             continue  # a saved tool result is what a call returned, not a call
-        cut = points.get(f, (None, None))[0]
+        cut = points.get(f, (None, None, False))[0]
         with f.open(errors="replace") as lines:
             for n, line in enumerate(lines, 1):
                 if cut is not None and n > cut and (latest is None or f == last_file):

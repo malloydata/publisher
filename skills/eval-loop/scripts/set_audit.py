@@ -153,25 +153,36 @@ def read_cases(set_dir: pathlib.Path) -> list[dict]:
     key is never opened; the fields read are not keys."""
     f = set_dir / "cases.jsonl"
     out = []
-    for line in f.read_text().splitlines():
+    for n, line in enumerate(f.read_text().splitlines(), 1):
         if line.strip():
             c = json.loads(line)
             if not isinstance(c, dict):
-                continue  # not a case: check_set.py names the line
+                skipped(f, n, c)
+                continue
             g = c.get("golden") if isinstance(c.get("golden"), dict) else {}
             out.append({**{k: c.get(k) for k in ("qid", "split", "state", "patterns", "family", "question")},
                         "key_query": g.get("canonicalQuery")})
     return out
 
 
+def skipped(f: pathlib.Path, n: int, c) -> None:
+    """Say a line that is not a case was left out, so the audit's verdict is
+    not read as covering it."""
+    print(f"set_audit: {f} line {n} is not a case (a JSON {type(c).__name__}), so it is "
+          f"not audited. Fix: make it an object, or remove it (check_set.py names it too)",
+          file=sys.stderr)
+
+
 def read_tags(set_dir: pathlib.Path) -> list[dict]:
     """Each case's id, group, state, family and patterns, and nothing else:
     no question text, no key, no answer. What the after-run report reads."""
     out = []
-    for line in (set_dir / "cases.jsonl").read_text().splitlines():
+    f = set_dir / "cases.jsonl"
+    for n, line in enumerate(f.read_text().splitlines(), 1):
         if line.strip():
             c = json.loads(line)
             if not isinstance(c, dict):
+                skipped(f, n, c)
                 continue
             out.append({k: c.get(k) for k in ("qid", "split", "state", "family", "patterns")})
     return out

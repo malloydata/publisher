@@ -2939,6 +2939,19 @@ def check(sim: dict[str, Any], replay_rows: list[dict[str, Any]],
     # answered is read under both its own source and that one.
     answer_src = {q: t.get("source") for t in opt.get("tables") or [] if t.get("kind") == "answer"
                   for q in t.get("answers") or []}
+    # Two stored views on one source are one tuple above. For those, a view is
+    # in the replay only when a call of it was answered by, or passed over,
+    # a stored result: the replay of another view on that source says
+    # nothing of it.
+    answer_of: dict[str, set[int]] = {}
+    views_on: dict[Any, set[int]] = {}
+    for i, t in enumerate(opt.get("tables") or []):
+        for q in t.get("answers") or [] if t.get("kind") == "answer" else []:
+            answer_of.setdefault(q, set()).add(i)
+            views_on.setdefault(t.get("source"), set()).add(i)
+    answer_seen = set().union(*[answer_of[r["qid"]] for r in replay_rows if r.get("qid") in answer_of and (
+        rules.kind(r) in STORED_RESULT_KINDS
+        or any(k.get("kind") in STORED_RESULT_KINDS for k in r.get("skipped") or []))])
 
     def seen_as(k: str | None, r: dict[str, Any], g: tuple[str, ...] | None) -> set[tuple]:
         if k not in STORED_RESULT_KINDS:
@@ -2979,6 +2992,8 @@ def check(sim: dict[str, Any], replay_rows: list[dict[str, Any]],
             got = ("answer", answer_src.get(p["qid"], src(m)), None)
         if (p.get("answered_by") not in (None, rules.LIVE)
                 and not any(r_[:2] == (p["answered_by"], p.get("source")) for r_ in in_replay)) or (
+                p.get("answered_by") == "answer" and len(views_on.get(answer_src.get(p["qid"]), ())) > 1
+                and not answer_of[p["qid"]] & answer_seen) or (
                 got[0] not in (rules.LIVE, None) and not any(same(p_, got) for p_ in planned)):
             skipped.append(p["qid"])
             continue

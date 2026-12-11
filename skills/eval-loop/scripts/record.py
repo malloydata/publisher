@@ -1760,36 +1760,47 @@ def take_lock(a, wf: str | None) -> None:
     if held:
         raise lock_refusal(held)
     me = holder_name()
-    for place in lock_places(a):
-        old = read_lock(place)
-        if old and old.get("holder") != me:
-            print(f"# took over a stale lock of {old.get('holder')} in {place} (no R command for "
-                  f"{int(lock_age(old) // 60)} min)", file=sys.stderr)
-        body = json.dumps({"holder": me, "workflow": wf, "out": str(a.out), "at": now(), "pid": os.getpid()})
-        path = place / LOCK_NAME
-        try:
-            place.mkdir(parents=True, exist_ok=True)
-            if old is None:
-                # No lock was here when read: create it only if no other
-                # conductor created one since, so two begins cannot both win.
-                try:
-                    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
-                except FileExistsError:
-                    now_lock = read_lock(place)
-                    if now_lock and now_lock.get("holder") != me:
-                        raise lock_refusal([(place, now_lock)]) from None
-                    path.write_text(body)
+    taken = []  # the places this call took: given back if a later one is refused
+    try:
+        for place in lock_places(a):
+            old = read_lock(place)
+            if old and old.get("holder") != me:
+                print(f"# took over a stale lock of {old.get('holder')} in {place} (no R command for "
+                      f"{int(lock_age(old) // 60)} min)", file=sys.stderr)
+            body = json.dumps({"holder": me, "workflow": wf, "out": str(a.out), "at": now(), "pid": os.getpid()})
+            path = place / LOCK_NAME
+            try:
+                place.mkdir(parents=True, exist_ok=True)
+                if old is None:
+                    # No lock was here when read: create it only if no other
+                    # conductor created one since, so two begins cannot both win.
+                    try:
+                        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
+                    except FileExistsError:
+                        now_lock = read_lock(place)
+                        if now_lock and now_lock.get("holder") != me:
+                            raise lock_refusal([(place, now_lock)]) from None
+                        path.write_text(body)
+                    else:
+                        with os.fdopen(fd, "w") as f:
+                            f.write(body)
                 else:
-                    with os.fdopen(fd, "w") as f:
-                        f.write(body)
-            else:
-                path.write_text(body)
-        except OSError as exc:
-            if place == pathlib.Path(a.out):
-                # The out folder's lock is the one every R command checks.
-                raise Refused(f"could not write the lock in {place}: {exc}.",
-                              "make the out folder writable, then run the command again") from exc
-            print(f"# could not write the lock in {place}: {exc}", file=sys.stderr)
+                    path.write_text(body)
+                if (old or {}).get("holder") != me:
+                    taken.append(place)
+            except OSError as exc:
+                if place == pathlib.Path(a.out):
+                    # The out folder's lock is the one every R command checks.
+                    raise Refused(f"could not write the lock in {place}: {exc}.",
+                                  "make the out folder writable, then run the command again") from exc
+                print(f"# could not write the lock in {place}: {exc}", file=sys.stderr)
+    except Refused:
+        # Refused part way: give back what this call took, so a conductor that
+        # lost the race blocks no one. A lock this conductor held before stays.
+        for place in taken:
+            if (read_lock(place) or {}).get("holder") == me:
+                (place / LOCK_NAME).unlink(missing_ok=True)
+        raise
 
 
 def check_lock(a) -> None:
@@ -2546,7 +2557,19 @@ def served_guards(a, st: State, role: str) -> None:
        A host may hand a run an open draft of the package, so an unmerged
        edit can be on the draft before this run made one.
 
-    Skipped, with a note, when the set has no eval.toml (no server named)."""
+    Skipped, with a note, when the set has no eval.toml (no server named).
+    First of all, kept edits a repair could not serve again are served
+    (reanswer_base); until they are, nothing is measured."""
+    if st.get("kept_unserved"):
+        kept = next((c for c in st.cands().values() if c["id"] == st["kept_unserved"]), None)
+        if not kept or not serve_model(a, st, kept, "candidate"):
+            raise Refused(f"the kept edits ({st['kept_unserved']}) were not served again after a reworded "
+                          f"question was answered on the model before them, so a measurement now would "
+                          f"measure the wrong model.",
+                          "fix what stopped R serving them (the serve command, or git in the model's "
+                          "repository), then measure again: R serves them first")
+        st.pop("kept_unserved")
+        st.save()
     try:
         import config
         cfg = config.load(a.set_dir)
@@ -3799,6 +3822,10 @@ def measure_latency(a, st: State, role: str, cand: int | None, cid: str, extra: 
     # query_replay keeps the last --package it is given.
     served = [*(["--package", a.candidate_package] if getattr(a, "candidate_package", None) else []),
               *(["--target-version", a.candidate_version] if getattr(a, "candidate_version", None) else [])]
+    if base and run_dir(a, base).is_dir():
+        # The baseline's folder, as the replay below is written to: a bare
+        # label is looked up under eval.toml's workdir, not --workdir.
+        base = str(run_dir(a, base))
     words = ["EVAL", "query-replay", "--set", str(a.set_dir), "--queries", str(workload), "--label", label,
              "--out", str(run_dir(a, label)),
              "--cold", "--repeats", "3", *(["--baseline", base] if base else []),
@@ -5139,7 +5166,8 @@ def write_tree(a, tree: str) -> bool:
         return True
     # -z: each path as it is, NUL-separated. Without it git quotes a path
     # with a non-ASCII character ("caf\303\251.malloy"), which names no file.
-    diff = git(repo, "diff-tree", "-r", "-z", "--no-renames", "--name-status", now_tree, tree, "--",
+    # The raw form gives each entry's new mode too: 120000 is a symlink.
+    diff = git(repo, "diff-tree", "-r", "-z", "--no-renames", "--raw", now_tree, tree, "--",
                *model_paths(a, repo))
     # diff-tree names each path from the repository's root, and [model] repo
     # may be a folder inside it, so a path is joined to the root, not the folder.
@@ -5147,24 +5175,46 @@ def write_tree(a, tree: str) -> bool:
     if diff is None or not top:
         return False
     fields = diff.split("\0")
-    changes = list(zip(fields[0::2], fields[1::2]))
+    changes = [(meta.split()[-1], meta.split()[1], path) for meta, path in zip(fields[0::2], fields[1::2])]
     # Every blob is read before any file is written, so a failure leaves the
     # files as they were rather than half of each tree.
     bodies = {}
-    for status, path in changes:
+    for status, _, path in changes:
         if status.startswith("D"):
             continue
         body = subprocess.run(["git", "-C", str(repo), "cat-file", "blob", f"{tree}:{path}"], capture_output=True)
         if body.returncode != 0:
             return False
         bodies[path] = body.stdout
-    for status, path in changes:
-        f = pathlib.Path(top) / path
+    root = pathlib.Path(top)
+
+    def prune(d: pathlib.Path) -> None:
+        """Remove `d` and each parent left empty, up to the repository's root."""
+        while d != root and d.is_dir() and not d.is_symlink() and not any(d.iterdir()):
+            d.rmdir()
+            d = d.parent
+
+    # Every removal first, deepest first, so a file an edit turned into a
+    # folder (or a folder into a file) has its place free before it is written.
+    for status, mode, path in sorted(changes, key=lambda c: -c[2].count("/")):
+        f = root / path
+        if f.is_symlink() or mode == "120000":
+            # Never written through: a link left in a file's place would
+            # write the file it points at, wherever that is.
+            f.unlink(missing_ok=True)
         if path not in bodies:
             f.unlink(missing_ok=True)
+            prune(f.parent)
+    for status, mode, path in changes:
+        if path not in bodies:
             continue
+        f = root / path
+        prune(f)  # a folder the removals emptied, where this file goes
         f.parent.mkdir(parents=True, exist_ok=True)
-        f.write_bytes(bodies[path])
+        if mode == "120000":
+            os.symlink(os.fsdecode(bodies[path]), f)
+        else:
+            f.write_bytes(bodies[path])
     return True
 
 
@@ -6809,6 +6859,10 @@ def reanswer_base(a, st: State, qid: str, k: int, reason: str) -> None:
                 continue
             if lab not in now_ and back is None:
                 back = serve_origin_model(a, st) or {}
+                if back:
+                    # Held before the wait, so a refused index still serves
+                    # the kept edits again below.
+                    wait_for_index(a, st)
             tiny, new = f"{lab}-rq{k}a", f"{lab}-rq{k}"
             budget_refusal(a, st, answer_cost(a), f"answering the reworded {qid} again")
             rc, _ = call(with_cap(a, [*eval_run(a, tiny), "--only", qid,
@@ -6831,8 +6885,12 @@ def reanswer_base(a, st: State, qid: str, k: int, reason: str) -> None:
             done += 1
     finally:
         if back and not serve_model(a, st, back, "candidate"):
+            # Every measurement from here would measure the model before the
+            # kept edits: served_guards refuses until they are served again.
+            st["kept_unserved"] = back["id"]
+            st.save()
             print(f"# the kept edits ({back['id']}) could not be served again after {qid}'s answers on the "
-                  f"model before them: serve them before the next measurement", file=sys.stderr)
+                  f"model before them: R measures nothing until they are", file=sys.stderr)
     st["rejudged"] = m
     st.setdefault("repairs", []).append({"qid": qid, "changed": "question", "reason": reason, "at": now(),
                                          "base_runs": done})
@@ -6844,7 +6902,8 @@ def serve_origin_model(a, st: State) -> dict | None:
     """Serve the model the baseline check of every question measured: the
     base of this run's first candidate. Returns the kept candidate whose
     edits to serve again afterwards; None when R cannot serve models itself
-    here, and the runs are then answered on the model served now (said)."""
+    here, and the runs are then answered on the model served now (said).
+    The caller waits for the index after holding what it returns."""
     first = min(st.cands().items(), key=lambda kv: int(kv[0]), default=(None, None))[1]
     kept = next((c for c in st.cands().values() if c["id"] == st.get("base_candidate")), None)
     if not first or not kept or not first.get("base_tree"):
@@ -6858,7 +6917,6 @@ def serve_origin_model(a, st: State) -> dict | None:
         print("# the model before the kept edits could not be served: the baseline check's runs answer the "
               "reworded question on the model served now", file=sys.stderr)
         return None
-    wait_for_index(a, st)
     return kept
 
 

@@ -254,16 +254,30 @@ def place_ref(package: pathlib.Path, src: pathlib.Path,
     # A `..` after a symlinked directory is where the OS goes, not where
     # folding the text goes: data/link/../u.csv opens the file beside the
     # link's target. Such a ref resolves its directories (never the file).
+    # The folded spelling is kept when it names that same file (a `..` inside
+    # a data directory that is itself a symlink), so the ref stays relative.
     up = ".." in pathlib.PurePosixPath(ref).parts
-    fold = (lambda q: q.parent.resolve() / q.name) if up else lexical
-    root = package.resolve() if up else lexical(package)
+
+    def fold(q: pathlib.Path) -> pathlib.Path:
+        lex = lexical(q)
+        if not up:
+            return lex
+        real = q.parent.resolve() / q.name
+        if lex.exists() and real.exists() and os.path.samefile(lex, real):
+            return lex
+        return real
+
     target = fold(src.parent / ref)
     from_root = fold(package / ref)
     if not target.exists() and from_root.exists():
         target = from_root
-    try:
-        rel = target.relative_to(root)
-    except ValueError:
+    for root in (lexical(package), package.resolve()):
+        try:
+            rel = target.relative_to(root)
+            break
+        except ValueError:
+            continue
+    else:
         return unservable(target), None
     top = root / rel.parts[0]
     if len(rel.parts) == 1 or not top.is_dir() or next(top.rglob("*.malloy"), None):

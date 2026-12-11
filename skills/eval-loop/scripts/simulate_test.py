@@ -1056,6 +1056,26 @@ class CheckAgainstAnotherBuild(unittest.TestCase):
         self.assertEqual((got["queries"], got["coverage_wrong"], got["skipped"]), (2, [], []))
         self.assertEqual(got["tables_not_in_replay"], [])
 
+    def test_a_replay_of_one_stored_view_says_nothing_of_another_on_its_source(self):
+        # v2 was built and answered q2; v1 never appears in the replay, so q1,
+        # run live, is left out, not counted as a wrong forecast.
+        s = {"objective": {"table_read_ms": 50},
+             "options": [{"option": "A", "tables": [
+                 {"kind": "answer", "form": "view", "source": "obs", "name": "stored view obs.v1",
+                  "answers": ["q1"]},
+                 {"kind": "answer", "form": "view", "source": "obs", "name": "stored view obs.v2",
+                  "answers": ["q2"]}]}],
+             "predictions": [{"option": "A", "qid": q, "source": "obs", "covered": True,
+                              "answered_by": "answer", "predicted_ms": 50} for q in ("q1", "q2")]}
+        rows = [{"qid": "q1", "source": "obs", "median_ms": 400, "min_ms": 400, "served_by": {"kind": "live"}},
+                {"qid": "q2", "source": "obs", "median_ms": 40, "min_ms": 40, "served_by": {"kind": "view"}}]
+        got = sim.check(s, rows, option="A")
+        self.assertEqual((got["queries"], got["coverage_wrong"], got["skipped"]), (1, [], ["q1"]))
+        # The router passing v1 over is v1 in the replay: then q1 counts.
+        rows[0]["skipped"] = [{"kind": "view", "reason": "stale"}]
+        got = sim.check(s, rows, option="A")
+        self.assertEqual((got["queries"], got["skipped"]), (2, []))
+
     def test_an_option_that_plans_no_table_is_refused(self):
         s = self.sim()
         s["options"][0]["tables"] = []

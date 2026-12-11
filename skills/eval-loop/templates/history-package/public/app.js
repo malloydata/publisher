@@ -35,11 +35,11 @@
 import { dataApp, block as kitBlock, dataTable, pageHead, blocks, h as kitH, query as kitQuery, S, C, store } from './kit/kit.js'
 import { GLOSSARY, when, clock, day, dur, secs, secsRange, secsChange, pairWords, CALL_ROLE, passedOver, MISS_REASON, SEARCH_MODE, targetLine, listedOf, count, bytes, tokenWords, pct, of, range, outcomeText, plural, effectText, effectWithTokens, tokenChangeText, answerKey, changeLine, errorText, sourceWords,
   queryLine, parse, notScored, delta, isTrue, selectionText, recentLine, METRIC_WORDS, MIN_HEADLINE, qualityHeadline, requestSummary, runOutcome, stoppedEarly, rejectedWhy, keptWhy, TRIGGER_WORDS,
-  groupTries, tryWords, wasCut, withoutMoney, searchHead, entitiesFound, SEARCH_GROUPS, SEARCH_WORDS, gateWords, trafficLine, qualityNow, latencyNow, markWords, PLANTED_MARK, overviewQualityLine, overviewLatencyLine, qualityPointWhat, qualityPointCounts, pointTimes, keptQualityWords, keptLatencyWords, measuredOnQuality, measuredOnLatency, whyNotTitle, missWords, tableAnnotations, builtTableWords, caveatHead, isScored, repairedLine, showInTable, leadChange, refusedShort, keptAfter, keptQualityLine, keptLatencyLine, KEPT_STATUSES, marksOn, qualityRules, latencyRules, workloadLine, cadenceWords,
+  groupTries, tryWords, wasCut, withoutMoney, searchHead, entitiesFound, SEARCH_GROUPS, SEARCH_WORDS, gateWords, trafficLine, qualityNow, latencyNow, markWords, PLANTED_MARK, overviewQualityLine, overviewLatencyLine, qualityPointWhat, qualityPointCounts, pointTimes, keptQualityWords, keptLatencyWords, measuredOnQuality, measuredOnLatency, whyNotTitle, missRows, tableAnnotations, builtTableWords, caveatHead, isScored, repairedLine, showInTable, leadChange, refusedShort, keptAfter, keptQualityLine, keptLatencyLine, KEPT_STATUSES, marksOn, qualityRules, latencyRules, workloadLine, cadenceWords,
   bytesKnown, noBytesNote, SOME_BYTES_NOTE, bytesCell, baselineLine, refusalLines, diffFiles, editCount, editCut, shortCommit, webUrl, partRunIds, undoneTitle, plantedTitle,
   aimedAtLine, repeatedRound, latencyPairs, unpairedReplays, exampleTarget, beforeAfter, docChange, linesOnlyIn, retrievalWords, entityName, freshnessWords,
   searchModeLine, lexicalWarning, auditWords, noWorkingWords, fasterBy, timesShown, sameShown, noHoldoutLine, notKeptSentence, BEFORE_LINE, keptWhat, triesRange, qualitySentence, latencySentence, overviewSentence, recordingLine,
-  servedFromWords, queryShort, timeShares, topShareLine, moreShareLine, isTile, latencyResult, resultLine, savedWords, UNCHANGED_LIVE, unchangedWords, lostWords, slowReasons, slowReasonLine, firstSentence, DETAIL_PAGES, crumbText, backText, backFromGlossary,
+  servedFromWords, queryShort, timeShares, topShareLine, moreShareLine, isTile, latencyResult, resultLine, savedWords, UNCHANGED_LIVE, unchangedWords, lostWords, liveNow, slowReasons, slowReasonLine, firstSentence, DETAIL_PAGES, crumbText, backText, backFromGlossary,
   workloadCard, replaysCard, optionsCard, tablesCard, queriesCard, slowCard, questionsCard, scoreCard, failuresCard, candidatesCard,
   qualityOverTime, latencyOverTime, repairMarks, placeRepairs, rateFloor, rateTicks, xAnchor, pointLabel, shortLabel, qualityTrendLine, latencyTrendLine, overviewTrendSentence, firstLatest, sparkPoints } from './words.js'
 
@@ -968,10 +968,10 @@ const resultParts = (r, { openLive = false, first = 10 } = {}) => [
 /** What a set of tables left slow, one line a reason, from the simulator's why_not for each live query. */
 function slowPart(c, r, opts, into) {
   const o = tablesOf(opts, c)
-  if (!o || !r.live.length) return
+  if (!o || !liveNow(r).length) return
   return kitQuery(Q.optionQueries(o.key)).then((rows) => {
     const why = new Map(arr(rows).map((x) => [x.query_id, x.why_not]))
-    const reasons = slowReasons(r.live, why)
+    const reasons = slowReasons(liveNow(r), why)
     if (reasons.length) put(into, part('What it left slow, and why', h('ul', { class: 'story' }, reasons.map((g) => h('li', { text: slowReasonLine(g) })))))
   }, () => {})
 }
@@ -1066,10 +1066,11 @@ const qualityFailuresPage = detailPage('quality-failures', 'Why the newest measu
           const slot = h('div', {})
           put(body, h('p', { class: 'lead2__say' }, 'From ', link('measurement', p.run_id, p.label || measurementName(p.run_id)), '.'), slot)
           // Returned, so the block is ready only once the table is in; a failed read reaches the block's error state.
-          // A try measured in parts stores its misses and issues with each part: read every part's.
-          const each = (q) => Promise.all(partRunIds(p).map((id) => kitQuery(q(id)))).then((rs) => rs.flatMap(arr))
-          return Promise.all([each(Q.misses), each(Q.runIssues)]).then(([ms, is]) => {
-            const rowsOf = arr(ms).map((a) => ({ a, w: missWords(a, arr(is).filter((x) => x.qid === a.qid)) }))
+          // A try measured in parts stores its misses and issues with each part: read every part's, each miss with its
+          // own part's issues.
+          const ofPart = (id) => Promise.all([kitQuery(Q.misses(id)), kitQuery(Q.runIssues(id))]).then(([ms, is]) => [arr(ms), arr(is)])
+          return Promise.all(partRunIds(p).map(ofPart)).then((parts) => {
+            const rowsOf = missRows(parts)
             if (!rowsOf.length) return put(slot, missing('The questions it missed were not stored with it.'))
             put(slot, plainTable(rowsOf, [{ label: 'Question', cell: (r) => link('answer', r.a.key, r.a.question || r.a.qid) }, { label: 'Split', cell: (r) => SPLIT_NAME[r.w.split] || r.w.split },
               { label: 'What went wrong', cell: (r) => r.w.what }, { label: 'Who owns the fix', cell: (r) => r.w.owner },
@@ -1133,7 +1134,7 @@ function latencyCards() {
       const r = resultOf(c, pairs, tabled, tags)
       const o = tablesOf(opts, c)
       if (!r || !o) return slowCard(r, [])
-      return kitQuery(Q.optionQueries(o.key)).then((rows) => slowCard(r, slowReasons(r.live, new Map(arr(rows).map((x) => [x.query_id, x.why_not])))))
+      return kitQuery(Q.optionQueries(o.key)).then((rows) => slowCard(r, slowReasons(liveNow(r), new Map(arr(rows).map((x) => [x.query_id, x.why_not])))))
     } },
   ]
 }
@@ -1198,11 +1199,13 @@ function leftSlowBlock() {
       const o = tablesOf(opts, c)
       if (!r || !o) return put(body, state(NO_REPLAY))
       return kitQuery(Q.optionQueries(o.key)).then((rows) => {
-        const reasons = slowReasons(r.live, new Map(arr(rows).map((x) => [x.query_id, x.why_not])))
+        const reasons = slowReasons(liveNow(r), new Map(arr(rows).map((x) => [x.query_id, x.why_not])))
         if (!reasons.length) return put(body, state('Every query is answered from a stored table.'))
-        const byId = new Map(r.live.map((p) => [p.query_id, p]))
+        const byId = new Map(liveNow(r).map((p) => [p.query_id, p]))
+        // A query that lost its stored table keeps its real change; one live before and after reads unchanged.
+        const words = (p) => (r.lost.includes(p) ? lostWords(p) : unchangedWords(p))
         put(body, reasons.map((g) => part(cap(plural(g.n, 'query', 'queries')), h('p', { class: 'text text--prose', text: g.words }),
-          pairBars(g.queries.map((q) => byId.get(q)).sort((x, y) => y.before - x.before), r.max, unchangedWords, { first: 5 }))))
+          pairBars(g.queries.map((q) => byId.get(q)).sort((x, y) => y.before - x.before), r.max, words, { first: 5 }))))
       }, () => put(body, missing('The simulation’s reasons could not be read.')))
     },
   })

@@ -65,8 +65,9 @@ export function modelDocs() {
         if (!m) return null
         const docs = new Map()
         const infos = (m?.sourceInfos || []).map((raw) => (typeof raw === 'string' ? JSON.parse(raw) : raw))
-        // A doc note in every spelling Malloy routes: #(doc), #[doc], a block #|(doc) … |#, and #".
-        const DOC = /^#\|?(?:[([{<]doc[)\]}>]|")(?:\s+|$)/
+        // A doc note in every spelling Malloy routes: #(doc), #[doc], a block #|(doc) … |#, and #". Also the legacy
+        // #(doc)Orders and #"Orders, glued to their text, which Publisher's doc readers have always read.
+        const DOC = /^#(?:\|?[([{<]doc[)\]}>](?:\s+|$)|\(doc\)(?=\S)|"(?:\s+|$|(?=[^\s"])))/
         const lines = (anns) => (anns || []).map((a) => a.value.trim()).filter((v) => DOC.test(v)).map((v) => v.replace(DOC, ''))
         // A doc can run over several #(doc) lines. A source that extends another lists the parent's lines first, and
         // nothing marks them: drop a leading run equal to another source's whole doc (or the same field's in another

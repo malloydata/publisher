@@ -361,6 +361,10 @@ class ConductorScopeTest(unittest.TestCase):
                                     ts="2026-12-06T10:01:00Z")])
         self.write(second, [tool_use(3, "Bash", {"command": "R decide"}, ts="2026-12-06T11:00:00Z")])
         self.assertEqual(len(key_audit.audit(self.set, [first, second], scoped=True, before_decision=True)), 1)
+        # A second session that only ended decided nothing: it does not move
+        # the cutoff past the first session's decision.
+        self.write(second, [tool_use(3, "Bash", {"command": "R end"}, ts="2026-12-06T11:00:00Z")])
+        self.assertEqual(key_audit.audit(self.set, [first, second], scoped=True, before_decision=True), [])
         self.assertEqual(key_audit.harness_verb("eval.py optimize --set s"), "optimize")
         self.assertEqual(key_audit.harness_verb("R_SET=x R decide --explain y"), "decide")
         self.assertIsNone(key_audit.harness_verb("cat decide"))
