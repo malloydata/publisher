@@ -537,6 +537,16 @@ export class SessionBroker {
    }
 
    /**
+    * Forget `connectionName`'s refused long-lived attaches: the connection
+    * is gone, so /status no longer reports them.
+    */
+   forgetRefusedAttaches(connectionName: string): void {
+      for (const db of this.databases.values()) {
+         db.refusedAttaches.delete(connectionName);
+      }
+   }
+
+   /**
     * The cap of the database `databaseKey` names: the lowest of
     * `sessions.perDatabase` and its connections' `sessionLimit`, as it would
     * be now, whether or not anything holds a session there yet.
@@ -662,7 +672,11 @@ export class SessionBroker {
          }
          if (reservation && member.spec.longLivedAttach) {
             // Only the query sessions above the floor: never waited for.
-            const attaches = db.longLived + k;
+            // Attaches still queued count, so two at once cannot both fit.
+            const queued = db.queues.query
+               .filter((w) => w.reservation && w.member.spec.longLivedAttach)
+               .reduce((sum, w) => sum + w.k, 0);
+            const attaches = db.longLived + queued + k;
             const cap = this.attachCap(db);
             if (attaches > longLivedAttachesAllowed(cap)) {
                db.refusedAttaches.set(member.connectionName, attaches);

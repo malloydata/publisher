@@ -552,6 +552,57 @@ describe("SessionBroker", () => {
       await attach.close();
    });
 
+   it("forgets a refused attach's finding once its connection is gone", async () => {
+      const f = fakeDriver();
+      const broker = new SessionBroker(limits({ perDatabase: 5, waitMs: 50 }));
+      const attachOf = (name: string) =>
+         broker.register<FakeSession>({
+            databaseKey: "db1",
+            groupKey: "duckdb-attach",
+            connectionName: name,
+            reuse: false,
+            driver: f.driver,
+            longLivedAttach: true,
+         });
+      const release = await attachOf("duck1").reserve("query", 1, "attach");
+      const refused = attachOf("duck2");
+      await refused.reserve("query", 1, "attach").catch(() => undefined);
+      expect(broker.status()[0].findings).toHaveLength(1);
+      broker.forgetRefusedAttaches("duck2");
+      expect(broker.status()[0].findings ?? []).toEqual([]);
+      release();
+      await refused.close();
+   });
+
+   it("counts a queued long-lived attach in the room a second one asks for", async () => {
+      const f = fakeDriver();
+      const broker = new SessionBroker(limits({ perDatabase: 5, waitMs: 50 }));
+      const attachOf = (name: string) =>
+         broker.register<FakeSession>({
+            databaseKey: "db1",
+            groupKey: "duckdb-attach",
+            connectionName: name,
+            reuse: false,
+            driver: f.driver,
+            longLivedAttach: true,
+         });
+      const direct = member(broker, f.driver, { name: "pg" });
+      const metas = [
+         await direct.acquire("metadata", "m"),
+         await direct.acquire("metadata", "m"),
+      ];
+      // The first waits for the slot above the floors; the second has none.
+      const first = attachOf("duck1").reserve("query", 1, "attach");
+      const second = await attachOf("duck2")
+         .reserve("query", 1, "attach")
+         .catch((e) => e);
+      expect(second).toBeInstanceOf(SessionsCapTooSmallError);
+      metas[1].release();
+      (await first)();
+      metas[0].release();
+      await direct.close();
+   });
+
    it("at cap 5 holds one long-lived attach beside direct queries, and refuses a second", async () => {
       const f = fakeDriver();
       const broker = new SessionBroker(limits({ perDatabase: 5, waitMs: 50 }));
