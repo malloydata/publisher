@@ -171,6 +171,23 @@ describe("a stored source declared under a dot-directory", () => {
       });
 
       it(`plans the parent an extension it reaches builds over (${mode})`, async () => {
+         // One importer, reaching only `c`: `a` is planned because `c` builds
+         // over it, not because another model imports it.
+         const parts = await planPackage(
+            {
+               ".shared/base.malloy": SHARED,
+               "m.malloy": importing(".shared", "c"),
+            },
+            ["m.malloy"],
+            mode,
+         );
+         expect(outcome(parts)).toEqual({
+            planned: ["a", "c"],
+            edges: ["c<-a"],
+         });
+      });
+
+      it(`merges a second importer of the parent without planning it twice (${mode})`, async () => {
          const parts = await planPackage(
             {
                ".shared/base.malloy": SHARED,
