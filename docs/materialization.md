@@ -1205,8 +1205,11 @@ imports it) but does not read its table, with `reasons`:
   declared by refinement alone (`x is base extend { … }`, not a query) over a base chain that
   applies a `where:` or a gate, its table holds its root's rows, so the served copy does not
   re-root it on that table. It reads the re-rooted source it refines by name, so that source's
-  table answers its queries and its own table is unread. Not a defect; declare it as
-  a query to serve it from its own table, or drop its persist;
+  table answers its queries and its own table is unread. This is only a table with no
+  `#(materialize)` plan of its own: an extension that has one (a `#(materialize)`, or a `#@ persist`
+  read as one) keeps its ancestors' blocks and is re-rooted on its own table, so it never reads
+  `through_base`. Not a defect; declare it as a query to serve it from its own table, or drop its
+  persist;
 - `not_rerooted` alone when no warning names one and none of the above applies. Every
   case an author can fix has a reason of its own, so `not_rerooted` means a Publisher defect: each such source is counted in
   `publisher_materialization_not_rerooted_total` and logged once at WARN, with `environmentName`,
