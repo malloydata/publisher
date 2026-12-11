@@ -1059,7 +1059,21 @@ export function buildCatalog(input: CatalogInput): Catalog {
       if (!node) continue;
       node.fieldPath = copy.fieldPath;
       if (copy.indexed) node.indexed = true;
-      if (copy.locked) node.passesDenyAll = true;
+      if (!copy.locked) continue;
+      // A copy the entity index already holds carries the field's doc: blank
+      // it as the walk blanks the copies it adds, so no doc text through a
+      // deny-all source reaches the judge or the embedding provider.
+      node.passesDenyAll = true;
+      node.doc = "";
+      node.displayDoc = "";
+      delete node.docSource;
+      delete node.docInheritedFrom;
+      node.entities = node.entities.map((e) => {
+         const blank: Entity = { ...e, doc: "", embedDoc: "" };
+         delete blank.docSource;
+         delete blank.docInheritedFrom;
+         return blank;
+      });
    }
    for (const node of nodes.values()) {
       node.modelPaths.sort(comparePaths);

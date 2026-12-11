@@ -943,6 +943,7 @@ given: ROLE :: string
 #(authorize) 'admin' = $ROLE
 source: species is duckdb.sql("select 1 as sid, 'Pine Siskin' as name") extend {
   #(index)
+  #" The bird's common name.
   dimension: species_name is name
 }
 
@@ -1075,7 +1076,13 @@ export { obs }
          indexed: true,
          passesDenyAll: true,
          doc: "",
+         displayDoc: "",
       });
+      expect(
+         catalog.nodes
+            .get(COPY)
+            ?.entities.map((e) => [e.doc, e.embedDoc, e.docSource]),
+      ).toEqual([["", "", undefined]]);
       expect(got).toEqual([]);
       expect(report.skipped).toEqual(DENY_ALL_SKIP);
       expect(index.search("Pine Siskin")).toEqual([]);
