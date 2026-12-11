@@ -26,9 +26,9 @@ Publisher-run ingest. Until M1 the
 `dlt-sync` skill stays as it ships, loading one table per stream through Publisher's admin API, and a table it loaded
 becomes generation 1 of the package that ingests it. Nothing reads `#(ingest)` before M1.
 
-A sync is declared under the connection its rows land in (`connections[].syncs` in `publisher.config.json`, or an
-environment push). It names the dlt source, its settings and its write-only `secrets`; `shop.py` is the operator's file
-in `sync.sourcesDir` (§8):
+A sync is declared under the connection its rows land in, a managed DuckLake connection (`connections[].syncs` in
+`publisher.config.json`, or an environment push). It names the dlt source, its settings and its write-only `secrets`;
+`builtin:stripe` ships in the `-dlt` image, and an operator's own source is `<file>.py:<fn>` in `sync.sourcesDir` (§8):
 
 ```json
 {
@@ -36,25 +36,20 @@ in `sync.sourcesDir` (§8):
   "type": "ducklake",
   "ducklakeConnection": { "…": "…" },
   "syncs": [
-    {
-      "name": "shop",
-      "source": "shop.py:shop",
-      "settings": { "base_url": "https://shop.example.com/api" },
-      "secrets": { "api_key": "${SHOP_API_KEY}" }
-    }
+    { "name": "stripe", "source": "builtin:stripe", "secrets": { "key": "${STRIPE_API_KEY}" } }
   ]
 }
 ```
 
-A package reads one of the sync's streams, `shop.orders`, through a source that declares it:
+A package reads one of the sync's streams, `stripe.charges`, through a source that declares it:
 
 ```malloy
 ##! experimental.virtual_source
-type: OrdersT is { id :: string, amount_cents :: number, created_at :: timestamptz, updated_at :: timestamptz }
+type: ChargesT is { id :: string, amount :: number, currency :: string, created :: number }
 
 #(ingest) freshness.window="1h"
-source: orders is lake.virtual('shop.orders')::OrdersT extend {
-  measure: revenue is amount_cents.sum() / 100   // the bound generation, or a test's fixture
+source: charges is lake.virtual('stripe.charges')::ChargesT extend {
+  measure: revenue is amount.sum() / 100   // the bound generation, or a test's fixture
 }
 ```
 
@@ -265,10 +260,10 @@ runner`: the host instructs it with `buildInstructions`, it starts the child the
 bind the manifest the host distributes ([build runner §1](build-runner.md#1-what-it-is)).
 
 - **Whose code runs:** never a package's. A sync's `source` is `builtin:<name>`, inside the `-dlt` image variant
-  (Python, `uv` and built-in sources), or `<name>.py:<fn>` inside `sync.sourcesDir`, a launch setting (environment
+  (Python, `uv`, and the built-in sources `stripe`, `github` and `url`), or `<name>.py:<fn>` inside `sync.sourcesDir`, a launch setting (environment
   variable or flag only): no path separators, realpath-checked. A path is refused when the sync is written; unset,
-  only `builtin:` runs. Each run copies the whole directory, 50 MiB at most. So a sync, by REST or push, only names a file the operator installed, and no `sync.*`
-  setting is writable over either. A host may accept only built-in sources.
+  only `builtin:` runs. Each run copies the whole directory, 50 MiB at most. A sync, by REST or push, only names an
+  installed file; no `sync.*` setting is writable over either. A host may accept only built-in sources.
 - **Who starts a pull:** now, whoever runs the skill with the admin API's address; from M1, the publisher of a
   package with `#(ingest)` over a sync.
 - **The credentials** are in dlt's config now; from M1, the sync's write-only `secrets`, as a connection's are
@@ -593,8 +588,8 @@ means exit, which is also how a cancel reaches the child.
 
 ## Appendix H. The worked example and its test
 
-One sync, one ingest, a named query, a chained extract and a test. The sync is the Summary's (`shop`, on `lake`); its source, `shop.py:shop`, is the
-operator's file in `sync.sourcesDir`, outside the package (§8). Probed on Malloy 0.0.442 with an in-memory DuckDB
+One sync, one ingest, a named query, a chained extract and a test. The sync is `shop` on `lake`, declared as the Summary's is; its source, `shop.py:shop`, is the operator's file in
+`sync.sourcesDir`, outside the package (§8). Probed on Malloy 0.0.442 with an in-memory DuckDB
 connection `lake` holding the fixture: bound, `revenue` is 42.5; `lake.table('shop.orders')::OrdersT` passes with
 `created_at :: timestamptz` and fails with `timestamp`, so the check catches a type that misstates a zoned column.
 
