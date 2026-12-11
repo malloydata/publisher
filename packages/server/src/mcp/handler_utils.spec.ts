@@ -200,7 +200,7 @@ describe("classifyToolError", () => {
       expect(details.message).toContain("has no free database session");
       expect(JSON.stringify(details.suggestions)).toContain("Retry");
       expect(JSON.stringify(details.suggestions)).toContain(
-         "PUBLISHER_POSTGRES_POOL_MAX",
+         "PUBLISHER_SESSIONS_PER_DATABASE",
       );
       expect(JSON.stringify(details.suggestions)).not.toContain("Malloy file");
    });

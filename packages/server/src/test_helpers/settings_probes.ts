@@ -29,7 +29,7 @@ import {
    getMcpCorsOrigins,
    getMemoryGovernorConfig,
    getModelPageMode,
-   getPostgresPoolMax,
+   getSessionsPerDatabase,
    getSnowflakeApplicationName,
    getPublisherConfig,
    getQueryMetadataMode,
@@ -63,6 +63,8 @@ import { catalogAdminConfig } from "../service/catalog_admin";
 import { sessionsPerDestination } from "../service/destination_sessions";
 import { formatReadinessLine } from "../service/environment_store";
 import { allowUnverifiedHostKey } from "../service/proxy";
+import { brokerLimitsFromSettings } from "../service/sessions/instance";
+import { laneSettingsSQL } from "../service/sessions/postgres_sessions";
 import { settings } from "../settings";
 import type { SettingsContext } from "./settings_env";
 
@@ -146,7 +148,21 @@ export const PROBES: Record<string, (context: SettingsContext) => unknown> = {
    "query.timeoutMs": () => getQueryTimeoutMs(),
    "query.maxConcurrent": () => getMaxConcurrentQueries(),
    "query.metadataEnabled": () => getQueryMetadataMode(),
-   "postgres.poolMax": () => getPostgresPoolMax(),
+   "sessions.perDatabase": () => getSessionsPerDatabase(),
+   "sessions.total": () => brokerLimitsFromSettings().total,
+   "sessions.waitMs": () => brokerLimitsFromSettings().waitMs,
+   "sessions.queueMax": () => brokerLimitsFromSettings().queueMax,
+   "sessions.idleMs": () => brokerLimitsFromSettings().idleMs,
+   "sessions.maxLifetimeMs": () => brokerLimitsFromSettings().maxLifetimeMs,
+   "sessions.loginsPerSecond": () => brokerLimitsFromSettings().loginsPerSecond,
+   "sessions.loginBurst": () => brokerLimitsFromSettings().loginBurst,
+   "sessions.statementsPerDatabase": () =>
+      brokerLimitsFromSettings().statementsPerDatabase ?? null,
+   "sessions.breaker": () => brokerLimitsFromSettings().breaker,
+   "sessions.queryStatementTimeoutMs": () =>
+      laneSettingsSQL("query", "probe", undefined),
+   "sessions.metadataStatementTimeoutMs": () =>
+      laneSettingsSQL("metadata", "probe", undefined),
    "snowflake.applicationName": () => getSnowflakeApplicationName(),
    "memory.maxBytes": () => getMemoryGovernorConfig()?.maxMemoryBytes ?? null,
    "memory.highWaterFraction": () =>

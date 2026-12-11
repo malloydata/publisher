@@ -1,0 +1,106 @@
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+/**
+ * The lane rule (docs/database-sessions.md §5): each lane's floor, the
+ * sessions held for it that no other lane may take, its ceiling, the most it
+ * may use, and what a DuckDB attach reserves. Fixed, not settings, and kept
+ * here alone, so the rule changes in one place.
+ */
+
+import { LANES, type Lane } from "./scope";
+
+export type PerLane = Record<Lane, number>;
+
+export interface LaneLimits {
+   floor: PerLane;
+   ceiling: PerLane;
+}
+
+/**
+ * At most this many catalog statements (the `metadata` lane) run at once on
+ * one database, however many loads read it: what keeps many loads from
+ * exhausting its locks or shared memory (`53200`), which the breaker does not
+ * handle.
+ */
+export const METADATA_STATEMENT_LIMIT = 2;
+
+/** The most sessions the `metadata` and `build` lanes may use, at any cap. */
+const METADATA_MAX = 4;
+const BUILD_MAX = 3;
+
+/**
+ * The floors and ceilings at `cap`. At 3 or more: `query`'s floor is half the
+ * cap, rounded up, `metadata`'s 1, `build`'s 0. `query`'s and `metadata`'s
+ * ceilings are the cap less the other lanes' floors (`metadata` at most 4).
+ * `build`'s is the same at most 3, and at least 1: where the floors leave
+ * nothing (a cap of 3), its one session comes out of `query`'s share, never
+ * `metadata`'s floor ({@link laneAdmits}). At 1 or 2 there are no floors,
+ * every ceiling is the cap, and a free session goes by priority instead
+ * ({@link LANES}' order).
+ */
+export function laneLimits(cap: number): LaneLimits {
+   if (cap < 3) {
+      return {
+         floor: { query: 0, metadata: 0, build: 0 },
+         ceiling: { query: cap, metadata: cap, build: cap },
+      };
+   }
+   const floor: PerLane = {
+      query: Math.ceil(cap / 2),
+      metadata: 1,
+      build: 0,
+   };
+   const others = (lane: Lane) =>
+      LANES.filter((l) => l !== lane).reduce((sum, l) => sum + floor[l], 0);
+   return {
+      floor,
+      ceiling: {
+         query: cap - others("query"),
+         metadata: Math.min(METADATA_MAX, cap - others("metadata")),
+         build: Math.max(1, Math.min(BUILD_MAX, cap - others("build"))),
+      },
+   };
+}
+
+/**
+ * Whether `lane` may take `k` more sessions, with `inUse` taken by lane now,
+ * under `cap`: within its ceiling, within the cap, and leaving every other
+ * lane's unused floor free. A `build` lease may take from `query`'s floor
+ * what its own ceiling needs past the floors (a cap of 3), and never
+ * `metadata`'s.
+ */
+export function laneAdmits(
+   lane: Lane,
+   k: number,
+   cap: number,
+   inUse: PerLane,
+): boolean {
+   const { floor, ceiling } = laneLimits(cap);
+   if (inUse[lane] + k > ceiling[lane]) return false;
+   const held: PerLane = { ...floor };
+   if (lane === "build") {
+      held.query = Math.min(floor.query, cap - floor.metadata - ceiling.build);
+   }
+   const used = LANES.reduce((sum, l) => sum + inUse[l], 0);
+   const heldForOthers = LANES.filter((l) => l !== lane).reduce(
+      (sum, l) => sum + Math.max(0, held[l] - inUse[l]),
+      0,
+   );
+   return used + k + heldForOthers <= cap;
+}
+
+/**
+ * What one DuckDB attach to Postgres reserves of its database: a long-lived
+ * attach (a connection's own, a DuckLake catalog's) 1 session from the
+ * `query` lane, whose statements it serves; a build's or an extract's
+ * attach up to 2 from the `build` lane, never more than its ceiling, so one
+ * is always admitted while that lane is idle.
+ */
+export function attachReservation(
+   kind: "long-lived" | "build",
+   cap: number,
+): { lane: Lane; k: number } {
+   if (kind === "long-lived") return { lane: "query", k: 1 };
+   return { lane: "build", k: Math.min(2, laneLimits(cap).ceiling.build) };
+}

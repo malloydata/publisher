@@ -6,7 +6,6 @@ import {
    DEFAULT_MAX_QUERY_ROWS,
    DEFAULT_MAX_RESPONSE_BYTES,
    DEFAULT_PACKAGE_LOAD_SCHEMA_CACHE_BYTES,
-   DEFAULT_POSTGRES_POOL_MAX,
    DEFAULT_QUERY_ROW_LIMIT,
    DEFAULT_QUERY_TIMEOUT_MS,
 } from "../../constants";
@@ -75,14 +74,6 @@ export const query = [
          env: ["PUBLISHER_QUERY_METADATA"],
          today: { reads: "on-off" },
       },
-   }),
-   setting({
-      key: "postgres.poolMax",
-      type: integer({ min: 1 }),
-      default: DEFAULT_POSTGRES_POOL_MAX,
-      description: "Open sessions per plain Postgres connection.",
-      notes: "Per-process cap on open database sessions for each Postgres connection, including one reached through an SSH proxy. Each query uses its own session and closes it; when all are busy a query waits up to 30 s for one, then fails with HTTP 503 `CONNECTION_POOL_EXHAUSTED`, naming the connection. Across a fleet the ceiling is roughly this value times the pods serving the environment, so size it against the role's `CONNECTION LIMIT`. Must be a positive integer.",
-      aliases: { env: ["PUBLISHER_POSTGRES_POOL_MAX"] },
    }),
    setting({
       key: "snowflake.applicationName",

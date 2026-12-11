@@ -1,0 +1,96 @@
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+import { describe, expect, it } from "bun:test";
+import {
+   attachReservation,
+   laneAdmits,
+   laneLimits,
+   type PerLane,
+} from "./lanes";
+
+const idle: PerLane = { query: 0, metadata: 0, build: 0 };
+
+describe("the lane rule", () => {
+   it.each([
+      [1, [0, 0, 0], [1, 1, 1]],
+      [2, [0, 0, 0], [2, 2, 2]],
+      [3, [2, 1, 0], [2, 1, 1]],
+      [5, [3, 1, 0], [4, 2, 1]],
+      [10, [5, 1, 0], [9, 4, 3]],
+   ])("cap %i: floors %j, ceilings %j", (cap, floors, ceilings) => {
+      const { floor, ceiling } = laneLimits(cap);
+      expect([floor.query, floor.metadata, floor.build]).toEqual(floors);
+      expect([ceiling.query, ceiling.metadata, ceiling.build]).toEqual(
+         ceilings,
+      );
+   });
+
+   it.each([
+      [1, 1],
+      [2, 2],
+      [3, 1],
+      [5, 1],
+      [10, 2],
+   ])("cap %i: a build attach reserves %i", (cap, k) => {
+      expect(attachReservation("build", cap)).toEqual({ lane: "build", k });
+   });
+
+   it("a long-lived attach reserves one session from the query lane", () => {
+      for (const cap of [1, 2, 3, 5, 10]) {
+         expect(attachReservation("long-lived", cap)).toEqual({
+            lane: "query",
+            k: 1,
+         });
+         expect(laneAdmits("query", 1, cap, idle)).toBe(true);
+      }
+   });
+
+   it.each([2, 3, 5, 10])(
+      "cap %i: a build attach is always admitted when the build lane is idle",
+      (cap) => {
+         const { k } = attachReservation("build", cap);
+         const { floor } = laneLimits(cap);
+         // Every lane idle.
+         expect(laneAdmits("build", k, cap, idle)).toBe(true);
+         // Metadata at its floor and query at its floor, less what the
+         // build's ceiling takes from query's share (a cap of 3).
+         expect(
+            laneAdmits("build", k, cap, {
+               query: Math.min(floor.query, cap - floor.metadata - k),
+               metadata: floor.metadata,
+               build: 0,
+            }),
+         ).toBe(true);
+      },
+   );
+
+   it("takes a cap-3 build session from query's share, never metadata's floor", () => {
+      // Query at its floor of 2: the third session is metadata's.
+      expect(
+         laneAdmits("build", 1, 3, { query: 2, metadata: 0, build: 0 }),
+      ).toBe(false);
+      // Query at 1: the build takes query's second, metadata keeps its floor.
+      expect(
+         laneAdmits("build", 1, 3, { query: 1, metadata: 0, build: 0 }),
+      ).toBe(true);
+   });
+
+   it("cap 5: query 3 to 4, metadata 1 to 2, build 0 to 1", () => {
+      expect(
+         laneAdmits("query", 1, 5, { query: 3, metadata: 0, build: 0 }),
+      ).toBe(true);
+      expect(
+         laneAdmits("query", 1, 5, { query: 4, metadata: 0, build: 0 }),
+      ).toBe(false);
+      expect(
+         laneAdmits("metadata", 1, 5, { query: 0, metadata: 2, build: 0 }),
+      ).toBe(false);
+      expect(
+         laneAdmits("build", 1, 5, { query: 3, metadata: 1, build: 0 }),
+      ).toBe(true);
+      expect(
+         laneAdmits("build", 1, 5, { query: 0, metadata: 0, build: 1 }),
+      ).toBe(false);
+   });
+});

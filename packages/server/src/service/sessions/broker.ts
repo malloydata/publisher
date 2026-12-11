@@ -1,0 +1,997 @@
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+/**
+ * The session broker (docs/database-sessions.md): one per process, owning
+ * every session Publisher opens on a database it brokers. Sessions are
+ * pooled per database (host, port and database name; behind an SSH tunnel
+ * the database at the far end), and grouped inside it by what makes one
+ * session unlike another (role, credentials, setup). Every group counts
+ * against the database's one cap, which every connection that names the
+ * database shares, in any environment.
+ *
+ * A statement is admitted by lane (`lanes.ts`) and by the database's
+ * statement caps, then gets an idle session of its group, or a new one
+ * through the database's login token bucket. A caller that cannot be served
+ * waits in a bounded queue, per database and lane, until its deadline, then
+ * fails with `CONNECTION_POOL_EXHAUSTED`. A session goes back to its group
+ * after use, reset, and is destroyed only on a connection error, a cancel,
+ * or a failed reset.
+ *
+ * Driver-neutral: what a session is, and how one logs in, resets, takes a
+ * lane's settings and is cancelled, is the {@link SessionDriver}'s
+ * (`postgres_sessions.ts` for Postgres).
+ */
+
+import { ConnectionPoolExhaustedError } from "../../errors";
+import { logger } from "../../logger";
+import { laneAdmits, laneLimits, METADATA_STATEMENT_LIMIT } from "./lanes";
+import {
+   LONG_LIVED_ATTACH_MINIMUM_CAP,
+   SESSIONS_CAP_TOO_SMALL,
+   sessionCapMessage,
+} from "./cap_messages";
+import {
+   type CloseReason,
+   type DatabaseGaugeReading,
+   type ExhaustionCause,
+   recordSessionClosed,
+   recordSessionExhausted,
+   recordSessionLogin,
+   recordSessionWait,
+} from "./metrics";
+import {
+   currentSessionScope,
+   type Lane,
+   LANES,
+   withSessionScope,
+} from "./scope";
+
+/** How one driver opens, resets, configures, cancels and closes a session. */
+export interface SessionDriver<S> {
+   /** Log in and run the connection's setup. */
+   open(): Promise<S>;
+   /**
+    * Make a returned session like a new one (Postgres: `ROLLBACK`, `DISCARD
+    * ALL`, then the setup again, each its own round trip). A throw destroys it.
+    */
+   reset(session: S): Promise<void>;
+   /** Apply `lane`'s settings as the session is lent, for `path`. */
+   lend(session: S, lane: Lane, path: string): Promise<void>;
+   /** Ask the database to cancel what `session` runs now. Never throws. */
+   cancel(session: S): Promise<void>;
+   /** Close the session. Never throws, never waits. */
+   close(session: S): void;
+   /** Whether the session's connection broke under it. */
+   broken(session: S): boolean;
+   /**
+    * Whether a failed {@link open} was the database (or a pooler) refusing for
+    * lack of connections: what opens the breaker.
+    */
+   isRefusal(error: unknown): boolean;
+}
+
+/** The limits the broker applies, read on each use. */
+export interface BrokerLimits {
+   perDatabase: number;
+   total: number;
+   waitMs: number;
+   queueMax: number;
+   idleMs: number;
+   maxLifetimeMs: number;
+   loginsPerSecond: number;
+   loginBurst: number;
+   /** undefined: the database's session cap. */
+   statementsPerDatabase: number | undefined;
+   breaker: boolean;
+}
+
+/** What one connection registers with the broker. */
+export interface MemberSpec<S> {
+   /** The database: host, port and name (the far end, behind a tunnel). Never logged. */
+   databaseKey: string;
+   /** A digest of what makes this connection's sessions unlike another's. Never logged. */
+   groupKey: string;
+   /** The connection's name: in messages and metrics. */
+   connectionName: string;
+   /** The connection's `sessionLimit`, if it sets one. */
+   sessionLimit?: number;
+   /** false (`pooler: "transaction"`): one session per statement, no lane settings. */
+   reuse: boolean;
+   driver: SessionDriver<S>;
+   /** A long-lived DuckDB attach's reservation ({@link DatabaseStatus} findings). */
+   longLivedAttach?: true;
+}
+
+/** A session lent to one caller. */
+export interface Lease<S> {
+   readonly session: S;
+   /** Whether the broker cancelled the statement (an abort or a deadline). */
+   readonly cancelled: boolean;
+   /** Give the session back; `destroy` closes it instead of reusing it. */
+   release(destroy?: boolean): void;
+}
+
+/** One connection's handle on its database's pool. */
+export interface BrokerMember<S> {
+   readonly connectionName: string;
+   /** A session for one statement, in the current scope's lane or `lane`. */
+   acquire(lane: Lane, path: string): Promise<Lease<S>>;
+   /** `fn` with a session held across it; a holder never waits for a second. */
+   withLease<T>(
+      lane: Lane,
+      path: string,
+      fn: (session: S) => Promise<T>,
+   ): Promise<T>;
+   /**
+    * `k` sessions of the database held for something that opens them itself
+    * (a DuckDB attach), from `lane`, until the returned release.
+    */
+   reserve(lane: Lane, k: number, path: string): Promise<() => void>;
+   /** Statements of this member's database waiting now. */
+   waiting(): number;
+   /** Its database's session cap in force now. */
+   cap(): number;
+   /** Leave the pool: this member's idle sessions close, busy ones at their return. */
+   close(): void;
+}
+
+/** A holder asked for a second lease (docs/database-sessions.md §3, "No nesting"). */
+export class NestedSessionLeaseError extends Error {
+   constructor(connectionName: string) {
+      super(
+         `A caller holding a database session asked for another on connection '${connectionName}'; a holder must give its session back before it asks again.`,
+      );
+      this.name = "NestedSessionLeaseError";
+   }
+}
+
+/** `/status`'s `databases` entry for one database. */
+export interface DatabaseStatus {
+   /** The name its metrics carry: the first connection that reached it. */
+   name: string;
+   /** Every connection that reaches it now. */
+   connections: string[];
+   open: number;
+   inUse: number;
+   waiting: number;
+   cap: number;
+   capEffective: number;
+   breaker: "closed" | "open";
+   /**
+    * `sessions-cap-too-small`: each connection whose long-lived DuckDB attach
+    * holds a session of a database whose cap is below 2. Absent when none.
+    */
+   findings?: {
+      code: string;
+      connection: string;
+      cap: number;
+      message: string;
+   }[];
+}
+
+interface Entry<S> {
+   session: S;
+   group: Group<S>;
+   openedAt: number;
+   idleTimer?: ReturnType<typeof setTimeout>;
+   /** The waiter this session goes to once its reset ends. */
+   claimedBy?: Waiter<S>;
+}
+
+interface Group<S> {
+   key: string;
+   driver: SessionDriver<S>;
+   reuse: boolean;
+   members: number;
+   idle: Entry<S>[];
+   /** Sessions given back and being reset now. */
+   resetting: Entry<S>[];
+}
+
+interface Waiter<S> {
+   db: Database<S>;
+   member: Member<S>;
+   group: Group<S>;
+   lane: Lane;
+   path: string;
+   k: number;
+   reservation: boolean;
+   enqueuedAt: number;
+   blockedOn: ExhaustionCause;
+   /**
+    * Out of the queue and being served (a login, a reset it claimed, or its
+    * lane's settings): its deadline and abort no longer answer it.
+    */
+   serving: boolean;
+   signal?: AbortSignal;
+   observer?: { waitingForSession: boolean };
+   settle: (outcome: { lease: InternalLease<S> } | { error: unknown }) => void;
+   detach: () => void;
+}
+
+interface InternalLease<S> extends Lease<S> {
+   entry?: Entry<S>;
+}
+
+interface Database<S> {
+   key: string;
+   label: string;
+   members: Set<Member<S>>;
+   groups: Map<string, Group<S>>;
+   /** Sessions open: in use, idle, resetting, and reserved. */
+   open: number;
+   /** Logins in flight. */
+   opening: number;
+   inUse: Record<Lane, number>;
+   /** Statements in flight (not reservations). */
+   statements: number;
+   metadataStatements: number;
+   queues: Record<Lane, Waiter<S>[]>;
+   tokens: number;
+   tokensAt: number;
+   tokenTimer?: ReturnType<typeof setTimeout>;
+   /** The breaker's cap while it is open. */
+   breakerCap?: number;
+}
+
+interface Member<S> extends BrokerMember<S> {
+   spec: MemberSpec<S>;
+   closed: boolean;
+}
+
+/** The error an aborted wait rejects with: the signal's reason when it is one. */
+function abortError(signal: AbortSignal): Error {
+   const reason: unknown = signal.reason;
+   if (reason instanceof Error) return reason;
+   const error = new Error(
+      "The statement was cancelled before it got a database session",
+   );
+   error.name = "AbortError";
+   return error;
+}
+
+/** Whether a nested lease throws (dev and specs) rather than only logging (production). */
+export type NestingPolicy = "throw" | "warn";
+
+export class SessionBroker {
+   private readonly databases = new Map<string, Database<unknown>>();
+   private totalOpen = 0;
+   private totalOpening = 0;
+   private warnedNesting = false;
+
+   constructor(
+      private readonly limits: () => BrokerLimits,
+      private readonly nesting: NestingPolicy = "throw",
+      private readonly now: () => number = () => performance.now(),
+   ) {}
+
+   /** One connection's handle on its database's pool. */
+   register<S>(spec: MemberSpec<S>): BrokerMember<S> {
+      let db = this.databases.get(spec.databaseKey) as Database<S> | undefined;
+      if (!db) {
+         const limits = this.limits();
+         db = {
+            key: spec.databaseKey,
+            label: spec.connectionName,
+            members: new Set(),
+            groups: new Map(),
+            open: 0,
+            opening: 0,
+            inUse: { query: 0, metadata: 0, build: 0 },
+            statements: 0,
+            metadataStatements: 0,
+            queues: { query: [], metadata: [], build: [] },
+            tokens: limits.loginBurst,
+            tokensAt: this.now(),
+         };
+         this.databases.set(spec.databaseKey, db as Database<unknown>);
+      }
+      let group = db.groups.get(spec.groupKey);
+      if (!group) {
+         group = {
+            key: spec.groupKey,
+            driver: spec.driver,
+            reuse: spec.reuse,
+            members: 0,
+            idle: [],
+            resetting: [],
+         };
+         db.groups.set(spec.groupKey, group);
+      }
+      group.members++;
+      const database = db;
+      const owning = group;
+      const member: Member<S> = {
+         spec,
+         closed: false,
+         connectionName: spec.connectionName,
+         acquire: (lane, path) =>
+            this.acquire(database, member, owning, lane, path, 1, false),
+         withLease: async (lane, path, fn) => {
+            const lease = await this.acquire(
+               database,
+               member,
+               owning,
+               lane,
+               path,
+               1,
+               false,
+            );
+            let destroy = false;
+            try {
+               return await withSessionScope({ holding: true }, () =>
+                  fn(lease.session),
+               );
+            } catch (err) {
+               destroy = owning.driver.broken(lease.session);
+               throw err;
+            } finally {
+               lease.release(destroy);
+            }
+         },
+         reserve: async (lane, k, path) => {
+            const lease = await this.acquire(
+               database,
+               member,
+               owning,
+               lane,
+               path,
+               k,
+               true,
+            );
+            return () => lease.release();
+         },
+         waiting: () =>
+            LANES.reduce((sum, l) => sum + database.queues[l].length, 0),
+         cap: () => this.effectiveCap(database),
+         close: () => {
+            if (member.closed) return;
+            member.closed = true;
+            database.members.delete(member);
+            owning.members--;
+            if (owning.members === 0) {
+               for (const entry of owning.idle.splice(0)) {
+                  this.closeEntry(database, entry, "drained");
+               }
+            }
+            this.forget(database);
+            this.pumpAll();
+         },
+      };
+      db.members.add(member);
+      this.pumpAll();
+      return member;
+   }
+
+   /** `/status`'s `databases` block. */
+   status(): DatabaseStatus[] {
+      return [...this.databases.values()].map((db) => ({
+         name: db.label,
+         connections: [
+            ...new Set([...db.members].map((m) => m.connectionName)),
+         ].sort(),
+         open: db.open,
+         inUse: LANES.reduce((sum, l) => sum + db.inUse[l], 0),
+         waiting: LANES.reduce((sum, l) => sum + db.queues[l].length, 0),
+         cap: this.configuredCap(db),
+         capEffective: this.effectiveCap(db),
+         breaker: db.breakerCap === undefined ? "closed" : "open",
+         ...this.findings(db),
+      }));
+   }
+
+   private findings<S>(db: Database<S>): Pick<DatabaseStatus, "findings"> {
+      const cap = this.configuredCap(db);
+      if (cap >= LONG_LIVED_ATTACH_MINIMUM_CAP) return {};
+      const attaching = [
+         ...new Set(
+            [...db.members]
+               .filter((m) => m.spec.longLivedAttach)
+               .map((m) => m.connectionName),
+         ),
+      ].sort();
+      if (attaching.length === 0) return {};
+      return {
+         findings: attaching.map((connection) => ({
+            code: SESSIONS_CAP_TOO_SMALL,
+            connection,
+            cap,
+            message: sessionCapMessage(connection, cap),
+         })),
+      };
+   }
+
+   /**
+    * The cap of the database `databaseKey` names: the lowest of
+    * `sessions.perDatabase` and its connections' `sessionLimit`, as it would
+    * be now, whether or not anything holds a session there yet.
+    */
+   capOf(databaseKey: string): number {
+      const db = this.databases.get(databaseKey);
+      return db ? this.configuredCap(db) : this.limits().perDatabase;
+   }
+
+   /** The gauges' reading at a scrape. */
+   gauges(): DatabaseGaugeReading[] {
+      return [...this.databases.values()].map((db) => ({
+         connection: db.label,
+         open: db.open,
+         capEffective: this.effectiveCap(db),
+         inUse: { ...db.inUse },
+         waiting: {
+            query: db.queues.query.length,
+            metadata: db.queues.metadata.length,
+            build: db.queues.build.length,
+         },
+      }));
+   }
+
+   private configuredCap<S>(db: Database<S>): number {
+      let cap = this.limits().perDatabase;
+      for (const m of db.members) {
+         const limit = m.spec.sessionLimit;
+         if (limit !== undefined && limit >= 1) cap = Math.min(cap, limit);
+      }
+      return cap;
+   }
+
+   private effectiveCap<S>(db: Database<S>): number {
+      const cap = this.configuredCap(db);
+      return db.breakerCap === undefined ? cap : Math.min(cap, db.breakerCap);
+   }
+
+   private acquire<S>(
+      db: Database<S>,
+      member: Member<S>,
+      group: Group<S>,
+      requestedLane: Lane,
+      requestedPath: string,
+      k: number,
+      reservation: boolean,
+   ): Promise<InternalLease<S>> {
+      const scope = currentSessionScope();
+      if (scope?.holding) {
+         const error = new NestedSessionLeaseError(member.connectionName);
+         if (this.nesting === "throw") return Promise.reject(error);
+         if (!this.warnedNesting) {
+            this.warnedNesting = true;
+            logger.warn("Session broker: a holder asked for a second lease", {
+               connection: member.connectionName,
+               stack: error.stack,
+            });
+         }
+      }
+      const lane = reservation ? requestedLane : (scope?.lane ?? requestedLane);
+      const path = reservation ? requestedPath : (scope?.path ?? requestedPath);
+      const signal = scope?.signal;
+      const limits = this.limits();
+      return new Promise<InternalLease<S>>((resolve, reject) => {
+         if (member.closed) {
+            reject(
+               new Error(`Connection '${member.connectionName}' is closed`),
+            );
+            return;
+         }
+         if (signal?.aborted) {
+            reject(abortError(signal));
+            return;
+         }
+         const queue = db.queues[lane];
+         const wait: { timer?: ReturnType<typeof setTimeout> } = {};
+         let onAbort: (() => void) | undefined;
+         let settled = false;
+         const waiter: Waiter<S> = {
+            db,
+            member,
+            group,
+            lane,
+            path,
+            k,
+            reservation,
+            enqueuedAt: this.now(),
+            blockedOn: "cap",
+            serving: false,
+            signal,
+            observer: scope?.observer,
+            settle: (outcome) => {
+               if (settled) return;
+               settled = true;
+               waiter.detach();
+               if (waiter.observer) waiter.observer.waitingForSession = false;
+               if ("lease" in outcome) resolve(outcome.lease);
+               else reject(outcome.error);
+            },
+            detach: () => {
+               clearTimeout(wait.timer);
+               if (onAbort) signal?.removeEventListener("abort", onAbort);
+               const at = queue.indexOf(waiter);
+               if (at >= 0) queue.splice(at, 1);
+            },
+         };
+         if (queue.length >= limits.queueMax && !this.canServeNow(waiter)) {
+            settled = true;
+            reject(this.exhausted(waiter, "queue_full"));
+            return;
+         }
+         queue.push(waiter);
+         if (waiter.observer) waiter.observer.waitingForSession = true;
+         wait.timer = setTimeout(() => {
+            if (waiter.serving) return; // what serves it answers it
+            waiter.settle({
+               error: this.exhausted(waiter, waiter.blockedOn),
+            });
+         }, limits.waitMs);
+         (wait.timer as { unref?: () => void }).unref?.();
+         if (signal) {
+            onAbort = () => {
+               if (waiter.serving) return;
+               waiter.settle({
+                  error: abortError(signal),
+               });
+            };
+            signal.addEventListener("abort", onAbort, { once: true });
+         }
+         this.pump(db);
+      });
+   }
+
+   /** Whether `waiter` would be served at once, so a full queue does not refuse it. */
+   private canServeNow<S>(waiter: Waiter<S>): boolean {
+      const db = waiter.db;
+      const cap = this.effectiveCap(db);
+      if (!laneAdmits(waiter.lane, waiter.k, cap, db.inUse)) return false;
+      if (waiter.reservation) return false;
+      return waiter.group.idle.length > 0 && this.statementRoom(waiter);
+   }
+
+   private statementRoom<S>(waiter: Waiter<S>): boolean {
+      const db = waiter.db;
+      const cap = this.effectiveCap(db);
+      const limit = this.limits().statementsPerDatabase ?? cap;
+      if (db.statements + 1 > limit) return false;
+      return !(
+         waiter.lane === "metadata" &&
+         db.metadataStatements >= METADATA_STATEMENT_LIMIT
+      );
+   }
+
+   private exhausted<S>(
+      waiter: Waiter<S>,
+      cause: ExhaustionCause,
+   ): ConnectionPoolExhaustedError {
+      const db = waiter.db;
+      const waitedMs = Math.round(this.now() - waiter.enqueuedAt);
+      recordSessionWait(db.label, waiter.lane, waitedMs);
+      recordSessionExhausted(db.label, waiter.lane, cause);
+      const detail = {
+         connection: waiter.member.connectionName,
+         lane: waiter.lane,
+         cap: this.effectiveCap(db),
+         inUse: LANES.reduce((sum, l) => sum + db.inUse[l], 0),
+         waiting: LANES.reduce((sum, l) => sum + db.queues[l].length, 0),
+         waitedMs,
+         cause,
+      };
+      logger.warn("Database sessions exhausted", detail);
+      return ConnectionPoolExhaustedError.forSessions(detail);
+   }
+
+   private pumpAll(): void {
+      for (const db of [...this.databases.values()]) this.pump(db);
+   }
+
+   /** Serve every waiter of `db` that can be served now, by lane priority. */
+   private pump<S>(db: Database<S>): void {
+      this.closeOverCap(db);
+      for (const lane of LANES) {
+         const queue = db.queues[lane];
+         for (let i = 0; i < queue.length; ) {
+            const waiter = queue[i];
+            const outcome = this.tryServe(waiter);
+            if (outcome === "served") continue; // it left the queue
+            waiter.blockedOn = outcome;
+            // The lane is full for every waiter in it: the rest wait too.
+            if (outcome !== "total" && outcome !== "login_rate") break;
+            i++;
+         }
+      }
+   }
+
+   private tryServe<S>(waiter: Waiter<S>): "served" | ExhaustionCause {
+      const db = waiter.db;
+      const cap = this.effectiveCap(db);
+      const { lane, k } = waiter;
+      if (!laneAdmits(lane, k, cap, db.inUse)) {
+         const used = LANES.reduce((sum, l) => sum + db.inUse[l], 0);
+         if (used + k > cap || laneLimits(cap).ceiling[lane] < k) {
+            return cap < this.configuredCap(db) ? "breaker" : "cap";
+         }
+         return "lane";
+      }
+      const limits = this.limits();
+      if (waiter.reservation) {
+         // Sessions the attach opens itself: room for k under the caps.
+         while (db.open + db.opening + k > cap) {
+            if (!this.evictIdle(db)) return "cap";
+         }
+         while (this.totalOpen + this.totalOpening + k > limits.total) {
+            if (!this.evictIdleAnywhere(db)) return "total";
+         }
+         db.open += k;
+         this.totalOpen += k;
+         db.inUse[lane] += k;
+         this.served(waiter);
+         waiter.settle({ lease: this.reservationLease(waiter) });
+         return "served";
+      }
+      if (!this.statementRoom(waiter)) return "statements";
+      let idle = waiter.group.idle.pop();
+      // One the database ended while it sat idle is closed, never lent.
+      while (idle && waiter.group.driver.broken(idle.session)) {
+         this.closeEntry(db, idle, "error");
+         idle = waiter.group.idle.pop();
+      }
+      if (idle) {
+         this.take(waiter);
+         this.served(waiter);
+         void this.lendTo(waiter, idle);
+         return "served";
+      }
+      // A session of its group being reset comes free in a round trip or
+      // three: wait for it rather than log in again.
+      const resetting = waiter.group.resetting.find((e) => !e.claimedBy);
+      if (resetting) {
+         this.take(waiter);
+         this.served(waiter);
+         resetting.claimedBy = waiter;
+         return "served";
+      }
+      if (db.open + db.opening + 1 > cap) {
+         if (!this.evictIdle(db, waiter.group)) {
+            return cap < this.configuredCap(db) ? "breaker" : "cap";
+         }
+      }
+      if (this.totalOpen + this.totalOpening + 1 > limits.total) {
+         if (!this.evictIdleAnywhere(db)) return "total";
+      }
+      if (!this.takeToken(db)) return "login_rate";
+      this.take(waiter);
+      this.served(waiter);
+      void this.login(waiter);
+      return "served";
+   }
+
+   /** Count a statement waiter's slot as taken. */
+   private take<S>(waiter: Waiter<S>): void {
+      const db = waiter.db;
+      db.inUse[waiter.lane]++;
+      db.statements++;
+      if (waiter.lane === "metadata") db.metadataStatements++;
+   }
+
+   /** Give back a statement's slot. */
+   private untake<S>(db: Database<S>, lane: Lane): void {
+      db.inUse[lane]--;
+      db.statements--;
+      if (lane === "metadata") db.metadataStatements--;
+   }
+
+   private served<S>(waiter: Waiter<S>): void {
+      waiter.serving = true;
+      const at = waiter.db.queues[waiter.lane].indexOf(waiter);
+      if (at >= 0) waiter.db.queues[waiter.lane].splice(at, 1);
+      recordSessionWait(
+         waiter.db.label,
+         waiter.lane,
+         this.now() - waiter.enqueuedAt,
+      );
+   }
+
+   private takeToken<S>(db: Database<S>): boolean {
+      const { loginsPerSecond, loginBurst } = this.limits();
+      const now = this.now();
+      db.tokens = Math.min(
+         loginBurst,
+         db.tokens + ((now - db.tokensAt) / 1000) * loginsPerSecond,
+      );
+      db.tokensAt = now;
+      if (db.tokens >= 1) {
+         db.tokens -= 1;
+         return true;
+      }
+      if (!db.tokenTimer) {
+         const ms = Math.ceil(((1 - db.tokens) / loginsPerSecond) * 1000);
+         db.tokenTimer = setTimeout(() => {
+            db.tokenTimer = undefined;
+            this.pump(db);
+         }, ms);
+         (db.tokenTimer as { unref?: () => void }).unref?.();
+      }
+      return false;
+   }
+
+   private async login<S>(waiter: Waiter<S>): Promise<void> {
+      const db = waiter.db;
+      const group = waiter.group;
+      db.opening++;
+      this.totalOpening++;
+      let session: S;
+      try {
+         session = await group.driver.open();
+      } catch (err) {
+         db.opening--;
+         this.totalOpening--;
+         this.untake(db, waiter.lane);
+         const refused = group.driver.isRefusal(err);
+         recordSessionLogin(db.label, refused ? "refused" : "failed");
+         if (refused && this.limits().breaker) {
+            const cap = Math.max(1, db.open - 1);
+            if (db.breakerCap === undefined || cap < db.breakerCap) {
+               db.breakerCap = cap;
+               logger.warn(
+                  "Session broker: the database refused a login; lowering its session cap",
+                  { connection: db.label, capEffective: cap },
+               );
+            }
+         }
+         waiter.settle({ error: err });
+         this.pumpAll();
+         return;
+      }
+      db.opening--;
+      this.totalOpening--;
+      db.open++;
+      this.totalOpen++;
+      recordSessionLogin(db.label, "ok");
+      if (db.breakerCap !== undefined) {
+         db.breakerCap++;
+         if (db.breakerCap >= this.configuredCap(db)) db.breakerCap = undefined;
+      }
+      const entry: Entry<S> = { session, group, openedAt: this.now() };
+      await this.lendTo(waiter, entry);
+   }
+
+   /** Lend `entry` to `waiter`, with its lane's settings. */
+   private async lendTo<S>(waiter: Waiter<S>, entry: Entry<S>): Promise<void> {
+      const db = waiter.db;
+      clearTimeout(entry.idleTimer);
+      entry.idleTimer = undefined;
+      if (entry.group.reuse) {
+         try {
+            await entry.group.driver.lend(
+               entry.session,
+               waiter.lane,
+               waiter.path,
+            );
+         } catch (err) {
+            const broke = entry.group.driver.broken(entry.session);
+            if (broke) {
+               // Its connection went under it: the waiter asks again.
+               this.requeue(waiter, err);
+            } else {
+               this.untake(db, waiter.lane);
+               waiter.settle({ error: err });
+            }
+            this.closeEntry(db, entry, "error");
+            this.pumpAll();
+            return;
+         }
+      }
+      const lease = this.statementLease(waiter, entry);
+      if (waiter.signal?.aborted) {
+         waiter.settle({ error: abortError(waiter.signal) });
+         lease.release();
+         return;
+      }
+      waiter.settle({ lease });
+   }
+
+   private statementLease<S>(
+      waiter: Waiter<S>,
+      entry: Entry<S>,
+   ): InternalLease<S> {
+      const db = waiter.db;
+      const driver = entry.group.driver;
+      let released = false;
+      let cancelled = false;
+      const signal = waiter.signal;
+      const onAbort = () => {
+         if (released) return;
+         cancelled = true;
+         // Cancel on the database, then destroy the session, whether the
+         // cancel landed or not: its state is no longer known.
+         void driver.cancel(entry.session).finally(() => {
+            if (!released) driver.close(entry.session);
+         });
+      };
+      signal?.addEventListener("abort", onAbort, { once: true });
+      const lease: InternalLease<S> = {
+         session: entry.session,
+         entry,
+         get cancelled() {
+            return cancelled;
+         },
+         release: (destroy = false) => {
+            if (released) return;
+            released = true;
+            signal?.removeEventListener("abort", onAbort);
+            this.untake(db, waiter.lane);
+            this.giveBack(db, entry, destroy, cancelled);
+         },
+      };
+      return lease;
+   }
+
+   private reservationLease<S>(waiter: Waiter<S>): InternalLease<S> {
+      const db = waiter.db;
+      let released = false;
+      return {
+         session: undefined as unknown as S,
+         cancelled: false,
+         release: () => {
+            if (released) return;
+            released = true;
+            db.inUse[waiter.lane] -= waiter.k;
+            db.open -= waiter.k;
+            this.totalOpen -= waiter.k;
+            this.forget(db);
+            this.pumpAll();
+         },
+      };
+   }
+
+   /** A statement's session back: reset and kept, or closed. */
+   private giveBack<S>(
+      db: Database<S>,
+      entry: Entry<S>,
+      destroy: boolean,
+      cancelled: boolean,
+   ): void {
+      const group = entry.group;
+      const driver = group.driver;
+      if (cancelled) {
+         this.closeEntry(db, entry, "cancel");
+      } else if (destroy || driver.broken(entry.session)) {
+         this.closeEntry(db, entry, "error");
+      } else if (!group.reuse) {
+         this.closeEntry(db, entry, "no_reuse");
+      } else {
+         group.resetting.push(entry);
+         driver.reset(entry.session).then(
+            () => this.resetDone(db, entry, true),
+            () => this.resetDone(db, entry, false),
+         );
+         this.pumpAll();
+         return;
+      }
+      this.pumpAll();
+   }
+
+   /** A reset ended: the session goes to the waiter that claimed it, or is kept. */
+   private resetDone<S>(db: Database<S>, entry: Entry<S>, ok: boolean): void {
+      const group = entry.group;
+      const at = group.resetting.indexOf(entry);
+      if (at >= 0) group.resetting.splice(at, 1);
+      const waiter = entry.claimedBy;
+      entry.claimedBy = undefined;
+      if (!ok || group.driver.broken(entry.session)) {
+         if (waiter) this.requeue(waiter);
+         this.closeEntry(db, entry, ok ? "error" : "reset_failed");
+      } else if (waiter) {
+         void this.lendTo(waiter, entry);
+      } else {
+         this.keep(db, entry);
+      }
+      this.pumpAll();
+   }
+
+   /** A waiter whose claimed session failed: first in its lane's queue again. */
+   private requeue<S>(waiter: Waiter<S>, error?: unknown): void {
+      this.untake(waiter.db, waiter.lane);
+      if (waiter.member.closed) {
+         // Its connection closed meanwhile: nothing to ask again on.
+         waiter.settle({
+            error:
+               error ??
+               new Error(
+                  `Connection '${waiter.member.connectionName}' is closed`,
+               ),
+         });
+         return;
+      }
+      waiter.serving = false;
+      waiter.db.queues[waiter.lane].unshift(waiter);
+      if (waiter.signal?.aborted) {
+         waiter.settle({ error: abortError(waiter.signal) });
+      }
+   }
+
+   /** A reset session: idle in its group, or closed when it should not stay. */
+   private keep<S>(db: Database<S>, entry: Entry<S>): void {
+      const limits = this.limits();
+      const group = entry.group;
+      if (group.driver.broken(entry.session)) {
+         return this.closeEntry(db, entry, "error");
+      }
+      if (
+         limits.maxLifetimeMs > 0 &&
+         this.now() - entry.openedAt >= limits.maxLifetimeMs
+      ) {
+         return this.closeEntry(db, entry, "lifetime");
+      }
+      if (group.members === 0) return this.closeEntry(db, entry, "drained");
+      if (db.open > this.effectiveCap(db)) {
+         return this.closeEntry(db, entry, "over_cap");
+      }
+      if (limits.idleMs === 0) return this.closeEntry(db, entry, "idle");
+      group.idle.push(entry);
+      entry.idleTimer = setTimeout(() => {
+         const at = group.idle.indexOf(entry);
+         if (at < 0) return;
+         group.idle.splice(at, 1);
+         this.closeEntry(db, entry, "idle");
+         this.pumpAll();
+      }, limits.idleMs);
+      (entry.idleTimer as { unref?: () => void }).unref?.();
+   }
+
+   private closeEntry<S>(
+      db: Database<S>,
+      entry: Entry<S>,
+      reason: CloseReason,
+   ): void {
+      clearTimeout(entry.idleTimer);
+      entry.idleTimer = undefined;
+      entry.group.driver.close(entry.session);
+      db.open--;
+      this.totalOpen--;
+      recordSessionClosed(db.label, reason);
+      this.forget(db);
+   }
+
+   /** Close one idle session of `db` (another group's first), to make room. */
+   private evictIdle<S>(db: Database<S>, prefer?: Group<S>): boolean {
+      const groups = [...db.groups.values()].sort(
+         (a, b) => Number(a === prefer) - Number(b === prefer),
+      );
+      for (const group of groups) {
+         const entry = group.idle.shift();
+         if (entry) {
+            this.closeEntry(db, entry, "evicted");
+            return true;
+         }
+      }
+      return false;
+   }
+
+   /** Close one idle session of any database, `db`'s last, under the server-wide cap. */
+   private evictIdleAnywhere<S>(db: Database<S>): boolean {
+      const all = [...this.databases.values()] as Database<unknown>[];
+      const self = db as unknown as Database<unknown>;
+      for (const other of [...all.filter((d) => d !== self), self]) {
+         if (this.evictIdle(other)) return true;
+      }
+      return false;
+   }
+
+   /** Close idle sessions over a lowered cap. */
+   private closeOverCap<S>(db: Database<S>): void {
+      while (db.open > this.effectiveCap(db) && this.evictIdle(db)) {
+         // evictIdle closed one
+      }
+   }
+
+   /** Drop a database no connection reaches and no session holds. */
+   private forget<S>(db: Database<S>): void {
+      if (
+         db.members.size === 0 &&
+         db.open === 0 &&
+         db.opening === 0 &&
+         LANES.every((l) => db.queues[l].length === 0)
+      ) {
+         clearTimeout(db.tokenTimer);
+         if (this.databases.get(db.key) === db) this.databases.delete(db.key);
+      }
+   }
+}

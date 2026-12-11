@@ -191,6 +191,8 @@ const PUBLIC_CONNECTION: PublicShape = {
    // reported tag against the one it would send, so a dropped tag reads as
    // divergence on every poll.
    configEtag: "scalar",
+   sessionLimit: "scalar",
+   pooler: "scalar",
    // Free-form property bags the contract documents as non-secret and
    // round-tripped verbatim, so they cannot be enumerated field by field.
    queryMetadata: "any",

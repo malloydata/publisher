@@ -436,6 +436,35 @@ function validateProxyShape(
    }
 }
 
+/**
+ * A connection's session fields (docs/database-sessions.md): `sessionLimit`,
+ * a whole number of sessions of at least 1, and `pooler`, `none` or
+ * `transaction`.
+ */
+function validateSessionFields(connection: ApiConnection): void {
+   const limit: unknown = connection.sessionLimit;
+   if (
+      limit !== undefined &&
+      limit !== null &&
+      !(typeof limit === "number" && Number.isInteger(limit) && limit >= 1)
+   ) {
+      throw new Error(
+         `Connection '${connection.name}' has sessionLimit ${JSON.stringify(limit)}: expected a whole number of sessions, at least 1.`,
+      );
+   }
+   const pooler: unknown = connection.pooler;
+   if (
+      pooler !== undefined &&
+      pooler !== null &&
+      pooler !== "none" &&
+      pooler !== "transaction"
+   ) {
+      throw new Error(
+         `Connection '${connection.name}' has pooler ${JSON.stringify(pooler)}: expected "none" or "transaction".`,
+      );
+   }
+}
+
 function validateConnectionShape(
    connection: ApiConnection,
    origin: ConnectionOrigin = "connection",
@@ -465,6 +494,7 @@ function validateConnectionShape(
          connection.postgresConnection,
       );
    }
+   validateSessionFields(connection);
 
    // Type-specific shape checks; postgres and mysql have none of their own.
    connectionDialectOf(connection.type)?.validateShape?.(connection, origin);

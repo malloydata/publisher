@@ -1,0 +1,123 @@
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+/**
+ * The sessions a DuckDB attach to Postgres opens itself, counted against its
+ * database's cap in the session broker (docs/database-sessions.md §3): the
+ * attach reserves them for as long as it lasts, and DuckDB's own pool for it
+ * is capped at the same number (`capPostgresAttachPool`).
+ */
+
+import { attachReservation } from "./lanes";
+import { sessionBroker } from "./instance";
+import { postgresDatabaseKey, postgresTarget } from "./postgres_sessions";
+import type { SessionDriver } from "./broker";
+
+/** A group no statement is lent from: an attach opens its sessions itself. */
+const ATTACH_GROUP = "duckdb-attach";
+
+const NO_SESSIONS: SessionDriver<never> = {
+   open: () =>
+      Promise.reject(new Error("a DuckDB attach opens its own sessions")),
+   reset: async () => undefined,
+   lend: async () => undefined,
+   cancel: async () => undefined,
+   close: () => undefined,
+   broken: () => true,
+   isRefusal: () => false,
+};
+
+/** A reservation held for an attach: its size, and how to give it back. */
+export interface AttachReservation {
+   /** The sessions DuckDB may open for the attach. */
+   sessions: number;
+   release(): void;
+}
+
+/**
+ * Reserve what one attach of `kind` to the Postgres database at `target`
+ * (behind a tunnel, its far end) may open, for `connectionName`: a build's
+ * or an extract's from the `build` lane, a long-lived one 1 from `query`
+ * ({@link attachReservation}). Waits like any other borrower, then answers
+ * `CONNECTION_POOL_EXHAUSTED`.
+ */
+export async function reservePostgresAttach(args: {
+   connectionName: string;
+   /** The connection's fields: its own, or a connection string's. */
+   target: {
+      host?: string;
+      port?: number;
+      databaseName?: string;
+      userName?: string;
+      connectionString?: string;
+   };
+   kind: "long-lived" | "build";
+   sessionLimit?: number;
+}): Promise<AttachReservation> {
+   const member = sessionBroker().register<never>({
+      databaseKey: postgresDatabaseKey(
+         postgresTarget({
+            host: args.target.host,
+            port: args.target.port,
+            database: args.target.databaseName,
+            user: args.target.userName,
+            connectionString: args.target.connectionString,
+         }),
+      ),
+      groupKey: ATTACH_GROUP,
+      connectionName: args.connectionName,
+      ...(args.sessionLimit !== undefined
+         ? { sessionLimit: args.sessionLimit }
+         : {}),
+      reuse: false,
+      driver: NO_SESSIONS,
+      ...(args.kind === "long-lived" ? { longLivedAttach: true as const } : {}),
+   });
+   const { lane, k } = attachReservation(args.kind, member.cap());
+   let release: () => void;
+   try {
+      release = await member.reserve(lane, k, "attach");
+   } catch (err) {
+      member.close();
+      throw err;
+   }
+   let released = false;
+   return {
+      sessions: k,
+      release: () => {
+         if (released) return;
+         released = true;
+         release();
+         member.close();
+      },
+   };
+}
+
+/** Long-lived attaches' reservations, by the DuckDB connection and catalog name they attach under. */
+const held = new WeakMap<object, Map<string, AttachReservation>>();
+
+/** Keep `reservation` for `owner`'s attach `name`, giving back one it replaces. */
+export function holdAttachReservation(
+   owner: object,
+   name: string,
+   reservation: AttachReservation,
+): void {
+   let byName = held.get(owner);
+   if (!byName) {
+      byName = new Map();
+      held.set(owner, byName);
+   }
+   byName.get(name)?.release();
+   byName.set(name, reservation);
+}
+
+/** Give back `owner`'s attach `name`'s reservation, or every one it holds. */
+export function releaseAttachReservations(owner: object, name?: string): void {
+   const byName = held.get(owner);
+   if (!byName) return;
+   for (const [n, reservation] of [...byName]) {
+      if (name !== undefined && n !== name) continue;
+      reservation.release();
+      byName.delete(n);
+   }
+}

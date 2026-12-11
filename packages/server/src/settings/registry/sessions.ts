@@ -1,0 +1,116 @@
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+import {
+   DEFAULT_METADATA_STATEMENT_TIMEOUT_MS,
+   DEFAULT_SESSIONS_PER_DATABASE,
+} from "../../constants";
+import { setting } from "../setting";
+import { boolean, integer, number } from "../types";
+
+/**
+ * The session broker's settings (docs/database-sessions.md, Appendix A): one
+ * budget of database sessions per database, shared by every connection, lane
+ * and path that opens one there. Postgres only for now; other drivers keep
+ * their own pools.
+ */
+export const sessions = [
+   setting({
+      key: "sessions.perDatabase",
+      type: integer({ min: 1 }),
+      default: DEFAULT_SESSIONS_PER_DATABASE,
+      description: "Most sessions this server opens on one database.",
+      notes: "The most sessions this server holds open on one database (host, port and database name; behind an SSH tunnel, the database at the far end), across every connection, environment, lane and path that reaches it: queries, schema and catalog reads, connection tests, builds and DuckDB's own attaches. A connection's `sessionLimit` lowers it for its database, and the lowest among the connections that share a database wins. When every session is busy a caller waits up to `sessions.waitMs` in a queue, then fails with HTTP 503 `CONNECTION_POOL_EXHAUSTED`. Size it with [the sizing rule](connections.md#sizing-the-session-budget): this cap times the servers that reach the database, plus headroom, under the database's `max_connections`. Replaces `postgres.poolMax`, which was per connection and is read as this setting, deprecated.",
+      aliases: {
+         env: ["PUBLISHER_POSTGRES_POOL_MAX"],
+         flags: ["--postgres-pool-max"],
+         file: ["postgres.poolMax"],
+      },
+   }),
+   setting({
+      key: "sessions.total",
+      type: integer({ min: 1 }),
+      default: 64,
+      description: "Most sessions this server opens across all databases.",
+      notes: "The most database sessions this server holds open at once across every database. A login that would cross it closes another database's idle session first, or waits.",
+   }),
+   setting({
+      key: "sessions.waitMs",
+      type: integer({ min: 1 }),
+      default: 10_000,
+      description:
+         "How long a caller waits for a database session before a 503, in ms.",
+      notes: "How long a statement waits in the queue for a session of its database before it fails with HTTP 503 `CONNECTION_POOL_EXHAUSTED` and a `Retry-After`. A package load's schema read that waits it out stops the load with `503 DATABASE_BUSY`.",
+      defaultText: "`10000` (10 s)",
+   }),
+   setting({
+      key: "sessions.queueMax",
+      type: integer({ min: 0 }),
+      default: 100,
+      description: "Callers that may wait per database and lane.",
+      notes: "How many callers may wait for a session per database and lane. One more fails at once with HTTP 503 `CONNECTION_POOL_EXHAUSTED`. `0` lets none wait.",
+   }),
+   setting({
+      key: "sessions.idleMs",
+      type: integer({ min: 0 }),
+      default: 10_000,
+      description: "An idle database session closes after this, in ms.",
+      notes: "How long a session may sit idle before it is closed, so an idle server holds no sessions. `0` closes a session as soon as it is given back.",
+      defaultText: "`10000` (10 s)",
+   }),
+   setting({
+      key: "sessions.maxLifetimeMs",
+      type: integer({ min: 0 }),
+      default: 1_800_000,
+      description:
+         "A database session closes at its next return after this, in ms.",
+      notes: "A session is closed when it is given back after this long since it logged in, busy or not, so a failover or a credential rotation is picked up. `0` sets no limit.",
+      defaultText: "`1800000` (30 min)",
+   }),
+   setting({
+      key: "sessions.loginsPerSecond",
+      type: number({ above: 0 }),
+      default: 5,
+      description: "New sessions a second per database.",
+      notes: "The rate of the token bucket every login to one database goes through. A caller that finds no idle session and no token waits in the queue. A login that fails still spends its token, so a database that refuses logins is not asked faster than this.",
+   }),
+   setting({
+      key: "sessions.loginBurst",
+      type: integer({ min: 1 }),
+      default: 5,
+      description: "Logins a database may take at once above the rate.",
+      notes: "The size of the login token bucket: how many logins one database may take back to back before `sessions.loginsPerSecond` applies.",
+   }),
+   setting({
+      key: "sessions.statementsPerDatabase",
+      type: integer({ min: 1 }),
+      description: "Statements in flight per database.",
+      notes: "The most statements in flight on one database at once. A Postgres session runs one statement at a time, so this binds only when it is set below the session cap. Separately, at most 2 catalog statements (the `metadata` lane) run at once per database, whatever this is.",
+      defaultText: "the database's session cap",
+   }),
+   setting({
+      key: "sessions.breaker",
+      type: boolean(),
+      default: true,
+      description: "Lower a database's session cap when it refuses a login.",
+      notes: "When a database refuses a login for lack of connections (Postgres `53300`, which covers a role's `CONNECTION LIMIT`, or a pooler's refusal), its effective cap drops to the sessions open now less one, at least one, and climbs back by one with each login that succeeds. `false` turns it off.",
+   }),
+   setting({
+      key: "sessions.queryStatementTimeoutMs",
+      type: integer({ min: 0 }),
+      default: (resolving) => resolving.get("query.timeoutMs") as number,
+      description:
+         "statement_timeout of a database session lent to a query, in ms; 0 sets none.",
+      notes: "The `statement_timeout` a session gets while it runs a query. A connection's own `statementTimeoutMilliseconds` wins when it is lower. `0` sets none, leaving the connection's.",
+      defaultText: "{query.timeoutMs}",
+   }),
+   setting({
+      key: "sessions.metadataStatementTimeoutMs",
+      type: integer({ min: 0 }),
+      default: DEFAULT_METADATA_STATEMENT_TIMEOUT_MS,
+      description:
+         "statement_timeout of a database session lent to a catalog read, in ms; 0 sets none.",
+      notes: "The `statement_timeout` a session gets while it runs a schema, catalog or collation read, or a connection test. Shorter than a query's, so a catalog read stuck on a busy database ends instead of holding its session. A connection's own `statementTimeoutMilliseconds` wins when it is lower. `0` sets none, leaving the connection's.",
+      defaultText: "`30000` (30 s)",
+   }),
+];

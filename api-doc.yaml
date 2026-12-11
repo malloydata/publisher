@@ -5381,6 +5381,72 @@ components:
       pattern: "^[a-zA-Z0-9_/.-]+$"
       description: Path pattern supporting slashes, dots, and dashes
 
+    DatabaseSessions:
+      type: object
+      description: >-
+        One database's sessions under the session broker
+        (`GET /api/v0/status` `databases`).
+      required:
+        [name, connections, open, inUse, waiting, cap, capEffective, breaker]
+      properties:
+        name:
+          type: string
+          description: >-
+            The name its metrics carry (`connection` label): the first
+            connection that reached the database.
+        connections:
+          type: array
+          items:
+            type: string
+          description: Every connection that reaches the database now, by name.
+        open:
+          type: integer
+          description: >-
+            Sessions open: in use, idle, being reset, and reserved by DuckDB
+            attaches.
+        inUse:
+          type: integer
+          description: Sessions lent out now, every lane together.
+        waiting:
+          type: integer
+          description: Statements waiting for a session now.
+        cap:
+          type: integer
+          description: >-
+            The database's session cap: `sessions.perDatabase`, or the lowest
+            `sessionLimit` among its connections.
+        capEffective:
+          type: integer
+          description: >-
+            The cap in force now: `cap`, or lower while the refusal breaker is
+            open.
+        breaker:
+          type: string
+          enum: [closed, open]
+          description: >-
+            `open` after the database refused a login for lack of connections,
+            until logins that succeed have raised the cap back to `cap`.
+        findings:
+          type: array
+          description: >-
+            `sessions-cap-too-small`, once per connection whose long-lived
+            DuckDB attach (an attached Postgres database, a DuckLake catalog in
+            Postgres) holds a session of this database while its cap is below
+            2, so its queries wait behind the attach. A warning, never a
+            refusal; each of the environment's packages carries it too. Absent
+            when there is none.
+          items:
+            type: object
+            required: [code, connection, cap, message]
+            properties:
+              code:
+                type: string
+              connection:
+                type: string
+              cap:
+                type: integer
+              message:
+                type: string
     ServerStatus:
       type: object
       description: Current server status and health information
@@ -5594,6 +5660,20 @@ components:
                 description:
                   The last attempt's error, as the database or its driver
                   reported it. Only present alongside transient = true.
+        databases:
+          type: array
+          readOnly: true
+          description: >-
+            The databases this server holds sessions on through its session
+            broker (Postgres today), one entry per database: host, port and
+            database name, the far end of an SSH tunnel, shared by every
+            connection in any environment that names it. Each entry reports its
+            sessions open, in use and waiting, its session cap and the cap in
+            force now, and whether the refusal breaker is open. Named by its
+            connections, never by host or credentials. Absent when the server
+            holds no such database.
+          items:
+            $ref: "#/components/schemas/DatabaseSessions"
         unrecoverable:
           type: array
           readOnly: true
@@ -7416,6 +7496,11 @@ components:
             cannot apply as written, malformed for its field (`error`) or
             inert where it sits (`warn`); one per finding, `model` its file
             and `subject` the query or view it sits on.
+            `sessions-cap-too-small` (`warn`): a connection of the
+            environment, named by `subject`, attaches a Postgres database
+            through DuckDB for as long as it lives, on a database whose session
+            cap is below the 2 such an attach needs; the message names the cap.
+            Never a refusal.
             `render-tag-check-failed`: a model whose render-tag check did
             not finish (it could not be read, `error`, or the validator
             failed, `warn`), so its render-tag findings are unknown rather
@@ -10999,6 +11084,30 @@ components:
             stale tag is dropped, and its next comparison agrees, where an
             inherited tag would differ from a config that writer itself just sent
             and make it re-push on every poll.
+        sessionLimit:
+          type: integer
+          minimum: 1
+          description: >
+            Optional. The most sessions this server opens on this connection's
+            database, overriding `sessions.perDatabase` there. The cap is per
+            database (host, port and database name; behind an SSH tunnel, the
+            database at the far end), shared by every connection, in any
+            environment, that names it: when several set one, the lowest wins.
+            Applies to Postgres connections; other types ignore it for now.
+        pooler:
+          type: string
+          enum: [none, transaction]
+          default: none
+          description: >
+            Optional. `transaction` declares that this connection reaches its
+            database through a transaction-mode pooler (PgBouncer in
+            transaction mode, a cloud proxy), which Publisher cannot detect.
+            Session reuse is then off: every statement gets a session of its
+            own, closed after it, and no per-session setting (a lane's
+            statement timeout, read-only, application name) is applied, since
+            the pooler may run the next statement on another server session.
+            `none`, the default, reuses sessions. Applies to Postgres
+            connections; other types ignore it for now.
         queryMetadata:
           $ref: "#/components/schemas/QueryMetadata"
           description: >-
@@ -11962,6 +12071,36 @@ components:
             (PUBLISHER_QUERY_MAX_RESPONSE_BYTES) or `unserializable` (the
             response could not be serialized at all, so no cap helps). An
             open set: read an unrecognized value as absent. Absent otherwise.
+        pool:
+          type: object
+          description: >-
+            With `reason: CONNECTION_POOL_EXHAUSTED` from the session broker:
+            why no session of the database came free. `connection` and `lane`
+            (`query`, `metadata` or `build`) are what the statement asked for;
+            `cap` is the database's session cap in force; `inUse` and `waiting`
+            the sessions lent and the statements waiting then; `waitedMs` how
+            long it waited; `cause` what it waited on: `queue_full`, `cap`,
+            `breaker` (the cap lowered after a refused login), `lane` (its
+            lane's ceiling, or other lanes' floors), `statements`,
+            `login_rate` or `total` (the server-wide cap). An open set: read an
+            unrecognized `cause` as `cap`. Absent otherwise.
+          required: [connection, lane, cap, inUse, waiting, waitedMs, cause]
+          properties:
+            connection:
+              type: string
+            lane:
+              type: string
+              enum: [query, metadata, build]
+            cap:
+              type: integer
+            inUse:
+              type: integer
+            waiting:
+              type: integer
+            waitedMs:
+              type: integer
+            cause:
+              type: string
         unbuiltReason:
           type: string
           description: >-

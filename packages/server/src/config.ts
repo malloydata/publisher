@@ -903,12 +903,11 @@ export const getMaxConcurrentQueries = (): number =>
    settings.get("query.maxConcurrent");
 
 /**
- * Cap on open sessions for one Postgres connection
- * (`PUBLISHER_POSTGRES_POOL_MAX`, default {@link DEFAULT_POSTGRES_POOL_MAX}).
- * `0` is rejected: the pool could open nothing.
+ * Cap on open sessions for one database (`sessions.perDatabase`, once
+ * `postgres.poolMax`). `0` is rejected: the broker could open nothing.
  */
-export const getPostgresPoolMax = (): number =>
-   settings.get("postgres.poolMax");
+export const getSessionsPerDatabase = (): number =>
+   settings.get("sessions.perDatabase");
 
 /**
  * The client application every Snowflake session reports

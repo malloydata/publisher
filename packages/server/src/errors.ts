@@ -703,6 +703,8 @@ export interface ErrorDetailFields {
    problems?: ReturnType<typeof toQueryTextProblem>[];
    /** A 413 for a result over a cap: which cap. */
    capType?: QueryCapType;
+   /** With `CONNECTION_POOL_EXHAUSTED`: the session broker's account of the wait. */
+   pool?: SessionPoolExhaustion;
 }
 
 /** What {@link internalErrorToHttpError} answers with. */
@@ -863,6 +865,9 @@ export function errorDetailFields(
    if (row.problems) fields.problems = row.problems(e);
    const capType = row.capType?.(e);
    if (capType !== undefined) fields.capType = capType;
+   if (e instanceof ConnectionPoolExhaustedError && e.pool) {
+      fields.pool = { ...e.pool };
+   }
    return Object.keys(fields).length > 0 ? fields : undefined;
 }
 
@@ -1470,10 +1475,50 @@ export class ConnectionPoolExhaustedError extends ConnectionError {
       return "connection_pool_exhausted";
    }
 
-   constructor(message: string) {
+   /** The session broker's account of the wait, the body's `pool`. */
+   readonly pool?: SessionPoolExhaustion;
+
+   constructor(message: string, pool?: SessionPoolExhaustion) {
       super(message, { callerSafe: true });
       this.name = "ConnectionPoolExhaustedError";
+      if (pool) this.pool = pool;
    }
+
+   /** The session broker's refusal, worded from its account of the wait. */
+   static forSessions(
+      pool: SessionPoolExhaustion,
+   ): ConnectionPoolExhaustedError {
+      return new ConnectionPoolExhaustedError(
+         noFreeDatabaseSessionMessage(pool),
+         pool,
+      );
+   }
+}
+
+/**
+ * Why the session broker had no session for a statement
+ * (docs/database-sessions.md §5): the connection and lane it asked for, its
+ * database's cap now, the sessions in use and the statements waiting there,
+ * how long it waited, and what it was waiting on (`cause`): `queue_full`,
+ * `cap`, `breaker` (the cap lowered after a refused login), `lane` (its
+ * lane's ceiling, or another lane's floor), `statements`, `login_rate` or
+ * `total` (the server-wide cap).
+ */
+export interface SessionPoolExhaustion {
+   connection: string;
+   lane: "query" | "metadata" | "build";
+   cap: number;
+   inUse: number;
+   waiting: number;
+   waitedMs: number;
+   cause:
+      | "queue_full"
+      | "cap"
+      | "breaker"
+      | "lane"
+      | "statements"
+      | "login_rate"
+      | "total";
 }
 
 /**
@@ -1601,13 +1646,15 @@ export class StoreUnrecoverableError extends DuckDBInstanceUnrecoverableError {
  */
 const NO_FREE_DATABASE_SESSION = "has no free database session";
 
-/** The message a {@link ConnectionPoolExhaustedError} for connection `name` carries. */
+/** The message a {@link ConnectionPoolExhaustedError} for `pool.connection` carries. */
 export function noFreeDatabaseSessionMessage(
-   name: string,
-   max: number,
-   waitSeconds: number,
+   pool: SessionPoolExhaustion,
 ): string {
-   return `Connection '${name}' ${NO_FREE_DATABASE_SESSION}: this server opens at most ${max} at a time for it, and none came free within ${waitSeconds} s. Retry once fewer queries are running on this connection.`;
+   const why =
+      pool.cause === "queue_full"
+         ? `${pool.waiting} statements were already waiting for one`
+         : `none came free within ${pool.waitedMs / 1000} s`;
+   return `Connection '${pool.connection}' ${NO_FREE_DATABASE_SESSION} for its ${pool.lane} lane: this server opens at most ${pool.cap} on its database, across every connection that reaches it, and ${why}. Retry once fewer statements are running on that database.`;
 }
 
 /**
@@ -4047,7 +4094,7 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
          advice: "fixed",
          suggestions: [
             "Retry shortly; this clears as other queries on the connection finish.",
-            "If it persists, run fewer queries at once on this connection, or ask the operator to raise PUBLISHER_POSTGRES_POOL_MAX.",
+            "If it persists, run fewer queries at once on that database, or ask the operator to raise PUBLISHER_SESSIONS_PER_DATABASE (or the connection's sessionLimit).",
          ],
       },
    },
@@ -4230,7 +4277,7 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
          advice: "fixed",
          suggestions: [
             "Retry in a minute or two: the package's database was busy, and the package itself may be fine.",
-            "If this persists, reduce the load on that database, or raise PUBLISHER_POSTGRES_POOL_MAX when the message says this server opened all the sessions it may.",
+            "If this persists, reduce the load on that database, or raise PUBLISHER_SESSIONS_PER_DATABASE when the message says this server opened all the sessions it may.",
          ],
       },
       mcpSetup: "resource",
