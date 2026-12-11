@@ -260,13 +260,14 @@ export class PackageMaterialization {
 
    /**
     * The build plan as a host reads it (`GET …/build-plan`): the persist
-    * plan, with each `#(index)` dimension's upstreams rendered against it,
-    * and the package's extracts. A package that declares no persist source
-    * answers an empty persist plan, its indexes listed all the same.
+    * plan with the package's extracts joined, and each `#(index)`
+    * dimension's upstreams rendered against both. A package that declares
+    * no persist source answers an empty persist plan, its indexes listed all
+    * the same.
     */
    getServedBuildPlan(): BuildPlan {
-      return this.plan.servedBuildPlan(
-         this.withIndexUpstreams(this.plan.buildPlan ?? EMPTY_SERVED_PLAN),
+      return this.withIndexUpstreams(
+         this.plan.servedBuildPlan(this.plan.buildPlan ?? EMPTY_SERVED_PLAN),
       );
    }
 
@@ -327,7 +328,7 @@ export class PackageMaterialization {
          );
       }
       this.indexedPlans = new WeakMap();
-      return this.renderIndexes(this.plan.buildPlan ?? EMPTY_PLAN).unknown;
+      return this.renderIndexes(this.servedOrPersistPlan()).unknown;
    }
 
    /**
@@ -343,6 +344,19 @@ export class PackageMaterialization {
          this.indexedPlans.set(plan, rendered);
       }
       return rendered;
+   }
+
+   /**
+    * The plan as served, its extracts joined; the persist plan alone while
+    * the extract plan is still being made.
+    */
+   private servedOrPersistPlan(): BuildPlan {
+      const persist = this.plan.buildPlan ?? EMPTY_PLAN;
+      try {
+         return this.plan.servedBuildPlan(persist);
+      } catch {
+         return persist;
+      }
    }
 
    /** See `declaredSourceIn` (plan/index_upstreams.ts). */

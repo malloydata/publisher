@@ -208,6 +208,40 @@ describe("renderIndexes", () => {
       ).toEqual(["r1"]);
    });
 
+   it("lists each planned extract whose address is a table the reach reads, and drops a refused one", () => {
+      const X = testSourceID("orders_q", "p", "m.malloy");
+      const Y = testSourceID("other_q", "p", "m.malloy");
+      const extract = (sourceID: string, address: string) => ({
+         ...planned({ [sourceID]: address })[sourceID],
+         connectionName: "pg",
+         extract: { address } as never,
+      });
+      const e = entry({
+         bound: [],
+         reachable: [],
+         tables: ["orders__x0123456789abcdef", "public_orders"],
+      });
+      const sources = {
+         [X]: extract(X, "orders__x0123456789abcdef"),
+         [Y]: extract(Y, "other__xfedcba9876543210"),
+         // A persist source whose address equals a table name is not an extract.
+         ...planned({ [A]: "public_orders" }),
+      };
+      expect(render(e, plan({ sources }))).toEqual([
+         "orders__x0123456789abcdef",
+      ]);
+      // Refused: no table, so no run changes the index through it.
+      expect(
+         render(
+            e,
+            plan({
+               sources: {},
+               refusedSources: { [X]: { reason: "extract_finding" } as never },
+            }),
+         ),
+      ).toEqual([]);
+   });
+
    it("is null for an unknown reach, and sorts the entries by model, source and field", () => {
       const out = renderIndexes(
          [
@@ -473,15 +507,16 @@ describe("the reach of each indexed source", () => {
 
 describe("planStoresNothing", () => {
    it("is true only for a derived plan with no stored source of any kind", () => {
-      expect(planStoresNothing(true, null, [], {})).toBe(true);
-      expect(planStoresNothing(true, plan(), [], {})).toBe(true);
-      expect(planStoresNothing(false, null, [], {})).toBe(false);
+      expect(planStoresNothing(true, null, [], {}, false)).toBe(true);
+      expect(planStoresNothing(true, plan(), [], {}, false)).toBe(true);
+      expect(planStoresNothing(false, null, [], {}, false)).toBe(false);
       expect(
          planStoresNothing(
             true,
             plan({ sources: planned({ [A]: "x" }) }),
             [],
             {},
+            false,
          ),
       ).toBe(false);
       expect(
@@ -490,6 +525,7 @@ describe("planStoresNothing", () => {
             plan({ refusedSources: { [A]: { reason: "x" } as never } }),
             [],
             {},
+            false,
          ),
       ).toBe(false);
       expect(
@@ -498,6 +534,7 @@ describe("planStoresNothing", () => {
             plan({ omittedSources: [{ sourceID: A } as never] }),
             [],
             {},
+            false,
          ),
       ).toBe(false);
       expect(
@@ -506,10 +543,15 @@ describe("planStoresNothing", () => {
             plan({ omittedFiles: [{ file: "m.malloy" } as never] }),
             [],
             {},
+            false,
          ),
       ).toBe(false);
       // A source skipped because its connection did not resolve.
-      expect(planStoresNothing(true, null, ["warehouse"], {})).toBe(false);
-      expect(planStoresNothing(true, null, [], { [R]: A })).toBe(false);
+      expect(planStoresNothing(true, null, ["warehouse"], {}, false)).toBe(
+         false,
+      );
+      expect(planStoresNothing(true, null, [], { [R]: A }, false)).toBe(false);
+      // An extract, planned or refused: an index reading it must be walked.
+      expect(planStoresNothing(true, null, [], {}, true)).toBe(false);
    });
 });
