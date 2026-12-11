@@ -219,7 +219,7 @@
  * Every name and value in the generated text goes through `malloy_text`.
  */
 
-import { parseSourceID } from "../../source_id";
+import { parseSourceID } from "../../source_identity";
 import { storesOwnOutput } from "../domain/identity_build";
 import {
    type MaterializePlan,

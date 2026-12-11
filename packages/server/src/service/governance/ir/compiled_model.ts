@@ -64,6 +64,10 @@ export function sourceDefOf<T extends { _sourceDef: unknown }>(
 export function exploreOf<T extends { _explore: unknown }>(
    source: T,
 ): T["_explore"] {
+   // MALLOY-GAP(unfiled): PersistSource.explore. The public route,
+   // Model.getExploreByName(source.name), resolves a persisted dependency
+   // that is in no namespace to another source of that name
+   // (persist_source_columns.spec.ts).
    return source._explore;
 }
 
@@ -75,6 +79,9 @@ export function exploreOf<T extends { _explore: unknown }>(
 export function outputColumnsOf(source: {
    _explore: { structDef: unknown };
 }): [string | undefined, string | undefined, string | undefined][] {
+   // MALLOY-GAP(unfiled): a public numeric subtype on NumberField (integer or
+   // float); the public Field reads only `number`, and `intrinsicFields`
+   // leaves out the fields an `extend` computes, which this list keeps.
    const fields =
       (source._explore.structDef as { fields?: unknown[] }).fields ?? [];
    return fields.map((f) => {

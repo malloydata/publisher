@@ -1,7 +1,14 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import { causeChain, hasDeterministicMarker } from "./driver_errors";
+import {
+   causeChain,
+   hasDeterministicMarker,
+   PERMANENT_CODE,
+   PERMANENT_CODES,
+   TRANSIENT_CODES,
+   TRANSIENT_ERROR_NUMBERS,
+} from "./driver_errors";
 import {
    ConnectionPoolExhaustedError,
    DatabaseBusyError,
@@ -120,46 +127,12 @@ function transientMessage(message: string | undefined): boolean {
    return TRANSIENT_MESSAGES.some((re) => re.test(driverMessage));
 }
 
-/**
- * Postgres SQLSTATEs and driver codes that decide the class whatever the
- * message says. Never transient:
- * - class 28, a refused login: the credentials are wrong;
- * - 3D000, the database does not exist;
- * - 53100, disk full: it does not clear by itself in a retry's time;
- * - 57014, the statement was canceled by its timeout: it already waited, and
- *   would only wait again.
- */
-const PERMANENT_CODES = new Set(["3D000", "53100", "57014"]);
-const PERMANENT_CODE = /^28[0-9A-Z]{3}$/;
-
-/**
- * Transient: a database at its connection limit (53300), shutting down,
- * crashed or not yet accepting sessions (57P01, 57P02, 57P03), a session lost
- * (08006, 08003) or never established (08001), and Node's socket failures
- * for the same: a reset, a refused connect, a timed-out connect or a pipe
- * that broke, and a DNS lookup that could not answer now (`EAI_AGAIN`; a name
- * that does not resolve, `ENOTFOUND`, is a wrong host and is permanent).
- * MySQL's too many connections (1040) and Azure SQL's request and session
- * limits (10928, 10929) are the same condition on those databases.
- */
-const TRANSIENT_CODES = new Set([
-   "53300",
-   "57P01",
-   "57P02",
-   "57P03",
-   "08006",
-   "08003",
-   "08001",
-   "ECONNRESET",
-   "ECONNREFUSED",
-   "ETIMEDOUT",
-   "EPIPE",
-   "EAI_AGAIN",
-   "ER_CON_COUNT_ERROR",
-]);
-
-/** mysql2's `errno` and tedious's `number` for the codes above. */
-const TRANSIENT_ERROR_NUMBERS = new Set([1040, 10928, 10929]);
+// The code tables (PERMANENT_CODES, PERMANENT_CODE, TRANSIENT_CODES,
+// TRANSIENT_ERROR_NUMBERS) live in driver_errors.ts beside the other driver
+// codes. This load policy reads them its own way: EHOSTUNREACH and
+// ENETUNREACH are unreachable to classifyDriverError (a query answers them
+// as retryable) but are not in TRANSIENT_CODES, so a load does not retry
+// them. Kept as it is here; aligning the two is a behaviour change.
 
 function verdictOfCode(error: Error): boolean | undefined {
    const { code, errno, number } = error as Error & {
@@ -177,6 +150,7 @@ function verdictOfCode(error: Error): boolean | undefined {
    return undefined;
 }
 
+// MALLOY-GAP(unfiled): ConnectionErrorKind from each db-* driver
 /**
  * The wordings of {@link PERMANENT_CODES}, for an error whose code was
  * dropped. Read before the transient ones.
@@ -189,6 +163,7 @@ const PERMANENT_MESSAGES = [
    /^could not (extend|write to) file /,
 ];
 
+// MALLOY-GAP(unfiled): ConnectionErrorKind from each db-* driver
 /**
  * The wordings of {@link TRANSIENT_CODES}, and of the drivers and poolers
  * that raise the same conditions with no code.

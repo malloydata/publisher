@@ -12,7 +12,7 @@
  * strict miss by the author's source.
  */
 
-import { parseSourceID } from "../../source_id";
+import { parseSourceID } from "../../source_identity";
 import { errorCodeOf } from "../../../error_code";
 import { plannedModelDefOf } from "../../governance/ir/compiled_model";
 import type {

@@ -16,6 +16,7 @@
  * owned by the role that owns the catalog and its grants keep applying.
  */
 
+import { isDuckDBOutOfMemory } from "../driver_errors";
 import { settings } from "../settings";
 import type { DuckDBConnection } from "@malloydata/db-duckdb";
 import { createHash, randomUUID } from "crypto";
@@ -62,7 +63,7 @@ import { parseS3Endpoint } from "./gcs_s3_utils";
 import { canonicalSha } from "./package_revision";
 import { redactSecrets } from "../redaction";
 import { errMessage } from "../utils";
-import { quoteIdentifier } from "./quoting";
+import { quoteIdentifier, sqlString } from "./quoting";
 import { reservedCatalogNameRefusal } from "./reserved_catalog_names";
 import { refuseUnderSimulation } from "./simulation";
 import { containsStatementSeparator } from "./single_select";
@@ -459,10 +460,10 @@ export function connectionStringAsRole(
 }
 
 /** A Postgres string literal, for SQL sent through `postgres_query`. */
-const pgLiteral = (value: string) => `'${value.replace(/'/g, "''")}'`;
+const pgLiteral = (value: string) => sqlString(value, "postgres");
 
 /** Postgres's own identifier quoting, for SQL sent through `postgres_query`. */
-const pgIdent = (name: string) => `"${name.replace(/"/g, '""')}"`;
+const pgIdent = (name: string) => quoteIdentifier(name, "postgres");
 
 export class CatalogAdmin {
    /** This process's pool for heavy writes; specs hold a slot through it. */
@@ -1859,9 +1860,7 @@ export class CatalogAdmin {
       if (
          !(mapped instanceof Error) ||
          mapped instanceof CatalogAdminError ||
-         !/Out of Memory Error|failed to offload|failed to pin block|max_temp_directory_size/.test(
-            mapped.message,
-         )
+         !isDuckDBOutOfMemory(mapped.message)
       ) {
          return null;
       }

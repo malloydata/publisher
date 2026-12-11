@@ -78,6 +78,24 @@ Picked values are bound as givens rather than pasted into query text, and the fi
 
 ![The storefront HTML data app](../../docs/screenshots/storefront-data-app.png)
 
+## Value search
+
+`category`, `brand`, `region` and `customer_city` on `order_items` carry `#(index)`, so a
+`get_context` `dimensional_value` target finds the field that stores a value: `Denver` finds
+`customer_city`, `Outerwear` finds `category`.
+
+For local development, a local server can index a slice of a source instead of all of it.
+`scoped_orders` in `data_app.malloy` filters on the `REGION` given, so listing a region in the
+server's `publisher.config.json` indexes only that region's values there:
+
+```json
+"retrieval": { "dimensionValues": { "givens": { "storefront": { "REGION": "West" } } } }
+```
+
+After a restart, `Denver` is found on `scoped_orders` and `Miami` is not; both are still found on
+`order_items`, which does not use `REGION`. See
+[Narrowing the value index for local development](../../docs/configuration.md#narrowing-the-value-index-for-local-development).
+
 ## Try it
 
 `storefront` ships in Publisher's default config, so with the server running just open

@@ -10,7 +10,7 @@
  * manifest (rollup_compile.ts, persisted_view_compile.ts).
  */
 
-import { parseSourceID } from "../../source_id";
+import { parseSourceID } from "../../source_identity";
 import * as path from "path";
 import { fileURLToPath, pathToFileURL } from "url";
 import type { PersistSource } from "@malloydata/malloy";

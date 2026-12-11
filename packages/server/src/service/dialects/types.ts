@@ -244,6 +244,15 @@ export interface Introspector {
       tableNames?: string[],
    ): Promise<ApiTable[]>;
    /**
+    * Whether {@link tables} puts a catalog or database in front of
+    * `schemaName` in each table's `resource` (`<catalog>.<schema>.<table>`).
+    * Absent: it never does, and writes `<schema>.<table>`.
+    */
+   listedPathHasCatalog?(
+      connection: ApiConnection,
+      schemaName: string,
+   ): boolean;
+   /**
     * A table's stats, answered by another server: the `publisher` type
     * forwards the connection resource's `stats` route to its remote
     * connection. Absent on a direct connection, which Publisher's own

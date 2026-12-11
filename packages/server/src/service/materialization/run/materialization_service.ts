@@ -29,10 +29,7 @@ import {
    PackageVersionError,
    UnconfiguredConnectionError,
 } from "../../../errors";
-import {
-   quoteManifestTablePath,
-   UnquotableIdentifierError,
-} from "../../quoting";
+import { TablePath, UnquotableIdentifierError } from "../../quoting";
 import { isUsableTableName } from "./manifest_loader";
 import { logger } from "../../../logger";
 import type { MaterializationMode } from "../../../materialization_metrics";
@@ -525,6 +522,12 @@ interface RunInstructions {
    rebuiltToVerify?: ReadonlySet<string>;
    /** The extract generations the run builds, in the extract lane. */
    extracts: ExtractBuildOrder[];
+   /**
+    * A standalone run of named sources: every entry of the most recent
+    * manifest it neither builds nor carries itself (extracts included),
+    * carried forward as it is, so what serves keeps serving. Empty otherwise.
+    */
+   untouched?: Record<string, ManifestEntry>;
 }
 
 /** What the instructed build returned. */
@@ -896,7 +899,10 @@ export class MaterializationService {
          versions,
          orchestrated,
          buildInstructions,
+         sourceNames,
       } = await this.resolveRunTarget(environmentName, packageName, options);
+      // The names it builds, as the plan names them.
+      options = { ...options, sourceNames };
 
       // The slot the run holds while it is active. An auto-run of a `scope:
       // package` package writes the tables every version shares, so one runs
@@ -1067,7 +1073,19 @@ export class MaterializationService {
       // An extract plan still being made refuses the run before it starts,
       // retryably (503, Retry-After): a standalone run builds the extracts
       // it names, and instructions are checked against it.
-      pkg.getExtractPlan?.();
+      const extractPlan = pkg.getExtractPlan?.() ?? [];
+      // A standalone run of named sources builds only what it names: a name
+      // the package does not declare would build nothing and read as done.
+      // A persisted view or query may be named as its author wrote it.
+      const sourceNames =
+         !orchestrated && options.sourceNames?.length
+            ? declaredSourceNames(
+                 options.sourceNames,
+                 pkg.getBuildPlan(),
+                 extractPlan,
+                 packageName,
+              )
+            : options.sourceNames;
       if (orchestrated) {
          // Validate against the plan the run will build from: a connection
          // edit re-derives it (build_plan_connection_refresh.spec.ts), and so
@@ -1145,6 +1163,7 @@ export class MaterializationService {
          versions,
          orchestrated,
          buildInstructions,
+         sourceNames,
       };
    }
 
@@ -1402,10 +1421,10 @@ export class MaterializationService {
             }
          }
 
-         const derived = await this.deriveRunInstructions(
+         const derived = await this.withUntouchedCarried(
             run,
             target,
-            incremental,
+            await this.deriveRunInstructions(run, target, incremental),
          );
          const { instructions } = derived;
          await this.claimRunTables(run, target, instructions, state);
@@ -1767,6 +1786,7 @@ export class MaterializationService {
             id,
             reader,
          );
+
          // Each incremental source's newest entry, over the bound
          // manifest's: a run of some sources binds a manifest naming only
          // those, while an extension's last read and its parent's last
@@ -1896,6 +1916,37 @@ export class MaterializationService {
          renamed,
          ...(rebuiltToVerify ? { rebuiltToVerify } : {}),
          extracts: await this.extractOrders(run, target),
+      };
+   }
+
+   /**
+    * `derived`, with what a standalone run of named sources leaves untouched
+    * (`RunInstructions.untouched`): it writes a whole manifest all the same,
+    * so every entry of the most recent one it neither builds nor carries is
+    * carried forward as it is. Any other run is returned as it is.
+    */
+   private async withUntouchedCarried(
+      run: RunScope,
+      target: RunTarget,
+      derived: RunInstructions,
+   ): Promise<RunInstructions> {
+      const { id, packageName, opts, orchestrated } = run;
+      if (orchestrated || !opts.sourceNames?.length) return derived;
+      const prior = await this.committer.mostRecentEntries(
+         target.environmentId,
+         packageName,
+         id,
+         target.reader,
+      );
+      return {
+         ...derived,
+         untouched: untouchedEntries(
+            prior,
+            derived.carried,
+            derived.instructions,
+            derived.extracts,
+            target,
+         ),
       };
    }
 
@@ -2035,6 +2086,14 @@ export class MaterializationService {
       derived: RunInstructions,
       built: InstructedBuildResult,
    ): Promise<InstructedBuildResult> {
+      // A run of named sources carries forward what it did not touch,
+      // beneath what it built.
+      if (derived.untouched && Object.keys(derived.untouched).length > 0) {
+         built = {
+            ...built,
+            entries: { ...derived.untouched, ...built.entries },
+         };
+      }
       if (derived.extracts.length === 0) return built;
       const { environment } = target;
       const extracts = await buildExtracts(derived.extracts, {
@@ -2679,7 +2738,7 @@ export class MaterializationService {
          throw databaseAccessFailure(error) ?? error;
       }
       try {
-         quoteManifestTablePath(tableName, connection.dialectName);
+         TablePath.renderManifest(tableName, connection.dialectName);
       } catch (error) {
          if (error instanceof UnquotableIdentifierError) {
             throw new InvalidArgumentError(error.message);
@@ -2775,4 +2834,91 @@ export function incompatibleTablesOf(
       "function"
       ? pkg.incompatibleTables(prior)
       : new Set(Object.keys(prior ?? {}));
+}
+
+/**
+ * A standalone run's `sourceNames` as its build plan names them: each a
+ * planned or refused source of its build plan, an extract's query, or a
+ * persisted view's or query's name as its author wrote it (`r2 -> v`, `mq`;
+ * `authorName`), which is read as its build source's name. Refuses (400)
+ * any name the package does not declare. Not checked while the plan is
+ * unavailable, which the run reports itself.
+ */
+function declaredSourceNames(
+   sourceNames: readonly string[],
+   plan: {
+      sources?: Readonly<Record<string, { name: string; authorName?: string }>>;
+      refusedSources?: Readonly<Record<string, { name: string }>>;
+   } | null,
+   extracts: readonly { queryName: string }[],
+   packageName: string,
+): string[] {
+   if (!plan) return [...sourceNames];
+   /** Each name a caller may write, to the name the run builds by. */
+   const named = new Map<string, string>();
+   for (const s of Object.values(plan.sources ?? {})) {
+      named.set(s.name, s.name);
+      if (s.authorName !== undefined) named.set(s.authorName, s.name);
+   }
+   for (const s of Object.values(plan.refusedSources ?? {})) {
+      named.set(s.name, s.name);
+      const author = authorNameOfBuildSource(s.name);
+      if (author !== undefined && !named.has(author)) named.set(author, s.name);
+   }
+   for (const e of extracts) named.set(e.queryName, e.queryName);
+   const unknown = [...new Set(sourceNames)].filter((n) => !named.has(n));
+   if (unknown.length > 0) {
+      throw new BadRequestError(
+         `sourceNames names ${unknown.length === 1 ? "a source" : "sources"} package ${packageName} does not declare: ${unknown.map((n) => `"${n}"`).join(", ")}. Name a persist, #(materialize) or rollup source of its build plan, a persisted view or query as its author wrote it, or an extract's query.`,
+      );
+   }
+   return [...new Set(sourceNames.map((n) => named.get(n)!))];
+}
+
+/**
+ * The author's name of a persisted view's or query's generated build source
+ * (`tq__v1__view` → `tq -> v1`, `q1__query` → `q1`), as `authorName` names
+ * it; undefined for any other name.
+ */
+function authorNameOfBuildSource(name: string): string | undefined {
+   const view = /^(.+)__(.+)__view$/.exec(name);
+   if (view) return `${view[1]} -> ${view[2]}`;
+   return /^(.+)__query$/.exec(name)?.[1];
+}
+
+/**
+ * Of `prior` (the most recent manifest's entries), those a run of named
+ * sources leaves as they are: not carried or rebuilt by its instructions,
+ * not an extract it builds, and still at an address the package plans and
+ * does not refuse (a source of its build plan, or an extract it declares),
+ * so nothing it no longer declares, or now refuses, is carried.
+ */
+function untouchedEntries(
+   prior: Readonly<Record<string, ManifestEntry>>,
+   carried: Readonly<Record<string, ManifestEntry>>,
+   instructions: readonly BuildInstruction[],
+   extracts: readonly ExtractBuildOrder[],
+   target: RunTarget,
+): Record<string, ManifestEntry> {
+   const touched = new Set<string>([
+      ...Object.keys(carried),
+      ...instructions.map((i) => i.sourceEntityId),
+      ...extracts.map((e) => e.planned.sourceEntityId),
+   ]);
+   // A source the plan holds but also refuses (a rollup refused for its
+   // gate stays in `sources`): a full run would not carry its table, so
+   // neither does this.
+   const plan = target.pkg.getBuildPlan();
+   const refused = plan?.refusedSources ?? {};
+   const planned = new Set<string>([
+      ...Object.entries(plan?.sources ?? {})
+         .filter(([sourceID]) => !(sourceID in refused))
+         .map(([, s]) => s.sourceEntityId),
+      ...(target.pkg.getExtractPlan?.() ?? []).map((e) => e.sourceEntityId),
+   ]);
+   return Object.fromEntries(
+      Object.entries(prior).filter(
+         ([address]) => !touched.has(address) && planned.has(address),
+      ),
+   );
 }

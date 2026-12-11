@@ -64,10 +64,6 @@ const ALLOWED: Record<string, Record<string, string>> = {
       "else if (!group.includes(source.name)) group.push(source.name);":
          "aliases grouped per address for rebinding by name in Malloy text",
    },
-   "serve_verdicts.ts": {
-      ": [...ids].some((id) => id.startsWith(`${sourceName}@`));":
-         "a verdict fact with no sourceID, matched by the name its sourceIDs start with; migrate with the verdict facts to sourceID",
-   },
 };
 
 function sources(dir: string): string[] {

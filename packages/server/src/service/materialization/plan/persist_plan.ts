@@ -13,7 +13,7 @@
  * Pure: it reads a compiled model's contents.
  */
 
-import { parseSourceID } from "../../source_id";
+import { parseSourceID } from "../../source_identity";
 import { Annotations } from "@malloydata/malloy";
 import {
    PERSIST_NOT_BUILT_CODE,

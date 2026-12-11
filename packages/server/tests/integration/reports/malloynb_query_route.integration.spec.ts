@@ -71,7 +71,9 @@ const outcomeOf = (
    };
 };
 
-const NOT_QUERYABLE = /^Query target is not queryable\./;
+// The plain 404: the generic sentence, or one naming the caller's own run target.
+const NOT_QUERYABLE =
+   /^(Query target is not queryable\.|No published source named '[^']+' in )/;
 
 describe(".malloynb cells through the query route (E2E)", () => {
    let env: PackageEnv;

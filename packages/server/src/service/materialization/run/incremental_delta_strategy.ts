@@ -13,7 +13,7 @@
  */
 
 import { transactsInScriptingBlock } from "./warehouse_sql";
-import { quoteManifestTablePath } from "../../quoting";
+import { TablePath } from "../../quoting";
 import { ManifestEntry } from "../domain/types";
 import type { DatabaseBuildRequest } from "./tier";
 import { warehouseDeltaTarget } from "./incremental_apply";
@@ -48,7 +48,7 @@ export async function buildDatabaseDelta(
          dialect,
          runner: (sql, options) =>
             connection.runSQL(sql, { ...runOptions, ...options }),
-         quotedTablePath: quoteManifestTablePath(
+         quotedTablePath: TablePath.renderManifest(
             instruction.physicalTableName,
             dialect,
          ),

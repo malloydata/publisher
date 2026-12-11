@@ -10,7 +10,7 @@
  * against the author's edits.
  */
 
-import { parseSourceID } from "../../source_id";
+import { mkSourceID, parseSourceID } from "../../source_identity";
 import { storesOwnOutput } from "../domain/identity_build";
 import { errorCodeOf } from "../../../error_code";
 import type { RefusedReason } from "../domain/types";
@@ -1237,7 +1237,9 @@ async function liftedColumnsOf(
    // the copy's file in place of the author's (the keying rule).
    const declared = parseSourceID(original.sourceID);
    const copyID =
-      compiled && declared ? `${declared.name}@${compiled.url}` : undefined;
+      compiled && declared
+         ? mkSourceID(declared.name, compiled.url)
+         : undefined;
    const fields = (
       Object.values(compiled?.contents ?? {}).find(
          (d) => (d as { sourceID?: unknown } | null)?.sourceID === copyID,

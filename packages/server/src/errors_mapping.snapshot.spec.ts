@@ -29,6 +29,7 @@ import {
    ConnectionFailedError,
    ConnectionNotFoundError,
    ConnectionPoolExhaustedError,
+   QueryResourcesExhaustedError,
    ConnectionSaveError,
    ResultShapeError,
    ResultTruncatedError,
@@ -375,6 +376,14 @@ const CASES: Array<[string, () => unknown]> = [
    ],
    ["StoreUnrecoverableError", () => new StoreUnrecoverableError()],
    ["ResultTruncatedError", () => new ResultTruncatedError(50000, 99000)],
+   [
+      "QueryResourcesExhaustedError",
+      () =>
+         new QueryResourcesExhaustedError(
+            "Query execution failed: this query needed more memory than the server allows.",
+            { spillRefused: true },
+         ),
+   ],
    ["ResultShapeError", () => new ResultShapeError()],
    [
       "DestinationNotFoundError",

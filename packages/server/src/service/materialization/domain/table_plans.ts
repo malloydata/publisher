@@ -18,7 +18,7 @@
  * Pure.
  */
 
-import { parseSourceID } from "../../source_id";
+import { parseSourceID } from "../../source_identity";
 import { contractKeyName } from "./column_contract";
 import type { KeyTypeProbeSides } from "./key_type_probe";
 import type { UpstreamColumn } from "./upstream_schemas";

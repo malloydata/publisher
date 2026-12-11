@@ -13,6 +13,7 @@ import { preview, printable } from "./names";
 import { nodeVersionWarning } from "./node_version";
 import { startVersionCheck, staleScaffolderWarning } from "./registry_check";
 import {
+   AGENT_FILES_LEFT_OUT,
    isSpreadsheet,
    portOverrideCommandFor,
    resetPortOverrideCommandFor,
@@ -28,7 +29,7 @@ interface CliOptions {
    force?: boolean;
 }
 
-const CLIENTS: Host[] = ["claude-code", "cursor"];
+const CLIENTS: Host[] = ["claude-code", "cursor", "none"];
 
 function version(): string {
    try {
@@ -49,7 +50,7 @@ function version(): string {
  * the action runs, so this only narrows the string it hands back.
  */
 function asClient(value: string): Host {
-   return value === "cursor" ? "cursor" : "claude-code";
+   return value === "cursor" || value === "none" ? value : "claude-code";
 }
 
 /**
@@ -746,7 +747,35 @@ export function formatSuccess(result: ScaffoldResult): string {
          )} in the existing publisher.config.json`,
       );
    }
-   if (result.mcpWired) {
+   if (result.host === "none") {
+      // Said rather than left to the reader to notice: with no agent file,
+      // nothing here tells an agent how to start or reach the server.
+      lines.push(
+         `${log.yellow("!")} Wrote no agent files (--client none): ` +
+            AGENT_FILES_LEFT_OUT.join(", "),
+      );
+      if (result.agentFilesHere.length > 0) {
+         lines.push(
+            log.yellow(
+               `! This folder already has ${result.agentFilesHere.join(", ")} ` +
+                  `from an earlier run or your own setup, left as they were.`,
+            ),
+         );
+         lines.push(
+            log.dim(
+               "  An agent session started here still reads them, and they may\n" +
+                  "  name other ports than this run's. Delete them if they are not wanted.",
+            ),
+         );
+      } else {
+         lines.push(
+            log.dim(
+               "  You asked for none, so an agent working here uses only the agent\n" +
+                  "  setup of the folders above this one.",
+            ),
+         );
+      }
+   } else if (result.mcpWired) {
       lines.push(
          `${log.green("✓")} Wired the agent workspace (${result.host}) in ${
             result.cwd
@@ -761,7 +790,9 @@ export function formatSuccess(result: ScaffoldResult): string {
          }, but the MCP endpoint is not wired`,
       );
    }
-   if (result.skillsInstalled > 0) {
+   if (result.host === "none") {
+      // Listed above with the other agent files.
+   } else if (result.skillsInstalled > 0) {
       lines.push(
          `${log.green("✓")} Installed ${log.bold(
             String(result.skillsInstalled),
@@ -775,6 +806,8 @@ export function formatSuccess(result: ScaffoldResult): string {
             " No Malloy skills were installed in .claude/skills/",
       );
    }
+
+   lines.push(...parentWorkspaceWarning(result));
 
    // The checks above are the headline; this is the manifest. scaffold() has
    // always kept it, naming each path as it wrote it and how, and nothing read
@@ -849,8 +882,11 @@ export function formatSuccess(result: ScaffoldResult): string {
       // environments [], the watch mode for it fails to start, and
       // /api/v0/environments/<env>/packages answers 404. Saying so here is the
       // difference between "empty" and "broken" for whoever runs it next.
+      // The same client as this run, or following it writes the agent files
+      // a --client none run left out.
+      const clientFlag = result.host === "none" ? " --client none" : "";
       lines.push(
-         `  ${log.cyan("npx @malloy-publisher/create-malloy-package@latest <name>")}   ${log.dim(
+         `  ${log.cyan(`npx @malloy-publisher/create-malloy-package@latest <name>${clientFlag}`)}   ${log.dim(
             "add a package; the server has nothing to serve without one",
          )}`,
       );
@@ -960,6 +996,12 @@ export function formatSuccess(result: ScaffoldResult): string {
    // The boot it offers is the one this run actually needs: with --init when a
    // reset is pending, since a plain start on new ports would serve the
    // persisted package list and silently omit the package just created.
+   // With --client none, the MCP config already here (if any) is still the one
+   // an agent session started here reads, so it is still the file to edit.
+   const mcpConfigToEdit =
+      result.host === "none"
+         ? result.agentFilesHere.find((file) => file.endsWith("mcp.json"))
+         : result.mcpConfigPath;
    lines.push(
       log.dim(
          `  If port ${result.publisherPort} is taken by a Publisher serving a ` +
@@ -969,7 +1011,9 @@ export function formatSuccess(result: ScaffoldResult): string {
                   ? resetPortOverrideCommandFor(result)
                   : portOverrideCommandFor(result)
             }\n` +
-            `  and edit the url in ${result.mcpConfigPath} to the new MCP port.` +
+            (mcpConfigToEdit === undefined
+               ? `  and point your agent at the new MCP port.`
+               : `  and edit the url in ${mcpConfigToEdit} to the new MCP port.`) +
             // The reset branch above has already said this, at more length.
             (result.needsReset
                ? ""
@@ -1026,6 +1070,19 @@ export function formatSuccess(result: ScaffoldResult): string {
    lines.push("");
    lines.push(log.bold("Connect an agent:"));
    lines.push(`  MCP endpoint http://localhost:${result.mcpPort}/mcp`);
+   if (result.host === "none") {
+      lines.push(
+         log.dim(
+            mcpConfigToEdit === undefined
+               ? "  No MCP config was written here (--client none). Point your agent\n" +
+                    "  at the endpoint above, or add it to the agent setup you already have."
+               : `  --client none left the ${mcpConfigToEdit} already here as it was.\n` +
+                    "  Check that its malloy url names the endpoint above.",
+         ),
+      );
+      lines.push("");
+      return lines.join("\n") + "\n";
+   }
    if (result.mcpMerged) {
       // Both halves of this used to be assumed from mcpMerged alone.
       // "Alongside the servers already in it" was printed over an .mcp.json that
@@ -1162,6 +1219,29 @@ export function formatSuccess(result: ScaffoldResult): string {
 }
 
 /**
+ * One warning when a folder above this one already sets agents up. This run has
+ * written a second set, and a session working under that folder loads both. It
+ * does not change what the run did: the owner's rule is no mode the user cannot
+ * override, so the remedy is named rather than taken.
+ */
+function parentWorkspaceWarning(result: ScaffoldResult): string[] {
+   const parent = result.parentAgentWorkspace;
+   if (parent === undefined) {
+      return [];
+   }
+   return [
+      log.yellow(
+         `! ${printable(parent.dir)} already sets up agents ` +
+            `(${parent.found.join(", ")}).`,
+      ),
+      log.dim(
+         "  A session under it now loads that setup and the files written here.\n" +
+            "  To write no agent files here, use --client none.",
+      ),
+   ];
+}
+
+/**
  * What `npm start` will do, which is not the same sentence in all three cases. A
  * setup-only run into an empty directory deliberately writes `"packages": []`,
  * so promising "with the package in watch mode" described a package the run had
@@ -1253,7 +1333,10 @@ program
    // one. Two meanings of --host in a single generated workspace is a trap, and
    // this package has not shipped, so the name is still free to fix.
    .addOption(
-      new Option("--client <client>", "agent client to wire up")
+      new Option(
+         "--client <client>",
+         "agent client to wire up; none writes no agent files",
+      )
          .choices(CLIENTS)
          .default("claude-code"),
    )
@@ -1276,7 +1359,7 @@ program
          process.stderr.write(
             `\nThe flag that picks the agent client is ${log.cyan(
                "--client",
-            )} (claude-code or cursor).\n` +
+            )} (claude-code, cursor or none).\n` +
                `--host is Publisher's own flag for the address its server binds to.\n\n`,
          );
       }

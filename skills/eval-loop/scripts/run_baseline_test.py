@@ -3115,6 +3115,22 @@ class Recovery(unittest.TestCase):
         self.assertEqual([rb.voided_reason(self.attempts[q]) for q in ("ok", "cut", "dirty")],
                          [None, "truncated", "contaminated"])
 
+    def test_a_failed_run_is_voided_and_answered_again_at_the_same_cap(self):
+        # The answerer errored (the CLI exited with an error, or the server
+        # was dead): run_judge gives it no verdict, so it is answered again.
+        # A finished attempt, judged wrong, is never voided.
+        self.attempts["ok2"] = {"qid": "ok2", "error": "error_during_execution", "cost_usd": 0.1}
+        self.assertEqual(rb.voided_reason(self.attempts["ok2"]), "failed")
+        self.assertIsNone(rb.voided_reason({"qid": "x", "submitted": True, "verdict": "no_match"}))
+        for q in ("ok3", "ok4"):  # three voided of six: at most half
+            self.cases.append({"qid": q})
+            self.attempts[q] = {"qid": q}
+            (self.art / q).mkdir(parents=True)
+        done, seen = self.recover()
+        self.assertEqual(done, ["cut", "dirty", "ok2"])
+        self.assertEqual(seen["ok2"], (30, False))
+        self.assertEqual(rb.recovery_marker(self.out, "ok2")["reason"], "failed")
+
     def test_only_voided_cases_are_answered_again_fresh_and_a_truncated_one_at_double_the_cap(self):
         done, seen = self.recover()
         self.assertEqual(done, ["cut", "dirty"])

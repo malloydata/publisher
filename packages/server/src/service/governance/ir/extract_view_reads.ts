@@ -1,7 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import { parseSourceID } from "../../source_id";
+import { parseSourceID } from "../../source_identity";
 
 /**
  * Which views an extract's compiled query reaches, read from the compiled

@@ -43,8 +43,6 @@ Unchanged:
 
 **[fix] A list or record column that a `#(materialize)` table holds in another type is answered live.** For example, a BigQuery list held as JSON. The answer names the type the table holds, as `#@ persist` did. Read from the table, it could come back as that type.
 
-**[fix] A `#(materialize)` view or named query refused by a load-time check is warned under its own code.** A refusal for a BigQuery `name=` with no dataset, an `@env.` reference, a gate on the source it reads, or a connection that cannot hold a table was warned `persist-view-not-built` or `persist-query-not-built`, as if it were written `#@ persist`. It is now `materialize-view-not-built` or `materialize-query-not-built`; a `#@ persist` view or query keeps its `persist-*` code. The message names the view (`view 'v' of source 's'`) or the query, never its generated build source (`s__v__view`, `q__query`), and gives the fix in the spelling the author wrote. This was found in dev testing.
-
 **[fix] A `#(materialize)` source its file does not export is built.** That is, an `export { … }` list that names others. Its generated build could not import it, so it answered live as `generated_build_failed`.
 
 See [docs/upgrading-to-0.24.md](docs/upgrading-to-0.24.md) for what changes by who has to act, and [docs/materialization-migration.md](docs/materialization-migration.md#upgrading-to-0240-persist-on-a-source-is-materialize).

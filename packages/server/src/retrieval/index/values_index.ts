@@ -102,6 +102,8 @@ export function partitionKeyPart(
    raw: unknown,
    type: string,
 ): string | undefined {
+   // MALLOY-GAP(unfiled): Model.bindGivens (the bound literal for a given's
+   // value). Its own normalization of a caller's value, apart from Malloy's.
    const v = Array.isArray(raw) && raw.length === 1 ? raw[0] : raw;
    if (v === null || v === undefined || Array.isArray(v)) return undefined;
    if (v instanceof Date) {

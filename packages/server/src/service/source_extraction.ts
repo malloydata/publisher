@@ -23,7 +23,7 @@ import * as Malloy from "@malloydata/malloy-interfaces";
 import {
    annotationTexts,
    isOwnDocument,
-   modelAnnotations,
+   modelNoteTexts,
    notePositionKey,
    ownLevelNotes,
    ownLevelNoteTexts,
@@ -229,11 +229,16 @@ export function collectSourceInfos(modelDef: ModelDef): Malloy.SourceInfo[] {
  * `assertNoMisplacedAuthorizeAnnotations`). An unannotated join of a gated
  * source carries Malloy's by-reference copy of that source's gate note,
  * which is not misplaced; see the join handling in the field loop.
+ *
+ * `modelNotes` are the model's `##` note texts at every level of its import
+ * lineage: pass `Model.modelAnnotations.texts()` where a compiled `Model` is
+ * in hand. Omitted, they are folded from `modelDef` ({@link modelNoteTexts}).
  */
 export function extractSourcesFromModelDef(
    modelDef: ModelDef,
    givens: unknown,
    onParseError?: (sourceName: string, err: unknown) => void,
+   modelNotes: readonly string[] = modelNoteTexts(modelDef),
 ): {
    sources: ExtractedSource[];
    filterMap: Map<string, FilterDefinition[]>;
@@ -372,10 +377,7 @@ export function extractSourcesFromModelDef(
    // The model's `##` notes at every level of its import lineage, as the
    // `##(authorize)` refusal below reads them.
    nearMissAuthorize.push(
-      ...collectAuthorizeNearMissesAllRoutes(
-         // MALLOY-GAP: only a ModelDef is in hand and `getModelAnnotations` is unexported.
-         annotationTexts(modelAnnotations(modelDef)) ?? [],
-      ),
+      ...collectAuthorizeNearMissesAllRoutes([...modelNotes]),
    );
    assertNoAuthorizeNearMisses(nearMissAuthorize);
 
@@ -388,8 +390,7 @@ export function extractSourcesFromModelDef(
    // in an imported file is refused too, whatever `##` notes the importer has.
    // At most one finding: a `"file"` finding has no name to tell two apart.
    {
-      // MALLOY-GAP: only a ModelDef is in hand and `getModelAnnotations` is unexported.
-      const fileNoteTexts = annotationTexts(modelAnnotations(modelDef)) ?? [];
+      const fileNoteTexts = [...modelNotes];
       if (containsAuthorizeAnnotationTag(fileNoteTexts)) {
          misplacedAuthorize.push({
             kind: "file",

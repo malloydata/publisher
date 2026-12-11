@@ -15,7 +15,7 @@
  * answers, and returns plans and refusals.
  */
 
-import { parseSourceID } from "../../source_id";
+import { parseSourceID } from "../../source_identity";
 import { storesOwnOutput } from "../domain/identity_build";
 import { refusalKey } from "./refusal_key";
 import { isQueryShaped } from "../domain/query_shaped";

@@ -72,6 +72,7 @@ import {
    type StatementTiming,
    wallClockMs,
 } from "./statement_timing";
+import { sqlString } from "./quoting";
 
 /** The `storageRead` block of an access record. */
 export interface StorageRead {
@@ -459,9 +460,9 @@ export function beginStorageRead(): StorageReadTicket {
 const HTTP_GET_OK = "'type': GET,";
 const HTTP_OK_STATUS = "'status': (OK_200|PartialContent_206)";
 
-/** A SQL string literal. */
+/** A DuckDB string literal. */
 function lit(value: string): string {
-   return `'${value.replace(/'/g, "''")}'`;
+   return sqlString(value, "duckdb");
 }
 
 /**

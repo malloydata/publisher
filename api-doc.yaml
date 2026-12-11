@@ -4115,12 +4115,22 @@ paths:
         This is a long-lived `text/event-stream` connection, not a JSON
         endpoint, and is therefore not surfaced through the generated API
         clients — consume it with an `EventSource`. The stream emits:
-          - `event: hello` (`data: connected`) once on connect.
+          - `event: hello` (`data: connected`) once on connect. Its `id` is
+            the number of `changed` events the package has sent since the
+            server started, so a client that reconnects can tell a change
+            happened while it had no stream open. A server that predates it
+            sends no `id`.
           - `event: mode` (`data: enabled|disabled`) reporting whether watch
             mode is currently active for the environment. When `disabled`, no
             `changed` events will follow until watch mode is started.
-          - `event: changed` (`data: changed`) each time a watched file in the
-            package changes.
+          - `event: changed` each time a watched file in the package changes.
+            Its data is JSON naming the changed files by their path inside the
+            package, `/`-separated, as in `{"paths":["public/app.js"]}`. The
+            publisher.js runtime reloads a page only for a model file,
+            `publisher.json`, a file outside `public/`, or a file the page
+            loaded. An older server sends `data: changed`, with no paths, and
+            a client should reload on it. Its `id` is the package's change
+            count after it.
           - periodic `: heartbeat` comments to keep idle proxies from closing
             the connection.
 
@@ -5051,7 +5061,9 @@ components:
         `Retry-After: 5`) for one connection's full session pool;
         `DATABASE_BUSY` (with `Retry-After: 5`) for a database too busy for a
         package load's schema read; the others name their own.
-        Clients should retry with backoff; under sustained pressure, scale
+        Clients should retry with backoff, except on a reason whose entry
+        under `Error.reason` says a retry fails the same way or may
+        (`QUERY_RESOURCES_EXHAUSTED`, `CONNECTION_UNRECOVERABLE`); under sustained pressure, scale
         out, raise PUBLISHER_MEMORY_MAX_BYTES / PUBLISHER_QUERY_MAX_CONCURRENT,
         or refine the offending queries.
       content:
@@ -12045,6 +12057,19 @@ components:
             here or on another server. A package load whose schema read waited
             out that cap answers it too.
 
+            QUERY_RESOURCES_EXHAUSTED, on a 503 with no `Retry-After`, means
+            the database engine could not finish the query within the memory
+            it may use: it ran out of memory, or it had to spill to disk and
+            could not (a package's sandboxed DuckDB cannot write the encrypted
+            temp file a spill needs). The query is not at fault. The limit is
+            shared by the queries on one instance, so a retry can succeed once
+            the others finish, but a query that alone needs more fails every
+            time, so retry sparingly rather than with the usual backoff. Narrow
+            the query, or raise the limit the message names:
+            PUBLISHER_DUCKDB_MEMORY_LIMIT, or
+            PUBLISHER_DUCKDB_DESTINATION_MEMORY_LIMIT for a stored table's
+            reads when it is set.
+
             DATABASE_BUSY, on a 503 with `Retry-After: 5`, means a package
             load's schema read found one connection's database itself out of
             room (too many connections, out of memory, starting up, shutting
@@ -12332,7 +12357,7 @@ components:
             CONNECTION_CRASHED_BY_QUERY, CONNECTION_SETUP_CRASHED, RESULT_TRUNCATED,
             RESULT_SHAPE_MISMATCH, STORAGE_ACCESS_DENIED, PATH_ACCESS_DENIED,
             STORED_DATA_MISSING, ADMISSION_REFUSED,
-            CONNECTION_POOL_EXHAUSTED, DATABASE_BUSY, ACCESS_DENIED,
+            CONNECTION_POOL_EXHAUSTED, QUERY_RESOURCES_EXHAUSTED, DATABASE_BUSY, ACCESS_DENIED,
             INHERITED_FILTER_UNVERIFIED, INDEX_SOURCE_UNBUILT,
             EXTRACT_AWAITING_BUILD, EXTRACT_REFUSED, EXTRACT_EXPIRED,
             EXTRACT_REFINEMENT_REFUSED, EXTRACT_TIMEZONE_REFUSED,
@@ -12545,6 +12570,10 @@ components:
             positions land in the concatenated virtual file. "file" compiles
             the source AS that model, replacing its on-disk content for the
             check — validates an edit before saving, at true file coordinates.
+            It also runs the checks a load runs on each compiled model (a
+            retired route marker, a gated source read inside sql(), an
+            inherited gate the model cannot express), each refusal an error
+            worded as the load words it.
             "package" runs the same worker compiler and file selection as
             reload over every .malloy and .malloynb file, without swapping the
             result into the served package; with a source, importers compile
@@ -12566,7 +12595,13 @@ components:
             when the file names a materialization route or the package plans
             a table). The package's other warnings (storage, bound tables,
             explores, surface and discovery warnings, among others) are not
-            reported. Package diagnostics can name
+            reported, and neither scope runs the checks a load runs over the
+            whole package once it is built (a field outside a source's
+            #(carries), author SQL that is not one SELECT, a join inside a
+            query on an array): only a reload reports those. A source that
+            declares #(authorize) or #(access_filter) is refused with a 400 at
+            every scope; when the gate breaks the grammar the load enforces,
+            the 400 starts with the load's own refusal. Package diagnostics can name
             files hidden from discovery. No rows or SQL are returned, and
             caller-provided source remains subject to authorize gates.
             includeSql is not available at "package".
@@ -13639,6 +13674,27 @@ components:
       properties:
         name:
           type: string
+        authorName:
+          type: string
+          description: >-
+            The name the author wrote, for an entry that is a persisted view's
+            or named query's generated build source (whose `name`, such as
+            `tq__v1__view` or `q1__query`, appears in no model file):
+            `<source> -> <view>` for a view (`tq -> v1`), and the query's name
+            for a named query (`q1`), whether it was declared with
+            `#(materialize)` or `#@ persist`. A host shows it in place of
+            `name`. Absent for every other entry, a plain source's included,
+            whose `name` is the author's.
+        authorTableName:
+          type: string
+          description: >-
+            For a rollup's entry (`origin` `rollup`), the `name=` its author
+            wrote on the `#(rollup)` line, exactly as written
+            (`analytics.orders_by_day`). A host may use it to name the
+            rollup's table after the author's name. `name` is unchanged: it
+            still carries the container and the name Publisher generates.
+            Absent when the `#(rollup)` writes no `name=`, and on every entry
+            that is not a rollup's.
         neverLive:
           type: boolean
           description: >-

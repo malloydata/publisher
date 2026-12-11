@@ -47,6 +47,23 @@ The copy can also be read by its table name, `<connection>.table('<name>')`
 the rules below, but it is not the primary model: nothing checks the string against a declared
 `into=`, so a typo is not reported as one.
 
+**Terms.** The *origin* is the connection the extract query reads. The *destination* is the
+DuckLake catalog the copy is written into: the storage destination over the managed connection
+`into=` names. The *target* is what `into=` names (`credible.orders`). The *address* is the
+extract's content-addressed name, `<table>__x<hash>`, where `<table>` is the target's table part,
+lower-cased
+([The table's name](#the-tables-name)). A
+*generation* is one build of an address: a full one is the table `<address>__g<N>`, an
+incremental one a DuckLake snapshot on its chain's table. A *generated extract* is one the load
+makes from a retired `storage=` declaration.
+
+The extract query runs at its origin, compiled for the origin's dialect, so its functions,
+casts and comparisons are the origin's. Everything else is answered from the copy, in the
+managed database: the target's extension, a reader's filters and joins, and any later stage run
+in DuckDB over the stored rows, with DuckDB's semantics. Where a text column compares
+differently in the two, `#(column) compare=` says so
+([Declaring how a column compares](#declaring-how-a-column-compares)).
+
 ### Gates on an extract's source
 
 ```malloy
@@ -194,8 +211,10 @@ table, fail the load (`extract-not-query`). A source built on a name whose root 
 kept the load from compiling is copied from its text and carries that state as its finding, under
 the outcome rule ([Findings](#findings)): an origin that cannot be reached
 (`extract-origin-unreachable`), or one that answers without what the file reads
-(`extract-origin-incompatible`), never fails the load, and refuses that extract alone until it
-answers. Either way, a generation bound at its address keeps serving.
+(`extract-origin-incompatible`), refuses that extract alone until it answers, while its columns
+can still be predicted. When its query cannot compile against its origin (a table it reads is
+missing, say), the load or publish fails instead, as [Findings](#findings) says. Either way, a
+generation bound at its address keeps serving.
 
 Running the target answers from its stored copy, never live; readers may still write
 `<connection>.table('<name>')`. Another definition that reads the target (`source: x is q extend
@@ -304,6 +323,45 @@ through its leg, as a query would be answered. The extract is built from that an
 
 An extract reads either stored tables or other extracts, never both: a stored table is on the
 origin's connection, an extract's generation on the managed one.
+
+## Stored tables over an extract
+
+A stored table is never built over an extract's copy. A `#(materialize)` source or named query,
+a `#(rollup)`, or a `#@ persist` source or view that builds on, derives from or joins a
+definition reading an extract's target, by name or through `.table()`, is refused alone when the
+package loads: its mechanism's `*-not-built` warning, reason `extract_reader_stored`
+([Refused stored sources](#findings)). The package keeps loading. The refusal is decided from
+the text, so a build, a refresh or a reload does not lift it. A stored table whose build would
+read an extract's address, such as an extension that stores its own table over a refused one, is
+refused too (`upstream_unread`): no build writes an address, so no build reads one.
+
+So when an extract gets a new generation, nothing stored is rebound or rebuilt, because nothing
+stored holds its rows:
+
+- **A source refused as `extract_reader_stored` answers from the extract.** It has no table of
+  its own. Its queries run over the extract's bound generation, never the origin, and its serve
+  verdict is `extract`. (A source refused as `upstream_unread` reports the serve verdict `live`,
+  with reason `refused`.) Once a newer generation binds, the next query reads it, with no build and no
+  recompile: a reader compiles to the extract's address, and each statement names the
+  generation bound when it runs.
+- **No rebuild is triggered.** Publisher does not rebuild a stored table when an extract it
+  reads gets a new generation, and does not re-address one. That is why it refuses to store one.
+- **A read by physical name is not followed.** A reader that names an extract's generation
+  table by its physical name (the `physical-table-read-by-name` warning) reads that one table.
+  A refresh writes a new generation under a new name, which it does not read, and reclaiming
+  drops the old one.
+
+The other direction, an extract over another extract or over a stored table, is built from
+what it reads ([Chained extracts](#targets-and-running-them), [An extract over a stored
+source](#targets-and-running-them)), but a new upstream starts no build of it either:
+
+- **A standalone run** over the whole package builds a new generation of every extract the
+  package declares and does not refuse, upstreams first, and a chained extract reads the upstream
+  generation built in the same run.
+- **Under a host**, which extracts build, and when, is the host's choice. Each manifest entry's
+  `extract.upstreams` records the upstream generation or stored table its build read, and its
+  `dataAsOf` the oldest of theirs, so a host can compare them with what is bound now. Publisher
+  reports them; it does not act on them.
 
 ## Declaring how a column compares
 
@@ -595,7 +653,9 @@ its place. On a view or a named query `storage=` already fails the load, as
   one that answers without what the file reads (a table it does not hold, a copy the file reads
   through `.table()` not built yet), or refuses the connection for its credentials or
   configuration, is `extract-origin-incompatible`, its message naming the read and the file's
-  compile errors, an author's own included. Unreachable is the
+  compile errors, an author's own included. That holds only while the extract's columns can still
+  be predicted: when its query cannot compile against its origin, the load fails instead
+  ([Findings](#findings)). Unreachable is the
   transient-failure verdict of the driver's error code (each attempt's, for an aggregate of
   them), or of its message when it has none: a refused or lost connection, a connect timeout, and
   a schema read whose driver said nothing; a refused login, an unknown database or host, and a
@@ -665,7 +725,8 @@ its place. On a view or a named query `storage=` already fails the load, as
   stage filters resolved the same way; when any of them cannot be resolved, or a notebook in the
   package imports a model (its cells are not read), every column the rewrite would infer exact is
   refused. An origin that cannot be reached, or that answers without what its query reads, is
-  refused alone the same way.
+  refused alone the same way while the extract's columns can still be predicted; when its query
+  cannot compile against its origin, the load fails ([Findings](#findings)).
 - **Origin state, with a generation bound.** When the declaration has a generation bound at its
   current address, in the manifest bound at (re)load or, with no manifest, in this server's own
   run store (a standalone run's generation, read before the compile), a finding of its origin's
@@ -830,9 +891,11 @@ its place. On a view or a named query `storage=` already fails the load, as
 
 ## The table's name
 
-Each extract's content address is `<target>__x<hash>`, and each build of it writes a new
-generation, the table `<target>__x<hash>__g<generation>`; a refresh binds the new generation and
-recompiles its readers, and no table is refreshed in place. The address is the target's name
+Each extract's content address is `<table>__x<hash>`, where `<table>` is the target's table part,
+lower-cased, and each build of it writes a new generation, the table
+`<table>__x<hash>__g<generation>`; a refresh binds the new generation, and
+no table is refreshed in place. Binding one recompiles nothing: readers compile to the address,
+and each statement names the generation bound when it runs. The address is the target's name
 lower-cased, so each part of a target matches `^[A-Za-z_][A-Za-z0-9_]*$`: a letter or underscore,
 then letters, digits and underscores. The hash covers:
 
@@ -871,6 +934,12 @@ and the next build writes what a new principal sees, under the same address; row
 caller is the reader's gates' business. Not compute or billing (a warehouse, a billing project, a
 BigQuery location), and not `setupSQL`, which can carry a secret. Pointing a connection at another
 host, database or project changes the address, and the next build writes a new one.
+
+A new address starts with no generation. Whatever moved it (an edit to the query or to a
+definition it reads, its `into=`, or a connection's dataset), its readers answer 409
+`EXTRACT_AWAITING_BUILD` until a generation of the new address is built and bound: a generation
+of the old address is never read in its place. A version that still declares the old query keeps
+its own address, and the generation bound there.
 
 ## Conformance
 
@@ -930,7 +999,7 @@ query-shaped source.
 | Field | | Meaning |
 |---|---|---|
 | `target` | required | `<connection>.<name>`, as `into=` names it (`credible.orders`) |
-| `address` | required | `<name>__x<16 lowercase hex>`, matching `^[a-z0-9_]+__x[0-9a-f]{16}$` ([The table's name](#the-tables-name)). Equal addresses share tables, so a version whose extract is unchanged binds the previous build's table with no build |
+| `address` | required | `<table>__x<16 lowercase hex>`, matching `^[a-z0-9_]+__x[0-9a-f]{16}$` ([The table's name](#the-tables-name)). Equal addresses share tables, so a version whose extract is unchanged binds the previous build's table with no build |
 | `queryName`, or `sourceName` and `viewName`, or `sourceName` | one form, required | the target: a named query, a view of a source, or a query-shaped source |
 | `modelPath` | required | the target's file |
 | `generatedFrom` | exactly for a generated extract | the retired `storage=` declaration it was generated from: `modelPath`, `annotation` (`materialize` or `persist`), and its target form |
@@ -1257,6 +1326,19 @@ hand-written extract and a generated one alike:
 | the origin's state: `extract-origin-unreachable`, `extract-origin-incompatible`, `extract-type-unmapped`, `extract-numeric-unconstrained`, `extract-collation-unacknowledged`, `extract-collation-unsupported`, `extract-watermark-unsupported` | that extract alone is refused: its readers fail `EXTRACT_REFUSED`, `/status` reports it `refused` with its `finding`, and the rest of the package serves | it holds: it stays `bound` and keeps serving that generation, with `finding` set and a package warning naming the finding, and its next build fails without changing what serves |
 | `extract-upstream-refused` | that extract alone is refused, as above | that extract alone is refused: it reads a stored table the build plan refused, and is never built from the origin's raw rows |
 
+**A query that cannot compile against its origin fails the load.** An origin-state finding
+refuses only its extract while the extract's columns can still be predicted: its query compiles,
+so its readers compile against stand-in columns and fail `EXTRACT_REFUSED` when they run. When
+the query cannot compile against its origin (a table it reads is missing, or a column it selects)
+and no generation is bound at its address, there is nothing to predict its columns from, so a
+file that reads its target's columns does not compile: the declaring file of a source target, a
+file that reads `<connection>.table('<name>')`, and any file that imports one of them. The load
+or publish fails with that file's compile error, a 424, and every other extract in the package
+goes unpublished with it. The error names the extract and the read that failed:
+`<target>: extract-origin-incompatible: <origin> could not describe <q>: <the warehouse's error>`,
+as `credible.orders: extract-origin-incompatible: pg could not describe orders: … no_such_table
+…`. Create the table, or fix the query, and publish or reload again.
+
 An extract refused alone by a finding about what its origin holds (every origin-state code but
 `extract-origin-unreachable` and `extract-origin-incompatible`) carries that finding as its plan
 entry's `refusal`, so no build runs it until a load no longer finds it. That refusal stays until
@@ -1272,7 +1354,8 @@ connection opened or from an answer of its origin. So an origin that is down sti
 extract its address: a lookup of the connection that fails, a DuckDB connection whose `ATTACH` of
 a remote database fails, or an origin that refuses every read. On any load, a server's first
 after a restart included, and on a running server alike, a generation bound there holds, as
-above; with nothing bound, that extract alone is refused and the load succeeds. A generated
+above; with nothing bound, that extract alone is refused and the load succeeds, while its columns
+can still be predicted (below). A generated
 extract's hold also needs its decision digest to match. Two cases give no address:
 
 - a connection the environment's configuration does not have: `extract-origin-unconfigured`, a
@@ -1430,6 +1513,13 @@ error body: v0 adds `extract`, and v1 carries the same object as
 which may hold a newer generation. `EXTRACT_REFUSED` belongs to the version itself and is not
 retried, nor are `EXTRACT_REFINEMENT_REFUSED` and `EXTRACT_TIMEZONE_REFUSED` (each a 400), which no
 replica answers.
+
+> **Design note: this changes in 0.24.0.** This page describes today's behaviour. Under the
+> [inputs](inputs.md#5-serving-and-refusal) design, expiry becomes a contract break: at
+> `dataAsOf + freshness.max` Publisher removes the generation's binding, and a reader answers
+> `409 SOURCE_REFUSED` with `load-table-expired` until a newer generation lands and passes the
+> check. Every replica computes that instant from the same binding record, so `EXTRACT_EXPIRED`
+> and its retry on another replica are replaced, in 0.24.0.
 
 The message is
 `<reason>: the extract into <target> (<what> in <file>) cannot answer: <phrase>[ (<detail>)]. Its readers are answered only from its own table, never from its origin or from another table of <connection>.`

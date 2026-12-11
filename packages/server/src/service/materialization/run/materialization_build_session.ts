@@ -43,11 +43,7 @@ import {
    runAsInternalStatement,
    tokenizeDuckDBSQL,
 } from "../../duckdb_lockdown";
-import {
-   quoteIdentifier,
-   quoteManifestTablePath,
-   tablePathParts,
-} from "../../quoting";
+import { quoteIdentifier, TablePath } from "../../quoting";
 import type { TableCollations } from "../domain/collation";
 import { collationCatalogBatches } from "./warehouse_sql";
 import { ContractCaptureFailedError } from "../../../errors";
@@ -1092,10 +1088,10 @@ async function buildOnFederatedSession(
 
    // Qualified with the destination catalog: an unqualified name would land
    // in the session's throwaway in-memory catalog and vanish with it.
-   // quoteManifestTablePath, as the serve side renders the path (an
+   // TablePath.renderManifest, as the serve side renders the path (an
    // already-quoted name is parsed and re-quoted). A mismatch
    // surfaces only at run time, past the live fallback, and 400s every query.
-   const target = quoteManifestTablePath(
+   const target = TablePath.renderManifest(
       storageTablePath(
          destinationName,
          physicalTableName,
@@ -1693,7 +1689,7 @@ async function readCollationsOrFail(
 ): Promise<TableCollations> {
    const faked = fakedCollations();
    if (faked) return faked;
-   const parts = tablePathParts(target, STORAGE_DIALECT);
+   const parts = TablePath.parts(target, STORAGE_DIALECT);
    const [batch] = parts
       ? collationCatalogBatches([{ key: "t", parts }], STORAGE_DIALECT)
       : [];

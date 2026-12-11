@@ -22,7 +22,7 @@
  * It imports nothing from `service/model.ts`, so the load worker can run it.
  */
 
-import { parseSourceID } from "../../source_id";
+import { parseSourceID } from "../../source_identity";
 import type { ExtractReaderStoredSource } from "../domain/plan_input";
 import { namesExtractAddress } from "../domain/extract_generation";
 import { refusalKey } from "./refusal_key";
@@ -36,6 +36,7 @@ import {
 } from "../../governance/ir/compiled_model";
 import type {
    Connection as MalloyConnection,
+   DocumentLocation,
    Model as MalloyModel,
    ModelDef,
    ModelMaterializer,
@@ -55,6 +56,7 @@ import {
 } from "./incremental_policy";
 import { nearMissGateLines } from "./load_gate_text";
 import { modelAnnotationFindings } from "../../model_annotation_findings";
+import { QUERY_METADATA_INVALID_CODE } from "../domain/query_metadata_group";
 import {
    MATERIALIZE_INVALID_CODE,
    MATERIALIZE_NOT_BUILT_CODE,
@@ -78,7 +80,7 @@ import {
    tableOwnerOf,
 } from "./declaration";
 import type { AnnotationFields } from "../domain/types";
-import { ownModelNoteObjects } from "../../annotations";
+import { ownLevelNotes, ownModelNoteObjects } from "../../annotations";
 import { persistNameProblems } from "./persist_annotation_validation";
 import { isSourceDef } from "@malloydata/malloy";
 import { components } from "../../../api";
@@ -410,16 +412,16 @@ export async function resolvePackageConnections(
  * only warnings).
  */
 export async function classifyPersistSourceGate(
-   persistSource: { _sourceDef: SourceDef; sourceID: string },
+   entryPoint: GateEntryPoint,
    modelDef: ModelDef,
    materializer: ModelMaterializer,
    deps: GateClassificationDeps,
    cacheScope: string,
 ): Promise<PersistSourceGateOutcome> {
    try {
-      const entryStruct = sourceDefOf(persistSource) as SourceDef;
+      const def = entryPoint.def;
       const groups = collectEntryPointGates(
-         entryStruct,
+         def,
          modelDef,
          new Set(),
          // This IS the entry point (`treatAsOwnGate`).
@@ -446,7 +448,7 @@ export async function classifyPersistSourceGate(
       );
       return {
          classification,
-         attributed: isAuthorizeAttributedToEntryPoint(persistSource),
+         attributed: isAuthorizeAttributedToEntryPoint(def),
          ...(inheritedRowFilter ? { inheritedRowFilter } : {}),
       };
    } catch (err) {
@@ -455,12 +457,38 @@ export async function classifyPersistSourceGate(
          "persist_gate_unclassified",
          "Failed to classify persist source gate; refusing",
          {
-            sourceID: persistSource.sourceID,
+            sourceID: entryPoint.sourceID,
             code: errorCodeOf(err),
          },
       );
       return { classification: "rejected", attributed: false };
    }
+}
+
+/**
+ * The source whose gate {@link classifyPersistSourceGate} classifies: its
+ * compiled definition and the sourceID it is reported under. An author
+ * source found in its model by sourceID, a persisted query's run target, or
+ * a planned persist source ({@link gateEntryPointOf}).
+ */
+export interface GateEntryPoint {
+   sourceID: string;
+   def: SourceDef;
+}
+
+/**
+ * A planned persist source as a {@link GateEntryPoint}. Its definition is
+ * read when the classification reads it, inside its fail-closed guard.
+ */
+export function gateEntryPointOf(source: PersistSource): GateEntryPoint {
+   return {
+      sourceID: source.sourceID,
+      get def(): SourceDef {
+         // MALLOY-GAP(unfiled): PersistSource.explore (a public Explore, so
+         // the gate walk starts from Explore.structDef, not the private slot)
+         return sourceDefOf(source) as SourceDef;
+      },
+   };
 }
 
 /**
@@ -653,9 +681,27 @@ async function collectGeneratedMaterialize(
          // never run.
          probe: args.materializer,
       });
+   // A `query_metadata` value that is not a string fails the load as the
+   // near-miss scan's finding, at its line with its rewrite
+   // (old_key_forms.ts): the plan's own refusal of it would say the same
+   // thing again, with neither.
+   const typedMetadata = sourceIDsNoting(
+      authorDef,
+      typedQueryMetadataFindings(authorDef),
+   );
    addCompanionOutcome(
       parts,
-      refused.map((r) => materializeRefusalFinding(r, args.modelPath)),
+      refused
+         .filter(
+            (r) =>
+               !(
+                  "malformed" in r.outcome &&
+                  r.outcome.malformed === QUERY_METADATA_INVALID_CODE &&
+                  r.sourceID !== undefined &&
+                  typedMetadata.has(r.sourceID)
+               ),
+         )
+         .map((r) => materializeRefusalFinding(r, args.modelPath)),
       omitted,
       { failure, modelPath: args.modelPath },
    );
@@ -805,7 +851,7 @@ async function authorSourceGate(
    );
    return authorSource
       ? await classifyPersistSourceGate(
-           { _sourceDef: authorSource, sourceID },
+           { def: authorSource, sourceID },
            authorDef,
            args.materializer,
            args.deps,
@@ -886,7 +932,7 @@ async function collectGeneratedRollups(
          rollup: plan,
          ...overStored,
          gate: await classifyPersistSourceGate(
-            source,
+            gateEntryPointOf(source),
             modelDefOf(generated.model),
             generated.materializer,
             deps,
@@ -1122,10 +1168,29 @@ async function collectGeneratedPersistedViews(
          materializer: args.materializer,
          getRuntime: args.getRuntime,
       });
+   // A typed `query_metadata` value on a view's note is the near-miss
+   // scan's line (typedQueryMetadataFindings), never a second one here.
+   const typedAt = locationsOf(typedQueryMetadataFindings(authorDef));
+   const viewNotes = (r: PersistedViewRefusal) => {
+      const def = Object.values(authorDef.contents ?? {}).find(
+         (d) => (d as { sourceID?: unknown }).sourceID === r.sourceID,
+      ) as { fields?: { name?: unknown; as?: unknown }[] } | undefined;
+      const view = def?.fields?.find((f) => (f.as ?? f.name) === r.viewName);
+      return view ? notesOf(view) : [];
+   };
    addCompanionOutcome(
       parts,
       [
-         ...refused.map((r) => persistedViewRefusalFinding(r, args.modelPath)),
+         ...refused
+            .filter(
+               (r) =>
+                  !(
+                     "malformed" in r.outcome &&
+                     typedQueryMetadataRefusal({ code: r.outcome.malformed }) &&
+                     notesHold(viewNotes(r), typedAt)
+                  ),
+            )
+            .map((r) => persistedViewRefusalFinding(r, args.modelPath)),
          ...refusedQueries.map((r) =>
             persistedQueryRefusalFinding(r, args.modelPath),
          ),
@@ -1277,10 +1342,7 @@ async function persistedQueryGate(
          : inlineRunTarget(ctx.authorDef, query.queryName);
    return runTarget
       ? await classifyPersistSourceGate(
-           {
-              _sourceDef: runTarget,
-              sourceID: query.sourceID ?? source.sourceID,
-           },
+           { def: runTarget, sourceID: query.sourceID ?? source.sourceID },
            ctx.authorDef,
            ctx.materializer,
            ctx.deps,
@@ -1318,12 +1380,25 @@ function collectPersistQueryFindings(
    } catch {
       return;
    }
+   // A typed `query_metadata` value on a query's note is the near-miss
+   // scan's line (typedQueryMetadataFindings), never a second one here.
+   const typedAt = locationsOf(
+      typedQueryMetadataFindings(modelDefOf(args.malloyModel)),
+   );
    for (const query of queries) {
       for (const finding of persistQueryKeyFindings(query, args.modelPath)) {
          addAnnotationFinding(parts, finding);
       }
       const invalid = persistQueryInvalidFindings(query, args.modelPath);
-      for (const finding of invalid) addAnnotationFinding(parts, finding);
+      for (const finding of invalid) {
+         if (
+            typedQueryMetadataRefusal(finding) &&
+            notesHold(query.notes, typedAt)
+         ) {
+            continue;
+         }
+         addAnnotationFinding(parts, finding);
+      }
    }
 }
 
@@ -1880,6 +1955,76 @@ function dotDirectoryFiles(
 }
 
 /**
+ * The sourceID of each source in `authorDef` whose own notes hold one of
+ * `findings`' locations: the source each finding is about, by its ID.
+ */
+function sourceIDsNoting(
+   authorDef: ModelDef,
+   findings: readonly { at?: DocumentLocation }[],
+): Set<string> {
+   const at = locationsOf(findings);
+   const ids = new Set<string>();
+   if (at.length === 0) return ids;
+   for (const def of Object.values(authorDef.contents ?? {})) {
+      const sourceID = (def as { sourceID?: unknown }).sourceID;
+      if (typeof sourceID !== "string") continue;
+      if (notesHold(notesOf(def), at)) ids.add(sourceID);
+   }
+   return ids;
+}
+
+/** The locations `findings` carry. */
+function locationsOf(
+   findings: readonly { at?: DocumentLocation }[],
+): DocumentLocation[] {
+   return findings.flatMap((f) => (f.at ? [f.at] : []));
+}
+
+/** An object's own notes (`annotations`), as a model definition carries them. */
+function notesOf(def: unknown): ReturnType<typeof ownLevelNotes> {
+   return ownLevelNotes(
+      (def as { annotations?: Parameters<typeof ownLevelNotes>[0] })
+         .annotations,
+   );
+}
+
+/** Whether one of `notes` spans one of the locations `at`. */
+function notesHold(
+   notes: readonly { at?: DocumentLocation }[],
+   at: readonly DocumentLocation[],
+): boolean {
+   return notes.some((note) =>
+      at.some(
+         (a) =>
+            note.at !== undefined &&
+            a.url === note.at.url &&
+            a.range.start.line >= note.at.range.start.line &&
+            a.range.start.line <= note.at.range.end.line,
+      ),
+   );
+}
+
+/**
+ * The near-miss scan's typed `query_metadata` findings on `#(materialize)`
+ * (old_key_forms.ts), each at its line with its rewrite: where one is, the
+ * plan's own refusal of the same value says the same thing again, with
+ * neither, so it is left out and the load fails with one line.
+ */
+function typedQueryMetadataFindings(
+   authorDef: ModelDef,
+): readonly { at?: DocumentLocation }[] {
+   return modelAnnotationFindings(authorDef).filter(
+      (f) =>
+         f.code === QUERY_METADATA_INVALID_CODE && f.route === "materialize",
+   );
+}
+
+/** Whether `finding` is a plan refusal the near-miss scan already reports. */
+function typedQueryMetadataRefusal(finding: { code?: string }): boolean {
+   return finding.code === QUERY_METADATA_INVALID_CODE;
+}
+
+/**
  * The tables a model's generated companions plan: `#(materialize)` sources,
  * `#@ persist` views and named queries, and rollups. Before the v1
  * walk's early returns: the author's model needs no persistence flag, since
@@ -2078,6 +2223,8 @@ export function deriveBuildPlan(
       | "tableFolds"
       | "upstreamSchemas"
       | "servedThroughFreshness"
+      | "persistedViews"
+      | "persistedQueries"
    > & { addresses: PlanAddresses },
    packageMaterialization?: WirePackageMaterialization | null,
    verdicts: ReadonlyMap<string, TableVerdict> = planVerdicts(compiled),
@@ -2128,6 +2275,7 @@ export function deriveBuildPlan(
             planAddressOf(compiled, sourceID),
             packageMaterialization,
             compiled.upstreamSchemas,
+            authorNameOfPlanned(compiled, sourceID),
          );
       } catch (err) {
          // Reported, so a host does not read the source's absence as its
@@ -2192,10 +2340,15 @@ function wireSourceOf(
    sourceEntityId: string,
    packageMaterialization: WirePackageMaterialization | null | undefined,
    upstreamSchemaReadings: UpstreamSchemaReadings | undefined,
+   authorName?: string,
 ): WirePersistSourcePlan {
    const { source, rollup, modelPath } = table;
    return {
       name: source.name,
+      ...(authorName !== undefined ? { authorName } : {}),
+      ...(rollup?.authorTableName !== undefined
+         ? { authorTableName: rollup.authorTableName }
+         : {}),
       sourceID: source.sourceID,
       connectionName: source.connectionName,
       dialect: source.dialectName,
@@ -2232,6 +2385,21 @@ function wireSourceOf(
       // (extracts are bound at load, not yet planned), so none is marked.
       ...neverLiveField(false),
    };
+}
+
+/**
+ * The name a planned persisted view's or named query's author wrote, as a
+ * refusal names it (`persistedResultSubject`): `<source> -> <view>` for a
+ * view, the query's name for a query; undefined for any other source, and
+ * for a view whose names the plan does not hold.
+ */
+function authorNameOfPlanned(
+   compiled: Pick<CompiledBuildPlan, "persistedViews" | "persistedQueries">,
+   sourceID: string,
+): string | undefined {
+   const view = compiled.persistedViews?.[sourceID];
+   if (view) return `${view.sourceName} -> ${view.viewName}`;
+   return compiled.persistedQueries?.[sourceID]?.queryName;
 }
 
 /** The plan's `upstreamSchemas` for one source; {} when it folds none. */

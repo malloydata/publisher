@@ -7,6 +7,8 @@
  * each quote doubled. Pure.
  */
 
+// MALLOY-GAP(unfiled): Dialect.sqlQuoteIdentifier / Dialect.sqlLiteralString that domain/ can reach without naming a dialect
+
 /** `name` as a DuckDB identifier. */
 export function duckdbIdent(name: string): string {
    return `"${name.replace(/"/g, '""')}"`;

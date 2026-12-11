@@ -152,7 +152,65 @@ its number and a new push cancels the one in flight, while every other event (pu
 replaced and every merged commit is tested. `push:` triggers are `main` only, so a PR branch runs
 once, through `pull_request`. Path filters are not used on `build.yml` or `app-playwright.yml`:
 their jobs are required status checks on `main`, and a filtered-out workflow leaves a required check
-pending forever. A docs-only skip needs an always-run gate job first.
+pending forever.
+
+**A test gate lets the suites skip while their required checks still pass.** Both workflows start
+with a `Test gate` job: a checkout with full history, then the local action `.github/actions/test-gate`
+(`scripts/ci/test-gate.mjs`), which outputs `skip` and a one-line `reason`. It skips for two reasons:
+
+- **A documentation-only change**, on a pull request or in the queue (`scripts/ci/docs-only.mjs`):
+  every file is `.coderabbit.yaml` or a Markdown file at the top level or under `docs/`,
+  `changelog/`, `.changeset/` or `.github/`, added or modified. A deleted or renamed doc, Markdown
+  under `skills/`, `packages/` or `examples/`, and the docs a spec reads (`CHECKED_DOCS`: the root
+  `README.md` and five under `docs/`) all run the suites. `scripts/ci/checked-docs.spec.ts` fails
+  when a spec reads a top-level or `docs/` Markdown file that `CHECKED_DOCS` leaves out. The diff is from the pull request's base
+  (the merge's first parent, as the `Release` check reads it) or the queue's `base_sha`. In the
+  queue that base is `main` or, when entries are queued ahead, the entry ahead, so the diff holds
+  only this entry's changes. The skip relies on the queue's ALLGREEN grouping (the `main-2`
+  ruleset), under which every entry ahead passes its own run; revisit it before any move to
+  HEADGREEN.
+- **In the merge queue only, a run the pull request already did.** A `pull_request` run tests the
+  head merged with its base as it was then, which is the head's own tree only when that merge added
+  nothing. The run records it: its `Test gate` job runs a step, "Tested the head's own tree", only
+  when the merge's tree is the head's (`HEAD^{tree}` equals `HEAD^2^{tree}`). The queue reuses this
+  workflow's newest `pull_request` run at the queued head when three things hold: the queue commit's
+  tree is the head's tree, that step succeeded, and every job the workflow names succeeded in the
+  run's latest attempt. Then the run tested exactly the content being queued. A head that never had
+  a base commit X, tested together with X, is not reused even after X is reverted on `main`. The run
+  and its jobs and steps are read through the Actions API (`actions: read`), not from check runs by
+  name, which any token with `checks: write` could post. Each workflow names only jobs that test:
+  `build.yml` the Linux groups, `Typecheck`, `Lint and check formatting`, `Docker smoke test`,
+  `npx test` and `bun-direct test` (in a run that tested, those two are `runtime_test`), and
+  `app-playwright.yml` the shards. The two gates, `Platform: (ubuntu-latest)` and
+  `Playwright (packages/app)`, also pass on the skip path, so they prove nothing for reuse.
+
+When it skips:
+
+- `Typecheck`, `Lint and check formatting` and `Docker smoke test` are skipped by their `if:`, which
+  a required check counts as passed.
+- `npx test` and `bun-direct test` come from `runtime_test_skipped`, which passes without running.
+  A matrix job skipped by `if:` reports its name unexpanded (`${{ matrix.runtime }} test`), which
+  would leave the required `npx test` pending, so `runtime_test` is skipped and this job takes the
+  names.
+- `cross-platform-tests.yml` takes `skip_tests: true`: the Linux groups skip and
+  `Platform: (ubuntu-latest)` passes. The Playwright shards skip and `Playwright (packages/app)`
+  passes.
+- `Release` and `DCO` are untouched: they run on every change.
+
+The action runs `test-gate.mjs` and `docs-only.mjs` as the target branch has them: the merge's first
+parent on a pull request, and `main` itself (`origin/<base_ref>`) in the queue, never an entry queued
+ahead. So neither a pull request nor an entry ahead can edit the gate to skip tests: an edit takes
+effect once it merges, and a target branch without the gate runs everything. The action file and the workflows come from the change, like every workflow edit, so
+they rest on review.
+
+Every gated job uses `!cancelled() && needs.test_gate.outputs.skip != 'true'`, so a failed gate leaves
+`skip` empty and everything runs, as does anything the script cannot resolve (no pull request number,
+an unfetchable head, no run of the workflow at the head, a job missing or not green): it fails
+closed. A push to `main` always runs
+everything. Another workflow behind a required check reuses the gate the same way, naming the jobs
+that test in the action's `checks` input. A new required check needs the same treatment, and
+a new spec that reads a top-level or `docs/` Markdown file adds it to `CHECKED_DOCS`
+(`checked-docs.spec.ts` fails until it does).
 
 The merge queue runs the required checks again on the queue's own commit, `main` with the PRs
 queued ahead and the PR itself, before it merges. So every workflow behind a required check

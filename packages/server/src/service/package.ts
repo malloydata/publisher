@@ -303,8 +303,11 @@ import {
    type ReportLayout,
    type ReportTag,
 } from "./report";
-import { sqlLiteral } from "./introspection_sql";
-import { quoteManifestTablePath, UnquotableIdentifierError } from "./quoting";
+import {
+   duckdbTablePathLiteral,
+   TablePath,
+   UnquotableIdentifierError,
+} from "./quoting";
 import {
    transientRetryDelayMs,
    UPSTREAM_REREAD_ATTEMPTS,
@@ -4484,7 +4487,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          }
          let tableName: string;
          try {
-            tableName = quoteManifestTablePath(
+            tableName = TablePath.renderManifest(
                entry.tableName,
                connection.dialectName,
             );
@@ -5511,19 +5514,21 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
                  ?.definitionIdentity(target.name, target.view)
             : undefined;
       };
-      const tileDefinitions = new Set<string>();
+      // The layout of the reports that name each definition as a tile; a
+      // grid wins, since it reads every tile tag a linear report does.
+      const tileLayouts = new Map<string, ReportLayout>();
       for (const report of this.reports.values()) {
-         if (report.layout !== "grid") continue;
          for (const tile of queryTiles(report.manifest?.tiles)) {
             const key = identity(report.path, tile.query);
-            if (key) tileDefinitions.add(key);
+            if (!key || tileLayouts.get(key) === "grid") continue;
+            tileLayouts.set(key, report.layout);
          }
       }
       const kept = dropGridTileLayoutFindings(raw, (finding) => {
          if (finding.model === undefined || finding.subject === undefined)
-            return false;
+            return undefined;
          const key = identity(finding.model, finding.subject);
-         return key !== undefined && tileDefinitions.has(key);
+         return key === undefined ? undefined : tileLayouts.get(key);
       });
       // One line per checked view, as the check logged them before. A finding
       // with no subject is the check itself not finishing, which
@@ -6443,7 +6448,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       // quote, which left such a file listed as unreadable. So the path goes
       // in as a single-quoted SQL literal, which the check accepts and
       // canonicalizes to the same SQL a bare path gets.
-      const tableLiteral = `'${sqlLiteral(normalizedPath, "duckdb")}'`;
+      const tableLiteral = duckdbTablePathLiteral(normalizedPath);
       // That literal sits in a Malloy string, so the module escapes it
       // (quotes, backslashes and any control character a file name holds).
       const malloyString = stringLiteral(tableLiteral);

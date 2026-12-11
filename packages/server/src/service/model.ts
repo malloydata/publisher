@@ -1,7 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import { parseSourceID } from "./source_id";
+import { parseSourceID } from "./source_identity";
 import {
    EMPTY_BUILD_MANIFEST,
    GivenValue,
@@ -37,6 +37,7 @@ import {
    INDEX_MODEL_NAME,
    NOTEBOOK_FILE_SUFFIX,
 } from "../constants";
+import { isUnconditionalDenyAuthorize } from "./entities/access_gates";
 import {
    BadRequestError,
    ExtractRefinementRefusedError,
@@ -46,6 +47,7 @@ import {
    NotQueryableError,
    OffSurfaceError,
 } from "../errors";
+import { refusalForCaller, UnpublishedSourceError } from "./discovery_lock";
 import {
    renderTagFindingsCache,
    renderTagFindingsKey,
@@ -105,7 +107,8 @@ import {
    type InvalidFilterNote,
    parseFilterNotes,
 } from "./filter";
-import { assertFilterGivensParse, gateGivenSource } from "./given";
+import { gateGivenSource } from "./given";
+import { GivenBinder } from "./governance/givens";
 import { filterPublisherOwnedRenderLogs } from "./report_manifest";
 import {
    docCommentTitleAndDescription,
@@ -132,6 +135,7 @@ import {
    buildDerivationBaseMap,
    buildJoinBaseMap,
    extractRunTargetSourceNames,
+   extractRunTargets,
    lastRunStatementText,
    malloyIdentifiers,
    stripMalloyCommentsAndLiterals,
@@ -434,7 +438,13 @@ export class Model {
               snapshot: Snapshot;
               lane?: ReturnType<ServedCopyServe["scopeLane"]>;
            },
-        ) => Promise<void>)
+        ) => Promise<{
+           readonly undecided?: readonly string[];
+           readonly failed?: readonly {
+              readonly source: string;
+              readonly code: string;
+           }[];
+        } | void>)
       | undefined;
 
    /** Set what {@link recordScopeFactsOver} records through. */
@@ -1621,6 +1631,10 @@ export class Model {
    }
 
    /** {@link assertFileOnSurface}'s test: no boundary, or this file is an entry point. */
+   public isFileOnSurface(): boolean {
+      return this.fileOnSurface();
+   }
+
    private fileOnSurface(): boolean {
       if (this.boundaryInert()) return true;
       return this.queryBoundary.isQueryEntryPoint || this.isNotebook();
@@ -1910,8 +1924,10 @@ export class Model {
       sourceName?: string,
       queryName?: string,
       query?: string,
-      /** More author text whose declarations count as derivation edges: the
-       *  notebook cells before this one. Never caller text. */
+      /** More text whose declarations count as derivation edges: the
+       *  notebook cells before this one, or a document's readable definition
+       *  cells on /compile. A name it declares only defers to the compiled
+       *  check; it never clears one. */
       derivationContext?: string,
    ): "cleared" | "deferred" {
       // No surface or "all": everything compiled stays queryable.
@@ -1944,14 +1960,7 @@ export class Model {
             return "deferred";
          }
          // The refusal names the caller's own words.
-         if (sourceName) {
-            throw this.notQueryable(
-               `No queryable source "${sourceName}".`,
-               this.declaresSource(sourceName),
-               "source",
-               sourceName,
-            );
-         }
+         if (sourceName) throw this.unpublishedSourceRefusal(sourceName);
          throw this.notQueryable(
             `No queryable query "${queryName}".`,
             (this.queries ?? []).some((q) => q.name === queryName),
@@ -1965,34 +1974,130 @@ export class Model {
          const admission = this.sourceAdmission(sourceName);
          if (admission === "curated") return "cleared";
          if (admission === "report") return "deferred";
-         throw this.notQueryable(
-            `No queryable source "${sourceName}".`,
-            this.declaresSource(sourceName),
-            "source",
-            sourceName,
-         );
+         throw this.unpublishedSourceRefusal(sourceName);
       }
 
-      // Ad-hoc text: deny a model-declared, non-curated target that does not
-      // derive from a curated one. Every `run:` is read, since Malloy compiles
-      // (and reports errors for) every statement. Anything else defers.
-      for (const target of query ? extractRunTargetSourceNames(query) : []) {
-         if (
-            !this.isCuratedSource(target) &&
-            !this.derivesFromCurated(target, query, derivationContext) &&
-            this.declaresSource(target)
-         ) {
-            // Not the name: in a gated model this must not reveal which hidden
-            // names are real.
-            throw this.notQueryable(
+      // Ad-hoc text: deny a run target that is off the surface, or that names
+      // nothing at all. Every `run:` is read, since Malloy compiles (and
+      // reports errors for) every statement. Anything else defers.
+      const refused = query
+         ? this.unpublishedRunTarget(query, derivationContext)
+         : undefined;
+      if (refused) {
+         if (refused.kind === "query") {
+            // Explained in an ungated model; otherwise worded as a missing name.
+            const explained = this.notQueryable(
                "Query target is not queryable.",
                true,
-               "source",
-               target,
+               "query",
+               refused.name,
             );
+            if (explained instanceof OffSurfaceError) throw explained;
          }
+         throw this.unpublishedSourceRefusal(
+            refused.name,
+            "Query target is not queryable.",
+         );
       }
       return "deferred";
+   }
+
+   /**
+    * The first `run:` target of ad-hoc `query` that the boundary refuses before
+    * compiling, or undefined when every target is admitted or left to the
+    * compiled check:
+    *
+    * - a source this model declares that is not curated and does not derive
+    *   from a curated one (`kind: "source"`);
+    * - a name this model declares as neither a source nor a query, and the
+    *   text does not declare either: it names nothing, so the compile would
+    *   fail and be refused with the same 404 (`kind: "missing"`);
+    * - a query this model declares, not exported, over a source the boundary
+    *   refuses: the compiled check would refuse it too (`kind: "query"`).
+    *
+    * Refusing a missing name here, with a hidden one, is what keeps the two
+    * answers identical: after this point the pre-compile lock scan can answer
+    * a text that mentions a locked name with its own sentence, which a hidden
+    * name would then get and a missing one would not.
+    */
+   private unpublishedRunTarget(
+      query: string,
+      derivationContext?: string,
+   ): { name: string; kind: "source" | "missing" | "query" } | undefined {
+      const callerDeclared = buildDerivationBaseMap(
+         derivationContext ? `${derivationContext}\n${query}` : query,
+      );
+      const admitted = (name: string) =>
+         this.isCuratedSource(name) ||
+         this.derivesFromCurated(name, query, derivationContext);
+      for (const { name: target, connectionCall } of extractRunTargets(query)) {
+         if (admitted(target)) continue;
+         if (this.declaresSource(target)) {
+            return { name: target, kind: "source" };
+         }
+         if (callerDeclared.has(target)) continue;
+         // `run: duckdb.table(…)` / `.sql(…)`: a connection, not a name; the
+         // compiled check refuses it. Read from the tokens after the target,
+         // so a comment spelling `name.table(` cannot skip this refusal for a
+         // missing name and tell it apart from a hidden one.
+         if (connectionCall) continue;
+         const modelQuery = this.queries?.find((q) => q.name === target);
+         if (modelQuery) {
+            const base = modelQuery.sourceName;
+            if (this.isCuratedQuery(target) || !base || admitted(base)) {
+               continue;
+            }
+            return { name: target, kind: "query" };
+         }
+         return { name: target, kind: "missing" };
+      }
+      return undefined;
+   }
+
+   /**
+    * The boundary's 404 for a source the caller named that is not published
+    * here: a hidden source and a name that does not exist read the same, and
+    * list only what the surface already shows. An ungated model explains a
+    * hidden source instead (see {@link notQueryable}), worded from `explained`.
+    * As thrown it lists nothing; {@link runQuery} writes in the list the
+    * caller's givens show ({@link refusalForCaller}).
+    */
+   private unpublishedSourceRefusal(
+      name: string,
+      explained = `No queryable source "${name}".`,
+   ): NotQueryableError {
+      const error = this.notQueryable(
+         explained,
+         this.declaresSource(name),
+         "source",
+         name,
+      );
+      if (error instanceof OffSurfaceError) return error;
+      return new UnpublishedSourceError(
+         name,
+         this.modelPath,
+         this.publishedSourceNames(),
+         this,
+      );
+   }
+
+   /**
+    * The sources any caller may query by name through this file, as the
+    * model read lists them with no givens: curated, and not locked outright
+    * with `#(authorize) false`, which discovery withholds.
+    */
+   private publishedSourceNames(): string[] {
+      // Every source this file sees, held to the package's surface by
+      // isCuratedSource: a report exports nothing of its own.
+      return (this.getSources(true) ?? [])
+         .filter(
+            (s): s is ApiSource & { name: string } =>
+               !!s.name &&
+               this.isCuratedSource(s.name) &&
+               !isUnconditionalDenyAuthorize(s),
+         )
+         .map((s) => s.name)
+         .sort((a, b) => a.localeCompare(b));
    }
 
    /**
@@ -3320,11 +3425,32 @@ export class Model {
          return;
       }
       try {
-         await record(runtime, {
+         const out = await record(runtime, {
             modelDef,
             snapshot,
             ...(lane ? { lane } : {}),
          });
+         if (out?.failed?.length) {
+            logger.warn(
+               "Some sources' scope facts were not recorded: their IR could not be read",
+               {
+                  modelPath: this.modelPath,
+                  packageName: this.packageName,
+                  sources: out.failed.map((f) => f.source),
+                  codes: out.failed.map((f) => f.code),
+               },
+            );
+         }
+         if (out?.undecided?.length) {
+            logger.warn(
+               "Some sources' scope facts were not recorded: a walk was not decided by its answers",
+               {
+                  modelPath: this.modelPath,
+                  packageName: this.packageName,
+                  sources: out.undecided,
+               },
+            );
+         }
       } catch (err) {
          logger.warn("Could not record this model's scope facts", {
             modelPath: this.modelPath,
@@ -3551,7 +3677,7 @@ export class Model {
    public assertFilterGivens(
       givens: Record<string, GivenValue> | undefined,
    ): void {
-      assertFilterGivensParse(this.givens, givens);
+      GivenBinder.of(this.givens).assertBound(givens);
    }
 
    /**
@@ -3580,6 +3706,8 @@ export class Model {
          if (!error.declaredBy) throw error;
          refused = error;
       }
+      // A refusal that lists the published sources lists only those the
+      // caller's givens let discovery show.
       return withSpan(
          "publisher.query",
          {
@@ -3628,7 +3756,9 @@ export class Model {
                           ? await this.refinedQueryRefusal(request, error)
                           : error;
                     }),
-      );
+      ).catch(async (error: unknown) => {
+         throw await refusalForCaller(error, request.givens);
+      });
    }
 
    /**
@@ -3730,6 +3860,7 @@ export class Model {
          modelPath: this.modelPath,
          governor: this.governor,
          compilationError: () => this.compilationError,
+         assertFileOnSurface: () => this.assertFileOnSurface(),
          modelMaterializer: () => this.modelMaterializer,
          modelDef: () => this.modelDef,
          modelInfo: () => this.modelInfo,

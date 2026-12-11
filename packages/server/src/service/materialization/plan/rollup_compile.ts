@@ -34,6 +34,7 @@
  * the build source, not the rollup, against the plan's addresses.
  */
 
+import { mkSourceID } from "../../source_identity";
 import type {
    Model as MalloyModel,
    ModelMaterializer,
@@ -166,7 +167,7 @@ function overStoredBaseNotes(
       );
       if (!bases || "unusable" in bases) continue;
       stored.set(plan.baseDeclaredName, bases);
-      rollups.add(`${plan.rollupSourceName}@${companionHref}`);
+      rollups.add(mkSourceID(plan.rollupSourceName, companionHref));
    }
    return { rollups, stored };
 }
@@ -597,7 +598,7 @@ async function compileOverStoredBases(args: {
       }
       const baseOf = new Map(
          args.plans.map((p) => [
-            `${p.rollupSourceName}@${url.href}`,
+            mkSourceID(p.rollupSourceName, url.href),
             p.baseDeclaredName,
          ]),
       );
