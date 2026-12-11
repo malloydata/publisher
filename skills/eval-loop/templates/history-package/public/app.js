@@ -35,13 +35,13 @@
 import { dataApp, block as kitBlock, dataTable, pageHead, blocks, h as kitH, query as kitQuery, S, C, store } from './kit/kit.js'
 import { GLOSSARY, when, clock, day, dur, secs, secsRange, secsChange, pairWords, CALL_ROLE, passedOver, MISS_REASON, SEARCH_MODE, targetLine, listedOf, count, bytes, tokenWords, pct, of, range, outcomeText, plural, effectText, effectWithTokens, tokenChangeText, answerKey, changeLine, errorText, sourceWords,
   queryLine, parse, notScored, delta, isTrue, selectionText, recentLine, METRIC_WORDS, MIN_HEADLINE, qualityHeadline, requestSummary, runOutcome, stoppedEarly, rejectedWhy, keptWhy, TRIGGER_WORDS,
-  groupTries, tryWords, wasCut, withoutMoney, searchHead, entitiesFound, SEARCH_GROUPS, SEARCH_WORDS, gateWords, trafficLine, qualityNow, latencyNow, markWords, PLANTED_MARK, overviewQualityLine, overviewLatencyLine, qualityPointWhat, qualityPointCounts, pointTimes, keptQualityWords, keptLatencyWords, measuredOnQuality, measuredOnLatency, whyNotTitle, missWords, tableAnnotations, builtTableWords, caveatHead, isScored, repairedLine, showInTable, leadChange, refusedShort, keptAfter, keptQualityLine, keptLatencyLine, KEPT_STATUSES, marksOn, qualityRules, latencyRules, workloadLine, cadenceWords,
-  bytesKnown, noBytesNote, SOME_BYTES_NOTE, bytesCell, baselineLine, refusalLines, diffFiles, editCount, editCut, shortCommit, webUrl, undoneTitle, plantedTitle,
+  groupTries, tryWords, wasCut, withoutMoney, searchHead, entitiesFound, SEARCH_GROUPS, SEARCH_WORDS, gateWords, trafficLine, qualityNow, latencyNow, markWords, PLANTED_MARK, overviewQualityLine, overviewLatencyLine, qualityPointWhat, qualityPointCounts, pointTimes, keptQualityWords, keptLatencyWords, measuredOnQuality, measuredOnLatency, whyNotTitle, missRows, tableAnnotations, builtTableWords, caveatHead, isScored, repairedLine, showInTable, leadChange, refusedShort, keptAfter, keptQualityLine, keptLatencyLine, KEPT_STATUSES, marksOn, qualityRules, latencyRules, workloadLine, cadenceWords,
+  bytesKnown, noBytesNote, SOME_BYTES_NOTE, bytesCell, baselineLine, refusalLines, diffFiles, editCount, editCut, shortCommit, webUrl, partRunIds, undoneTitle, plantedTitle,
   aimedAtLine, repeatedRound, latencyPairs, unpairedReplays, exampleTarget, beforeAfter, docChange, linesOnlyIn, retrievalWords, entityName, freshnessWords,
   searchModeLine, lexicalWarning, auditWords, noWorkingWords, fasterBy, timesShown, sameShown, noHoldoutLine, notKeptSentence, BEFORE_LINE, keptWhat, triesRange, qualitySentence, latencySentence, overviewSentence, recordingLine,
-  servedFromWords, queryShort, timeShares, topShareLine, moreShareLine, isTile, latencyResult, resultLine, savedWords, UNCHANGED_LIVE, unchangedWords, slowReasons, slowReasonLine, firstSentence, DETAIL_PAGES, crumbText, backText, backFromGlossary,
+  servedFromWords, queryShort, timeShares, topShareLine, moreShareLine, isTile, latencyResult, resultLine, savedWords, UNCHANGED_LIVE, unchangedWords, lostWords, liveNow, slowReasons, slowReasonLine, firstSentence, DETAIL_PAGES, crumbText, backText, backFromGlossary,
   workloadCard, replaysCard, optionsCard, tablesCard, queriesCard, slowCard, questionsCard, scoreCard, failuresCard, candidatesCard,
-  qualityOverTime, latencyOverTime, repairMarks, placeRepairs, rateFloor, rateTicks, xAnchor, pointLabel, shortLabel, qualityTrendLine, latencyTrendLine, overviewTrendSentence, firstLatest, sparkPoints } from './words.js'
+  qualityOverTime, latencyOverTime, repairMarks, placeRepairs, rateFloor, rateTicks, xAnchor, pointLabel, shortLabel, qualityTrendLine, latencyTrendLine, overviewTrendSentence, firstLatest, sparkPoints, TERMS, plainOf, STORY, QUALITY_LOOP, LATENCY_LOOP, HOW_WORDS } from './words.js'
 
 const MODEL = 'history.malloy'
 // The target this page shows: ?target=<package> in the address, kept as links move between pages (they change only
@@ -52,7 +52,7 @@ const scope = (more) => `+ { where: ${[`target = ${S.lit(TARGET)}`, more].filter
 const all = (source, view) => `run: ${source} -> ${view} ${scope()}`
 const one = (source, view, field, id) => `run: ${source} -> ${view} ${scope(`${field} = ${S.lit(id)}`)}`
 /** The address of this page for another target, at its Overview. */
-const targetHref = (t) => { const q = new URLSearchParams(location.search); q.set('target', t); return `?${q}#/` }
+const targetHref = (t, at = '') => { const q = new URLSearchParams(location.search); q.set('target', t); return `?${q}#/${at}` }
 // Every query the app runs. An id reaches a query only through S.lit, which escapes it.
 const Q = {
   targets: 'run: targets -> picker',
@@ -134,8 +134,9 @@ const Q = {
   // Both views list every row with no limit of their own, so the app sets one.
   allChecks: `run: checks -> by_check + { where: target = ${S.lit(TARGET)}; limit: 5000 }`,
   allCheckSplits: `run: check_splits -> by_check_split + { where: target = ${S.lit(TARGET)}; limit: 20000 }`,
-  // Which queries a stored table answered in each replay: a call that names the table that answered it.
-  tabled: `run: timing_calls -> { where: target = ${S.lit(TARGET)}; group_by: run_id, query_id; aggregate: tabled is count() { where: table_id is not null and table_id != '' }; limit: 100000 }`,
+  // Which queries a stored table answered in each replay: a timed call that names the table that answered it. A
+  // warm-up call is not counted: it is not one of the times the replay reports.
+  tabled: `run: timing_calls -> { where: target = ${S.lit(TARGET)}; group_by: run_id, query_id; aggregate: tabled is count() { where: table_id is not null and table_id != '' and (role is null or role != 'warmup') }; limit: 100000 }`,
   // Each replayed query's time and tags: a tag names the dashboard's tiles when the workload marked them.
   timingTags: `run: timings -> { where: target = ${S.lit(TARGET)}; select: run_id, query_id, median_ms, tags; limit: 100000 }`,
 }
@@ -192,7 +193,8 @@ const cap = (t) => String(t ?? '').replace(/^./, (c) => c.toUpperCase())
 // Append children, skipping the empty ones: a bare append would print a null as text.
 const put = (el, ...kids) => el.append(...kids.flat(Infinity).filter((k) => k !== null && k !== undefined && k !== false && k !== ''))
 const link = (page, id, text) => h('a', { href: store.linkTo(page, id) }, text)
-const ext = (url, text) => h('a', { href: url, target: '_blank', rel: 'noopener', text })
+// A link out, only to a web address: anything else a row stored (a javascript: address, say) is shown as text.
+const ext = (url, text) => (webUrl(url) ? h('a', { href: webUrl(url), target: '_blank', rel: 'noopener', text }) : h('span', { text }))
 const b = (text) => ({ b: String(text) })
 const tone = (text, t) => h('span', { class: `tone-${t}`, text })
 // A candidate's status, with why its run stopped when the run left it undecided.
@@ -228,7 +230,7 @@ function plainTable(rows, columns, { open = null, limit = null, rest = null } = 
     const shown = value(c, r)
     return h('td', { class: c.num ? 'num' : null }, i === 0 && open && open(r) ? link(...open(r), shown) : shown)
   }))
-  const tableOf = (list) => { const tb = h('tbody'); put(tb, list.map(row)); return h('div', { class: 'dt__scroll' }, h('table', { class: 'dt dt--plain' }, h('thead', {}, h('tr', {}, cols.map((c) => h('th', { class: c.num ? 'num' : null }, h('span', { text: c.label }))))), tb)) }
+  const tableOf = (list) => { const tb = h('tbody'); put(tb, list.map(row)); return h('div', { class: 'dt__scroll' }, h('table', { class: 'dt dt--plain' }, h('thead', {}, h('tr', {}, cols.map((c) => h('th', { class: c.num ? 'num' : null }, c.head || h('span', { text: c.label }))))), tb)) }
   if (!limit || rows.length <= limit) return tableOf(rows)
   // A long list shows its first rows; the rest wait, closed, under a toggle that says how many.
   const others = rows.slice(limit)
@@ -272,7 +274,9 @@ function head({ crumbs, title, sub }) {
     if (document.title.includes(' · ')) document.title = `${title()} · ${document.title.split(' · ').at(-1)}`
   }
   write()
-  if (!named) whenNamed().then(write)
+  // Names that arrive after the reader moved on rewrite only this page's header, never the next page's tab title.
+  const shown = location.hash
+  if (!named) whenNamed().then(() => { if (location.hash === shown) write() })
   return h('header', { class: 'entity' }, trail, name, sub ? h('p', { class: 'entity__facts', text: sub }) : null)
 }
 // A pass rate with its 95% range, drawn on a 0 to 100% track.
@@ -428,13 +432,35 @@ const ANSWERS = 'Every answer'
 const NEEDED = 'What search missed most'
 const SEARCH_KICKER = 'Why answers failed'
 const SEARCH_WHAT = 'Each answer’s key names what the question needs from the model: sources, fields and views. Search found everything means the search tool returned all of them to the agent. The four groups point at who fixes a failure. Wrong although search found everything: the agent built or read the answer wrong. Wrong and search missed something: the model’s docs did not let search find it, which the model owner can fix. A key that names nothing in the model cannot be checked, and is never counted as found.'
+// A link's click that scrolls to a block. On the page the block is on, the link only scrolls: following it would
+// draw the page again from its top. From another page the link opens it, and the block is scrolled to once drawn.
+// A block below the fold loads only once it is in view, so it is scrolled to again until it has drawn. Gives up after
+// a few seconds.
+const blockEl = (kicker) => document.querySelector(`.block[data-key="${CSS.escape(kicker)}"]`)
+function showBlock(kicker, ev = null, tries = 50) {
+  const el = blockEl(kicker)
+  if (el && ev) ev.preventDefault()
+  if (el) el.scrollIntoView({ block: 'start' })
+  if ((!el || !el.dataset.loaded) && tries) setTimeout(() => showBlock(kicker, null, tries - 1), 100)
+}
+// Each of the four groups has one colour, the same wherever it appears (app.css .grp--<key>), and always its words
+// beside it: the colour helps the eye, the words carry the meaning.
+const groupChip = (key, text) => h('span', { class: `grp grp--${key}` }, h('span', { class: 'grp__mark', 'aria-hidden': 'true' }), text)
+const groupLegend = () => h('p', { class: 'grp-legend' }, 'Colors: ', SEARCH_GROUPS.map((g, i) => [i ? ' · ' : '', groupChip(g.key, g.label)]), '.')
+/** The four groups as one bar, each part as wide as its share of the answers, its count in it. */
+function groupBar(rows) {
+  const total = rows.reduce((t, r) => t + r.n, 0)
+  if (!total) return null
+  return h('div', { class: 'grp-bar', role: 'img', 'aria-label': rows.map((r) => `${r.label}: ${r.n}`).join('; ') },
+    rows.filter((r) => r.n).map((r) => h('span', { class: `grp-bar__part grp--${r.key}`, style: { flexGrow: r.n }, title: `${r.label}: ${r.n}`, text: String(r.n) })))
+}
 /** One try's answers in the four groups, with who fixes each, then a way into the two that need work. */
 function searchFigure(p) {
   const into = { found_wrong: () => h('a', { href: store.linkTo('measurement', p.run_id), text: p.parts > 1 ? 'Open these answers (its first part)' : 'Open these answers', onclick: () => picked.set(ANSWERS, 'found_wrong') }),
-    missed_wrong: () => h('a', { href: store.linkTo('quality'), text: 'What search missed most', onclick: () => picked.set(NEEDED, 'all') }) }
+    missed_wrong: () => h('a', { href: store.linkTo('quality-failures'), text: 'What search missed most', onclick: (ev) => { picked.set(NEEDED, 'all'); showBlock(NEEDED, ev) } }) }
   const rows = SEARCH_GROUPS.map((g) => ({ ...g, n: p[g.key] ?? 0 }))
-  return h('div', {},
-    plainTable(rows, [{ label: 'Answers', cell: (r) => r.label }, { label: 'How many', cell: (r) => String(r.n), num: true }, { label: 'Who fixes it', cell: (r) => r.who },
+  return h('div', {}, groupBar(rows), groupLegend(),
+    plainTable(rows, [{ label: 'Answers', cell: (r) => groupChip(r.key, r.label) }, { label: 'How many', cell: (r) => String(r.n), num: true }, { label: 'Who fixes it', cell: (r) => r.who },
       { label: 'Look', optional: true, cell: (r) => (r.n && into[r.key] ? into[r.key]() : '') }]),
     p.not_checkable ? h('p', { class: 'missing', text: `${plural(p.not_checkable, 'answer')} could not be checked: the key names nothing in the model, or the search was not recorded.` }) : null,
     p.not_scored ? h('p', { class: 'missing', text: `${plural(p.not_scored, 'answer')} had no verdict, so ${p.not_scored === 1 ? 'it is' : 'they are'} in no group.` }) : null)
@@ -451,7 +477,7 @@ function targetPicker() {
     if (!others.length) return
     const pick = h('select', { 'aria-label': 'Show another package' }, h('option', { value: '' }, 'Show another package…'),
       ...others.map((t) => h('option', { value: t }, t)))
-    pick.addEventListener('change', () => { if (pick.value) location.assign(targetHref(pick.value)) })
+    pick.addEventListener('change', () => { if (pick.value) location.assign(targetHref(pick.value, 'overview')) })
     el.append(' · ', pick)
   }, () => {})
   return el
@@ -569,7 +595,8 @@ function qualityGroups(c, points, splits) {
   return [{ name: isTrue(c.screened_on_focus) ? 'Its focus questions' : 'Every question', before: share(c.base_a, c.base_b), after: share(c.cand_a, c.cand_b),
     beforeText: `${triesRange(c.base_a, c.base_b)} of ${c.out_of}`, afterText: `${triesRange(c.cand_a, c.cand_b)} of ${c.out_of}` }]
 }
-/** The quality chart of a candidate, drawn once its run's split rows are in. */
+/** The quality chart of a candidate, drawn once its run's split rows are in. Returns the promise of those reads, so a
+ * block's draw that returns it is not ready (nor checked by ?check=1) before the chart is in. */
 function qualityFigure(slot, c, points, title = null) {
   const draw = (splits) => {
     const groups = qualityGroups(c, points, splits)
@@ -578,10 +605,11 @@ function qualityFigure(slot, c, points, title = null) {
     put(slot, baChart(groups, { title }), groups.some((g) => g.split === 'dev') && !groups.some((g) => g.split === 'holdout') ? note : null)
     if (slot.contains(note)) {
       const say = (ev) => { note.textContent = noHoldoutLine(ev, c.out_of) }
-      kitQuery(Q.evidenceSplits(c.candidate_id)).then(say, () => say([]))
+      return kitQuery(Q.evidenceSplits(c.candidate_id)).then(say, () => say([]))
     }
+    return null
   }
-  kitQuery(Q.checkSplits(c.workflow_run_id)).then(draw, () => draw([]))
+  return kitQuery(Q.checkSplits(c.workflow_run_id)).then(draw, () => draw([]))
 }
 /** The latency chart of a pair (latencyPairs): typical query and slowest 5%, before and after, on one scale. */
 function latencyFigure(p, title = null) {
@@ -619,11 +647,12 @@ function overviewLeadBlock() {
       const c = newestKept(cands, 'quality')
       const p = latencyPairs(cands, pairs).list.filter((x) => x.kept).at(-1)
       const left = h('div', { class: 'ba-panel' })
-      if (c) qualityFigure(left, c, points, 'Answers right')
-      else put(left, h('p', { class: 'ba__title', text: 'Answers right' }), state('No quality candidate kept yet.'))
+      const drawn = c ? qualityFigure(left, c, points, 'Answers right') : null
+      if (!c) put(left, h('p', { class: 'ba__title', text: 'Answers right' }), state('No quality candidate kept yet.'))
       const right = h('div', { class: 'ba-panel' }, p ? latencyFigure(p, 'Query time') : [h('p', { class: 'ba__title', text: 'Query time' }), state('No stored tables kept yet.')])
       put(body, h('div', { class: 'ba-pair' }, left, right),
         h('p', { class: 'lead2__say' }, link('quality', null, 'Quality'), ' and ', link('latency', null, 'Latency'), ' each show more.'))
+      return drawn
     },
   })
 }
@@ -652,12 +681,15 @@ function candidateLeadBlock(id) {
       }
       const slot = h('div')
       put(body, runCaveat(c.run_caveat), slot)
-      qualityFigure(slot, c, points)
+      return qualityFigure(slot, c, points)
     },
   })
 }
+// The page each attention row opens: the model still names the old pages, and the questions table (with its chips)
+// is on the questions page now. The Overview's line and the Needs a person blocks both read this.
+const NEEDS_PAGE = { questions: 'quality-questions', set: 'quality-questions' }
+const needsPage = (p) => NEEDS_PAGE[p] || p
 // The Overview's one line for what needs a person: shown only when something does.
-const NEEDS_PAGE = { questions: 'quality', set: 'quality' }
 function needsLine() {
   const el = h('p', { class: 'needs' })
   el.hidden = true
@@ -666,7 +698,7 @@ function needsLine() {
     if (!open.length) return
     const pick = { no_key: [QUESTIONS, 'unusable'], keys: [QUESTIONS, 'needs_review'], open_candidates: [CANDIDATES, 'undecided'] }
     el.replaceChildren(h('strong', { text: 'Needs a person: ' }), ...open.flatMap((r, i) => [i ? '; ' : '',
-      h('a', { href: store.linkTo(NEEDS_PAGE[r.opens] || r.opens), text: `${r.label} (${r.n})`, onclick: () => pick[r.what] && picked.set(...pick[r.what]) })]), '.')
+      h('a', { href: store.linkTo(needsPage(r.opens)), text: `${r.label} (${r.n})`, onclick: () => pick[r.what] && picked.set(...pick[r.what]) })]), '.')
     el.hidden = false
   }, () => {})
   return el
@@ -701,9 +733,7 @@ function needsPerson(kicker, loops) {
       const open = arr(rows).filter((r) => r.n > 0 && loops.includes(r.loop))
       if (!open.length) return null
       const pick = { no_key: [QUESTIONS, 'unusable'], keys: [QUESTIONS, 'needs_review'], open_candidates: [CANDIDATES, 'undecided'] }
-      // The model still names the old pages: the questions are on the Quality page now.
-      const page = (p) => ({ questions: 'quality', set: 'quality' }[p] || p)
-      put(body, h('ul', { class: 'rows' }, open.map((r) => h('li', {}, h('span', {}, h('a', { href: store.linkTo(page(r.opens)), text: r.label, onclick: () => pick[r.what] && picked.set(...pick[r.what]) }), r.todo ? ` ${r.todo}` : ''), h('span', { text: String(r.n) })))))
+      put(body, h('ul', { class: 'rows' }, open.map((r) => h('li', {}, h('span', {}, h('a', { href: store.linkTo(needsPage(r.opens)), text: r.label, onclick: () => pick[r.what] && picked.set(...pick[r.what]) }), r.todo ? ` ${r.todo}` : ''), h('span', { text: String(r.n) })))))
     },
   })
 }
@@ -926,7 +956,7 @@ function resultOf(c, pairs, tabled, tags) {
   if (!c || !c.confirm_run_id) return null
   const mine = confirmPairs(pairs, c)
   const base = mine.find((p) => p.base_kind === 'baseline')?.base_run_id || mine[0]?.base_run_id
-  const r = latencyResult(mine, tabledIn(tabled, c.confirm_run_id), tilesIn(tags, base))
+  const r = latencyResult(mine, tabledIn(tabled, c.confirm_run_id), tilesIn(tags, base), tabledIn(tabled, base))
   return r.total ? r : null
 }
 /** Each query's time before and after, as paired bars on one scale (`max`); the first `first` shown, the rest folded. */
@@ -944,14 +974,15 @@ const BARS_KEY = 'Grey: before, the baseline replay. Colour: after, with the sto
 const resultParts = (r, { openLive = false, first = 10 } = {}) => [
   h('p', { class: 'trend-key', text: BARS_KEY }),
   part(`Answered by a stored table (${plural(r.stored.length, 'query', 'queries')})`, r.stored.length ? pairBars(r.stored, r.max, savedWords, { first }) : missing('No query was answered by a stored table.')),
+  r.lost.length ? part(`Answered live, from a stored table before (${plural(r.lost.length, 'query', 'queries')})`, pairBars(r.lost, r.max, lostWords, { first: Infinity })) : null,
   r.live.length ? h('details', { class: 'more', open: openLive }, h('summary', { text: `Still answered live (${plural(r.live.length, 'query', 'queries')}): unchanged` }), pairBars(r.live, r.max, unchangedWords, { first: Infinity })) : null]
 /** What a set of tables left slow, one line a reason, from the simulator's why_not for each live query. */
 function slowPart(c, r, opts, into) {
   const o = tablesOf(opts, c)
-  if (!o || !r.live.length) return
-  kitQuery(Q.optionQueries(o.key)).then((rows) => {
+  if (!o || !liveNow(r).length) return
+  return kitQuery(Q.optionQueries(o.key)).then((rows) => {
     const why = new Map(arr(rows).map((x) => [x.query_id, x.why_not]))
-    const reasons = slowReasons(r.live, why)
+    const reasons = slowReasons(liveNow(r), why)
     if (reasons.length) put(into, part('What it left slow, and why', h('ul', { class: 'story' }, reasons.map((g) => h('li', { text: slowReasonLine(g) })))))
   }, () => {})
 }
@@ -1045,13 +1076,17 @@ const qualityFailuresPage = detailPage('quality-failures', 'Why the newest measu
           if (k && k.nodeType === 3) k.textContent = whyNotTitle(p.scored)
           const slot = h('div', {})
           put(body, h('p', { class: 'lead2__say' }, 'From ', link('measurement', p.run_id, p.label || measurementName(p.run_id)), '.'), slot)
-          Promise.all([kitQuery(Q.misses(p.run_id)), kitQuery(Q.runIssues(p.run_id))]).then(([ms, is]) => {
-            const rowsOf = arr(ms).map((a) => ({ a, w: missWords(a, arr(is).filter((x) => x.qid === a.qid)) }))
+          // Returned, so the block is ready only once the table is in; a failed read reaches the block's error state.
+          // A try measured in parts stores its misses and issues with each part: read every part's, each miss with its
+          // own part's issues.
+          const ofPart = (id) => Promise.all([kitQuery(Q.misses(id)), kitQuery(Q.runIssues(id))]).then(([ms, is]) => [arr(ms), arr(is)])
+          return Promise.all(partRunIds(p).map(ofPart)).then((parts) => {
+            const rowsOf = missRows(parts)
             if (!rowsOf.length) return put(slot, missing('The questions it missed were not stored with it.'))
             put(slot, plainTable(rowsOf, [{ label: 'Question', cell: (r) => link('answer', r.a.key, r.a.question || r.a.qid) }, { label: 'Split', cell: (r) => SPLIT_NAME[r.w.split] || r.w.split },
               { label: 'What went wrong', cell: (r) => r.w.what }, { label: 'Who owns the fix', cell: (r) => r.w.owner },
               { label: 'Can the loop act on it?', cell: (r) => (r.w.split !== 'dev' && noWorkingWords(noWorking[r.a.qid]) ? [r.w.act, ' ', link('quality', null, noWorkingWords(noWorking[r.a.qid]))] : r.w.act) }]))
-          }, () => put(slot, missing('The questions it missed could not be read.')))
+          })
         },
       }),
       block({
@@ -1095,7 +1130,8 @@ function latencyCards() {
       const c = leadLatency(cands)
       const base = confirmPairs(pairs, c).find((p) => p.base_kind === 'baseline')?.base_run_id
       const m = (id) => arr(reps).find((x) => x.run_id === id)
-      return replaysCard(m(base) || arr(reps).filter(usable)[0], m(c?.confirm_run_id) || (arr(reps).filter(usable).length > 1 ? arr(reps).filter(usable).at(-1) : null))
+      // After is only a candidate's own replay with its tables built: a later replay of the same model is not one.
+      return replaysCard(m(base) || arr(reps).filter(usable)[0], m(c?.confirm_run_id) || null)
     } },
     { page: 'latency-options', queries: [Q.options, Q.candidates], make: ([opts, cands]) => {
       const c = leadLatency(cands) || newestOf(cands, 'latency')
@@ -1109,7 +1145,7 @@ function latencyCards() {
       const r = resultOf(c, pairs, tabled, tags)
       const o = tablesOf(opts, c)
       if (!r || !o) return slowCard(r, [])
-      return kitQuery(Q.optionQueries(o.key)).then((rows) => slowCard(r, slowReasons(r.live, new Map(arr(rows).map((x) => [x.query_id, x.why_not])))))
+      return kitQuery(Q.optionQueries(o.key)).then((rows) => slowCard(r, slowReasons(liveNow(r), new Map(arr(rows).map((x) => [x.query_id, x.why_not])))))
     } },
   ]
 }
@@ -1149,7 +1185,7 @@ function tablesBuiltBlock() {
     draw: ([cands, edits], body) => {
       const c = leadLatency(cands)
       if (!c) return put(body, state('No stored tables have been built yet. An improve-latency run builds them once a person publishes its candidate.'))
-      kitQuery(Q.builtTables(c.candidate_id)).then((b) => put(body, builtPart(confirmBuilds(b, c), editOf(edits, c))), () => put(body, missing('Its built tables could not be read.')))
+      return kitQuery(Q.builtTables(c.candidate_id)).then((b) => put(body, builtPart(confirmBuilds(b, c), editOf(edits, c))), () => put(body, missing('Its built tables could not be read.')))
     },
   })
 }
@@ -1158,7 +1194,7 @@ function everyQueryBlock() {
   return block({
     kicker: 'Every query, before and after', span: 12, period: false, allowEmpty: true, reserve: 400, queries: () => [Q.candidates, Q.allPairs, Q.tabled, Q.timingTags],
     what: 'Each workload query’s median in the baseline replay and in the After replay, built and replayed with the newest stored tables. A query a stored table answered is faster; every other query still runs live, and is unchanged.',
-    headline: ([cands, pairs, tabled, tags]) => { const r = resultOf(leadLatency(cands), pairs, tabled, tags); return r ? `${r.stored.length} faster, from a stored table; ${r.live.length} unchanged, still live.` : NO_REPLAY },
+    headline: ([cands, pairs, tabled, tags]) => { const r = resultOf(leadLatency(cands), pairs, tabled, tags); return r ? `${r.stored.length} faster, from a stored table; ${r.live.length} unchanged, still live${r.lost.length ? `; ${r.lost.length} live now, from a stored table before` : ''}.` : NO_REPLAY },
     draw: ([cands, pairs, tabled, tags], body) => { const r = resultOf(leadLatency(cands), pairs, tabled, tags); put(body, r ? resultParts(r, { openLive: true, first: Infinity }) : state(NO_REPLAY)) },
   })
 }
@@ -1173,12 +1209,14 @@ function leftSlowBlock() {
       const r = resultOf(c, pairs, tabled, tags)
       const o = tablesOf(opts, c)
       if (!r || !o) return put(body, state(NO_REPLAY))
-      kitQuery(Q.optionQueries(o.key)).then((rows) => {
-        const reasons = slowReasons(r.live, new Map(arr(rows).map((x) => [x.query_id, x.why_not])))
+      return kitQuery(Q.optionQueries(o.key)).then((rows) => {
+        const reasons = slowReasons(liveNow(r), new Map(arr(rows).map((x) => [x.query_id, x.why_not])))
         if (!reasons.length) return put(body, state('Every query is answered from a stored table.'))
-        const byId = new Map(r.live.map((p) => [p.query_id, p]))
+        const byId = new Map(liveNow(r).map((p) => [p.query_id, p]))
+        // A query that lost its stored table keeps its real change; one live before and after reads unchanged.
+        const words = (p) => (r.lost.includes(p) ? lostWords(p) : unchangedWords(p))
         put(body, reasons.map((g) => part(cap(plural(g.n, 'query', 'queries')), h('p', { class: 'text text--prose', text: g.words }),
-          pairBars(g.queries.map((q) => byId.get(q)).sort((x, y) => y.before - x.before), r.max, unchangedWords, { first: 5 }))))
+          pairBars(g.queries.map((q) => byId.get(q)).sort((x, y) => y.before - x.before), r.max, words, { first: 5 }))))
       }, () => put(body, missing('The simulation’s reasons could not be read.')))
     },
   })
@@ -1481,7 +1519,7 @@ function questionLifePage() {
         }
         draw()
         if (!c) return put(body, missing('No quality candidate has been kept yet, so there is no example. The steps are the same for every question.'))
-        Promise.all([kitQuery(Q.evidence(c.candidate_id)), kitQuery(Q.candidateRuns(c.candidate_id))]).then(([ev, runs]) => {
+        return Promise.all([kitQuery(Q.evidence(c.candidate_id)), kitQuery(Q.candidateRuns(c.candidate_id))]).then(([ev, runs]) => {
           const q = exampleTarget(ev)
           const evidence = arr(ev).filter((r) => r.is_target || r.regression)
           if (!q) return draw({ evidence })
@@ -1546,7 +1584,7 @@ function tableLifePage() {
         }
         draw()
         if (!c) return put(body, missing('No set of tables has been replayed yet, so there is no example. The steps are the same for every package.'))
-        kitQuery(Q.builtTables(c.candidate_id)).then((builds) => draw(builds), () => put(body, missing('Its built tables could not be read.')))
+        return kitQuery(Q.builtTables(c.candidate_id)).then((builds) => draw(builds), () => put(body, missing('Its built tables could not be read.')))
       },
     }))]
 }
@@ -1624,7 +1662,7 @@ function runPage(s) {
           put(body, searchFrom(p), searchFigure(p))
           if (rows.length > 1) {
             put(body, more(`Every try of this run (${rows.length})`, plainTable(rows, [{ label: 'Try', cell: (r) => measurementName(r.run_id) },
-              ...SEARCH_GROUPS.map((g) => ({ label: g.label, cell: (r) => String(r[g.key] ?? 0), num: true })),
+              ...SEARCH_GROUPS.map((g) => ({ label: g.label, head: groupChip(g.key, g.label), cell: (r) => String(r[g.key] ?? 0), num: true })),
               { label: 'Not checkable', cell: (r) => String(r.not_checkable ?? 0), num: true }, { label: 'Entities found', cell: (r) => (r.entities_needed ? `${pct(r.entity_share)} (${r.entities_found} of ${r.entities_needed})` : ''), num: true },
               { label: 'Pass rate', cell: (r) => (r.scored ? `${of(r.passed, r.scored)} (${pct(r.pass_rate)})` : 'Not scored') }], { open: (r) => ['measurement', r.run_id] })))
           }
@@ -2136,7 +2174,7 @@ function answerPage(s) {
             old ? null : part('The answer', a.answer_text ? h('pre', { class: 'text text--prose', text: a.answer_text }) : missing('The answerer gave no answer: it was cut off or it errored.')),
             old ? null : part('The final query', a.final_query ? h('pre', { class: 'text', text: a.final_query }) : missing('The answerer ran no query that succeeded.')),
             part(`The key it was scored against${scoredOn && String(scoredOn.revision) !== String(a.golden_revision ?? scoredOn.revision) ? ' (its newest revision; the one scored is no longer stored)' : ''}`, scoredOn ? keyView(scoredOn) : missing('This question has no key, so the answer could not be scored.')),
-            old ? null : part('What search found', req.length ? [h('p', { class: 'lead2__say', text: `${SEARCH_WORDS[a.retrieval_group] || 'Not scored'}. ${a.entities_needed ? `${cap(entitiesFound(a.entities_found, a.entities_needed))}: ${req.filter((e) => got.has(e)).length} of the ${req.length} entities the key lists were returned to the answerer.` : `${req.filter((e) => got.has(e)).length} of the ${req.length} entities the key depends on were returned to the answerer.`}${String(a.retrieval_group).startsWith('found') && req.some((e) => !got.has(e)) ? ' The key names alternatives here, and one of each is enough.' : ''}` }),
+            old ? null : part('What search found', req.length ? [h('p', { class: 'lead2__say' }, SEARCH_GROUPS.some((g) => g.key === a.retrieval_group) ? groupChip(a.retrieval_group, SEARCH_WORDS[a.retrieval_group]) : SEARCH_WORDS[a.retrieval_group] || 'Not scored', `. ${a.entities_needed ? `${cap(entitiesFound(a.entities_found, a.entities_needed))}: ${req.filter((e) => got.has(e)).length} of the ${req.length} entities the key lists were returned to the answerer.` : `${req.filter((e) => got.has(e)).length} of the ${req.length} entities the key depends on were returned to the answerer.`}${String(a.retrieval_group).startsWith('found') && req.some((e) => !got.has(e)) ? ' The key names alternatives here, and one of each is enough.' : ''}`),
               h('ul', { class: 'entities' }, req.map((e) => h('li', {}, tone(got.has(e) ? '✓ ' : '✗ ', got.has(e) ? 'good' : 'bad'), e, got.has(e) ? '' : tone('  not delivered', 'bad'))))] : missing('The key names no entity of the model it depends on, so retrieval was not scored for this question.')))
         },
       }),
@@ -2522,6 +2560,116 @@ const meetsWords = (r) => (isTrue(r.meets) ? tone('Yes', 'good') : [tone('No', '
 // (the forecast was wrong), or it still misses as forecast.
 const measuredVerdict = (r) => (isTrue(r.measured_meets) ? tone('Meets', 'good') : isTrue(r.meets) ? tone('Forecast wrong', 'bad') : tone('Still misses', 'bad'))
 const measuredWords = (r) => (r.measured_p95_ms == null ? '' : [measuredVerdict(r), `: measured ${secs(r.measured_p95_ms)} slowest 5%${r.measured_report_load_ms == null ? '' : `, report about ${secs(r.measured_report_load_ms)}`}`])
+// ---- How it works: the landing page ----
+// The story first, then the two loops as rings of steps that light up in turn, each step a link to the page that
+// shows it for this target. The rings advance on a timer only when motion is allowed; a reader can pause and step
+// either way. Every word a newcomer may not know is defined below the rings, before the first number.
+const HOW_IT_WORKS = 'how-it-works'
+const MOVES = typeof matchMedia === 'function' && !matchMedia('(prefers-reduced-motion: reduce)').matches && !/[?&]motion=0\b/.test(location.search)
+const STEP_MS = 2600
+/** One loop as a ring: the steps around it, the lit step's words in the middle, and its controls. */
+function loopRing(name, steps) {
+  let at = 0
+  let timer = null
+  const items = steps.map((s, i) => h('li', { class: 'ring__step', style: { '--i': i, '--n': steps.length } },
+    h('a', { href: store.linkTo(...s.page), class: 'ring__link', onfocus: () => { stop(); show(i) }, onmouseenter: () => { stop(); show(i) } },
+      h('span', { class: 'ring__n', text: String(i + 1) }), h('span', { class: 'ring__say', text: s.say }))))
+  const middle = h('div', { class: 'ring__middle', 'aria-live': 'polite' })
+  const play = h('button', { type: 'button', class: 'ring__btn', onclick: () => (timer ? stop() : go()) })
+  const back = h('button', { type: 'button', class: 'ring__btn', 'aria-label': `${name}: the step before`, text: '◀ Back', onclick: () => { stop(); show((at + steps.length - 1) % steps.length) } })
+  const next = h('button', { type: 'button', class: 'ring__btn', 'aria-label': `${name}: the next step`, text: 'Next ▶', onclick: () => { stop(); show((at + 1) % steps.length) } })
+  const el = h('section', { class: 'ring', 'aria-label': name },
+    h('h2', { class: 'ring__name', text: name }),
+    h('div', { class: 'ring__circle' }, h('ol', { class: 'ring__steps' }, items), middle),
+    h('p', { class: 'ring__controls' }, back, play, next))
+  function show(i) {
+    at = i
+    items.forEach((li, k) => li.classList.toggle('is-on', k === i))
+    const s = steps[i]
+    middle.replaceChildren(h('p', { class: 'ring__step-n', text: `Step ${i + 1} of ${steps.length}` }), h('p', { class: 'ring__more', text: s.more }),
+      h('p', { class: 'ring__see' }, h('a', { href: store.linkTo(...s.page), text: `See it in this recording: ${s.pageName || pageTitle(s.page)} →` })))
+  }
+  function stop() { clearInterval(timer); timer = null; play.textContent = '▶ Play'; play.setAttribute('aria-label', `${name}: play`) }
+  function go() {
+    clearInterval(timer)
+    play.textContent = 'Ⅱ Pause'; play.setAttribute('aria-label', `${name}: pause`)
+    // A page change takes the ring off the screen: its timer stops with it.
+    timer = setInterval(() => (el.isConnected ? show((at + 1) % steps.length) : stop()), STEP_MS)
+  }
+  show(0)
+  if (MOVES) go(); else stop()
+  el.refresh = () => show(at)
+  return el
+}
+/** A page's name for a step's link: "Quality › Questions", "Life of a question", a candidate's or a run's name. */
+function pageTitle([page, id]) {
+  const d = DETAIL_PAGES.find((x) => x.id === page)
+  if (d) return crumbText(d)
+  if (page === 'candidate') return candidateName(id)
+  if (page === 'run') return runName(id)
+  return { quality: 'Quality', latency: 'Latency', 'life-of-a-question': 'Life of a question', 'life-of-a-stored-table': 'Life of a stored table' }[page] || cap(page)
+}
+function howPage() {
+  const quality = QUALITY_LOOP.map((s) => ({ ...s }))
+  const latency = LATENCY_LOOP.map((s) => ({ ...s }))
+  const rings = [loopRing('Quality: are the answers right?', quality), loopRing('Latency: are the answers fast?', latency)]
+  // The steps that show one candidate or one run open this target's newest kept one, once the rows say which.
+  kitQuery(Q.candidates).then((cands) => {
+    const q = newestKept(cands, 'quality')
+    const l = newestKept(cands, 'latency')
+    const fill = { 'quality-candidate': q && ['candidate', q.candidate_id], 'quality-run': q && ['run', q.workflow_run_id], 'latency-candidate': l && ['candidate', l.candidate_id], 'latency-run': l && ['run', l.workflow_run_id] }
+    for (const s of [...quality, ...latency]) if (s.from && fill[s.from]) s.page = fill[s.from]
+    whenNamed().then(() => {
+      for (const ring of rings) {
+        if (!ring.isConnected) continue
+        const all = [...ring.querySelectorAll('.ring__link')]
+        ;(ring === rings[0] ? quality : latency).forEach((s, i) => { all[i].href = store.linkTo(...s.page) })
+        ring.refresh()
+      }
+    })
+  }, () => {})
+  return [pageHead('How it works', 'What this app records, before any number.'),
+    h('div', { class: 'how__story' }, STORY.map((t) => h('p', { text: t }))),
+    h('div', { class: 'rings' }, rings),
+    h('p', { class: 'how__examples' }, 'Each loop with a real example from this record: ', link(LIFE_OF_A_QUESTION, null, 'Life of a question'), ' and ', link(LIFE_OF_A_TABLE, null, 'Life of a stored table'), '.'),
+    h('h2', { class: 'how__head', text: 'Words you will see' }),
+    h('dl', { class: 'glossary glossary--how', 'data-terms': 'off' }, HOW_WORDS.map((t) => h('div', {}, h('dt', { text: t }), h('dd', { text: plainOf(t) })))),
+    h('p', { class: 'how__start' }, link('overview', null, 'Start with the Overview →'))]
+}
+
+// The first time a page shows a word from words.js TERMS, it is underlined and says its plain meaning on hover or
+// focus. Display only: it splits a text node around the word and wraps it, never touching a value's text. Links,
+// buttons, code, charts and the glossaries are left alone.
+const SKIP_TERMS = 'a, button, pre, code, select, option, svg, nav, header, dfn, .back, .self-check, [data-terms="off"], .chips'
+function defineTerms() {
+  const main = document.querySelector('#main')
+  if (!main) return requestAnimationFrame(defineTerms)
+  let timer = null
+  const pass = () => {
+    const have = new Set([...main.querySelectorAll('dfn.term')].map((d) => d.dataset.term))
+    const want = TERMS.filter((t) => !have.has(t.term) && plainOf(t.term))
+    if (!want.length) return
+    const walk = document.createTreeWalker(main, NodeFilter.SHOW_TEXT, { acceptNode: (n) => (n.parentElement?.closest(SKIP_TERMS) ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT) })
+    const nodes = []
+    while (walk.nextNode()) nodes.push(walk.currentNode)
+    for (const t of want) {
+      if (have.has(t.term)) continue
+      for (const n of nodes) {
+        if (!n.isConnected) continue
+        const m = t.re.exec(n.data)
+        if (!m) continue
+        const word = n.splitText(m.index)
+        word.splitText(m[0].length)
+        const plain = plainOf(t.term)
+        word.replaceWith(h('dfn', { class: 'term', tabindex: '0', title: plain, 'data-term': t.term, 'data-plain': plain, text: m[0] }))
+        have.add(t.term)
+        break
+      }
+    }
+  }
+  new MutationObserver(() => { clearTimeout(timer); timer = setTimeout(pass, 120) }).observe(main, { childList: true, subtree: true })
+}
+
 // ---- Glossary ----
 // The address the glossary was opened from, for its back link: the last page before it, kept across a reload.
 let cameFromHash = sessionStorage.getItem('history-app-back') || ''
@@ -2544,7 +2692,7 @@ function start() {
   if (!TARGET) {
     Publisher.query(MODEL, Q.targets).then((rows) => {
       const first = (rows || []).map((r) => r.target).find(Boolean)
-      if (first) location.replace(targetHref(first) + location.hash.replace(/^#\/?/, ''))
+      if (first) location.replace(targetHref(first, location.hash.replace(/^#\/?/, '')))
       else draw()
     }, draw)
     return
@@ -2561,7 +2709,8 @@ function draw() {
     glossary: GLOSSARY.map((g) => ({ term: g.term, match: [g.term.toLowerCase(), ...(g.match || [])], plain: g.plain })),
     sources: { history: { name: 'Optimize history', by: 'The optimize workflows', what: 'What each run recorded with record.py, in this environment’s storage, read through this package’s history.malloy.' } },
     pages: [
-      page('overview', 'Overview', overview), page('quality', 'Quality', qualityPage, { lists: 'question' }), page('latency', 'Latency', latencyPage, { lists: 'query' }),
+      // How it works is first, so it is the page #/ opens: the story before any number.
+      page(HOW_IT_WORKS, 'How it works', howPage), page('overview', 'Overview', overview), page('quality', 'Quality', qualityPage, { lists: 'question' }), page('latency', 'Latency', latencyPage, { lists: 'query' }),
       // A tab, so every page has one click to the list of runs.
       page('runs', 'Runs', runsPage, { lists: 'run' }),
       // Reached by links, not tabs.
@@ -2579,6 +2728,7 @@ function draw() {
   })
   recordingBanner()
   drawTheRest()
+  defineTerms()
 }
 
 // The kit draws a block only as it nears the screen (kit/blocks.js), which is right for a dashboard but left a page

@@ -50,7 +50,9 @@ class Resolve(unittest.TestCase):
 
     def test_a_malformed_file_is_refused(self):
         for body, msg in [('{"s": {}}', "expected"), ('{"s": {"tags": "join"}}', "list of strings"),
-                          ('{"s": {"tags": ["a"], "split": "dev"}}', "unknown key")]:
+                          ('{"s": {"tags": ["a"], "split": "dev"}}', "unknown key"),
+                          # A run's parts are listed comma-joined in its history, so a name with one would split.
+                          ('{"east,west": {"tags": ["a"]}}', "cannot contain a comma")]:
             (self.d / "slices.json").write_text(body)
             with self.subTest(body=body), self.assertRaises(SystemExit) as e:
                 slices.load(self.d)

@@ -125,7 +125,9 @@ effect is measured by a confirm replay over the built tables.
       person to approve. A dashboard whose tiles are views (`source -> view`,
       as a report's tiles are) can be made fast by annotation alone.
    5. **Dry run.** `R exec -- EVAL simulate --set <set> --from <baseline
-      replay> --candidate <copy dir> --count-rows`. It loads the copy on the
+      replay> --candidate <copy dir> --count-rows`. Locally the copy is
+      `[model] repo`, the watched package: a copy anywhere else is not what
+      the model server serves, so a replay would time the baseline. It loads the copy on the
       local server without building anything, and says whether each table
       would serve and whether each extract is planned.
       **Then replay it under simulated materialization**, which the dry run

@@ -49,6 +49,7 @@ import datetime as dt
 import json
 import os
 import pathlib
+import sys
 import time
 import urllib.error
 import urllib.parse
@@ -62,13 +63,26 @@ SCALAR_KEYS = ("number_value", "string_value", "boolean_value", "date_value",
                "timestamp_value", "json_value")
 
 
-def auth_headers() -> dict[str, str]:
+_WARNED_PLAIN_HTTP: set[str] = set()
+
+
+def auth_headers(url: str | None = None) -> dict[str, str]:
     """A bearer token for a hosted Publisher, from EVAL_PUBLISHER_TOKEN.
 
     A local Publisher takes none, so it is unset there. A hosted one answers
     401 without it; your host's setup says how to get one and export it. The
-    token is read from the environment and never printed or written."""
+    token is read from the environment and never printed or written. Sent
+    over plain http to a host other than this machine, it can be read on the
+    way: that is warned once per host, and still sent."""
     tok = os.environ.get("EVAL_PUBLISHER_TOKEN")
+    if tok and url:
+        u = urllib.parse.urlsplit(url)
+        host = u.hostname or ""
+        if u.scheme == "http" and host not in ("localhost", "127.0.0.1", "::1") \
+                and host not in _WARNED_PLAIN_HTTP:
+            _WARNED_PLAIN_HTTP.add(host)
+            print(f"warning: EVAL_PUBLISHER_TOKEN is sent to {host} over plain http, where it can be read "
+                  f"on the way. Fix: name the server with https:// in [model] publisher", file=sys.stderr)
     return {"Authorization": f"Bearer {tok}"} if tok else {}
 
 
@@ -163,10 +177,10 @@ def query(base: str, environment: str, package: str, model: str, malloy: str,
         body["givens"] = givens
     if version:
         body["versionId"] = version
+    url = _query_url(base, environment, package, model)
     req = urllib.request.Request(
-        _query_url(base, environment, package, model),
-        data=json.dumps(body).encode(),
-        headers={"Content-Type": "application/json", **auth_headers()})
+        url, data=json.dumps(body).encode(),
+        headers={"Content-Type": "application/json", **auth_headers(url)})
     with urllib.request.urlopen(req, timeout=timeout) as r:
         payload = json.loads(r.read().decode())
     rows = rows_from_result(payload)
@@ -244,10 +258,10 @@ def timed_query(base: str, environment: str, package: str, model: str,
         body["givens"] = givens
     if version:
         body["versionId"] = version
+    url = _query_url(base, environment, package, model)
     req = urllib.request.Request(
-        _query_url(base, environment, package, model),
-        data=json.dumps(body).encode(),
-        headers={"Content-Type": "application/json", **auth_headers()})
+        url, data=json.dumps(body).encode(),
+        headers={"Content-Type": "application/json", **auth_headers(url)})
     out: dict[str, Any] = {"rows": [], "error": None, "executionTimeMs": None,
                            "servedFrom": None, "queryCostBytes": None, "path": None,
                            "queryCorrelationId": None, "roundTripMs": None, "rowsCapped": None}
@@ -515,7 +529,7 @@ def build_costs(manifest: Any) -> list[dict[str, Any]]:
 
 def get_json(base: str, path: str, timeout: int = 30) -> Any:
     with urllib.request.urlopen(urllib.request.Request(
-            f"{base.rstrip('/')}/{path.lstrip('/')}", headers=auth_headers()),
+            f"{base.rstrip('/')}/{path.lstrip('/')}", headers=auth_headers(base)),
                                 timeout=timeout) as resp:
         return json.loads(resp.read())
 

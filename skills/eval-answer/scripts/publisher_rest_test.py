@@ -435,6 +435,20 @@ class Auth(unittest.TestCase):
         with mock.patch.dict(os.environ, {"EVAL_PUBLISHER_TOKEN": "t0k"}):
             self.assertEqual(publisher_rest.auth_headers(), {"Authorization": "Bearer t0k"})
 
+    def test_a_token_over_plain_http_to_another_host_is_warned_once_and_still_sent(self):
+        import contextlib
+        import io
+        import os
+        from unittest import mock
+        err = io.StringIO()
+        with mock.patch.dict(os.environ, {"EVAL_PUBLISHER_TOKEN": "t0k"}), contextlib.redirect_stderr(err):
+            for url in ("http://box.example/api", "http://box.example/x", "http://localhost:4000/x",
+                        "https://host.example/x"):
+                self.assertEqual(publisher_rest.auth_headers(url), {"Authorization": "Bearer t0k"})
+        self.assertEqual(err.getvalue().count("over plain http"), 1)
+        self.assertIn("box.example", err.getvalue())
+        self.assertNotIn("t0k", err.getvalue())
+
 
 if __name__ == "__main__":
     os.chdir(os.path.dirname(__file__))

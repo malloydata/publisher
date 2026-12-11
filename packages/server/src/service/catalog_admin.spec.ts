@@ -1043,9 +1043,6 @@ describe("a load's failure as an admin refusal", () => {
       for (const message of [
          "Out of Memory Error: failed to pin block of size 256.0 KiB (1.3 GiB/1.3 GiB used)",
          "Out of Memory Error: failed to offload data block of size 256.0 KiB (5.9 GiB/6.0 GiB used).",
-         "failed to offload data block of size 256.0 KiB (5.9 GiB/6.0 GiB used)",
-         "failed to pin block of size 256.0 KiB",
-         "the max_temp_directory_size cap was reached",
       ]) {
          const mapped = failure(new Error(message)) as CatalogAdminError;
          expect(mapped).toBeInstanceOf(CatalogAdminError);
@@ -1057,6 +1054,19 @@ describe("a load's failure as an admin refusal", () => {
          expect(mapped.message).toContain("key");
          expect(mapped.message).toContain("admin.memoryLimit");
          expect(mapped.message).toContain("duckdb.memoryLimit");
+      }
+   });
+
+   it("leaves a failure that only quotes DuckDB's out-of-memory words alone", () => {
+      // DuckDB 1.5.5's own texts for a cast of a value that says it, and a
+      // column named after the spill cap.
+      for (const message of [
+         "Conversion Error: Could not convert string 'Out of Memory Error' to INT32 when casting from source column v",
+         'Binder Error: Referenced column "max_temp_directory_size" not found in FROM clause!',
+      ]) {
+         expect(failure(new Error(message))).not.toBeInstanceOf(
+            CatalogAdminError,
+         );
       }
    });
 

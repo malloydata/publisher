@@ -386,7 +386,7 @@ What to know before turning it on:
 
 - What leaves the machine: for each field, its name, its doc text (`#(doc)`, else `#"`, else the database's
   description on a connection with `dbmeta` on) and the sentences derived from
-  them; the values of `#(index)` dimensions on ungated sources (`fcj.valueEmbeddings: false` in a
+  them; every value the value index holds, read from data or from a doc's value list (see [Dimension value search](#dimension-value-search)) (`fcj.valueEmbeddings: false` in a
   package, or `retrieval.dimensionValues.enabled: false`, stops that); and the query strings agents pass to `get_context`. Model source code, other data and query
   results are never sent. Point `PUBLISHER_RETRIEVAL_EMBEDDING_BASE_URL` at a local OpenAI-compatible server (Ollama, vLLM)
   to keep everything on the machine; with a local server also set `PUBLISHER_RETRIEVAL_EMBEDDING_MODEL` to a model that
@@ -659,7 +659,7 @@ The `fcj` keys, with their defaults:
 | `fcj.judge`           | `auto`  | The judge's calls (step 5). `auto`: on when an LLM is configured. `false` returns each target's best few hits instead, and sends nothing to the LLM at request time.                                                                                 |
 | `fcj.values`          | `true`  | Use the value index of `#(index)` dimensions and the value lists docs give.                                                                                                                                                                        |
 | `fcj.valueCap`        | `5000`  | Most values indexed per dimension, the most frequent kept.                                                                                                                                                                                          |
-| `fcj.valueEmbeddings` | `true`  | Also embed the stored values at index time, so a phrase finds a dimension by the meaning of its values (`sneakers` finds the dimension that stores `Athletic Shoes`). `false` sends no stored value to the embedding provider. A gated source's values are never embedded. |
+| `fcj.valueEmbeddings` | `true`  | Also embed the stored values at index time, so a phrase finds a dimension by the meaning of its values (`sneakers` finds the dimension that stores `Athletic Shoes`). `false` sends no stored value to the embedding provider. Each stored value is embedded, those read through a gate and those from a doc's value list included, unless the build stops first (a package removed mid-build), in which case a later build embeds the rest (see [Dimension value search](#dimension-value-search)). |
 | `fcj.questions`       | `auto`  | Index-time questions written by the LLM for each field, embedded as extra rows. As for `sourceSummary.enabled`.                                                                                                                                    |
 | `fcj.docParts`        | `auto`  | Index-time split of long docs by the LLM; by rules otherwise. As for `fcj.questions`.                                                                                                                                                               |
 
@@ -822,13 +822,29 @@ other fields.
 A value target also searches field descriptions by keyword, so a field whose values are not indexed can
 still be offered for it. Its card then carries no `values`, and a warning says its values were not checked.
 
-**Which values are searched.** The index build reads the distinct values of `#(index)` dimensions on
-ungated sources, and the value lists a doc gives ("one of DTC, B2B, Amazon"), once, through the same
-call `execute_query` uses, and matches a phrase against them: the same string, the same after case,
-accents, punctuation and spacing, a partial phrase, and a typo (one edit in a word of 4 or 5 letters,
-two in a longer one). With an embedding provider they are also matched by meaning: tagging a dimension
-`#(index)` is what allows its values to be sent to that provider, and `fcj.valueEmbeddings: false` keeps
-them on the server. A dimension no one tagged `#(index)` has no stored values to match.
+**Which values are searched.** The index build reads the distinct values of `#(index)` dimensions, on
+the sources **Access** below allows, through the same call `execute_query` uses. It also takes the value
+lists a doc gives ("one of DTC, B2B, Amazon"). It matches a phrase against them: the same string, the
+same after case, accents, punctuation and spacing, a partial phrase, and a typo (one edit in a word of 4
+or 5 letters, two in a longer one). With an embedding provider they are also matched by meaning, and
+are sent to that provider. Tagging a dimension `#(index)` is what allows the values read from its data
+to be sent. A doc's value list is part of the doc, so it is sent whether or not its dimension is tagged.
+`fcj.valueEmbeddings: false` keeps every value on the server. A dimension no one tagged `#(index)` has no
+values read from data.
+
+An `#(index)` dimension of a joined source is also read through a served source that joins it, when
+the package does not serve the joined source itself: `run: obs -> { group_by: species.species_name }`.
+That read is `obs`'s, so the **Access** rules below apply to `obs`, and `species`'s own gate is not
+consulted, as for a query: a gate on a joined source does not fire through a join the model declares
+([authorize.md](authorize.md#the-entry-point-and-only-the-entry-point)). So no gate on `species`, a
+lock or a row filter of any kind, keeps its values out of the index, or away from the embedding
+provider, once an ungated `obs` joins it. The one exception is a source whose gate denies every caller
+(`#(authorize) false`): a field reached through it is never read, whether or not its file exports it.
+A source that extends a deny-all source and declares its own `#(authorize)` is judged by its own gate;
+one that declares none inherits the deny-all. The join walk goes up to 8 joins deep. Every served source that reaches
+the field within two joins gets a copy of it; past that, a field gets copies on at most three served
+sources in all, nearest first. To keep values read from data off the provider, leave the dimension
+untagged, or set `fcj.valueEmbeddings: false`.
 
 Reads run one at a time, at most 60 seconds each and 5 minutes for the whole build. A read the server
 refuses because it is at `PUBLISHER_QUERY_MAX_CONCURRENT`, one that times out, and one the 5 minutes did
@@ -866,7 +882,8 @@ those of a package the config no longer lists.
   so at search time the lock is checked against the caller's `givens` with the same check a query runs.
   A caller it refuses gets none of the source's stored values. If the listed givens do not pass the
   lock, the read is refused and the source is skipped.
-- **Any other gated source** is never read at index time and its values are never embedded. When a
+- **Any other gated source** is never read at index time and its values are never embedded. For a
+  joined field, the source that counts is the one it is read through (above). When a
   `dimensional_value` target reaches one of its dimensions, because the target is scoped to it or because
   the search picked it by its name or doc, the values are read when asked, through the query path, with
   the caller's givens. The same read answers for a source gated by `column = $GIVEN` when the caller's
