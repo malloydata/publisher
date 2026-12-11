@@ -230,6 +230,54 @@ describe("a reload whose recompile fails for a file that compiled before", () =>
          expect(env.getStaleCompileErrors().get("pkg")).toBeUndefined();
       });
 
+      it("keeps a withdrawal held when a reload is cancelled after it withdrew and before it installs", async () => {
+         const disconnect = new AbortController();
+         const gone = new Error("client disconnected");
+         const plan = (
+            pkg as unknown as {
+               mz: {
+                  plan: {
+                     withdraw(ids: readonly string[]): void;
+                     withdrawn: ReadonlySet<string>;
+                     holdingWithdrawn: boolean;
+                     servingPlan(): { sources: Record<string, unknown> } | null;
+                  };
+               };
+            }
+         ).mz.plan;
+         const proto = Object.getPrototypeOf(pkg) as {
+            withdrawChangedUpstreams: (...args: unknown[]) => Promise<unknown>;
+         };
+         const original = proto.withdrawChangedUpstreams;
+         // The reload's refetch finds an upstream changed and withdraws its
+         // stored table; then its client goes, before it installs.
+         const withdraws = spyOn(
+            proto,
+            "withdrawChangedUpstreams",
+         ).mockImplementation(async function (
+            this: unknown,
+            ...args: unknown[]
+         ) {
+            const result = await original.apply(this, args);
+            const [id] = Object.keys(plan.servingPlan()!.sources);
+            plan.withdraw([id]);
+            disconnect.abort(gone);
+            return result;
+         });
+         try {
+            await expect(
+               withPackageLoadDeadline("pkg", () => pkg.reloadAllModels({}), {
+                  disconnect: disconnect.signal,
+               }),
+            ).rejects.toBe(gone);
+         } finally {
+            withdraws.mockRestore();
+         }
+         expect(plan.withdrawn.size).toBeGreaterThan(0);
+         // Held, so a derivation before the next reload keeps it withdrawn.
+         expect(plan.holdingWithdrawn).toBe(true);
+      });
+
       it("rethrows the refusal when a file a kept model read changed since it compiled, so the caller answers it", async () => {
          await fs.writeFile(
             path.join(pkg.getPackagePath(), "m.malloy"),

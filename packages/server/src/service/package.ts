@@ -4805,13 +4805,22 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
               );
       // Discover before installing, then install models and reports in one
       // synchronous step: a query must never see one without the other.
-      enterLoadPhase("discovering reports");
-      const discoveryStarted = performance.now();
-      const discovery = await this.discoverReportsIn(nextModels, "reload");
-      const discoveryMs = performance.now() - discoveryStarted;
-      // Nothing has changed yet: a cancelled reload stops here, and one that
-      // passes installs.
-      commit();
+      // A reload that stops before it installs (a cancel, a failed discovery)
+      // keeps what it withdrew above held (holdUnlessInstalled).
+      let discovery: Awaited<ReturnType<Package["discoverReportsIn"]>>;
+      let discoveryMs: number;
+      try {
+         enterLoadPhase("discovering reports");
+         const discoveryStarted = performance.now();
+         discovery = await this.discoverReportsIn(nextModels, "reload");
+         discoveryMs = performance.now() - discoveryStarted;
+         // Nothing has changed yet but the withdrawal: a cancelled reload
+         // stops here, and one that passes installs.
+         commit();
+      } catch (error) {
+         this.holdWithdrawnOfUninstalledReload();
+         throw error;
+      }
       this.models = nextModels;
       // A kept model was hydrated under the policy being replaced.
       this.modelPolicy.handOffTo(nextModelPolicy);
@@ -5056,9 +5065,14 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          modelPaths: kept.map((k) => k.modelPath),
          keepUnread: true,
       });
-      // The withdrawal above stands (it protects what serves); a reload
-      // cancelled by now keeps nothing and binds nothing.
-      commit();
+      // The withdrawal above stands (it protects what serves), held; a
+      // reload cancelled by now keeps nothing and binds nothing.
+      try {
+         commit();
+      } catch (error) {
+         this.holdWithdrawnOfUninstalledReload();
+         throw error;
+      }
       this.kept = { models: kept, withdrawn };
       this.recompileFailedWarnings = kept.map((k) =>
          recompileFailedWarning(k, withdrawn),
@@ -5076,6 +5090,17 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       });
       // Not compiled for these entries: the next reload compiles again.
       return true;
+   }
+
+   /**
+    * A reload that withdrew changed upstreams and then stopped before it
+    * installed (cancelled, or failed in discovery) holds what is withdrawn,
+    * so a derivation before the next reload cannot hand those stored tables
+    * back to serving: the withdrawal protects the models still serving.
+    * The next reload that installs releases it by its own rule.
+    */
+   private holdWithdrawnOfUninstalledReload(): void {
+      if (this.mz.plan.withdrawn.size > 0) this.mz.plan.holdWithdrawn(true);
    }
 
    /**
