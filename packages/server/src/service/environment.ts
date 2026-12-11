@@ -177,6 +177,7 @@ import { joinLoadMessages } from "./annotation_reader";
 import {
    commitLoad,
    enterLoadPhase,
+   loadCancelledByClient,
    logLoadFailure,
    outsideLoadSignal,
    runExclusiveUnlessAborted,
@@ -4547,6 +4548,20 @@ export class Environment {
                        }),
                     )
                   : undefined;
+               // A reload its client went away from is no evidence the files
+               // are stale: when the served model's files are unchanged on
+               // disk and nothing was withdrawn, the package goes back to
+               // serving as it was, any earlier refusal kept, and no new one
+               // blocks its builds.
+               if (
+                  loadCancelledByClient() &&
+                  (!withdrawn ||
+                     upstreamWithdrawalSentences(withdrawn).length === 0) &&
+                  (await existingPackage.servedFilesUnchanged())
+               ) {
+                  this.transition(packageName, { type: "restored" });
+                  throw error;
+               }
                const message = redactSecrets(
                   error instanceof Error ? error.message : String(error),
                );

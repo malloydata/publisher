@@ -224,6 +224,39 @@ describe("a package load past its deadline", () => {
       expect(problem.message).toContain("discovering reports");
    }, 30_000);
 
+   it("records no refusal for a reload its client left, of files that did not change, and still records one for edited files", async () => {
+      const env = await Environment.create("testEnv", envPath, []);
+      const pkgDir = path.join(envPath, "pkg");
+      writePackage(pkgDir, GOOD_MODEL);
+      await env.addPackage("pkg");
+      holdDiscovery();
+      const reloadLeft = async () => {
+         const disconnect = new AbortController();
+         const reloading = withPackageLoadDeadline(
+            "pkg",
+            () => env.getPackage(parsePackageName("pkg"), true),
+            { disconnect: disconnect.signal, startedAt: performance.now() },
+         );
+         while (spies[0].mock.calls.length === 0) {
+            await new Promise((r) => setTimeout(r, 20));
+         }
+         disconnect.abort(new Error("client disconnected"));
+         await reloading.catch(() => undefined);
+         spies[0].mockClear();
+      };
+
+      // Unchanged files: back to serving, nothing to block a build.
+      await reloadLeft();
+      expect(env.getPackageStatus("pkg")?.status).toBe(PackageStatus.SERVING);
+      expect(env.getRefusedReloads().has("pkg")).toBe(false);
+      expect(packageLoadProblems("testEnv", env)).toEqual([]);
+
+      // An edit the cancelled reload never served: still reported stale.
+      await fs.writeFile(path.join(pkgDir, "model.malloy"), NEW_MODEL);
+      await reloadLeft();
+      expect(env.getRefusedReloads().has("pkg")).toBe(true);
+   }, 30_000);
+
    it("rolls a publish back when its client disconnects, leaving the old tree serving and no staging", async () => {
       const env = await Environment.create("testEnv", envPath, []);
       const good = path.join(rootDir, "good");

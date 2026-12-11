@@ -5100,6 +5100,30 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
    }
 
    /**
+    * Whether every file the served models were compiled from reads on disk
+    * as it did then: a reload that stopped (its client gone) left nothing
+    * stale to report. False for a model with no record of its files.
+    */
+   public async servedFilesUnchanged(): Promise<boolean> {
+      for (const modelPath of this.models.keys()) {
+         const files = this.compiledFrom.get(modelPath);
+         if (!files) return false;
+         for (const [url, digest] of files) {
+            const text = await fs
+               .readFile(new URL(url), "utf8")
+               .catch(() => undefined);
+            if (
+               text === undefined ||
+               createHash("sha256").update(text).digest("hex") !== digest
+            ) {
+               return false;
+            }
+         }
+      }
+      return true;
+   }
+
+   /**
     * A reload that withdrew changed upstreams and then stopped before it
     * installed (cancelled, or failed in discovery) holds what is withdrawn,
     * so a derivation before the next reload cannot hand those stored tables
