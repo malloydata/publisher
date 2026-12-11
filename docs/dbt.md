@@ -50,9 +50,21 @@ This reverses the roadmap's earlier ground rule that Publisher never runs dbt
 - **dbt dependencies are vendored at publish, so a run has no egress for packages.** How, as this
   design reads it (relayed, to confirm with Kyle): the author, or the author's CI, runs `dbt deps`
   with a `package-lock.yml` (dbt 1.7 and later) and commits `dbt_packages/`. Publish runs no Python
-  and renders no Jinja: it only checks, offline, that the committed packages match the lock's
-  hashes, and refuses the publish otherwise (code name pending: Kyle). The serving Publisher
-  carries no Python tool and has no egress to package hosts, so it cannot run `dbt deps` itself.
+  and renders no Jinja. The serving Publisher carries no Python tool and has no egress to package
+  hosts, so it cannot run `dbt deps` itself. A `package-lock.yml` holds no content hashes: its
+  `sha1_hash` hashes the packages configuration, and each entry records a version, or a commit SHA
+  for a git package. So what publish can check, offline, is limited:
+  - the lock is current for `packages.yml`: Publisher recomputes `sha1_hash` with the algorithm of
+    the dbt version the image pins;
+  - every lock entry has its `dbt_packages/<name>` directory;
+  - a hub package's `dbt_project.yml` version equals the locked version;
+  - a git package's commit SHA cannot be checked from the vendored tree, and is not.
+
+  A failed check refuses the publish (code name pending: Kyle). For integrity, Publisher hashes the
+  committed `dbt_packages/` tree at publish and stores the hash with the version, and a run
+  verifies the tree against it before it starts. That proves the run uses what was published, not
+  where the packages came from.
+
   The alternative: resolve deps in a build runner whose egress is limited to the package hosts, and
   store the result with the version.
 - **A Postgres run's `threads` count against the session broker's build lane.** A dbt run on a
@@ -85,14 +97,22 @@ This reverses the roadmap's earlier ground rule that Publisher never runs dbt
 - **Selection.** A run's selection comes from its plan ([§4](#4-plan-run-and-manifest)). dbt has no
   `unique_id` selector method
   ([node selection methods](https://docs.getdbt.com/reference/node-selection/methods)), so the
-  wrapper maps each planned `unique_id` to its `fqn` from the committed manifest and runs
-  `dbt build` with a generated selector file of `fqn:` criteria. What the selection covers (as this
-  design reads it, relayed, to confirm with Kyle): each injection point **with its parents**
-  (`+node`), so in place a mart is never rebuilt over parents the run did not refresh. `dbt.select`
-  and `dbt.exclude` keep their meaning, the nodes `dbt import` binds; a node they leave out has no
-  injection point, and a run builds it only as a parent. `state:` selection and `--defer` are the
-  customer's to use in their own selectors, except in generations mode ([§3](#3-where-the-data-lands)),
-  where Publisher owns them.
+  wrapper maps each planned `unique_id` to its `fqn` from the committed manifest and selects on the
+  command line: `dbt build --select "+fqn:<dotted fqn>" "+fqn:<dotted fqn>" …`. It writes no
+  selector file, since a generated `selectors.yml` would replace the customer's own (a
+  `default: true` selector included), and dbt has no flag that names another file. What the
+  selection covers (as this design reads it, relayed, to confirm with Kyle):
+  - **Each injection point with its parents** (`+`), so in place a mart is never rebuilt over
+    parents the run did not refresh. The plan decides injection points only; the selection is a
+    superset of it ([§4](#4-plan-run-and-manifest) says what a parent outside the plan reports).
+  - **Not ancestor snapshots.** The run adds `--exclude "resource_type:snapshot"`, so a snapshot's
+    cadence stays its own ([§6](#6-snapshots)); a snapshot is built only when a run's plan names
+    it. Ancestor seeds are rebuilt with every run, from the committed CSV.
+  - `dbt.select` and `dbt.exclude` keep their meaning, the nodes `dbt import` binds; a node they
+    leave out has no injection point, and a run builds it only as a parent.
+
+  `state:` selection and `--defer` stay the customer's, in their own selectors and invocations,
+  except in generations mode ([§3](#3-where-the-data-lands)), where Publisher owns them.
 
 ## 3. Where the data lands
 
@@ -161,19 +181,24 @@ How a generation's schema is named, and when an unbound generation is reclaimed,
 
 - **The origin.** dbt is the `dbt` runner of the one pipeline origin kind
   ([external pipelines §3](external-pipelines.md#3-one-origin-kind-for-pipelines)).
-- **The plan entry is per `#(dbt)` injection point,** keyed by its dbt node's `unique_id`. A
-  parent a run builds only because an injection point needs it has no plan entry of its own.
+- **The plan entry is per `#(dbt)` injection point,** keyed by its dbt node's `unique_id`. The plan
+  decides injection points only; the run's selection is a superset ([§2](#2-the-dbt-child)). A
+  parent that is itself an injection point, though not in this run's plan, is rebuilt in place all
+  the same, so it gets a manifest entry and a `changed[]` item exactly as a planned one does. A
+  parent that is no injection point gets neither: nothing in the package reads it.
 - **Run status and manifest entries come from `run_results.json`, per node**
   ([run results, schema v6](https://schemas.getdbt.com/dbt/run-results/v6.json)). The child's own
   file is read when the run ends. Each status maps to an outcome:
 
   | `run_results.json` status | Outcome |
   | --- | --- |
-  | `success` (a model, seed or snapshot) | succeeded: a manifest entry, and named in `changed[]` |
+  | `success` (a model, seed or snapshot) | succeeded: a manifest entry, and named in `changed[]`, even for an incremental run that added no rows |
   | `pass` (a test) | succeeded |
   | `warn` (a test) | succeeded, with `test-failed` at warning severity ([§5](#5-tests)) |
   | `no-op` | succeeded, not named in `changed[]`: nothing was written |
-  | `error`, `fail` (an error-severity test), `runtime error`, `skipped`, `partial success` | failed: in the manifest's `failures` and named in `failed[]` |
+  | `error`, `runtime error`, `skipped` (a model, seed or snapshot) | failed: in the manifest's `failures` and named in `failed[]` |
+  | `fail` (an error-severity test), or `error` or `skipped` on a test | the **tested model's** relation is failed: in `failures` and named in `failed[]`; the test node itself is never in either |
+  | `partial success` (a microbatch model) | failed, as above. Some batches were already written in place, so readers of the relation may see part of the new data; its dependent stored tables are not rebuilt |
 
   A failed or skipped node's dependents keep their last good tables, with
   `dbt-upstream-run-failed` ([S6](dbt-roadmap.md#the-open-source-primitives)).
@@ -268,13 +293,16 @@ stale a dependent's answer may be.
 
 - **A relation has one owning package:** the package whose dbt child runs the project that writes
   it. Other packages read it as an input, with no provider of their own.
-- **Two packages that both run one project with the child engine:** the first package published
-  with it owns the project; the second loads with a warning naming both (code name pending: Kyle),
-  and its runs are not started until the owner's package is removed or switches to `external`.
-  It is a warning, not a refusal as the ingest design's rule for one sync is, since dbt, not
-  Publisher, decides where the project writes.
-- **"One project"** means the same dbt project name writing to the same target database and
-  schemas, as the generated profiles resolve them.
+- **What counts as a clash.** Two packages clash when their dbt children would write overlapping
+  relations: the `relation_name`s of their nodes, resolved under each package's generated target
+  from its committed manifest, intersect. A project's name and schemas alone do not decide it.
+- **Two versions of one package are one package.** They never clash with each other.
+- **Scope and persistence.** Ownership is decided per environment (per server, standalone) and
+  recorded where Publisher keeps the version's other records (`publisher.db` standalone, the host's
+  store behind a host), so it survives a restart and never depends on the order packages load at
+  boot: the package that first published with the clash owns it until it is removed or switches to
+  `external`.
+- **What the second package gets** is open ([Decision 5](#11-open-decisions)): a warning only, or its runs not started.
 
 ## 11. Open decisions
 
@@ -295,6 +323,13 @@ start; an external run does not, so S7's run-started signal stays open there
 primary-data marker lives, so `persist_docs` cannot rewrite it; and how the shrink guard tells a
 `hard_deletes` removal from a lost table.
 
+**Decision 5 (open, to confirm with Kyle): a second package that runs a clashing project**
+([§10](#10-ownership)). Options: (a) a warning only, as relayed: the second package loads, warns
+naming both (code name pending: Kyle), and its runs start, so both write the overlapping relations;
+(b) the second package loads with that warning, and its runs are not started until the owner is
+removed or switches to `external`. Neither refuses the load, since dbt, not Publisher, decides
+where a project writes; the ingest design's rule for one sync refuses it.
+
 ## 12. The names
 
 New keys, codes and fields this page introduces, each pending (name pending: Kyle):
@@ -304,7 +339,7 @@ New keys, codes and fields this page introduces, each pending (name pending: Kyl
   target Publisher generates, and `dbt.manifest`, `dbt.semanticManifest` and `dbt.catalog` become
   overrides of the paths a run writes ([S1](dbt-roadmap.md#the-open-source-primitives)).
 - `#(dbt)`: the cadence key, once freshness Decision 3 picks it.
-- Codes: `dbt-manifest-stale`; the deps lock check's code; the snapshot shrink guard's code; the
+- Codes: `dbt-manifest-stale`; the deps lock and tree-hash check's code; the snapshot shrink guard's code; the
   two-packages-one-project ownership warning's code.
 - Manifest: `dbt { relation, runId, manifestHash }`, `generation`.
 - Findings: `upstream { tool: "dbt", id: "test.…" }` on `test-failed`.

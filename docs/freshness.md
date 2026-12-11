@@ -244,8 +244,10 @@ what such a source answers past it is Decision 13.
 
 **Decision 13 (open, for the maintainers): a dbt-provided source past its bound.** Raised with
 dbt as a pipeline origin ([dbt](dbt.md#3-where-the-data-lands); relayed, to confirm with Kyle).
-In place, a dbt relation is a warehouse table, and a source over it reads it live; a stored table
-over it follows Decision 6. In the opt-in generations mode, a source over a dbt relation reads
+A dbt-provided source's bound comes from the `freshness.*` keys on its `#(dbt)` injection point
+(Decision 2), with Decision 12's default when it sets a window and no bound. In place there is no
+past-bound question: a plain source over an in-place dbt relation reads that relation live, always,
+and a stored table over it follows Decision 6. In the opt-in generations mode, a source over a dbt relation reads
 only a bound generation, so the question is what "live" means there. Decision 6 stands either
 way: a warehouse-backed stored table over a bound generation can still answer live, on that
 generation, under `live`. Options for a plain source over a generation, past its bound:
