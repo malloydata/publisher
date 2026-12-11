@@ -461,12 +461,13 @@ and Windows use the system allocator, so the effect, and the run below, are Linu
 **Many instances.** Each instance's `memory_limit` is fixed when it opens. Unset, `duckdb.memoryLimit`
 is derived: half the memory ceiling (`memory.maxBytes`, else the cgroup limit, else the host's memory)
 divided by `duckdb.memoryBudgetInstances` (8), never below 128 MiB; a storage destination may hold the
-whole half. Before 0.24 each instance sized its own limit at about 80% of the container, and a server
-of about 110 instances (a sandbox per loaded package version, and the environment, destination and
-metadata instances) grew to its pod's cap with an 18 MB JavaScript heap: no instance frees its caches
-while idle. Once the boot load is done, the server sums the caps of the instances it holds, a sandbox
-for each loaded package copy included, and warns, and `/status` reports `duckdbMemoryOvercommit`,
-when the sum exceeds the ceiling.
+whole half. A cap is only as good as the instance count it was sized for: a server whose limit was set
+to `768MB` grew to about 110 instances (a sandbox per loaded package version, and the environment,
+destination and metadata instances), about 84 GB of caps in an 8 GiB pod, and reached the pod's cap
+with an 18 MB JavaScript heap, since no instance frees its caches while idle. Once the boot load is
+done, the server sums the caps of the instances it holds, a sandbox for each loaded package copy
+included, and warns, and `/status` reports `duckdbMemoryOvercommit`, when the sum exceeds the ceiling,
+whether the limit was set by the operator or derived.
 
 **Under pressure.** The memory governor (`memory.maxBytes`) gives memory back while it refuses loads.
 Measured with the 0.23.0 image on Linux, six in-memory instances idle after their work held 1570 MiB of

@@ -220,6 +220,34 @@ describe("duckDBMemoryOvercommit", () => {
       });
    });
 
+   it("fires for an explicitly set limit too: 768MB on 110 instances in an 8 GiB pod", () => {
+      // The dev incident: every instance was capped, at a value too high for
+      // how many there were.
+      installEnv({
+         PUBLISHER_MEMORY_MAX_BYTES: String(8 * GiB),
+         PUBLISHER_DUCKDB_MEMORY_LIMIT: "768MB",
+      });
+      expect(
+         duckDBMemoryOvercommit(
+            105,
+            new Map([
+               ["environment", 3],
+               ["destination", 1],
+               ["package", 105],
+               ["session", 0],
+               ["unscoped", 0],
+            ]),
+         ),
+      ).toEqual({
+         memoryLimit: "768MB",
+         memoryLimitSource: "configured",
+         instances: 110,
+         committedBytes: 110 * 768e6,
+         memoryCeilingBytes: 8 * GiB,
+         memoryCeilingSource: "memory.maxBytes",
+      });
+   });
+
    it("names an operator's limit as configured", () => {
       installEnv({
          PUBLISHER_MEMORY_MAX_BYTES: String(4 * GiB),
