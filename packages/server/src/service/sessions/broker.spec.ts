@@ -578,4 +578,50 @@ describe("SessionBroker", () => {
       second.release();
       await m.close();
    });
+
+   it("lets a login run after a refusal while an attach holds a reservation", async () => {
+      let refuse = true;
+      const f = fakeDriver({ refuse: () => refuse });
+      const broker = new SessionBroker(limits({ perDatabase: 5, waitMs: 50 }));
+      const m = member(broker, f.driver);
+      const releaseAttach = await m.reserve("query", 1, "attach");
+      const refused = await m.acquire("query", "q").catch((e) => e);
+      expect((refused as { code?: string }).code ?? "").not.toBe("");
+      // One attach open, no statement session: the breaker leaves room for one.
+      expect(broker.status()[0]).toMatchObject({
+         breaker: "open",
+         capEffective: 2,
+      });
+      refuse = false;
+      const lease = await m.acquire("query", "q");
+      lease.release();
+      releaseAttach();
+      await m.close();
+   });
+
+   it("raises a lowered cap after each cool-down, with no login to raise it", async () => {
+      let refuse = false;
+      const f = fakeDriver({ refuse: () => refuse });
+      const broker = new SessionBroker(
+         limits({ perDatabase: 3, waitMs: 50 }),
+         "throw",
+         undefined,
+         { breakerCooldownMs: 20 },
+      );
+      const m = member(broker, f.driver);
+      const held = [await m.acquire("query", "q")];
+      refuse = true;
+      await m.acquire("query", "q").catch(() => undefined);
+      expect(broker.status()[0]).toMatchObject({
+         breaker: "open",
+         capEffective: 1,
+      });
+      await new Promise((r) => setTimeout(r, 80));
+      expect(broker.status()[0]).toMatchObject({
+         breaker: "closed",
+         capEffective: 3,
+      });
+      for (const l of held) l.release();
+      await m.close();
+   });
 });

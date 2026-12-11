@@ -240,8 +240,15 @@ interface Database<S> {
    tokens: number;
    tokensAt: number;
    tokenTimer?: ReturnType<typeof setTimeout>;
-   /** The breaker's cap while it is open. */
+   /** Sessions reserved by DuckDB attaches, within `open`. */
+   reserved: number;
+   /**
+    * While the breaker is open: the most statement sessions (not
+    * reservations) the database may hold, and the timer that raises it after
+    * each cool-down.
+    */
    breakerCap?: number;
+   breakerTimer?: ReturnType<typeof setTimeout>;
 }
 
 interface Member<S> extends BrokerMember<S> {
@@ -269,6 +276,19 @@ function closedError(member: { connectionName: string }): Error {
    return new Error(`Connection '${member.connectionName}' is closed`);
 }
 
+/** The broker's fixed timings, not settings; a spec shortens them. */
+export interface BrokerTimings {
+   /**
+    * How long the breaker holds a lowered cap before it lets one more
+    * session try: the cool-down of docs/database-sessions.md §5.
+    */
+   breakerCooldownMs: number;
+}
+
+const DEFAULT_TIMINGS: BrokerTimings = {
+   breakerCooldownMs: 5_000,
+};
+
 /** Whether a nested lease throws (dev and specs) rather than only logging (production). */
 export type NestingPolicy = "throw" | "warn";
 
@@ -282,7 +302,12 @@ export class SessionBroker {
       private readonly limits: () => BrokerLimits,
       private readonly nesting: NestingPolicy = "throw",
       private readonly now: () => number = () => performance.now(),
-   ) {}
+      timings: Partial<BrokerTimings> = {},
+   ) {
+      this.timings = { ...DEFAULT_TIMINGS, ...timings };
+   }
+
+   private readonly timings: BrokerTimings;
 
    /** One connection's handle on its database's pool. */
    register<S>(spec: MemberSpec<S>): BrokerMember<S> {
@@ -296,6 +321,7 @@ export class SessionBroker {
             groups: new Map(),
             open: 0,
             opening: 0,
+            reserved: 0,
             inUse: { query: 0, metadata: 0, build: 0 },
             statements: 0,
             metadataStatements: 0,
@@ -475,9 +501,56 @@ export class SessionBroker {
       return cap;
    }
 
+   /**
+    * The cap in force: the configured cap, or while the breaker is open its
+    * cap on statement sessions plus the sessions attaches hold.
+    */
    private effectiveCap<S>(db: Database<S>): number {
       const cap = this.configuredCap(db);
-      return db.breakerCap === undefined ? cap : Math.min(cap, db.breakerCap);
+      return db.breakerCap === undefined
+         ? cap
+         : Math.min(cap, db.breakerCap + db.reserved);
+   }
+
+   /**
+    * A refused login: statement sessions held to those open now less one, at
+    * least one, then raised by one with each login that succeeds and after
+    * each cool-down, so a database that takes logins again is reached again
+    * even when no login can run under the lowered cap.
+    */
+   private openBreaker<S>(db: Database<S>): void {
+      const statementSessions = db.open - db.reserved;
+      const cap = Math.max(1, statementSessions - 1);
+      if (db.breakerCap !== undefined && cap >= db.breakerCap) return;
+      db.breakerCap = cap;
+      logger.warn(
+         "Session broker: the database refused a login; lowering its session cap",
+         { connection: db.label, capEffective: this.effectiveCap(db) },
+      );
+      this.armBreakerTimer(db);
+   }
+
+   private armBreakerTimer<S>(db: Database<S>): void {
+      clearTimeout(db.breakerTimer);
+      db.breakerTimer = setTimeout(() => {
+         db.breakerTimer = undefined;
+         this.raiseBreaker(db);
+         this.pumpAll();
+      }, this.timings.breakerCooldownMs);
+      (db.breakerTimer as { unref?: () => void }).unref?.();
+   }
+
+   /** One step back up; the breaker closes once the configured cap is reached. */
+   private raiseBreaker<S>(db: Database<S>): void {
+      if (db.breakerCap === undefined) return;
+      db.breakerCap++;
+      if (db.breakerCap + db.reserved >= this.configuredCap(db)) {
+         db.breakerCap = undefined;
+         clearTimeout(db.breakerTimer);
+         db.breakerTimer = undefined;
+      } else {
+         this.armBreakerTimer(db);
+      }
    }
 
    private acquire<S>(
@@ -650,6 +723,7 @@ export class SessionBroker {
             if (!this.evictIdleAnywhere(db)) return "total";
          }
          db.open += k;
+         db.reserved += k;
          this.totalOpen += k;
          db.inUse[lane] += k;
          this.served(waiter);
@@ -757,16 +831,7 @@ export class SessionBroker {
          this.untake(db, waiter.lane);
          const refused = group.driver.isRefusal(err);
          recordSessionLogin(db.label, refused ? "refused" : "failed");
-         if (refused && this.limits().breaker) {
-            const cap = Math.max(1, db.open - 1);
-            if (db.breakerCap === undefined || cap < db.breakerCap) {
-               db.breakerCap = cap;
-               logger.warn(
-                  "Session broker: the database refused a login; lowering its session cap",
-                  { connection: db.label, capEffective: cap },
-               );
-            }
-         }
+         if (refused && this.limits().breaker) this.openBreaker(db);
          waiter.settle({ error: err });
          this.pumpAll();
          return;
@@ -776,10 +841,7 @@ export class SessionBroker {
       db.open++;
       this.totalOpen++;
       recordSessionLogin(db.label, "ok");
-      if (db.breakerCap !== undefined) {
-         db.breakerCap++;
-         if (db.breakerCap >= this.configuredCap(db)) db.breakerCap = undefined;
-      }
+      this.raiseBreaker(db);
       const entry: Entry<S> = { session, group, openedAt: this.now() };
       await this.lendTo(waiter, entry);
    }
@@ -871,6 +933,7 @@ export class SessionBroker {
             released = true;
             db.inUse[waiter.lane] -= waiter.k;
             db.open -= waiter.k;
+            db.reserved -= waiter.k;
             this.totalOpen -= waiter.k;
             this.forget(db);
             this.leaseBack(waiter.member);
@@ -1053,6 +1116,7 @@ export class SessionBroker {
          LANES.every((l) => db.queues[l].length === 0)
       ) {
          clearTimeout(db.tokenTimer);
+         clearTimeout(db.breakerTimer);
          if (this.databases.get(db.key) === db) this.databases.delete(db.key);
       }
    }
