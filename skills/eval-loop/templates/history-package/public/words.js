@@ -1825,3 +1825,65 @@ export const GAP_WORDS = {
   'NEVER-ASKED': 'The agent never searched for it', 'NOT-RETURNED': 'Searched for, not returned', 'UNDEFINED-TERM': 'A word the model does not define',
   ASSUMED: 'The agent assumed something the model does not say', SYNTAX: 'The query was written wrong', RETRIEVAL: 'Search ranked it too low', OTHER: 'Something else',
 }
+
+// ---- One answer: what it needed, and what search returned ----
+const entityParts = (id) => { const [kind, source, ...rest] = String(id ?? '').trim().split(':'); return { kind, source, name: rest.join(':') || source || String(id ?? '') } }
+const sameKind = (want, type) => want.some((k) => k === type || (k === 'dimension' && type === 'dimensional_value') || (k === 'query' && type === 'view'))
+const andList = (xs) => (xs.length < 2 ? xs.join('') : `${xs.slice(0, -1).join(', ')} and ${xs.at(-1)}`)
+/** "site_description_count and described_site_count (on sites)": names grouped by the source they are on, in order. */
+export function namesOn(ids, max = 4) {
+  const bySource = new Map()
+  for (const id of ids) { const p = entityParts(id); if (p.kind === 'source') continue; if (!bySource.has(p.source)) bySource.set(p.source, []); if (!bySource.get(p.source).includes(p.name)) bySource.get(p.source).push(p.name) }
+  const groups = [...bySource].map(([src, ns]) => {
+    const shown = ns.slice(0, max)
+    return `${andList([...shown, ...(ns.length > max ? [`${ns.length - max} more`] : [])])} (on ${src})`
+  })
+  return groups.join('; ')
+}
+/**
+ * One row per thing the right answer needs (a field, a source, a view; `retrieval_needs` rows), with whether search
+ * returned it and the search that did, or, for one it missed, what the searches of its kind returned instead.
+ * `targets` and `hits` are the answer's search_targets and search_hits rows. A need with alternatives ("a | b")
+ * counts as found when search returned any one of them.
+ */
+export function neededRows(needs, targets = [], hits = []) {
+  return (needs || []).map((n) => {
+    const alts = String(n.need ?? '').split('|').map((x) => x.trim()).filter(Boolean)
+    const what = alts.map(entityParts)
+    const kinds = String(n.kind || what[0]?.kind || '').split(',').filter(Boolean)
+    const name = what.map((p) => `${p.name} (${p.kind}, on ${p.source})`).join(' or ')
+    if (n.unmeasured) return { name, found: null, text: 'Unknown: what search returned for this answer was not recorded.' }
+    const target = (h) => targets.find((t) => Number(t.seq) === Number(h.seq) && Number(t.target_index) === Number(h.target_index))
+    if (n.found) {
+      const hit = hits.filter((h) => alts.includes(h.entity_id)).sort((x, y) => (target(y) ? 1 : 0) - (target(x) ? 1 : 0))[0]
+      const t = hit && target(hit)
+      return { name, found: true, text: t ? `Found by the search “${t.search_text}”.` : 'Returned by search.' }
+    }
+    const sent = targets.filter((t) => sameKind(kinds, t.target_type))
+    if (!sent.length) return { name, found: false, text: `Not returned: the agent never searched for a ${kinds.join(' or ') || 'field'}.` }
+    const said = sent.map((t) => {
+      const back = hits.filter((h) => Number(h.seq) === Number(t.seq) && Number(h.target_index) === Number(t.target_index)).map((h) => h.entity_id)
+      const on = namesOn(back)
+      return on ? `the search “${t.search_text}” returned ${on} instead` : `the search “${t.search_text}” returned nothing`
+    })
+    return { name, found: false, text: `Not returned: ${andList(said)}.` }
+  })
+}
+/**
+ * A right answer's value as a person reads it: 5819 -> "5,819", 0.0572 -> "5.7% (0.0572)", {first, last} -> "first:
+ * 2020-11-07, last: 2024-04-29". Null for a list of rows, which is shown as a table.
+ */
+export function readableValue(v) {
+  if (v && typeof v === 'object' && !Array.isArray(v) && Object.keys(v).length === 1 && 'value' in v) return readableValue(v.value)
+  if (Array.isArray(v)) return v.length === 1 && v[0] && typeof v[0] === 'object' ? readableValue(v[0]) : null
+  if (typeof v === 'number') {
+    if (Number.isInteger(v)) return v.toLocaleString('en-US')
+    if (Math.abs(v) < 1) return `${(v * 100).toLocaleString('en-US', { maximumFractionDigits: 1 })}% (${Number(v.toPrecision(3))})`
+    return v.toLocaleString('en-US', { maximumFractionDigits: 2 })
+  }
+  if (v && typeof v === 'object') return Object.entries(v).map(([k, x]) => `${k}: ${readableValue(x) ?? JSON.stringify(x)}`).join(', ')
+  return v === null || v === undefined ? null : String(v)
+}
+/** How the right answer was worked out, in one sentence: `agree` is whether the two ways returned the same rows. */
+export const workedOutLine = (agree) => (agree === true ? 'Worked out two ways from the raw data, without the model. Both agree.'
+  : agree === false ? 'Worked out two ways from the raw data, without the model, and the two disagree.' : 'Worked out from the raw data, without the model.')

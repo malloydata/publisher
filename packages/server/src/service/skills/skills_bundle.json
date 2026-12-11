@@ -480,8 +480,8 @@
                "size": 5892
             },
             "scripts/history_model.py": {
-               "digest": "sha256:e6833ae2439ab745bb7216fc8ac6ff996b5df63ffc12782b8c455b0e34c88e67",
-               "size": 186940
+               "digest": "sha256:8f361a8012ca0e73160220dccec1fdf2ac016c504fb6c5cbd03c7884372ea6a8",
+               "size": 187183
             },
             "scripts/host_build_rows.py": {
                "digest": "sha256:1d6a80b39dc623a82ef52c495e0a2e348381f4e30ae80561b5caa48ddc3b144a",
@@ -656,24 +656,24 @@
                "size": 5287
             },
             "templates/history-package/public/app.css": {
-               "digest": "sha256:a63d1739c3487651dce3fdb13eb4c8b8c4d9cf6484f7927c558a72b9aa3514f9",
-               "size": 26925
+               "digest": "sha256:450bef76e4e0e03771412164b9b564a576d79ca86aa242d2f2b898a19ca5dbfb",
+               "size": 28058
             },
             "templates/history-package/public/app.js": {
-               "digest": "sha256:85a9a79994885067943bd3f4eed05ffd9ca9f0e74cbd51421fe4ad00608701d9",
-               "size": 280776
+               "digest": "sha256:62dbccf39235ff2ab2166d705ac866835df77fca9ee8b8930bd5babd83267186",
+               "size": 283750
             },
             "templates/history-package/public/index.html": {
                "digest": "sha256:e7a262ea469419f00e2afcade3b9411f5d74c635025409584c2c6f8276db87bc",
                "size": 1111
             },
             "templates/history-package/public/words.js": {
-               "digest": "sha256:69a471e7650370fdbf15f52bd8f73aaaa6668825bec0ad3527271639982846f2",
-               "size": 128676
+               "digest": "sha256:89d1948034e8baf6aaf9f766feb4f015317a5637a78cf15d6862113d2a62072f",
+               "size": 133211
             },
             "templates/history-package/public/words.test.mjs": {
-               "digest": "sha256:1b2ca133aa33193fb8634c14c5b215e4a99de7336e89352a57802f47cf624f84",
-               "size": 98975
+               "digest": "sha256:e6d0bc9d9e9b3c9bfeda08878f6b1aa9bad9a9763b954283cd135a17d3f121aa",
+               "size": 101224
             },
             "templates/optimization-package/history.malloy.tmpl": {
                "digest": "sha256:6a9cac979cc879cce667181c371c543dd478055a576230c6069e5cf68dd5bb4f",

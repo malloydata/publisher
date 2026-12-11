@@ -775,7 +775,7 @@ QUESTION_STABILITY = """with m as (
 # measurement it belongs to, and the class of its flip when the two runs of
 # its check disagreed on it.
 ANSWER_DETAIL = """select a.* exclude (outcome), a.outcome as outcome_code, c.question, m.label as measurement_label, m.started_at as measured_at,
-      m.role as measurement_role, m.check_n, m.base_version, m.draft,
+      m.role as measurement_role, m.rerun as measurement_rerun, m.candidate_id as measurement_candidate, m.check_n, m.base_version, m.draft,
       f.cause as flip_cause, f.owner as flip_owner, {cause_label} as flip_cause_label,
       case a.outcome when 'pass' then 'right' when 'fail' then 'wrong'
            when 'near' then 'near match' else 'no verdict' end as outcome
@@ -1644,11 +1644,12 @@ source: answers is {db}.sql(\"\"\"{answer_detail}\"\"\") extend {{
     decided_count is count() {{ where: outcome_code != 'none' }}
     # percent
     pass_rate is count() {{ where: outcome_code = 'pass' }} / nullif(count() {{ where: outcome_code != 'none' }}, 0)
-  // One question across every measurement, newest first, filtered by qid.
+  // One question across every measurement, newest first, filtered by qid. A rerun of chosen questions names its
+  // round (measurement_rerun), so a page can tell it from a measurement of every question.
   view: by_run is {{
-    select: `key`, run_id, workflow_run_id, measurement_label, measured_at, measurement_role, split, verdict,
-      passed, outcome, no_golden, flip_cause, flip_cause_label, `seconds`, turns, retrieval_group, entities_needed,
-      entities_found
+    select: `key`, run_id, workflow_run_id, measurement_label, measured_at, measurement_role, measurement_rerun, measurement_candidate,
+      split, verdict, passed, outcome, no_golden, flip_cause, flip_cause_label, `seconds`, turns,
+      retrieval_group, entities_needed, entities_found
     order_by: measured_at desc, run_id
     limit: 2000
   }}

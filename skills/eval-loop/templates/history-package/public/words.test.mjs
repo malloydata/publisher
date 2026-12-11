@@ -1180,3 +1180,26 @@ test('a measurement is titled from its label, and its answers add up', async () 
   assert.equal(notRightReason({ retrieval_group: 'found_wrong' }), 'Search found everything it needed')
   assert.equal(notRightReason({}), '')
 })
+
+test('an answer’s needs say what search returned, and the right answer reads plainly', async () => {
+  const { neededRows, readableValue, workedOutLine, namesOn } = await import('./words.js')
+  const needs = [{ need: 'measure:observations:site_count', kind: 'measure', found: false }, { need: 'dimension:observations:season | dimension:checklists:season', kind: 'dimension', found: true },
+    { need: 'view:observations:by_month', kind: 'view', found: false }, { need: 'dimension:sites:x', kind: 'dimension', unmeasured: true }]
+  const targets = [{ seq: 1, target_index: 2, target_type: 'dimension', search_text: 'season' }, { seq: 1, target_index: 3, target_type: 'measure', search_text: 'number of sites' }]
+  const hits = [{ seq: 1, target_index: 2, entity_id: 'dimension:observations:season' }, { seq: 1, target_index: 3, entity_id: 'source:sites:sites' },
+    { seq: 1, target_index: 3, entity_id: 'measure:sites:site_description_count' }, { seq: 1, target_index: 3, entity_id: 'measure:sites:described_site_count' }]
+  const rows = neededRows(needs, targets, hits)
+  assert.equal(rows[0].name, 'site_count (measure, on observations)')
+  assert.equal(rows[0].text, 'Not returned: the search “number of sites” returned site_description_count and described_site_count (on sites) instead.')
+  assert.equal(rows[1].name, 'season (dimension, on observations) or season (dimension, on checklists)')
+  assert.equal(rows[1].text, 'Found by the search “season”.')
+  assert.equal(rows[2].text, 'Not returned: the agent never searched for a view.')
+  assert.equal(rows[3].found, null)
+  assert.equal(namesOn(['measure:a:x', 'measure:a:y', 'dimension:b:z']), 'x and y (on a); z (on b)')
+  assert.equal(readableValue({ value: 5819 }), '5,819')
+  assert.equal(readableValue({ value: 0.0572 }), '5.7% (0.0572)')
+  assert.equal(readableValue({ first: '2020-11-07', last: '2024-04-29' }), 'first: 2020-11-07, last: 2024-04-29')
+  assert.equal(readableValue([{ name: 'a', value: 1 }, { name: 'b', value: 2 }]), null)
+  assert.equal(workedOutLine(true), 'Worked out two ways from the raw data, without the model. Both agree.')
+  assert.equal(workedOutLine(false), 'Worked out two ways from the raw data, without the model, and the two disagree.')
+})

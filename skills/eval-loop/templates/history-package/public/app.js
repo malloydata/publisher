@@ -42,7 +42,7 @@ import { GLOSSARY, when, clock, day, dur, secs, secsRange, secsChange, pairWords
   servedFromWords, queryShort, timeShares, topShareLine, moreShareLine, isTile, latencyResult, resultLine, savedWords, UNCHANGED_LIVE, unchangedWords, lostWords, liveNow, slowReasons, slowReasonLine, firstSentence, DETAIL_PAGES, crumbText, backText, backFromGlossary,
   workloadCard, replaysCard, optionsCard, tablesCard, queriesCard, slowCard, questionsCard, scoreCard, failuresCard, candidatesCard,
   qualityOverTime, latencyOverTime, repairMarks, placeRepairs, rateFloor, rateTicks, xAnchor, pointLabel, shortLabel, qualityTrendLine, latencyTrendLine, overviewTrendSentence, firstLatest, sparkPoints, TERMS, plainOf, STORY, QUALITY_LOOP, LATENCY_LOOP, HOW_WORDS,
-  measurementTitle, verdictParts, verdictKey, verdictText, NEAR_MATCH, NEEDS_HUMAN, notRightReason, HOLDOUT_WORDS, issueWords, GAP_WORDS } from './words.js'
+  measurementTitle, verdictParts, verdictKey, verdictText, NEAR_MATCH, NEEDS_HUMAN, notRightReason, HOLDOUT_WORDS, issueWords, GAP_WORDS, neededRows, readableValue, workedOutLine } from './words.js'
 
 const MODEL = 'history.malloy'
 // The target this page shows: ?target=<package> in the address, kept as links move between pages (they change only
@@ -2158,7 +2158,7 @@ function measurementSearch(rows) {
 }
 
 // ---- A key, shown to the person ----
-const show = (v) => (v === null || v === undefined ? '(empty)' : typeof v === 'object' ? JSON.stringify(v) : String(v))
+const show = (v) => (v === null || v === undefined ? '(empty)' : typeof v === 'number' ? v.toLocaleString('en-US', { maximumFractionDigits: 4 }) : typeof v === 'object' ? JSON.stringify(v) : String(v))
 // A key's value or a derivation's rows: one row as label and value pairs, several as a table, anything else as text.
 function valueView(value) {
   if (value === null || value === undefined) return missing('No value is stored.')
@@ -2171,37 +2171,83 @@ function valueView(value) {
   if (isRow(value)) return facts(Object.entries(value).map(([k, v]) => [k, show(v)]))
   return h('pre', { class: 'text', text: typeof value === 'string' ? value : JSON.stringify(value, null, 2) })
 }
-const KEY_STATUS_WORDS = { verified: 'verified', needs_review: 'needs review', provisional: 'provisional: nobody has checked it' }
-/** One revision of a key: its value (or the refusal that is right), its rubric, and both derivations. */
-function keyView(r) {
+const KEY_STATUS_WORDS = { verified: 'verified', needs_review: 'needs review', provisional: 'provisional: nobody has checked it', repaired: 'corrected during a run, not reviewed yet' }
+const REPAIRED_NOTE = 'This right answer was corrected during a run, and a person has not reviewed the correction yet.'
+const isRefusal = (r) => ['unanswerable', 'refusal'].includes(r?.kind)
+/** The right answer's value as a person reads it: "5,819", or a table for rows. */
+function rightValue(r) {
+  if (isRefusal(r)) return h('p', { class: 'right__value right__value--text', text: 'To say the data cannot answer this question, and why. An answer that gives a number is wrong.' })
+  const v = parse(r.value_json)
+  const said = readableValue(v)
+  return said != null ? h('p', { class: 'right__value', text: said }) : valueView(v)
+}
+/** The right answer, then one sentence on how it was worked out, then a note when it was corrected and not reviewed. */
+const rightAnswer = (r) => (r ? [rightValue(r), h('p', { class: 'asked', text: isRefusal(r) ? 'Worked out from the raw data, without the model.' : workedOutLine(r.agree) }),
+  r.status === 'repaired' && r.review_decision == null ? h('p', { class: 'missing', text: REPAIRED_NOTE }) : null]
+  : missing('This question has no right answer recorded, so no answer to it could be scored.'))
+/**
+ * How the right answer was worked out, folded: the two queries on the raw data (First way, Second way), what the judge
+ * accepts, and the answer key's details. The judge compares an answer's result with the value, never its query.
+ */
+function workedOut(r) {
+  if (!r) return null
   const g = parse(r.golden_json) || {}
   const rec = parse(r.record_json) || {}
-  const refusal = ['unanswerable', 'refusal'].includes(r.kind)
-  const rest = Object.fromEntries(Object.entries(g).filter(([k]) => !['verification', 'verifiedBy', 'evidence', 'rubric'].includes(k)))
-  const derivation = (title, text, rows, how) => h('div', {}, h('h4', { text: title }), how ? h('p', { class: 'missing', text: how }) : null, text ? h('pre', { class: 'text', text }) : missing('No query is stored.'),
-    rows === undefined ? null : [h('p', { class: 'missing', text: 'It returned:' }), valueView(rows)])
   const showRows = r.agree !== true
-  return h('div', { class: 'key' },
-    h('p', { class: 'lead2__say' }, b2(`Revision ${r.revision}`), ` · ${r.kind || 'no kind'} · stored as ${KEY_STATUS_WORDS[r.status] || r.status || 'no status'}`, r.derived_at ? ` · derived ${day(r.derived_at)}` : '', r.data_as_of && r.data_as_of !== r.derived_at ? ` · true of the data as of ${day(r.data_as_of)}` : '',
-      r.review_decision ? ` · a person ${r.review_decision}ed it${r.reviewer ? ` (${r.reviewer})` : ''}${r.reviewed_at ? ` on ${day(r.reviewed_at)}` : ''}` : ''),
-    refusal ? part('The right answer', h('p', { class: 'text text--prose', text: 'To say that the data cannot answer this question, and why. An answer that gives a number is wrong.' })) : part('The right answer', valueView(parse(r.value_json))),
-    g.rubric ? part('What the judge is told counts as right', h('p', { class: 'text text--prose', text: String(g.rubric) })) : null,
+  const way = (title, text, rows) => h('div', {}, h('h4', { text: title }), text ? h('pre', { class: 'text', text }) : missing('No query is stored.'),
+    rows === undefined ? null : [h('p', { class: 'missing', text: 'It returned:' }), valueView(rows)])
+  const rest = Object.fromEntries(Object.entries(g).filter(([k]) => !['verification', 'verifiedBy', 'evidence', 'rubric', 'mustState'].includes(k)))
+  return more('How it was worked out',
+    h('p', { class: 'lead2__say', text: 'The right answer is a value, worked out ahead of time by queries on the raw data in a separate package, without the model, so the model cannot make it wrong. Two different queries must agree. The judge compares an answer’s result with this value; it never compares query text.' }),
+    r.canonical_query || r.verify_query ? h('div', { class: 'pair' }, way('First way', r.canonical_query, showRows ? rec.truthRows ?? null : undefined), way('Second way', r.verify_query, showRows ? rec.verifyRows ?? null : undefined)) : null,
+    r.agreement_note ? h('p', { class: 'missing', text: `The comparison says: ${r.agreement_note}.` }) : null,
     arr(g.evidence).length ? part('Why the data cannot answer it', h('ul', { class: 'story' }, arr(g.evidence).map((e) => h('li', {}, h('pre', { class: 'text', text: String(e.query || '') }), h('p', { class: 'missing', text: `It returned: ${e.result ?? ''}` }))))) : null,
-    r.canonical_query || r.verify_query ? part(r.agree === true ? 'How it was derived: two queries that returned the same rows' : r.agree === false ? 'How it was derived: two queries that disagreed' : 'How it was derived',
-      r.agreement_note ? h('p', { class: 'missing', text: `The comparison says: ${r.agreement_note}.` }) : null,
-      h('div', { class: 'pair' }, derivation('Canonical query', r.canonical_query, showRows ? rec.truthRows ?? null : undefined, g.verification?.primaryAxis), derivation('Verify query', r.verify_query, showRows ? rec.verifyRows ?? null : undefined, g.verification?.variesAxis))) : null,
-    Object.keys(rest).length ? more('The rest of the stored key', h('pre', { class: 'text', text: JSON.stringify(rest, null, 2) })) : null)
+    g.rubric ? part('What the judge accepts', h('p', { class: 'text text--prose', text: String(g.rubric) })) : null,
+    more('Details of the answer key', facts([['Revision', r.revision], ['Kind', r.kind], ['Status', KEY_STATUS_WORDS[r.status] || r.status], ['Worked out on', day(r.derived_at)], ['True of the data as of', r.data_as_of && r.data_as_of !== r.derived_at ? day(r.data_as_of) : null],
+      ['Reviewed', r.review_decision ? `A person ${r.review_decision}ed it${r.reviewer ? ` (${r.reviewer})` : ''}${r.reviewed_at ? ` on ${day(r.reviewed_at)}` : ''}` : null], ['Worked out in', r.truth_package]]),
+    Object.keys(rest).length ? h('pre', { class: 'text', text: JSON.stringify(rest, null, 2) }) : null))
 }
 
 // ---- One answer ----
-// Answers under the run each belongs to, so the run is said once and a row says when and which model.
-function answersByRun(rows) {
-  const groups = new Map()
-  for (const a of rows) groups.set(a.workflow_run_id, [...(groups.get(a.workflow_run_id) || []), a])
-  return [...groups].map(([wf, list]) => h('section', { class: 'part' }, h('h3', {}, link('run', wf, runName(wf))),
-    plainTable(list, [{ label: 'When it ran, and on which model', cell: (a) => stamp(a.measured_at, a.measurement_label) }, { label: 'Verdict', cell: (a) => (a.no_golden ? '– Not scored: no usable key' : outcomeText(a.outcome)) },
-      { label: 'The other try disagreed', optional: true, cell: (a) => (a.flip_cause ? `Flipped: ${a.flip_cause_label || 'not classified'}` : '') }], { open: (a) => ['answer', a.key] })))
+// A question's answers over time, oldest first: the measurements of every question, then the reruns the keep rule
+// made, folded. `key` marks one answer as this one. `cands` are the changes that aimed at the question.
+const isRerun = (a) => a.measurement_rerun != null
+function answerTimeline(rows, key = null) {
+  const old = [...rows].sort((x, y) => new Date(x.measured_at) - new Date(y.measured_at))
+  const row = (a) => h('li', { class: a.key === key ? 'is-this' : null }, h('span', { class: 'timeline__at', text: when(a.measured_at) }),
+    h('span', { class: 'timeline__label' }, a.key === key ? h('strong', { text: `${measurementTitle(a.measurement_label) || 'This measurement'} (this answer)` }) : link('answer', a.key, measurementTitle(a.measurement_label) || a.run_id)),
+    h('span', { class: 'timeline__status', text: verdictText(a) }))
+  const full = old.filter((a) => !isRerun(a))
+  const reruns = old.filter(isRerun)
+  return [full.length ? h('ol', { class: 'timeline timeline--dated' }, full.map(row)) : null,
+    reruns.length ? more(`Reruns the keep rule made to compare the model before and with a change (${reruns.length})`, h('ol', { class: 'timeline timeline--dated' }, reruns.map(row))) : null]
 }
+/** The changes that aimed at a question, each with whether it was kept: "Quality change 2 (kept)". */
+const aimedAt = (evidence, cands) => arr(evidence).map((e) => { const c = arr(cands).find((x) => x.candidate_id === e.candidate_id); return { id: e.candidate_id, wf: names.candidate.get(e.candidate_id)?.workflow_run_id || String(e.candidate_id).replace(/_c\d+$/, ''), kept: c ? isKept(c) : null } })
+const changeLink = (x) => [link('candidate', x.id, candidateName(x.id).split(':')[0]), x.kept === true ? ' (kept)' : x.kept === false ? ' (not kept)' : '']
+/** The story of one answer in a sentence or two: what a change did about it, and the answer at the latest measurement. */
+function answerStory(a, rows, evidence, cands) {
+  const full = rows.filter((x) => !isRerun(x)).sort((x, y) => new Date(x.measured_at) - new Date(y.measured_at))
+  const right = verdictKey(a) === 'right'
+  const changes = aimedAt(evidence, cands)
+  const out = []
+  if (!right) {
+    const later = changes.filter((x) => x.wf >= a.workflow_run_id)
+    if (later.length) out.push(later.flatMap((x, i) => [i ? ', then ' : '', changeLink(x)]), ' aimed to fix this question. ')
+    const last = full.at(-1)
+    if (last && last.key !== a.key && new Date(last.measured_at) > new Date(a.measured_at)) out.push('At the latest measurement (', link('answer', last.key, when(last.measured_at)), `, ${last.measurement_label || 'the latest model'}) it was `, b2(verdictWords(last)), '.')
+    else if (!later.length) out.push('No later measurement asked it again.')
+  } else {
+    const before = full.filter((x) => new Date(x.measured_at) < new Date(a.measured_at) && verdictKey(x) !== 'right')
+    const first = before[0]
+    if (first) out.push('Before, it was ', b2(verdictWords(first)), ' (', link('answer', first.key, when(first.measured_at)), `, ${first.measurement_label || 'an earlier model'}). `)
+    const earlier = changes.filter((x) => x.wf <= a.workflow_run_id)
+    if (first && earlier.length) out.push(earlier.flatMap((x, i) => [i ? ', then ' : '', changeLink(x)]), ' aimed to fix it.')
+    if (!first) out.push('It was right at every earlier measurement too.')
+  }
+  return out
+}
+const verdictWords = (a) => ({ right: 'right', wrong: 'wrong', near: 'a near match, not right', human: 'left for a person to decide', none: 'given no verdict' }[verdictKey(a)])
 // What each transcript step is, as its summary line.
 const TRANSCRIPT_KIND = {
   init: () => 'The session started: its model and tools',
@@ -2211,51 +2257,65 @@ const TRANSCRIPT_KIND = {
   tool_result: (m) => `${isTrue(m.is_error) ? 'Failed' : 'Got back'}${m.tool ? ` from ${String(m.tool).replace(/^mcp__[^_]+__/, '')}` : ''}`,
   result: () => 'Its final answer',
 }
+const NO_TEXT = 'This recording has no text for this question.'
+const hasText = (qid) => Boolean(names.question.get(qid)?.question)
 function answerPage(s) {
   const key = String(s.id)
   const { run, qid } = answerKey(key)
   return [
-    head({ crumbs: () => { const wf = names.measurement.get(run)?.workflow_run_id; return [['runs', null, 'Runs'], ...(wf ? [['run', wf, runName(wf)]] : []), ['measurement', run, measurementName(run)]] }, title: () => questionText(qid) }),
+    head({ crumbs: () => { const wf = names.measurement.get(run)?.workflow_run_id; return [['runs', null, 'Runs'], ...(wf ? [['run', wf, runName(wf)]] : []), ['measurement', run, measurementTitleOf(run)]] }, title: () => questionText(qid),
+      sub: () => (named && !hasText(qid) ? NO_TEXT : `Measured ${names.measurement.get(run)?.label || 'in this measurement'}, ${when(names.measurement.get(run)?.started_at)}`) }),
     blocks(
       block({
-        kicker: 'This answer', period: false, allowEmpty: true, reserve: 420, queries: () => [Q.answer(key), Q.keyHistory(qid)],
-        what: 'One question answered once: the judge’s verdict and its reason in full, the answer the answerer gave (cut at 2,000 characters), the last Malloy query it ran, the key it was scored against, what it took in time, turns and tokens, and which of the model’s entities the key depends on retrieval returned to it.',
-        headline: ([[a]]) => (a ? [b(a.no_golden ? 'Not scored: the question had no usable key' : outcomeText(a.outcome)), a.verdict ? ` (the judge said ${verdictWord(a.verdict)})` : '', a.flip_cause ? `. The other try on the same model disagreed: ${a.flip_cause_label || 'not classified'}.` : '.'] : 'This answer is not in the history.'),
+        kicker: 'The verdict', period: false, allowEmpty: true, reserve: 300, queries: () => [Q.answer(key), Q.keyHistory(qid)],
+        what: 'The judge’s verdict and the first sentence of its reason, then the agent’s answer beside the right answer. The right answer is a value worked out ahead of time on the raw data; the judge compares the answer’s result with it.',
+        headline: ([[a]]) => {
+          if (!a) return 'This answer is not in the history.'
+          const first = a.judge_reason ? firstSentence(a.judge_reason)[0] : ''
+          return [b(`${cap(verdictWords(a))}.`), first ? ` ${first}` : '']
+        },
         draw: ([[a], revs], body) => {
           if (!a) return put(body, state('This answer is not in the history this version of the app reads. It may have been recorded after this version was built.'))
-          const req = String(a.entities_required || '').split(',').filter(Boolean)
-          const got = new Set(String(a.entities_delivered || '').split(',').filter(Boolean))
-          const old = a.final_query == null && a.answer_text == null && a.judge_reason == null && a.turns == null
           const scoredOn = revs.find((r) => String(r.revision) === String(a.golden_revision)) || revs[0]
-          put(body,
-            facts([['Question', link('question', a.qid, 'Its page, with every answer to it')], ['Measurement', link('measurement', a.run_id, stamp(a.measured_at, a.measurement_label))], ['Split', a.split],
-              ['Took', dur(a.seconds)], ['Turns', a.turns], ['Tool calls', a.tool_calls], ['Answerer tokens', old ? null : tokenWords(a.input_tokens, a.output_tokens) ?? NO_TOKENS], ['The judge doubted the key', a.doubted ? 'Yes' : null]]),
-            old ? missing('The answer’s text, final query, the judge’s reason, turns and time were not stored: an older run did not record them. Newer runs show them here.') : null,
-            old ? null : part('Why the judge gave this verdict', a.judge_reason ? [fullText(a.judge_reason), wasCut(a.judge_reason) ? missing(CUT_NOTE) : null] : missing(a.no_golden ? 'The judge was not asked: the question had no usable key.' : 'The judge recorded no reason.')),
-            old ? null : part('The answer', a.answer_text ? h('pre', { class: 'text text--prose', text: a.answer_text }) : missing('The answerer gave no answer: it was cut off or it errored.')),
-            old ? null : part('The final query', a.final_query ? h('pre', { class: 'text', text: a.final_query }) : missing('The answerer ran no query that succeeded.')),
-            part(`The key it was scored against${scoredOn && String(scoredOn.revision) !== String(a.golden_revision ?? scoredOn.revision) ? ' (its newest revision; the one scored is no longer stored)' : ''}`, scoredOn ? keyView(scoredOn) : missing('This question has no key, so the answer could not be scored.')),
-            old ? null : part('What search found', req.length ? [h('p', { class: 'lead2__say' }, SEARCH_GROUPS.some((g) => g.key === a.retrieval_group) ? groupChip(a.retrieval_group, SEARCH_WORDS[a.retrieval_group]) : SEARCH_WORDS[a.retrieval_group] || 'Not scored', `. ${a.entities_needed ? `${cap(entitiesFound(a.entities_found, a.entities_needed))}: ${req.filter((e) => got.has(e)).length} of the ${req.length} entities the key lists were returned to the answerer.` : `${req.filter((e) => got.has(e)).length} of the ${req.length} entities the key depends on were returned to the answerer.`}${String(a.retrieval_group).startsWith('found') && req.some((e) => !got.has(e)) ? ' The key names alternatives here, and one of each is enough.' : ''}`),
-              h('ul', { class: 'entities' }, req.map((e) => h('li', {}, tone(got.has(e) ? '✓ ' : '✗ ', got.has(e) ? 'good' : 'bad'), e, got.has(e) ? '' : tone('  not delivered', 'bad'))))] : missing('The key names no entity of the model it depends on, so retrieval was not scored for this question.')))
+          put(body, verdictKey(a) === 'human' ? h('p', { class: 'missing', text: NEEDS_HUMAN }) : verdictKey(a) === 'near' ? h('p', { class: 'missing', text: NEAR_MATCH }) : null,
+            h('div', { class: 'pair pair--answer' },
+              h('div', {}, h('h4', { text: 'The agent’s answer' }), a.answer_text ? h('pre', { class: 'text text--prose', text: a.answer_text }) : missing(a.turns == null ? 'The answer’s text was not stored: an older run did not record it.' : 'The agent gave no answer: it was cut off or it errored.')),
+              h('div', {}, h('h4', { text: 'The right answer' }), rightAnswer(scoredOn), workedOut(scoredOn))))
         },
       }),
       block({
-        kicker: 'What search missed, and why', period: false, allowEmpty: true, reserve: 160, queries: () => [Q.needs(key), Q.searchTargets(key)],
-        what: 'Each entity the key needs (alternatives count once), whether search returned it to the answerer, and for each one it missed, why. Never asked: no search of that kind was sent. Asked, not returned: one was, and the entity did not come back; the model’s docs or the search wording is at fault, and a person decides which. The searches of the same kind that were sent are listed beside it.',
-        headline: ([needs]) => { const miss = needs.filter((n) => n.found === false); return needs.length ? (miss.length ? [b(plural(miss.length, 'need')), ` of ${needs.length} missed: ${miss.filter((n) => n.miss_reason === 'never_asked').length} never asked, ${miss.filter((n) => n.miss_reason === 'undecided').length} asked and not returned.`] : `Search returned every one of the ${plural(needs.length, 'need')} the key names.`) : null },
-        draw: ([needs, targets], body) => {
-          if (!needs.length) return hide(body)
-          const sent = (kind) => targets.filter((t) => kind.split(',').some((k) => t.target_type === k || (k === 'dimension' && t.target_type === 'dimensional_value') || (k === 'query' && t.target_type === 'view'))).map((t) => targetLine(t))
-          put(body,
-            needs.some((n) => n.unmeasured) ? missing('A search response of this answer was not recorded, so what it returned is unknown, and no need is called missed.') : null,
-            plainTable(needs, [{ label: 'Needed', cell: (n) => n.need }, { label: 'Returned', cell: (n) => (n.found === true ? tone('✓ yes', 'good') : n.found === false ? tone('✗ no', 'bad') : 'unknown') },
-              { label: 'Why not', optional: true, cell: (n) => MISS_REASON[n.miss_reason] || '' },
-              { label: 'Searches of its kind that were sent', optional: true, cell: (n) => (n.found === false ? (sent(n.kind).join('; ') || 'none') : '') }]))
+        kicker: 'What the answer needed, and what search returned', period: false, allowEmpty: true, reserve: 160, queries: () => [Q.needs(key), Q.searchTargets(key), Q.searchHits(key)],
+        what: 'Each thing the right answer needs from the model (a field, a source or a view), and whether the search tool returned it to the agent. For one it missed, what the searches of its kind returned instead. A field missed this way usually has a description that does not use the words people ask with. “Or” means either one is enough.',
+        headline: ([needs]) => { if (!needs.length) return null; const miss = needs.filter((n) => n.found === false).length; return miss ? [b(`Search missed ${miss} of the ${plural(needs.length, 'thing')} the answer needed.`)] : `Search returned all ${plural(needs.length, 'thing')} the answer needed.` },
+        draw: ([needs, targets, hits], body) => {
+          if (!needs.length) return put(body, missing('The right answer names nothing in the model, or this answer’s searches were not recorded, so what search returned was not checked.'))
+          const rows = neededRows(needs, targets, hits)
+          const list = h('ul', { class: 'needs' }, rows.map((r) => h('li', {}, tone(r.found === true ? '✓ ' : r.found === false ? '✗ ' : '? ', r.found === true ? 'good' : r.found === false ? 'bad' : 'quiet'), h('strong', { text: r.name }), h('span', { class: 'needs__say', text: ` ${r.text}` }))))
+          put(body, rows.every((r) => r.found === true) ? more('Show them', list) : list)
+        },
+      }),
+      block({
+        kicker: 'This question over time', period: false, allowEmpty: true, reserve: 140, queries: () => [Q.answer(key), Q.questionAnswers(qid), Q.questionCandidates(qid), Q.candidates],
+        what: 'Every measurement that asked this question, oldest first, with its verdict, and the changes that aimed to fix it. Reruns are extra answers the keep rule asked for to compare the model before and with a change; they are folded. Open one to compare.',
+        headline: null,
+        draw: ([[a], rows, ev, cands], body) => (rows.length > 1 ? put(body, a ? h('p', { class: 'story-line' }, answerStory(a, rows, ev, cands)) : null, answerTimeline(rows, key), h('p', { class: 'lead2__say' }, link('question', qid, 'The question’s own page'), ': its right answer and how it did over time.')) : put(body, h('p', { class: 'lead2__say' }, link('question', qid, 'The question’s own page')))),
+      }),
+    ),
+    fold('More about this answer: the agent’s query, every call it made, the judge’s full reasoning', blocks(
+      block({
+        kicker: 'The agent’s query, and the judge’s full reasoning', period: false, allowEmpty: true, reserve: 200, headline: null, queries: () => [Q.answer(key)],
+        what: 'The last Malloy query the agent ran, the judge’s reason in full as it wrote it, and what the answer took.',
+        draw: ([[a]], body) => {
+          if (!a) return hide(body)
+          put(body, part('The agent’s query', a.final_query ? h('pre', { class: 'text', text: a.final_query }) : missing('The agent ran no query that succeeded, or an older run did not store it.')),
+            part('The judge’s full reasoning', a.judge_reason ? [fullText(a.judge_reason), wasCut(a.judge_reason) ? missing(CUT_NOTE) : null] : missing(a.no_golden ? 'The judge was not asked: the question had no right answer to compare with.' : 'The judge recorded no reason.')),
+            part('Details', facts([['Measurement', link('measurement', a.run_id, measurementTitleOf(a.run_id))], ['Split', SPLIT_LEAD[a.split] || a.split], ['Took', dur(a.seconds)], ['Turns', a.turns], ['Tool calls', a.tool_calls],
+              ['Agent tokens', tokenWords(a.input_tokens, a.output_tokens)], ['The judge doubted the right answer', a.doubted ? 'Yes' : null], ['The other try disagreed', a.flip_cause ? a.flip_cause_label || 'Yes' : null], ['Verdict as stored', a.verdict], ['Id', a.key]])))
         },
       }),
       block({
         kicker: 'Every call it made', period: false, allowEmpty: true, reserve: 200, queries: () => [Q.toolCalls(key), Q.searchTargets(key), Q.searchHits(key)],
-        what: 'Each tool call the answerer made, in order. Under each search, each search target, then what came back for it: the sources in the order they arrived and, within each, that target’s entities best first. ✓ marks an entity the key needs. The order is the ranking: search sends no score. Sources that matched no target are listed after the targets.',
+        what: 'Each tool call the answerer made, in order. Under each search, each search target, then what came back for it: the sources in the order they arrived and, within each, that target’s entities best first. ✓ marks a thing the right answer needs. The order is the ranking: search sends no score. Sources that matched no target are listed after the targets.',
         headline: ([calls]) => (calls.length ? [b(plural(calls.length, 'call')), `: ${plural(calls.filter((c) => c.tool === 'get_context').length, 'search', 'searches')}, ${plural(calls.filter((c) => c.tool === 'execute_query').length, 'query', 'queries')}${calls.some((c) => c.error) ? `, ${plural(calls.filter((c) => c.error).length, 'error')}` : ''}.`] : null),
         draw: ([calls, targets, hits], body) => {
           if (!calls.length) return put(body, missing('No call of this answer is stored: it was measured before search and tool calls were recorded, and its run folder was not loaded again.'))
@@ -2274,7 +2334,7 @@ function answerPage(s) {
             }
             const ts = targets.filter((t) => Number(t.seq) === Number(c.seq))
             const loose = hits.filter((x) => Number(x.seq) === Number(c.seq) && Number(x.target_index) === 0 && x.entity_kind === 'source')
-            return h('li', {}, h('b', { text: 'get_context' }), ` · ${SEARCH_MODE[c.mode] || 'searched'}`, c.entities_returned != null ? ` · ${plural(Number(c.entities_returned), 'entity', 'entities')} back` : '',
+            return h('li', {}, h('b', { text: 'get_context' }), ` · ${SEARCH_MODE[c.mode] || 'searched'}`, c.entities_returned != null ? ` · ${plural(Number(c.entities_returned), 'result')} back` : '',
               c.error ? [' · ', tone(`failed: ${c.error}`, 'bad')] : '',
               c.unmeasured ? missing('Its response was not recorded, so what came back is unknown.') : null,
               ts.length ? h('ul', {}, ts.map((t) => h('li', {}, targetLine(t), h('ul', {}, ents(c.seq, Number(t.target_index)))))) : null,
@@ -2300,12 +2360,7 @@ function answerPage(s) {
           })))
         },
       }),
-      block({
-        kicker: 'The same question in other measurements', period: false, allowEmpty: true, reserve: 160, headline: null, queries: () => [Q.questionAnswers(qid)],
-        what: 'Every other answer to this question, newest first, under the run it belongs to. Open one to compare what the answerer did.',
-        draw: ([rows], body) => { const others = rows.filter((a) => a.key !== key); return others.length ? put(body, answersByRun(others)) : hide(body) },
-      }),
-    ),
+    )),
   ]
 }
 
@@ -2333,55 +2388,54 @@ function questionsTable() {
 function questionPage(s) {
   const qid = String(s.id)
   return [
-    head({ crumbs: () => [['quality', null, 'Quality']], title: () => questionText(qid) }),
+    head({ crumbs: () => [['quality', null, 'Quality'], ['quality-questions', null, 'Questions']], title: () => questionText(qid), sub: () => (named && !hasText(qid) ? NO_TEXT : null) }),
     blocks(
       block({
-        kicker: 'The question and its key', period: false, allowEmpty: true, reserve: 320, queries: () => [Q.question(qid), Q.keyHistory(qid)],
-        what: 'Where the question came from, how it is used, and its answer key: the right answer (or, for a question the data cannot answer, the refusal that is right), the canonical query and the verify query that derived it, and each earlier revision. A key is scored only once it is verified. Only modelers can open this app; the agent that edits the model reads the dev keys and never a holdout or test key.',
+        kicker: 'The right answer', period: false, allowEmpty: true, reserve: 200, queries: () => [Q.question(qid), Q.keyHistory(qid)],
+        what: 'The right answer to this question: a value worked out ahead of time by two queries on the raw data, without the model. The judge compares each answer’s result with it. Open “How it was worked out” for the two queries and what the judge accepts.',
         headline: ([[q], revs]) => {
-          if (!q) return 'This question is not in the set.'
-          const no = notScored(q, revs[0])
-          return no ? [b(`Not scored: ${no.why}`), '.'] : [b(q.answers_scored ? `Right in ${q.answers_right} of ${q.answers_scored} scored answers` : 'Not answered yet'), q.key_status === 'repaired' ? `. ${repairedLine(1)}` : '. Its key is verified.']
+          if (!q && !revs.length) return 'This recording has no right answer for this question.'
+          const no = q ? notScored(q, revs[0]) : null
+          return no ? [b(`Not scored: ${no.why}`), '.'] : null
         },
         draw: ([[q], revs], body) => {
-          if (!q) return put(body, state('This question is not in the set this version of the app reads. It may have been added after this version was built.'))
-          const no = notScored(q, revs[0])
-          put(body, no ? h('p', { class: 'asked', text: `What to do: ${no.todo}` }) : null,
-            facts([['Split', q.split ? `${SPLIT_NAME[q.split] || q.split}: ${String(SPLIT_FOR[q.split] || '').split(':')[0].toLowerCase()}` : null], ['Measured', q.state === 'selected' ? 'Yes' : 'No: retired'], ['Came from', sourceWords(q.source)],
-              ['Asked in the logs', q.asks ? `${plural(q.asks, 'time')}${q.users ? ` by ${plural(q.users, 'user')}` : ''}` : null], ['First and last asked', q.first_seen ? `${day(q.first_seen)} to ${day(q.last_seen)}` : null],
-              ['Key status', q.key_status_label], ['Id in storage', q.qid]]),
-            revs.length ? [part('Its key', keyView(revs[0])), revs.length > 1 ? more(`${plural(revs.length - 1, 'earlier revision')} of the key`, revs.slice(1).map(keyView)) : null] : part('Its key', missing('This question has no key: nothing says what the right answer is, so it cannot be scored.')))
+          const no = q ? notScored(q, revs[0]) : null
+          put(body, no ? h('p', { class: 'asked', text: `What to do: ${no.todo}` }) : null, rightAnswer(revs[0]), workedOut(revs[0]),
+            revs.length > 1 ? more(`${plural(revs.length - 1, 'earlier right answer')} for this question`, revs.slice(1).map((r) => h('div', { class: 'key' }, h('p', { class: 'lead2__say', text: `Revision ${r.revision}, worked out ${day(r.derived_at) || ''}` }), rightValue(r)))) : null)
         },
       }),
       block({
-        kicker: 'Its answer in every measurement', period: false, allowEmpty: true, reserve: 200, queries: () => [Q.questionAnswers(qid)],
-        what: 'Every time this question was answered, newest first, under the run each answer belongs to. A row says when it was answered and on which model. Open one for the answer, the query behind it and the judge’s reason.',
-        headline: ([rows]) => { const scored = rows.filter((a) => a.passed != null); return rows.length ? [b(`Answered ${plural(rows.length, 'time')}`), scored.length ? `: right in ${scored.filter((a) => a.passed).length} of the ${scored.length} that were scored.` : ', never scored.'] : 'No measurement has answered this question yet.' },
-        draw: ([rows], body) => {
-          if (!rows.length) return put(body, state('No measurement has answered this question yet. The next quality run that measures the set answers it, if its key can be scored.'))
-          if (!rows.some((a) => a.passed != null || a.verdict)) return put(body, h('p', { class: 'lead2__say', text: 'None of these answers got a verdict, because the question had no key that could be scored. A newer run does not answer such a question.' }), more(rows.length === 1 ? 'The answer' : `The ${rows.length} answers`, answersByRun(rows)))
-          put(body, answersByRun(rows))
+        kicker: 'How it did', period: false, allowEmpty: true, reserve: 200, queries: () => [Q.questionAnswers(qid), Q.questionCandidates(qid), Q.candidates],
+        what: 'Every measurement that asked this question, oldest first, with its verdict, and the changes that aimed to fix it. Reruns are extra answers the keep rule asked for to compare the model before and with a change; they are folded. Open one for the answer beside the right answer.',
+        headline: ([rows]) => { const sc = rows.filter((a) => a.passed != null || a.verdict); return rows.length ? (sc.length ? [b(`Right in ${sc.filter((a) => verdictKey(a) === 'right').length} of ${plural(sc.length, 'answer')}.`)] : `Answered ${plural(rows.length, 'time')}, never scored.`) : 'No measurement has answered this question yet.' },
+        draw: ([rows, ev, cands], body) => {
+          if (!rows.length) return put(body, state('No measurement has answered this question yet. The next quality run that measures the set answers it, if its right answer can be scored.'))
+          const changes = aimedAt(ev, cands)
+          put(body, changes.length ? h('p', { class: 'lead2__say' }, changes.flatMap((x, i) => [i ? ', then ' : '', changeLink(x)]), changes.length === 1 ? ' aimed to fix it.' : ' aimed to fix it.') : null, answerTimeline(rows))
         },
       }),
-      tableBlock({
-        kicker: 'Candidates that aimed to fix it', queries: () => [Q.questionCandidates(qid)], hideEmpty: true, open: { entity: 'candidate', key: 'candidate_id' },
-        what: 'Each candidate that named this question as a target, with how often the question failed before and with the candidate, out of every try.',
-        rows: ([rows]) => rows.map((e) => ({ ...e, base: `${e.base_failed} of ${e.base_attempts} failed`, cand: `${e.candidate_failed} of ${e.candidate_attempts} failed` })),
-        columns: [{ key: 'candidate_id', label: 'Candidate', format: candidateName }, { key: 'base', label: 'Before' }, { key: 'cand', label: 'With the candidate' }],
+    ),
+    fold('Details: where it came from, the tries that disagreed, the diagnosis', blocks(
+      block({
+        kicker: 'Where it came from', period: false, allowEmpty: true, reserve: 100, headline: null, queries: () => [Q.question(qid), Q.keyHistory(qid)],
+        what: 'How the question is used, where it came from, and the status of its answer key.',
+        draw: ([[q], revs], body) => (q ? put(body, facts([['Split', q.split ? `${SPLIT_LEAD[q.split] || q.split}` : null], ['What that means', q.split === 'holdout' ? HOLDOUT_WORDS : q.split === 'dev' ? 'The loop reads working questions, and their right answers, to choose a change.' : null], ['Measured', q.state === 'selected' ? 'Yes' : 'No: retired'], ['Came from', sourceWords(q.source)],
+          ['Asked in the logs', q.asks ? `${plural(q.asks, 'time')}${q.users ? ` by ${plural(q.users, 'user')}` : ''}` : null], ['First and last asked', q.first_seen ? `${day(q.first_seen)} to ${day(q.last_seen)}` : null],
+          ['Answer key status', q.key_status_label], ['Id', q.qid]])) : put(body, missing(`This recording holds answers to this question but no row describing it. Its id is ${qid}.`))),
       }),
       tableBlock({
         kicker: 'Runs where the two tries disagreed on it', queries: () => [Q.questionFlips(qid)], hideEmpty: true, open: { entity: 'run', key: 'workflow_run_id' },
-        what: 'Each time the two tries on one model gave this question different verdicts (a flip), with the class the flip classifier gave it and who fixes that.',
+        what: 'Each time the two tries on one model gave this question different verdicts, with the class the classifier gave it and who fixes that.',
         rows: ([rows]) => rows.map((f) => ({ ...f, verdicts: `${verdictWord(f.verdict_a)} → ${verdictWord(f.verdict_b)}`, why: `${cap(f.cause_label || 'not classified')}${f.dimension ? ` (${f.dimension})` : ''}`, who: OWNER[f.owner] || f.owner || '' })),
         columns: [{ key: 'workflow_run_id', label: 'Run', format: runName }, { key: 'verdicts', label: 'Try 1 → try 2' }, { key: 'why', label: 'Why' }, { key: 'who', label: 'Who fixes it' }],
       }),
       tableBlock({
-        kicker: 'Diagnosed issues that name it', queries: () => [Q.questionIssues(qid)], hideEmpty: true, open: { entity: 'measurement', key: 'run_id' },
+        kicker: 'What the diagnosis said about it', queries: () => [Q.questionIssues(qid)], hideEmpty: true, open: { entity: 'measurement', key: 'run_id' },
         what: 'Each issue a diagnosis attached to this question: the kind of gap and who owns the fix.',
-        rows: ([rows]) => rows,
-        columns: [{ key: 'run_id', label: 'Measurement', format: measurementName }, { key: 'issue_id', label: 'Issue' }, { key: 'code', label: 'Kind of gap' }, { key: 'owner', label: 'Who fixes it' }, { key: 'component', label: 'Where' }],
+        rows: ([rows]) => rows.map((r) => ({ ...r, issue: issueWords(r.issue_id), kind: GAP_WORDS[r.code] || cap(String(r.code || '').toLowerCase().replace(/[-_]/g, ' ')), who: OWNER[r.owner] || cap(String(r.owner || '').replace(/[-_]/g, ' ')) })),
+        columns: [{ key: 'run_id', label: 'Measurement', format: measurementName }, { key: 'issue', label: 'Issue' }, { key: 'kind', label: 'Kind of gap' }, { key: 'who', label: 'Who fixes it' }],
       }),
-    ),
+    )),
   ]
 }
 

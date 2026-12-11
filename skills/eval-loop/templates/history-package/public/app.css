@@ -367,3 +367,21 @@ dfn.term:focus-visible::after { content: attr(data-plain); position: absolute; l
 .chip[data-key="found_wrong"] { --grp: var(--grp-found_wrong); }
 .chip[data-key="missed_wrong"] { --grp: var(--grp-missed_wrong); }
 .chip[data-key="missed_right"] { --grp: var(--grp-missed_right); }
+
+/* An entity page's line under its title: the run and time, or a note. */
+.entity__facts { margin: 4px 0 0; color: var(--muted); font-size: 15px; }
+/* The right answer, said as a value a person reads. */
+.right__value { margin: 6px 0 4px; font-size: 22px; font-weight: 500; color: var(--ink); }
+.right__value--text { font-size: 15px; font-weight: 400; }
+.pair--answer { grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 18px 40px; }
+.pair--answer pre.text { max-height: 420px; overflow: auto; }
+/* What the answer needed: one row a thing, the found mark first. */
+.needs { list-style: none; margin: 6px 0 0; padding: 0; }
+.needs li { padding: 7px 0; border-bottom: 1px solid var(--rule); line-height: 1.5; }
+.needs__say { color: var(--ink); }
+/* The answer a page is about, in a list of the question's answers. */
+.timeline li.is-this { background: var(--hover); }
+.adds-up a { color: inherit; }
+/* The story of one answer, said in a sentence with its links, over the list it comes from. */
+.story-line { margin: 0 0 14px; font-size: 17px; line-height: 1.5; color: var(--ink); }
+.story-line a { color: var(--ink); }
