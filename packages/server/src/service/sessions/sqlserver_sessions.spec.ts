@@ -513,6 +513,34 @@ describe("Malloy's SQL Server connection over the broker", () => {
             .status()
             .some((d) => d.connections.includes("mssql_spec")),
       ).toBe(false);
+      // Closed for good: a statement after it is refused, and joins nothing.
+      const err = await connection.runRawSQL("SELECT 3").catch((e: Error) => e);
+      expect((err as Error).message).toContain("is closed");
+      expect(
+         sessionBroker()
+            .status()
+            .some((d) => d.connections.includes("mssql_spec")),
+      ).toBe(false);
+   });
+
+   it("joins the broker again after a drain, which is not a close", async () => {
+      const original = BrokeredSqlServerPool.prototype as unknown as {
+         _poolCreate: () => Promise<TdsConnection>;
+      };
+      const saved = original._poolCreate;
+      original._poolCreate = async () => new FakeTds();
+      const connection = new EnvironmentSQLServerConnection("mssql_drain", {
+         server: "drain.example.com",
+         database: "d",
+      });
+      try {
+         await connection.runRawSQL("SELECT 1");
+         await connection.drain();
+         await connection.runRawSQL("SELECT 1");
+      } finally {
+         await connection.close();
+         original._poolCreate = saved;
+      }
    });
 
    it("uses the one mssql the connector does, so its types are the pool's", () => {

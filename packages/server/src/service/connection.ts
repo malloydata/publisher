@@ -2713,10 +2713,15 @@ export function buildEnvironmentMalloyConfig(
       name !== undefined &&
       buildsWithMalloyDuckDB(assembled.pojo.connections[name]);
 
-   // A DuckDB default is looked up by name, so it gets the wrapper a named lookup gets.
-   const defaultDuckDBName = isMalloyDuckDB(defaultConnectionName)
-      ? defaultConnectionName
-      : undefined;
+   // A DuckDB or SQL Server default is looked up by name, so it gets the
+   // wrapper a named lookup gets (for SQL Server, the session broker's pool).
+   const defaultDuckDBName =
+      isMalloyDuckDB(defaultConnectionName) ||
+      (defaultConnectionName !== undefined &&
+         assembled.metadata.get(defaultConnectionName)?.apiConnection.type ===
+            SQLSERVER.type)
+         ? defaultConnectionName
+         : undefined;
 
    malloyConfig.wrapConnections(
       (base: LookupConnection<Connection>): LookupConnection<Connection> => {

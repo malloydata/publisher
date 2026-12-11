@@ -448,6 +448,8 @@ export interface BrokeredSqlServerPoolArgs {
  */
 export class BrokeredSqlServerPool extends MssqlPool {
    private member?: BrokerMember<SqlServerSession>;
+   /** Closed for good: a request now is refused rather than joining again. */
+   private retired = false;
    private readonly leases = new Map<TdsConnection, Lease<SqlServerSession>>();
    private readonly databaseKey: string;
    private readonly groupKey: string;
@@ -487,6 +489,9 @@ export class BrokeredSqlServerPool extends MssqlPool {
    /** This connection's member of its database's pool, joined on first use. */
    private joined(): BrokerMember<SqlServerSession> {
       if (this.member) return this.member;
+      if (this.retired) {
+         throw new Error(`Connection '${this.args.connectionName}' is closed`);
+      }
       const groupKey = this.groupKey;
       const requestTimeout = this.config.requestTimeout ?? 0;
       this.member = sessionBroker().register<SqlServerSession>({
@@ -569,6 +574,16 @@ export class BrokeredSqlServerPool extends MssqlPool {
       const member = this.member;
       this.member = undefined;
       await member?.close();
+   }
+
+   /**
+    * Leave the broker for good, as the environment that made this pool is
+    * released: a request that arrives after is refused, so no member of the
+    * database's pool, nor its `sessionLimit`, outlives the environment.
+    */
+   async retire(): Promise<void> {
+      this.retired = true;
+      await this.end();
    }
 
    /** mssql's `close`, as Malloy's connector drains its pool. */

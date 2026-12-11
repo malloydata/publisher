@@ -93,8 +93,11 @@ A login the server refuses answers as rejected credentials (424, `CONNECTION_AUT
 server that cannot be reached as unreachable (502, `CONNECTION_FAILED`). Two limits:
 
 - The driver reports every login refusal the same way and drops the server's error number, so a
-  transient refusal also answers 424. The driver does not retry a refused login itself: the session
-  broker paces logins, and a refusal for lack of room (above) lowers the database's cap instead. On Azure SQL that
+  transient refusal also answers 424. The exception is a refusal for lack of room (17809, or Azure
+  SQL's 10928, 10929 or 10936): Publisher reads the number the server sent, opens the database's
+  breaker, and a statement that cannot get a session then answers `503 CONNECTION_POOL_EXHAUSTED`
+  with a `Retry-After`, which is the one to back off on. The driver does not retry a refused login
+  itself; the session broker paces logins. On Azure SQL that
   includes a serverless database that is paused or resuming (errors 40613, 40501, 40197): if
   credentials that worked before start answering 424, check the database's state before the
   password.

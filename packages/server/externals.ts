@@ -31,6 +31,11 @@ export const EXTERNALS: readonly string[] = [
    "pg-native",
    "@malloydata/db-snowflake",
    "@malloydata/db-sqlserver",
+   // The connector's own mssql (and its tedious): the session broker's pool
+   // subclasses mssql's, and mssql matches parameter types by identity, so
+   // the server and the connector must load the one copy.
+   "mssql",
+   "tedious",
    "@malloydata/db-trino",
    "@malloydata/db-databricks",
    "@google-cloud/storage",

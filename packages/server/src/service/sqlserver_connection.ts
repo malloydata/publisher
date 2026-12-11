@@ -40,6 +40,7 @@ function metadataScope(path: string): SessionScope {
 
 export class EnvironmentSQLServerConnection extends SQLServerConnection {
    private brokered?: BrokeredSqlServerPool;
+   private closed = false;
 
    constructor(
       name: string,
@@ -70,6 +71,8 @@ export class EnvironmentSQLServerConnection extends SQLServerConnection {
          config: this.sqlserverConfig,
          ...this.sessions,
       });
+      // Closed before its first statement: refuse that statement too.
+      if (this.closed) void this.brokered.retire();
       return this.brokered;
    }
 
@@ -101,8 +104,10 @@ export class EnvironmentSQLServerConnection extends SQLServerConnection {
       await this.brokered?.end();
    }
 
+   /** Leave the broker for good: a statement after it is refused, not joined again. */
    async close(): Promise<void> {
-      await this.drain();
+      this.closed = true;
+      await this.brokered?.retire();
    }
 }
 

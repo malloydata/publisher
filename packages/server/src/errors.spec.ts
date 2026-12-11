@@ -1,6 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import { isTransientDatabaseMessage } from "./transient_database_errors";
 import { DuckDBConnection } from "@malloydata/db-duckdb";
 import { PostgresConnection } from "@malloydata/db-postgres";
 import { describe, expect, it } from "bun:test";
@@ -1200,6 +1201,26 @@ describe("databaseBusyMarker", () => {
       ]) {
          expect(databaseBusyMarker(message)).toBeUndefined();
       }
+   });
+
+   it("reads this server's session cap inside SQL Server's numbered table read, and keeps a numbered error's class", () => {
+      const cap =
+         "Connection 'mssql' has no free database session: this server opens at most 5 at a time for it, and none came free within 10 s.";
+      expect(
+         databaseBusyMarker(
+            `Error fetching schema for table dbo.orders: 0: ${cap}`,
+         ),
+      ).toBeDefined();
+      expect(
+         isTransientDatabaseMessage(
+            `Error fetching schema for table dbo.orders: 0: ${cap}`,
+         ),
+      ).toBe(true);
+      expect(
+         databaseBusyMarker(
+            "Error fetching schema for table dbo.orders: 229: The SELECT permission was denied on the object 'orders'.",
+         ),
+      ).toBeUndefined();
    });
 
    it("reads a busy database inside the wrappers a schema read puts around the driver's message", () => {
