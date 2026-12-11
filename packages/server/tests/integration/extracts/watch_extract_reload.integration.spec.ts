@@ -66,6 +66,13 @@ const pgPackage = (into: string) =>
 query: a is pg.table('public.orders') -> { select: id, amount }
 ${STORED}`;
 
+const INCREMENTAL = `#(extract) into="credible.m_inc" refresh="incremental" watermark="updated_at"
+query: a is duckdb.table('data/events.csv') -> { select: id, amount, updated_at }
+${STORED}`;
+const EVENTS =
+   "id,amount,updated_at\n1,1.5,2026-01-01 00:00:00\n2,2.25,2026-01-02 00:00:00\n";
+const EVENTS_EDITED = `${EVENTS}3,9.75,2026-01-03 00:00:00\n`;
+
 const CSV_ROWS = "id,amount\n1,1.5\n2,2.25\n";
 const CSV_ROWS_EDITED = "id,amount\n1,1.5\n2,2.25\n3,9.75\n";
 
@@ -75,6 +82,7 @@ const PACKAGES: Record<string, Record<string, string>> = {
       csv: csvPackage("m_csv"),
       repro: csvPackage("m_repro"),
       glob: csvPackage("m_glob", "data/*.csv"),
+      inc: INCREMENTAL,
    },
 };
 
@@ -176,6 +184,23 @@ describe.skipIf(!url)("watch mode: extracts across reloads", () => {
       return run;
    }
 
+   /** The rows of `table` in `env`'s destination. */
+   async function destinationRows(env: string, table: string) {
+      const instance = await DuckDBInstance.create(":memory:");
+      const c = await instance.connect();
+      try {
+         await c.run("LOAD ducklake; LOAD postgres;");
+         await c.run(`ATTACH ${lakes[env]}`);
+         const reader = await c.runAndReadAll(
+            `SELECT count(*)::INTEGER AS n FROM lake.extracts."${table}"`,
+         );
+         return Number(reader.getRowObjects()[0]?.n);
+      } finally {
+         c.closeSync();
+         instance.closeSync();
+      }
+   }
+
    /** The generation tables of `address` in `env`'s destination, by name. */
    async function generationTables(env: string, address: string) {
       const instance = await DuckDBInstance.create(":memory:");
@@ -266,6 +291,12 @@ describe.skipIf(!url)("watch mode: extracts across reloads", () => {
                path.join(dir.dir, "data", "orders.csv"),
                CSV_ROWS,
             );
+            if (name === "inc") {
+               fs.writeFileSync(
+                  path.join(dir.dir, "data", "events.csv"),
+                  EVENTS,
+               );
+            }
             // A pattern's second file, which a spec removes.
             if (name === "glob") {
                fs.writeFileSync(
@@ -475,6 +506,28 @@ describe.skipIf(!url)("watch mode: extracts across reloads", () => {
          written,
          "data/*.csv",
       );
+   });
+
+   it("refuses an incremental build's delta after an in-load edit, and leaves its table as it was", async () => {
+      const first = await build(MOUNTED, "inc");
+      expect(await extractCount(MOUNTED, "inc")).toEqual({
+         status: 200,
+         rows: [{ c: 2 }],
+      });
+      fs.writeFileSync(
+         path.join(dirs[MOUNTED].inc, "data", "events.csv"),
+         EVENTS_EDITED,
+      );
+      // The next build is a delta into the generation's own table: its
+      // transaction rolls back, so the table holds the rows it held.
+      await refusedBuild(
+         MOUNTED,
+         "inc",
+         first.extract!,
+         [first.extractTable!],
+         "data/events.csv",
+      );
+      expect(await destinationRows(MOUNTED, first.extractTable!)).toBe(2);
    });
 
    it("watch mode reloads a package when a data file its extract hashes is saved", async () => {

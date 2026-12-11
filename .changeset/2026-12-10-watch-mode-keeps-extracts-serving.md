@@ -23,7 +23,7 @@ For a package you serve in watch mode (`--watch-env`):
   place, the edit takes effect at the next package reload.
 - **A build after an in-load file edit asks for a reload.** A build that reads a package file
   edited, added under its pattern or removed since the package loaded writes nothing. The extract
-  fails in that run with a message naming the file and asking you to reload the package, because
+  fails in that run with a message naming the file or pattern and asking you to reload the package, because
   the table's address names the file as the load read it. Like any extract that fails in a
   standalone run, it also stops serving its previous generation: it answers
   `409 EXTRACT_AWAITING_BUILD` until you reload the package and build again.

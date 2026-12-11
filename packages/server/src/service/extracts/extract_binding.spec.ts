@@ -2785,11 +2785,42 @@ query: q_extract is pg.table('data/*.csv') -> { select: * }
       expect(await binder.packageFilesChanged(["data/*.csv"])).toBe(
          "data/*.csv",
       );
+      // Every file the load read, removed: the pattern matches none.
       fs.rmSync(path.join(dir, "data/b.csv"));
       fs.rmSync(path.join(dir, "data/a.csv"));
       expect(await binder.packageFilesChanged(["data/*.csv"])).toBe(
          "data/*.csv",
       );
+   });
+
+   it("names a pattern whose files cannot be read again, never the filesystem's absolute path, and lets any other error through", async () => {
+      const dir = writePackage("unreadable", {
+         "q.malloy": `#(extract) into="credible.q"
+query: q_extract is pg.table('data/*.csv') -> { select: * }
+`,
+         "data/a.csv": "id\n1\n",
+      });
+      const binder = binderFor("unreadable", dir);
+      await binder.lookup("credible", await binder.scan());
+      // A file removed between the listing and its open, or one unreadable
+      // now: the filesystem's error names its absolute path.
+      for (const code of ["ENOENT", "ENOTDIR", "EACCES", "EIO"]) {
+         const failing = async (): Promise<never> => {
+            throw Object.assign(
+               new Error(`${code}: open '${path.join(dir, "data/a.csv")}'`),
+               { code, syscall: "open" },
+            );
+         };
+         expect(await binder.packageFilesChanged(["data/*.csv"], failing)).toBe(
+            "data/*.csv",
+         );
+      }
+      const bug = async (): Promise<never> => {
+         throw new TypeError("not the filesystem's");
+      };
+      await expect(
+         binder.packageFilesChanged(["data/*.csv"], bug),
+      ).rejects.toThrow("not the filesystem's");
    });
 
    it("reads a file added under a pattern it reads as one of its files", async () => {

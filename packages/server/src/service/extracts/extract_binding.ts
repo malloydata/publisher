@@ -1002,6 +1002,12 @@ async function packageFilesIdentity(
    return { identity: JSON.stringify(out) };
 }
 
+/** Whether `error` is the filesystem's (an errno code such as ENOENT, EACCES or EIO). */
+function isFsError(error: unknown): boolean {
+   const code = (error as NodeJS.ErrnoException | undefined)?.code;
+   return typeof code === "string" && /^E[A-Z0-9]+$/.test(code);
+}
+
 /** A DuckDB string literal. */
 const literal = (value: string) => sqlString(value, "duckdb");
 
@@ -3159,23 +3165,26 @@ export class ExtractBinder {
     * its address does not name. Each file's hash is cached while its real
     * path, inode, change time, modification time and size hold, so an
     * unchanged file is not read again, and a same-size edit within one
-    * coarse timestamp tick can be missed. A file removed while it is read
-    * is a change.
+    * coarse timestamp tick can be missed. A file that cannot be read again
+    * (removed while it is read, or unreadable now) is a change, named by
+    * its pattern: the filesystem's error, which carries an absolute path,
+    * never reaches the caller.
     */
    async packageFilesChanged(
       patterns: readonly string[],
+      /** Test seam: how a pattern's files are named now. */
+      identify: typeof packageFilesIdentity = packageFilesIdentity,
    ): Promise<string | undefined> {
       for (const pattern of patterns) {
          const pinned = await this.packageFiles(pattern);
          let now: Awaited<ReturnType<typeof packageFilesIdentity>>;
          try {
-            now = await packageFilesIdentity(
+            now = await identify(
                nodePath.resolve(this.pkg.packagePath),
                pattern,
             );
          } catch (error) {
-            const code = (error as NodeJS.ErrnoException | undefined)?.code;
-            if (code === "ENOENT" || code === "ENOTDIR") return pattern;
+            if (isFsError(error)) return pattern;
             throw error;
          }
          if (JSON.stringify(pinned) !== JSON.stringify(now)) return pattern;

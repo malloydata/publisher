@@ -225,7 +225,7 @@ export async function buildExtracts(
             const changed = await context.packageFilesChanged?.(planned);
             if (changed !== undefined) {
                throw new ExtractBuildRefusedError(
-                  `the package file ${changed} it reads changed since the package loaded, so this generation was not written: its table's address names the file as the load read it. Reload the package, then build again`,
+                  `the package file ${changed} it reads changed since the package loaded (or can no longer be read), so this generation was not written: its table's address names the file as the load read it. Reload the package, then build again`,
                );
             }
          };
