@@ -354,33 +354,38 @@ export function resolveAdminAllowedHosts(
  * one; in-process, the main API already serves the same registry.
  * `loadProblems` is what strict readiness fails on, and `unrecoverable` what
  * strict liveness fails on; the standalone admin server loads no packages and
- * passes neither. `allowedHosts` are the Host names beyond loopback it answers.
+ * passes neither. `allowedHosts` are the Host names beyond loopback it
+ * answers, as {@link resolveAdminAllowedHosts} returns them.
  */
 export function createAdminApp(
    catalogs: CatalogAdmin | null,
    watchMode: WatchModeController | null,
-   metrics?: express.RequestHandler,
-   loadProblems?: () => readonly LoadProblem[],
-   unrecoverable?: () => readonly UnrecoverableProblem[],
-   allowedHosts: readonly string[] = [],
+   {
+      metrics,
+      loadProblems,
+      unrecoverable,
+      allowedHosts = [],
+   }: {
+      metrics?: express.RequestHandler;
+      loadProblems?: () => readonly LoadProblem[];
+      unrecoverable?: () => readonly UnrecoverableProblem[];
+      allowedHosts?: readonly string[];
+   } = {},
 ): express.Express {
    const adminApp = express();
    adminApp.use(frameAncestorsMiddleware("'none'"));
-   const guard = hostOriginGuard(
-      allowedHosts,
-      (req, res, reason, message) =>
-         sendAdminRefusal(
-            req,
-            res,
-            new CatalogAdminError(
-               403,
-               reason,
-               reason === "HOST_NOT_ALLOWED"
-                  ? `${message} Name it in ${ALLOWED_HOSTS_SETTING} (PUBLISHER_ADMIN_ALLOWED_HOSTS).`
-                  : message,
-            ),
+   const guard = hostOriginGuard(allowedHosts, (req, res, reason, message) =>
+      sendAdminRefusal(
+         req,
+         res,
+         new CatalogAdminError(
+            403,
+            reason,
+            reason === "HOST_NOT_ALLOWED"
+               ? `${message} Name it in ${ALLOWED_HOSTS_SETTING} (PUBLISHER_ADMIN_ALLOWED_HOSTS).`
+               : message,
          ),
-      ALLOWED_HOSTS_SETTING,
+      ),
    );
    // A probe or scrape by pod IP answers without browser headers; any other Host gets the full checks, since a rebinding page over plain http sends no Origin or Sec-Fetch-* on a same-origin GET.
    // Not mounted on the paths: a mounted `req.path` is relative, and a refusal logs it. Matched as Express routes: any case, whole segments.

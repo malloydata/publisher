@@ -10,12 +10,14 @@ export const REFUSAL_REASONS = [
 ] as const;
 export type Refusal = (typeof REFUSAL_REASONS)[number];
 
-const LOOPBACK_HOSTS: readonly string[] = ["localhost", "127.0.0.1", "[::1]"];
+const LOOPBACK_NAMES: readonly string[] = ["localhost", "[::1]"];
+
+/** `localhost`, `[::1]` or any address in 127.0.0.0/8, as the URL parser spells a hostname. */
+const isLoopbackName = (name: string): boolean =>
+   LOOPBACK_NAMES.includes(name) || /^127\.\d+\.\d+\.\d+$/.test(name);
 
 // A hostname (labels of letters, digits, `-`, `_`; no trailing dot) or a bracketed IPv6 literal: no scheme, port, path, or leading `.` or `*`.
 const ENTRY = /^(?:[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*|\[[0-9A-Fa-f:.]+\])$/;
-
-const HOST_ECHO_LIMIT = 100;
 
 /** The hostname the URL parser reads from `host` (`name[:port]`), or null when it adds userinfo, a path beyond `/`, or query or fragment text. */
 function hostnameOf(host: string): string | null {
@@ -48,7 +50,7 @@ export function isLoopbackHost(host: string): boolean {
    const name = hostnameOf(
       host.includes(":") && !host.startsWith("[") ? `[${host}]` : host,
    );
-   return name !== null && LOOPBACK_HOSTS.includes(name);
+   return name !== null && isLoopbackName(name);
 }
 
 /** Whether a request's `Host` names an IPv4 address or a bracketed IPv6 one: a DNS-rebinding page's Host is a name it controls, never a literal. */
@@ -73,7 +75,10 @@ export function normalizeAllowedHost(entry: string, setting: string): string {
    return hostname;
 }
 
-/** A request with neither `Origin` nor `Sec-Fetch-Site` is not a browser's, so scripts and the control plane pass. */
+/**
+ * `allowedHosts` are already through {@link normalizeAllowedHost}. A request with neither `Origin` nor `Sec-Fetch-Site` is not a browser's, so scripts and the control plane pass.
+ * A refusal's message is fixed text: the request's `Host` is the caller's to write.
+ */
 export function hostOriginGuard(
    allowedHosts: readonly string[],
    refuse: (
@@ -82,22 +87,23 @@ export function hostOriginGuard(
       reason: Refusal,
       message: string,
    ) => void,
-   setting: string,
 ): RequestHandler {
-   const allowed = new Set([
-      ...LOOPBACK_HOSTS,
-      ...allowedHosts.map((entry) => normalizeAllowedHost(entry, setting)),
-   ]);
+   const allowed = new Set(allowedHosts);
    return (req: Request, res: Response, next: NextFunction) => {
       // The raw header: X-Forwarded-Host is the caller's to set.
       const host = req.headers.host;
-      const hostname = host === undefined ? null : hostnameOf(host);
-      if (hostname === null || !allowed.has(hostname)) {
+      const parsed = host === undefined ? null : hostnameOf(host);
+      // The absolute form of a name ends in a dot; configured entries never do.
+      const hostname = parsed?.endsWith(".") ? parsed.slice(0, -1) : parsed;
+      if (
+         hostname === null ||
+         !(isLoopbackName(hostname) || allowed.has(hostname))
+      ) {
          refuse(
             req,
             res,
             "HOST_NOT_ALLOWED",
-            `Host '${(host ?? "").slice(0, HOST_ECHO_LIMIT)}' is not allowed on this listener.`,
+            "The Host header is not allowed on this listener.",
          );
          return;
       }

@@ -39,8 +39,9 @@ info:
     **Security.** The listener is unauthenticated and binds loopback unless
     `PUBLISHER_ADMIN_HOST` widens it, which `PUBLISHER_HOST` does not do. It can
     drop tables, so keep it on loopback or behind an authenticating proxy.
-    It answers only a `Host` that is `localhost`, `127.0.0.1`, `[::1]` or named
-    in `PUBLISHER_ADMIN_ALLOWED_HOSTS` (by name alone, in any case), so a page
+    It answers only a `Host` that is `localhost`, an address in `127.0.0.0/8`,
+    `[::1]` or named in `PUBLISHER_ADMIN_ALLOWED_HOSTS` (by name alone, in any
+    case, and with or without one trailing dot), so a page
     that reaches it through a DNS name it controls is refused, and a request
     that carries an `Origin` other than its own, or a `Sec-Fetch-Site` other
     than `same-origin` or `none`, is refused too: both answer 403 on every
@@ -1818,7 +1819,8 @@ components:
             TABLE_OWNED_ELSEWHERE, HOST_NOT_ALLOWED, CROSS_ORIGIN_REFUSED.
             `HOST_NOT_ALLOWED` (403): the `Host` header is empty (or absent
             on HTTP/1.0) or names a host that is not loopback and not in
-            `PUBLISHER_ADMIN_ALLOWED_HOSTS`; the message echoes it. HTTP/1.1
+            `PUBLISHER_ADMIN_ALLOWED_HOSTS`; the message is fixed text and
+            does not repeat it. HTTP/1.1
             with no `Host` at all never reaches the listener's checks: the
             HTTP parser answers it `400`.
             `CROSS_ORIGIN_REFUSED` (403): the request carries an `Origin` that

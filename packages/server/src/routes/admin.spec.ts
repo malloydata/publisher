@@ -1,11 +1,12 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import { describe, expect, it, spyOn } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import { type AddressInfo, connect } from "node:net";
 import request from "supertest";
 import type { WatchModeController } from "../controller/watch-mode.controller";
 import { EnvironmentNotFoundError } from "../errors";
+import { markNotReady, markReady } from "../health";
 import {
    CatalogAdmin,
    CatalogAdminError,
@@ -76,8 +77,10 @@ describe("the admin listener", () => {
       expect(
          (await request(createAdminApp(null, watch)).get("/metrics")).status,
       ).toBe(404);
-      const app = createAdminApp(null, null, (_req, res) => {
-         res.type("text/plain").send("publisher_up 1\n");
+      const app = createAdminApp(null, null, {
+         metrics: (_req, res) => {
+            res.type("text/plain").send("publisher_up 1\n");
+         },
       });
       const res = await request(app).get("/metrics");
       expect([res.status, res.text]).toEqual([200, "publisher_up 1\n"]);
@@ -699,12 +702,12 @@ const guardedApp = (allowedHosts: readonly string[] = []) =>
    createAdminApp(
       catalogs({ listCatalogs: async () => ({ catalogs: [] }) as never }),
       watch,
-      (_req, res) => {
-         res.type("text/plain").send("publisher_up 1\n");
+      {
+         metrics: (_req, res) => {
+            res.type("text/plain").send("publisher_up 1\n");
+         },
+         allowedHosts: resolveAdminAllowedHosts("127.0.0.1", allowedHosts),
       },
-      undefined,
-      undefined,
-      allowedHosts,
    );
 
 /** Sends `payload` over a raw socket to `app`, and returns the response's status and body. */
@@ -736,6 +739,10 @@ async function rawRequest(
 const CATALOGS = "/api/v0/catalogs";
 
 describe("the admin listener's Host and Origin guard", () => {
+   // A ready server answers every probe 200, so a probe's status is exact.
+   beforeEach(markReady);
+   afterEach(markNotReady);
+
    it("passes requests with no Origin or Sec-Fetch-Site on any loopback name, in any case and on any port", async () => {
       const app = guardedApp();
       for (const host of [
@@ -744,9 +751,43 @@ describe("the admin listener's Host and Origin guard", () => {
          "LocalHost:9",
          "127.0.0.1:4050",
          "[::1]:4050",
+         "127.0.0.2:4050",
+         "127.255.255.254",
+         // The URL parser reads a short form as the address it abbreviates.
+         "127.1",
       ]) {
          const res = await request(app).get(CATALOGS).set("Host", host);
          expect([host, res.status]).toEqual([host, 200]);
+      }
+      for (const host of ["128.0.0.1", "126.255.255.255", "127.0.0.1.evil"]) {
+         const res = await request(app).get(CATALOGS).set("Host", host);
+         expect([host, res.status]).toEqual([host, 403]);
+      }
+   });
+
+   it("ignores one trailing dot on the request's Host, and not on a name that is not allowed", async () => {
+      const app = guardedApp(["publisher-admin"]);
+      for (const host of [
+         "localhost.:4050",
+         "LOCALHOST.",
+         "publisher-admin.:4050",
+         "Publisher-Admin.",
+      ]) {
+         const res = await request(app).get(CATALOGS).set("Host", host);
+         expect([host, res.status]).toEqual([host, 200]);
+      }
+      for (const host of [
+         "localhost..:4050",
+         "evil.example.:4050",
+         "publisher-admin..",
+         ".",
+      ]) {
+         const res = await request(app).get(CATALOGS).set("Host", host);
+         expect([host, res.status, res.body.reason]).toEqual([
+            host,
+            403,
+            "HOST_NOT_ALLOWED",
+         ]);
       }
    });
 
@@ -798,17 +839,21 @@ describe("the admin listener's Host and Origin guard", () => {
          .set("Sec-Fetch-Site", "same-origin");
       expect(res.status).toBe(403);
       expect(res.body.reason).toBe("HOST_NOT_ALLOWED");
-      expect(res.body.message).toContain("evil.example:4050");
       expect(res.body.message).toContain("admin.allowedHosts");
       expect(res.body.message).toContain("PUBLISHER_ADMIN_ALLOWED_HOSTS");
    });
 
-   it("truncates the Host it echoes", async () => {
-      const res = await request(guardedApp())
-         .get(CATALOGS)
-         .set("Host", `${"a".repeat(500)}.example`);
-      expect(res.status).toBe(403);
-      expect(res.body.message.length).toBeLessThan(400);
+   it("answers a refused Host with the same message whatever the Host says", async () => {
+      const messages = new Set<string>();
+      for (const host of ["evil.example:4050", `${"a".repeat(500)}.example`]) {
+         const res = await request(guardedApp())
+            .get(CATALOGS)
+            .set("Host", host);
+         expect([host.length, res.status]).toEqual([host.length, 403]);
+         expect(res.body.message).not.toContain("example");
+         messages.add(res.body.message);
+      }
+      expect(messages.size).toBe(1);
    });
 
    it("does not take the Host from X-Forwarded-Host", async () => {
@@ -930,7 +975,7 @@ describe("the admin listener's Host and Origin guard", () => {
       const readiness = await request(app)
          .get("/health/readiness")
          .set("Host", "10.1.2.3:8080");
-      expect(readiness.status).not.toBe(403);
+      expect(readiness.status).toBe(200);
    });
 
    it("refuses a header-less probe or scrape on a DNS name that is not allowed, as a rebinding page over plain http sends it", async () => {
@@ -956,7 +1001,7 @@ describe("the admin listener's Host and Origin guard", () => {
             "publisher-admin:4050",
          ]) {
             const served = await request(app).get(path).set("Host", host);
-            expect([path, host, served.status]).not.toEqual([path, host, 403]);
+            expect([path, host, served.status]).toEqual([path, host, 200]);
          }
       }
    });
@@ -993,7 +1038,7 @@ describe("the admin listener's Host and Origin guard", () => {
             .get(path)
             .set("Host", "localhost:4050")
             .set("Sec-Fetch-Site", "same-origin");
-         expect([path, loopback.status]).not.toEqual([path, 403]);
+         expect([path, loopback.status]).toEqual([path, 200]);
          const crossOrigin = await request(app)
             .get(path)
             .set("Host", "localhost:4050")
@@ -1150,9 +1195,9 @@ describe("the admin listener's Host and Origin guard", () => {
          expect(warn).not.toHaveBeenCalled();
          resolveAdminAllowedHosts("0.0.0.0", []);
          expect(warn).toHaveBeenCalledTimes(1);
-         // The guard allows only 127.0.0.1, so another 127.x address needs the list.
+         // The guard answers every 127.x Host, so such a bind needs no list.
          resolveAdminAllowedHosts("127.0.0.2", []);
-         expect(warn).toHaveBeenCalledTimes(2);
+         expect(warn).toHaveBeenCalledTimes(1);
          expect(String(warn.mock.calls[0]?.[0])).toContain(
             "PUBLISHER_ADMIN_ALLOWED_HOSTS",
          );

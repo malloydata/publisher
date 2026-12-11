@@ -565,14 +565,11 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
    const adminApp =
       ADMIN_PORT === null
          ? null
-         : createAdminApp(
-              ADMIN_CATALOGS,
-              watchModeController,
-              undefined,
-              () => environmentStore.getLoadProblems(),
-              () => environmentStore.getUnrecoverable(),
-              ADMIN_ALLOWED_HOSTS,
-           );
+         : createAdminApp(ADMIN_CATALOGS, watchModeController, {
+              loadProblems: () => environmentStore.getLoadProblems(),
+              unrecoverable: () => environmentStore.getUnrecoverable(),
+              allowedHosts: ADMIN_ALLOWED_HOSTS,
+           });
    // Persist builds and storage cleanup open build sessions too, so sweep whether or not the admin listener is on.
    removeStaleBuildDirs();
 

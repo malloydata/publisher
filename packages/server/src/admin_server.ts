@@ -31,14 +31,10 @@ const catalogs = CATALOG_CONFIG ? new CatalogAdmin(CATALOG_CONFIG) : null;
 removeStaleBuildDirs();
 
 // The only listener, so the only place the process's metrics can be scraped.
-const adminApp = createAdminApp(
-   catalogs,
-   null,
-   getPrometheusMetricsHandler(),
-   undefined,
-   undefined,
-   ALLOWED_HOSTS,
-);
+const adminApp = createAdminApp(catalogs, null, {
+   metrics: getPrometheusMetricsHandler(),
+   allowedHosts: ALLOWED_HOSTS,
+});
 
 const adminServer = adminApp.listen(
    ADMIN_PORT,
