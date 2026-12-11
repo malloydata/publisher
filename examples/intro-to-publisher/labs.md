@@ -249,8 +249,7 @@ measure or view. This step needs the Malloy tools: if they are missing, reconnec
 state, then one species.
 
 The agent names the app first, then builds it on the model's views and opens it. Building it
-takes several minutes. Its first load reads 11 million rows and can take a minute; later loads
-are faster. The **ⓘ** in a chart's corner shows how that chart is made: click it, then open "Its
+takes several minutes. Once built, it opens in a few seconds. The **ⓘ** in a chart's corner shows how that chart is made: click it, then open "Its
 query: the Malloy, the SQL and the rows". For ideas, the agent can look at the finished app in
 `examples/feederwatch/public/`.
 
