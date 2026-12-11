@@ -1,7 +1,11 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import { outsideAnyLoad, waitUnlessAborted } from "../package_load_deadline";
+import {
+   outsideAnyLoad,
+   waitUnlessAborted,
+   withPackageLoadDeadline,
+} from "../package_load_deadline";
 
 /**
  * A load that finished after its version was evicted. Its result was
@@ -78,7 +82,14 @@ export class VersionCache<T> {
          // here can settle, even a load that throws synchronously.
          await Promise.resolve();
          try {
-            const value = await this.hooks.load(packageName, versionId);
+            // Its own deadline, from its start, so what precedes the compile
+            // (restoring missing files, waiting for the files lock) is
+            // bounded and cancelled too, never a caller's deadline.
+            const value = await withPackageLoadDeadline(
+               packageName,
+               () => this.hooks.load(packageName, versionId),
+               { startedAt: performance.now() },
+            );
             if ((this.generations.get(k) ?? 0) !== generation) {
                this.hooks.release(packageName, versionId, value);
                throw new VersionEvictedDuringLoadError(packageName, versionId);
