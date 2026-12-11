@@ -28,22 +28,33 @@ describe("the lane rule", () => {
       );
    });
 
-   it.each([
-      [1, 1],
-      [2, 1],
-      [3, 1],
-      [5, 1],
-      [10, 2],
-   ])("cap %i: a build attach reserves %i", (cap, k) => {
-      expect(attachReservation("build", cap)).toEqual({ lane: "build", k });
+   it("a build attach reserves one session from the build lane", () => {
+      expect(attachReservation("build")).toEqual({ lane: "build", k: 1 });
    });
 
+   it.each([
+      [5, 1],
+      [6, 2],
+      [10, 3],
+   ])(
+      "cap %i: as many build attaches hold at once as the build ceiling, %i",
+      (cap, builds) => {
+         const { k } = attachReservation("build");
+         expect(laneLimits(cap).ceiling.build).toBe(builds);
+         const busy = { query: 0, metadata: 0, build: (builds - 1) * k };
+         expect(laneAdmits("build", k, cap, busy)).toBe(true);
+         expect(
+            laneAdmits("build", k, cap, { ...busy, build: builds * k }),
+         ).toBe(false);
+      },
+   );
+
    it("a long-lived attach reserves one session from the query lane", () => {
+      expect(attachReservation("long-lived")).toEqual({
+         lane: "query",
+         k: 1,
+      });
       for (const cap of [1, 2, 3, 5, 10]) {
-         expect(attachReservation("long-lived", cap)).toEqual({
-            lane: "query",
-            k: 1,
-         });
          expect(laneAdmits("query", 1, cap, idle)).toBe(true);
       }
    });
@@ -51,7 +62,7 @@ describe("the lane rule", () => {
    it.each([2, 3, 5, 10])(
       "cap %i: a build attach is always admitted when the build lane is idle",
       (cap) => {
-         const { k } = attachReservation("build", cap);
+         const { k } = attachReservation("build");
          const { floor } = laneLimits(cap);
          // Every lane idle.
          expect(laneAdmits("build", k, cap, idle)).toBe(true);

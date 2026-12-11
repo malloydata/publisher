@@ -38,8 +38,8 @@ export interface AttachReservation {
 /**
  * Reserve what one attach of `kind` to the Postgres database at `target`
  * (behind a tunnel, its far end) may open, for `connectionName`: a
- * long-lived one 1 from `query`, a build's or an extract's up to 2 from
- * `build` ({@link attachReservation}), waiting like any other borrower, then
+ * long-lived one 1 from `query`, a build's or an extract's 1 from `build`
+ * ({@link attachReservation}), waiting like any other borrower, then
  * answering `CONNECTION_POOL_EXHAUSTED`. A build's own statements on the
  * database then run under its reservation.
  */
@@ -76,7 +76,7 @@ export async function reservePostgresAttach(args: {
       driver: NO_SESSIONS,
       ...(args.kind === "long-lived" ? { longLivedAttach: true as const } : {}),
    });
-   const { lane, k } = attachReservation(args.kind, member.cap());
+   const { lane, k } = attachReservation(args.kind);
    let release: () => void;
    try {
       release = await member.reserve(lane, k, "attach");
