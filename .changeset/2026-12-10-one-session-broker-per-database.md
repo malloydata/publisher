@@ -24,7 +24,9 @@ What changes for an operator:
   connection and lane, the cap, the sessions in use and waiting, how long it waited and why
   (`sessions.waitMs`, `sessions.queueMax`). A package load's schema read that waits it out stops
   the load with the same `503 CONNECTION_POOL_EXHAUSTED`; `503 DATABASE_BUSY` stays for the
-  database's own refusals.
+  database's own refusals. A statement whose own login is still running at the deadline fails
+  instead with `502 CONNECTION_FAILED` ("did not finish logging in to its database"), as an
+  unreachable database does.
 - **New settings:** `sessions.total`, `sessions.waitMs`, `sessions.queueMax`, `sessions.idleMs`,
   `sessions.maxLifetimeMs`, `sessions.loginsPerSecond`, `sessions.loginBurst`,
   `sessions.statementsPerDatabase`, `sessions.breaker`, `sessions.queryStatementTimeoutMs`,

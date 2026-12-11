@@ -1801,6 +1801,51 @@
       ]
     }
   },
+  "SessionLoginTimeoutError": {
+    "class": "SessionLoginTimeoutError",
+    "http": {
+      "status": 502,
+      "json": {
+        "code": 502,
+        "message": "Connection 'pg' did not finish logging in to its database within 10 s (sessions.waitMs)",
+        "reason": "CONNECTION_FAILED"
+      },
+      "logged": true,
+      "logs": [
+        [
+          "warn",
+          "Database login did not finish in time"
+        ]
+      ]
+    },
+    "mcp": {
+      "message": "Connection 'pg' did not finish logging in to its database within 10 s (sessions.waitMs), so the query for env/pkg/m.malloy never ran: the database is slow to accept a login, or unreachable.",
+      "suggestions": [
+        "The query and the model are fine. Do not rewrite them.",
+        "Retry once. If it fails again, report that the database is not accepting logins in time rather than changing the query."
+      ],
+      "reason": "CONNECTION_FAILED",
+      "logs": [
+        [
+          "warn",
+          "Database login did not finish in time during executeQuery"
+        ]
+      ]
+    },
+    "mcpSetup": {
+      "message": "An unexpected internal error occurred during executeQuery (Setup).: Connection 'pg' did not finish logging in to its database within 10 s (sessions.waitMs)",
+      "suggestions": [
+        "Try the request again later.",
+        "If the problem persists, check server logs or contact support."
+      ],
+      "logs": [
+        [
+          "error",
+          "[MCP Server Error] Error accessing package/model for query"
+        ]
+      ]
+    }
+  },
   "UnconfiguredConnectionError": {
     "class": "UnconfiguredConnectionError",
     "http": {

@@ -793,7 +793,12 @@ write on the admin catalog's database).
   elsewhere), `cap` and `queue_full` (this server's sessions of the database are all in use, or
   too many statements wait), `lane` (the statement's lane is full), `statements` (the statement
   cap), `login_rate` (the login token bucket) and `total` (this server's sessions across every
-  database). The message always starts `Connection '<name>' has no free database session`.
+  database). The message always starts `Connection '<name>' has no free database session`. A
+  statement whose own login to the database is still running at the deadline is not short of a
+  session: it fails with `502 CONNECTION_FAILED`, `Connection '<name>' did not finish logging in to
+  its database within 10 s (sessions.waitMs)`, as an unreachable database does (a package load
+  stops with `503 DATABASE_BUSY`, and a build's failure is retryable). The login carries on, and
+  its session joins the pool if it succeeds.
 - **Refusals.** When the database refuses a login for lack of connections (`53300`, a role's
   `CONNECTION LIMIT` included, or a pooler's refusal), the breaker opens (`sessions.breaker`): the
   cap on statement sessions drops to those open less one, at least one, and no other login is

@@ -5,8 +5,15 @@ import { describe, expect, it, spyOn } from "bun:test";
 import * as metrics from "./metrics";
 import {
    ConnectionPoolExhaustedError,
+   SessionLoginTimeoutError,
+   databaseBusyMarker,
    internalErrorToHttpError,
 } from "../../errors";
+import { isTransientDatabaseMessage } from "../../transient_database_errors";
+import {
+   brokerRefusalFields,
+   classifyBuildError,
+} from "../materialization/run/build_failure_class";
 import {
    type BrokerLimits,
    NestedSessionLeaseError,
@@ -690,7 +697,7 @@ describe("SessionBroker", () => {
       const broker = new SessionBroker(limits({ waitMs: 30 }));
       const m = member(broker, slow);
       const err = await m.acquire("query", "q").catch((e) => e);
-      expect(err).toBeInstanceOf(ConnectionPoolExhaustedError);
+      expect(err).toBeInstanceOf(SessionLoginTimeoutError);
       // The login's session goes back to the pool, its slot with it.
       finishLogin();
       await tick();
@@ -836,6 +843,63 @@ describe("SessionBroker", () => {
       });
       for (const l of held) l.release();
       await m.close();
+   });
+
+   describe("a caller whose own login outlasts sessions.waitMs", () => {
+      const slowDriver = (f: ReturnType<typeof fakeDriver>, fail: boolean) => {
+         let finish: () => void = () => undefined;
+         const driver: SessionDriver<FakeSession> = {
+            ...f.driver,
+            open: async () => {
+               await new Promise<void>((r) => (finish = r));
+               if (fail) throw new Error("connect ETIMEDOUT 10.0.0.1:5432");
+               return f.driver.open();
+            },
+         };
+         return { driver, finish: () => finish() };
+      };
+
+      it("is told the database did not finish its login, not that the pool is full, and the session still joins the pool", async () => {
+         const f = fakeDriver();
+         const slow = slowDriver(f, false);
+         const broker = new SessionBroker(limits({ waitMs: 30 }));
+         const m = member(broker, slow.driver);
+         const err = await m.acquire("query", "q").catch((e) => e);
+         expect(err).toBeInstanceOf(SessionLoginTimeoutError);
+         expect(err).not.toBeInstanceOf(ConnectionPoolExhaustedError);
+         expect((err as Error).message).toBe(
+            "Connection 'pg' did not finish logging in to its database within 0.03 s (sessions.waitMs)",
+         );
+         // Answered as the database being unreachable, with this message.
+         const answer = internalErrorToHttpError(err, { log: false });
+         expect(answer.json.reason).toBe("CONNECTION_FAILED");
+         expect(answer.json.message).toBe((err as Error).message);
+         // A build reads it as retryable, not as the broker's refusal; a
+         // load reads it as a transient database failure, not the cap.
+         expect(classifyBuildError(err)).toBe(true);
+         expect(brokerRefusalFields(err)).toBeUndefined();
+         expect(isTransientDatabaseMessage((err as Error).message)).toBe(true);
+         expect(databaseBusyMarker((err as Error).message)).toBeUndefined();
+         // The login carries on, and its session goes to the pool.
+         slow.finish();
+         await tick();
+         expect(broker.status()[0]).toMatchObject({ open: 1, inUse: 0 });
+         expect(f.opened).toHaveLength(1);
+         await m.close();
+      });
+
+      it("gives its slot back when the login it outlasted then fails", async () => {
+         const f = fakeDriver();
+         const slow = slowDriver(f, true);
+         const broker = new SessionBroker(limits({ waitMs: 30 }));
+         const m = member(broker, slow.driver);
+         const err = await m.acquire("query", "q").catch((e) => e);
+         expect(err).toBeInstanceOf(SessionLoginTimeoutError);
+         slow.finish();
+         await tick();
+         expect(broker.status()[0]).toMatchObject({ open: 0, inUse: 0 });
+         await m.close();
+      });
    });
 
    describe("a round trip the database never answers", () => {
