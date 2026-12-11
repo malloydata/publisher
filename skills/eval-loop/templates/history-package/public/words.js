@@ -14,7 +14,7 @@ export const GLOSSARY = [
   { term: 'Search found', match: ['search missed', 'not checkable'], plain: 'How much of what a question needs (the fields, sources and views its right answer uses) the search tool returned to the agent.' },
   { term: 'Flip', match: ['flips', 'flipped'], plain: 'A question that one try got right and the other got wrong.' },
   { term: 'Change', match: ['candidate', 'candidates'], plain: 'One change the loop tried on the model: an edit to its files (quality), or a set of stored tables to build (latency). The app numbers them: Quality change 2, Latency change 1.' },
-  { term: 'Keep rule', plain: 'A quality change is kept only when the questions it targets pass more often with it and no question that always passed starts to fail. A latency change is kept only when every answer stays the same and no query gets slower by more than the noise allowance: 20% and 10 ms.' },
+  { term: 'Keep rule', plain: 'A quality change is kept only when the working questions, taken together, come out right more often with it, and no holdout question that passed every try before starts to fail; losing a working question that passed every try before needs a written reason from the agent running the loop. A latency change is kept only when every answer stays the same and no query gets slower by more than the noise allowance: 20% and 10 ms.' },
   { term: 'Focus questions', match: ['focus'], plain: 'A smaller list of questions a change is measured on: its targets, plus a sample of questions that already passed, to catch breakage.' },
   { term: 'Baseline', plain: 'One change’s own before: the measurement of the model without it, that the measurement with it is compared against.' },
   { term: 'Before', plain: 'On the Overview, Quality and Latency pages: the first measurement in this record. Anywhere else it names what it is before: “before Quality change 2” is the model that change started from.' },
@@ -75,7 +75,7 @@ export const QUALITY_LOOP = [
   { say: 'Find why the wrong answers were wrong', page: ['quality-failures'], more: 'For each answer that was not right: did search return what the question needs? When it did not, the model’s descriptions are the likely fix.' },
   { say: 'Try a change to the model', page: ['quality-candidates'], from: 'quality-candidate', more: 'The loop edits the model, usually a description, to close one gap. That edit is a change: Quality change 1, 2 and so on.' },
   { say: 'Ask again', page: ['quality'], from: 'quality-run', more: 'The same questions are asked again with the change in place, twice over.' },
-  { say: 'Keep it only if more answers come out right, else undo', page: ['quality-candidates'], more: 'The change stays only when the questions it aimed at come out right more often and no question that always passed starts to fail (the keep rule). Otherwise it is undone.' },
+  { say: 'Keep it only if more answers come out right, else undo', page: ['quality-candidates'], more: 'The change stays only when the working questions, taken together, come out right more often with it, and no holdout question that passed every try before starts to fail (the keep rule). Otherwise it is undone.' },
 ]
 export const LATENCY_LOOP = [
   { say: 'The queries people really ran', page: ['latency-workload'], more: 'Publisher’s logs say which queries people and dashboards ran, and how often. That list is the workload.' },
@@ -682,7 +682,7 @@ export function rejectedWhy(c, st, regressed = (r) => r.question || r.qid) {
       const tries = `${t.bf} of ${t.ba} tries failed before and ${t.cf} of ${t.ca} with it`
       // Every try failed with it: nothing more a person needs here.
       if (t.cf === t.ca) return `${its} failed every try with it${t.bf === t.ba ? ', as it did before' : ''} (${t.bf} of ${t.ba} tries failed before, and ${t.cf} of ${t.ca} with it)`
-      // The keep rule needs the targets to pass more often with it than before.
+      // An older keep rule needed the targets to pass more often with it than before (record.py ACCEPT_RULES).
       if (t.cf / t.ca >= t.bf / t.ba) return `${its} passed no more often with it than before (${tries})`
     }
     return words[i] || code.replace(/_/g, ' ')
@@ -948,7 +948,9 @@ export function qualityRules(c) {
     uses.length ? `${cap1(uses.join('. '))}.` : null,
     c?.live && !n('holdout') && !n('test') ? `${NO_HOLDOUT_WORDS} What guards against an edit that only fits these questions: a person reviews each kept change in its pull request, a check refuses a doc that pastes an answer in, and a change is always measured on the whole set.` : null,
     'Every model is measured twice, so a lucky answer is not taken for a real change.',
-    'Keep rule: a change is kept only when the questions it aims at pass more often with it, and no question that always passed starts to fail.',
+    'Keep rule: a change is kept only when the working questions, taken together, pass more often with it, and more of them gain than lose. The questions it was aimed at count like any other: they do not decide by themselves.',
+    'A change is rejected when a holdout question that passed every try before fails with it, or when either of its two measurements was abandoned or never finished.',
+    'Losing a question that passed every try before, losing one marked critical, losing at least as many questions as it gains overall (its net), or undoing an earlier kept change needs a written reason from the agent running the loop before the change is kept.',
     `A rate is never shown over fewer than ${MIN_HEADLINE} questions.`,
   ].filter(Boolean)
 }

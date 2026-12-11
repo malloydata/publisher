@@ -40,8 +40,15 @@ no holdout: the holdout checks are skipped, and the result says "No holdout:
 this set has one group". Net over all questions decides, with the same
 triggers.
 
-The older checks stand: both checks VALID, dev and holdout both answered,
-and only the model changed.
+These also reject on their own:
+
+- **Two candidate runs at least.** One run can be luck.
+- **Both checks are valid.** The baseline's check and the candidate's must
+  each have finished as VALID. A check that was abandoned or never finished
+  decides nothing, and the edit is not kept on it.
+- **Dev and holdout both answered**, when the set has a holdout.
+- **Only the model changed:** the same judge, judge prompt, answerer, turn
+  cap and effort.
 
 A key the judge doubted, and no candidate run matched:
 

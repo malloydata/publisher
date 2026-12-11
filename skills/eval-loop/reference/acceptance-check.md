@@ -98,28 +98,25 @@ needs more runs and 5 when it is inconclusive.
 - **Twice.** An improvement must survive a second independent run with fresh
   blind answerers before acceptance. A delta that appears once and vanishes
   on re-run was answerer or judge variance, not a fix.
-- Documentation / discoverability edits may accept on a deterministic
-  `get_context` probe now returning the entity, provided no replay
-  regresses. Measure, join, or definition edits need the full rules above,
-  including the flip-count bar in Measurement, which means enough affected
-  cases to clear it.
+- **Every quality edit takes the full rules above**, a documentation edit
+  included. A `get_context` probe that now returns the entity is evidence for
+  the diagnosis, not a way to keep the edit: `R decide` keeps an edit only on
+  measured runs. Enough affected cases must be measured to clear the
+  flip-count bar in Measurement.
 - **Speed edits** (`#(rollup)`, `#(materialize)`, `#(extract)`, or `#@ persist`
   on a view or named query, made only after the user approves each one) accept on a query replay instead of an answer run: build,
   replay every stored query that reads the changed source, no rows change, the
   targeted queries are faster than the latency band and none is slower.
   `query-performance.md` has the steps. A speed edit that also renames a field
   or changes a doc is two edits, and the second takes the rules above.
-- Independent deterministic justification (a probed-wrong definition
-  corrected) may accept without a measured win. Record that as the acceptance check
-  `reason`.
-- **Package-skill edits (`class: skill`) get the full rules, never the
-  documentation shortcut.** A `get_context` probe proves an entity is
-  discoverable. Nothing deterministic proves an agent read a guide and behaved
-  differently, so the only evidence a skill edit has is a fresh blind
-  re-answer: both splits, twice, clearing the flip-count bar. Treat the
-  documentation shortcut as unavailable here even when the edit reads like
-  documentation, because a guide is prompt text written next to the case it
-  failed and is the easiest artifact in this loop to overfit.
+- A definition you probed and found wrong, then corrected, still takes the
+  full rules. Write what the probe showed in the `R decide --explain` reason
+  when a trigger asks for one, and in the checkpoint commit message.
+- **Package-skill edits (`class: skill`) get the full rules too.** Nothing
+  deterministic proves an agent read a guide and behaved differently, so the
+  only evidence a skill edit has is a fresh blind re-answer: both splits,
+  twice, clearing the flip-count bar. A guide is prompt text written next to
+  the case it failed, and is the easiest artifact in this loop to overfit.
 
   Read the diff before measuring it, too. A guide that names the case, quotes
   its expected number, or encodes the shape of one question fails the expert
