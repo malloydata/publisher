@@ -531,6 +531,27 @@ export function duckDBInstanceUse(
    return { wrappers, callsInFlight };
 }
 
+/** The shared instance `wrapper` was bound to when its open settled, dead or alive, even after it closed. */
+export function boundDuckDBInstanceOf(
+   wrapper: object,
+): DuckDBActiveInstance | undefined {
+   return wrapperInstance.get(wrapper);
+}
+
+/** Whether `activeDB` ran an ATTACH or opened as a catalog (MotherDuck): a DuckLake's lost-catalog reopen counts any other holder of it. */
+export function duckDBInstanceCarriesCatalog(
+   activeDB: DuckDBActiveInstance,
+): boolean {
+   return carriesCatalog.has(activeDB);
+}
+
+/** Whether a fresh connection of this module's on `activeDB` failed to disconnect, leaving native state unknown. */
+export function isStrandedDuckDBInstance(
+   activeDB: DuckDBActiveInstance,
+): boolean {
+   return strandedProbes.has(activeDB);
+}
+
 /** Whether `activeDB` died of a statement a watched lookup step ran itself: its connection's own configuration crashes it. */
 export function isSetupKilledDuckDBInstance(
    activeDB: DuckDBActiveInstance,

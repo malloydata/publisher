@@ -197,6 +197,91 @@ describe("DuckDB instance memory", () => {
       });
    });
 
+   it("keeps an instance queried after the sandbox that queried it is released, while another of the same package holds it", async () => {
+      const dir = tempDir("memory-shared");
+      const build = () => {
+         const config = (
+            Package as unknown as {
+               buildPackageMalloyConfig(
+                  packagePath: string,
+                  environment: () => MalloyConfig,
+               ): MalloyConfig;
+            }
+         ).buildPackageMalloyConfig(
+            dir,
+            () => new MalloyConfig({ connections: {} }),
+         );
+         configs.push(config);
+         return config;
+      };
+      const querying = build();
+      const upkeepOnly = build();
+      const first = await sandboxOf(querying);
+      const second = await sandboxOf(upkeepOnly);
+      expect(instanceOf(second)).toBe(instanceOf(first));
+      await first.runSQL("SELECT 42 AS answer");
+      const entry = listed(second);
+
+      await closeMalloyConfig(querying);
+
+      const snapshot = await readDuckDBMemoryOf([entry], 10_000);
+      expect(snapshot?.packageSandboxes.get("true")?.count).toBe(1);
+      expect(snapshot?.packageSandboxes.get("false")?.count).toBe(0);
+   });
+
+   it("runs no statement on a connect that finishes past the budget, and counts the instance at its last reading", async () => {
+      const sandbox = await sandboxOf(packageConfig());
+      await holdTable(sandbox, 100_000);
+      const entry = listed(sandbox);
+      const first = await readDuckDBMemoryOf([entry], 10_000);
+
+      const instance = entry.activeDB.instance as unknown as {
+         connect(): Promise<{ runAndReadAll(sql: string): Promise<unknown> }>;
+      };
+      const connect = instance.connect;
+      let statements = 0;
+      let settled!: () => void;
+      const done = new Promise<void>((resolve) => (settled = resolve));
+      instance.connect = async function (this: unknown) {
+         // Slower than the budget: the read gives up before this resolves.
+         await new Promise((resolve) => setTimeout(resolve, 150));
+         const fresh = await connect.call(this);
+         const run = fresh.runAndReadAll.bind(fresh);
+         fresh.runAndReadAll = (sql: string) => {
+            statements++;
+            return run(sql);
+         };
+         setTimeout(settled, 50);
+         return fresh;
+      };
+      try {
+         const late = await readDuckDBMemoryOf([entry], 50);
+         expect(late?.read).toBe(0);
+         expect(late?.leftOut).toBe(1);
+         expect(late?.bytesByOwner.get("package")).toBe(
+            first?.bytesByOwner.get("package") ?? -1,
+         );
+         await done;
+         expect(statements).toBe(0);
+      } finally {
+         instance.connect = connect;
+      }
+   });
+
+   it("never touches an instance that attached a catalog", async () => {
+      const warehouse = environmentConnection();
+      await warehouse.runSQL("ATTACH ':memory:' AS side");
+      const entry = listed(warehouse);
+      const connects = spyOnConnects(entry.activeDB);
+
+      const snapshot = await readDuckDBMemoryOf([entry], 10_000);
+
+      connects.restore();
+      expect(connects.count).toBe(0);
+      expect(snapshot?.leftOut).toBe(1);
+      expect(snapshot?.bytesByOwner.get("environment")).toBe(0);
+   });
+
    it("never reads an instance busy with a query, and counts it at its last reading", async () => {
       const sandbox = await sandboxOf(packageConfig());
       await holdTable(sandbox, 300_000);

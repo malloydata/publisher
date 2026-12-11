@@ -273,6 +273,65 @@ describe("package sandbox opens", () => {
       }
    });
 
+   it("spawns a load worker outside any sandbox use, so its later messages inherit no trigger", () => {
+      // On Node a Worker delivers every later message in the context it was
+      // constructed in; a spawn from a connection route's lookup would label
+      // every later open of that worker's jobs as the route's.
+      const pool = Object.create(PackageLoadPool.prototype) as {
+         spawnWorker(): unknown;
+         spawnWorkerMetered(): unknown;
+      };
+      let seen: string | undefined;
+      pool.spawnWorkerMetered = () => {
+         seen = packageSandboxOpenTrigger("duckdb");
+         return {};
+      };
+      withPackageSandboxUse({ trigger: "connection_route" }, () =>
+         pool.spawnWorker(),
+      );
+      expect(seen).toBe("named_duckdb");
+   });
+
+   it("labels a worker's named lookup named_duckdb even inside another trigger's scope", async () => {
+      const config = packageConfig();
+      const pool = Object.create(PackageLoadPool.prototype) as {
+         jobs: Map<string, unknown>;
+         postToWorker(pw: unknown, message: { requestId?: string }): void;
+         handleWorkerMessage(
+            pw: unknown,
+            msg: ConnectionMetadataRequest,
+            markReady: () => void,
+            spawnTimer: ReturnType<typeof setTimeout>,
+         ): void;
+      };
+      let answered!: () => void;
+      const answer = new Promise<void>((resolve) => (answered = resolve));
+      pool.jobs = new Map([["job", { connections: config.connections }]]);
+      pool.postToWorker = () => answered();
+      withPackageSandboxUse({ trigger: "connection_route" }, () =>
+         pool.handleWorkerMessage(
+            { id: 0, exited: false },
+            {
+               type: "connection-metadata",
+               requestId: "r",
+               jobId: "job",
+               connectionName: "duckdb",
+            },
+            () => {},
+            setTimeout(() => {}, 0),
+         ),
+      );
+      await answer;
+      await (
+         (await config.connections.lookupConnection(
+            "duckdb",
+         )) as DuckDBConnection
+      ).runSQL("SELECT 1");
+
+      expect(await opens("named_duckdb")).toBe(1);
+      expect(await opens("connection_route")).toBe(0);
+   });
+
    it("reads the trigger from the enclosing scope, else from the name", () => {
       expect(packageSandboxOpenTrigger(undefined)).toBe("unnamed_default");
       expect(packageSandboxOpenTrigger("")).toBe("unnamed_default");

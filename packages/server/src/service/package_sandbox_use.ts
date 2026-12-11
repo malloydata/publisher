@@ -17,7 +17,11 @@
 import { AsyncLocalStorage } from "async_hooks";
 import { recordPackageSandboxOpen } from "../duckdb_instance_metrics";
 import { logger } from "../logger";
-import { onDuckDBCallStart } from "./duckdb_hard_close";
+import {
+   boundDuckDBInstanceOf,
+   type DuckDBActiveInstance,
+   onDuckDBCallStart,
+} from "./duckdb_hard_close";
 import { onDuckDBInstanceOpened } from "./duckdb_instance_sharing";
 
 /**
@@ -65,11 +69,21 @@ const use = new AsyncLocalStorage<SandboxUse>();
 
 /**
  * Run `fn` with `scope` added to the current sandbox use, through everything
- * it awaits. An outer trigger is kept unless `scope` names its own.
+ * it awaits. An outer trigger is kept unless `scope` sets its own (`trigger:
+ * undefined` clears it).
  */
 export function withPackageSandboxUse<T>(scope: SandboxUse, fn: () => T): T {
    const outer = use.getStore();
    return use.run({ ...outer, ...scope }, fn);
+}
+
+/**
+ * Run `fn` outside any sandbox use. For what outlives the caller and
+ * delivers later work in its constructor's context (a Worker, on Node), which
+ * would otherwise inherit the caller's trigger for good.
+ */
+export function outsidePackageSandboxUse<T>(fn: () => T): T {
+   return use.exit(fn);
 }
 
 /**
@@ -131,13 +145,33 @@ export function notePackageSandboxBuilt(
 
 /** Sandboxes (their db-duckdb wrappers) that have served at least one query. */
 const queried = new WeakSet<object>();
+/**
+ * Instances any sandbox on them served a query from, latched for the life of
+ * the instance: a wrapper that queried and was then released leaves the
+ * instance as queried as it was, whoever still holds it.
+ */
+const queriedInstances = new WeakSet<DuckDBActiveInstance>();
 
 /** Note that `sandbox` started a statement that is not its upkeep. */
 export function notePackageSandboxStatement(sandbox: object): void {
-   if (!inPackageSandboxUpkeep()) queried.add(sandbox);
+   if (inPackageSandboxUpkeep()) return;
+   queried.add(sandbox);
+   // Bound by now: the lookup's upkeep step opened it before any query.
+   const instance = boundDuckDBInstanceOf(sandbox);
+   if (instance) queriedInstances.add(instance);
 }
 
-/** Whether `sandbox` has served at least one query. */
-export function packageSandboxHasQueried(sandbox: object): boolean {
-   return queried.has(sandbox);
+/**
+ * Whether a package sandbox has served a query on `activeDB`: latched on the
+ * instance, or marked on one of `wrappers` (a query that started before its
+ * wrapper was bound), which latches it.
+ */
+export function packageInstanceHasQueried(
+   activeDB: DuckDBActiveInstance,
+   wrappers: readonly object[],
+): boolean {
+   if (queriedInstances.has(activeDB)) return true;
+   if (!wrappers.some((wrapper) => queried.has(wrapper))) return false;
+   queriedInstances.add(activeDB);
+   return true;
 }

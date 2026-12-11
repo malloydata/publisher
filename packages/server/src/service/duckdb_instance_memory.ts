@@ -13,23 +13,33 @@
  * Telemetry only. A read never waits on a query: an instance with a native
  * call running or queued on any of its connections (a retired one still
  * draining included) is not read, and counts at its last reading. A dead
- * instance, or one already closing, is never touched. Each instance is held
- * open while it is read, as a joining open is (duckdb_instance_sharing.ts), so
- * the read never races its close.
+ * instance, one already closing, and one carrying a catalog (DuckLake,
+ * MotherDuck) are never touched and count 0. Each instance is held open while
+ * it is read, as a joining open is (duckdb_instance_sharing.ts), so the read
+ * never races its close; the hold lasts until the native connect and
+ * statement settle, past the budget if they do, since dropping it earlier
+ * would let a close race them.
+ *
+ * A read stops starting instances after its budget, and one whose connect
+ * finishes past it runs no statement: those count at their last reading, 0
+ * before their first. So a first scrape that runs out of budget under-reports
+ * until a later one reaches them.
  */
 
 import { logger } from "../logger";
 import {
+   duckDBInstanceCarriesCatalog,
    duckDBInstanceUse,
    type DuckDBActiveInstance,
    isDeadDuckDBInstance,
+   isStrandedDuckDBInstance,
    withFreshDuckDBConnection,
 } from "./duckdb_hard_close";
 import {
    holdDuckDBInstanceOpen,
    openDuckDBInstances,
 } from "./duckdb_instance_sharing";
-import { packageSandboxHasQueried } from "./package_sandbox_use";
+import { packageInstanceHasQueried } from "./package_sandbox_use";
 
 /** What the owners of {@link openDuckDBInstances} are, every one reported. */
 const OWNERS = [
@@ -73,6 +83,8 @@ const lastBytes = new WeakMap<DuckDBActiveInstance, number>();
 const reading = new WeakSet<DuckDBActiveInstance>();
 /** Whose pin holds an instance open during a read (duckdb_lockdown.ts records it). */
 const READER = {};
+/** Why a read whose connect outlasted the budget ran no statement. */
+const PAST_BUDGET = new Error("DuckDB memory read past its budget");
 
 let last: { at: number; snapshot: DuckDBMemorySnapshot } | undefined;
 let running: Promise<DuckDBMemorySnapshot | undefined> | undefined;
@@ -147,7 +159,7 @@ export async function readDuckDBMemoryOf(
       );
       bytesByOwner.set(owner, (bytesByOwner.get(owner) ?? 0) + bytes);
       if (owner === "package") {
-         const queried = use.wrappers.some(packageSandboxHasQueried)
+         const queried = packageInstanceHasQueried(activeDB, use.wrappers)
             ? "true"
             : "false";
          const entry = packageSandboxes.get(queried)!;
@@ -166,7 +178,15 @@ async function bytesOf(
    snapshot: DuckDBMemorySnapshot,
 ): Promise<number> {
    const previous = lastBytes.get(activeDB) ?? 0;
-   if (isDeadDuckDBInstance(activeDB)) {
+   // Never touched: a dead instance; one a fresh connection failed to leave
+   // (its native state is unknown); and one carrying a catalog, whose
+   // DuckLake reopen refuses while any holder outside its own pool, a reader
+   // included, holds it (duckDBInstanceHasHoldersOutside).
+   if (
+      isDeadDuckDBInstance(activeDB) ||
+      isStrandedDuckDBInstance(activeDB) ||
+      duckDBInstanceCarriesCatalog(activeDB)
+   ) {
       snapshot.leftOut += 1;
       return 0;
    }
@@ -186,10 +206,22 @@ async function bytesOf(
    }
    reading.add(activeDB);
    const read = withFreshDuckDBConnection(activeDB, async (fresh) => {
+      // A connect that waited out the budget runs nothing: its answer would
+      // be dropped, and the statement would take a native worker for it.
+      if (Date.now() >= deadline) throw PAST_BUDGET;
       const reader = await fresh.runAndReadAll(MEMORY_SQL);
       return Number(reader.getRows()[0]?.[0] ?? 0);
    }).finally(() => {
       reading.delete(activeDB);
+      if (isStrandedDuckDBInstance(activeDB)) {
+         // The fresh connection failed to disconnect: closing the instance
+         // under it could free what it still uses, so the pin stays and the
+         // instance is left open, as a dead one in that state is abandoned.
+         logger.warn(
+            "A DuckDB memory read could not disconnect; its instance is kept open",
+         );
+         return;
+      }
       release();
    });
    const outcome = await withinMs(read, remaining);

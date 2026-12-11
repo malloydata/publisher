@@ -121,7 +121,10 @@ import {
    type RetryPolicy,
 } from "../service/http_retry";
 import { sqlKey } from "@malloydata/malloy";
-import { withPackageSandboxUse } from "../service/package_sandbox_use";
+import {
+   outsidePackageSandboxUse,
+   withPackageSandboxUse,
+} from "../service/package_sandbox_use";
 
 // ──────────────────────────────────────────────────────────────────────
 // Configuration
@@ -854,10 +857,14 @@ export class PackageLoadPool {
     * ({@link withMetrics}): a spawn reached from a simulated build's reload
     * would otherwise leave the worker, on Node, delivering every later
     * message, and so serving every later job and RPC, unmetered, and its
-    * exit's respawn would spread that to the next.
+    * exit's respawn would spread that to the next. Likewise made outside any
+    * package sandbox use ({@link outsidePackageSandboxUse}), or every later
+    * RPC would inherit the trigger of the lookup that spawned it.
     */
    private spawnWorker(): PoolWorker {
-      return withMetrics(() => this.spawnWorkerMetered());
+      return outsidePackageSandboxUse(() =>
+         withMetrics(() => this.spawnWorkerMetered()),
+      );
    }
 
    /** {@link spawnWorker}'s work. */
@@ -990,6 +997,7 @@ export class PackageLoadPool {
             return;
          // A compile's lookups and schema reads are a package's upkeep, not
          // its queries; an unnamed lookup says so (package_sandbox_use.ts).
+         // The trigger is set either way, so none is inherited.
          case "connection-metadata":
             this.answerWorker(
                pw,
@@ -997,9 +1005,7 @@ export class PackageLoadPool {
                withPackageSandboxUse(
                   {
                      upkeep: true,
-                     ...(msg.defaulted
-                        ? { trigger: "unnamed_default" as const }
-                        : {}),
+                     trigger: msg.defaulted ? "unnamed_default" : undefined,
                   },
                   () => this.handleConnectionMetadata(pw, msg),
                ),

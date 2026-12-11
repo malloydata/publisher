@@ -129,7 +129,7 @@ const memoryGauges = lazyInstrument(() => {
    const meter = publisherMeter();
    const bytes = meter.createObservableGauge("publisher_duckdb_memory_bytes", {
       description:
-         "Memory DuckDB's buffer manager holds in the server's open DuckDB instances (the sum of memory_usage_bytes over duckdb_memory(), each instance read on its own fresh connection), in bytes. Label: owner ('environment'|'destination'|'package'|'session'|'unscoped'), every owner reported. Read at most once per 10s; an instance busy with a query is not read and counts at its last reading, and a dead or closing one is not counted. It is memory within each instance's memory_limit; DuckDB's fixed per-instance cost is outside it.",
+         "Memory DuckDB's buffer manager holds in the server's open DuckDB instances (the sum of memory_usage_bytes over duckdb_memory(), each instance read on its own fresh connection), in bytes. Label: owner ('environment'|'destination'|'package'|'session'|'unscoped'), every owner reported. Read at most once per 10s, starting no instance after 2s: an instance busy with a query, or one the read did not reach in time, counts at its last reading (0 before its first, so a first scrape that runs out of time under-reports); a dead or closing instance, and one that attached a catalog (DuckLake, MotherDuck), counts 0. It is memory within each instance's memory_limit; DuckDB's fixed per-instance cost is outside it.",
       unit: "By",
    });
    const sandboxes = meter.createObservableGauge(
