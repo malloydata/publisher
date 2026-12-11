@@ -77,6 +77,28 @@ class RefsWorkOnceServed(unittest.TestCase):
         self.assertEqual(itp.place_ref(self.pkg, src, "data/u.parquet"),
                          ("data/u.parquet", "data"))
 
+    def test_a_dot_dot_after_a_symlinked_directory_names_the_file_the_os_opens(self):
+        # data/link -> ../shared/sub: data/link/../u.parquet is shared/u.parquet,
+        # not data/u.parquet, which folding the text gave.
+        (self.root / "shared" / "sub").mkdir()
+        (self.pkg / "data" / "link").symlink_to(self.root / "shared" / "sub")
+        (self.pkg / "data" / "u.parquet").write_text("a")
+        (self.root / "shared" / "u.parquet").write_text("b")
+        src = self.pkg / "m.malloy"
+        self.assertEqual(itp.place_ref(self.pkg, src, "data/link/../u.parquet"),
+                         (str(self.root / "shared" / "u.parquet"), None))
+
+    def test_a_dot_dot_inside_a_symlinked_data_dir_keeps_its_relative_form(self):
+        # data -> ../shared: data/sub/../u.parquet and data/u.parquet are the
+        # same file, so the ref stays relative and data/ is copied in.
+        (self.pkg / "data").rmdir()
+        (self.root / "shared" / "sub").mkdir()
+        (self.root / "shared" / "u.parquet").write_text("b")
+        (self.pkg / "data").symlink_to(self.root / "shared")
+        src = self.pkg / "m.malloy"
+        self.assertEqual(itp.place_ref(self.pkg, src, "data/sub/../u.parquet"),
+                         ("data/u.parquet", "data"))
+
     def test_main_hard_links_the_file_a_symlinked_data_file_names(self):
         (self.root / "shared" / "u.parquet").write_text("rows")
         (self.pkg / "data" / "u.parquet").symlink_to(self.root / "shared" / "u.parquet")

@@ -163,7 +163,7 @@ function renderShow(progress) {
   const offsite = $('offsite')
   offsite.hidden = !(raw && !url)
   if (raw && !url) {
-    offsite.replaceChildren('This page is not on this Publisher, so it opens only in a new tab: ',
+    offsite.replaceChildren('This page is on another server, so it can only open in a new tab: ',
       h('a', { href: raw, target: '_blank', rel: 'noopener', text: raw }))
   }
   if (why) $('why').textContent = why
@@ -248,8 +248,8 @@ async function pollStatus() {
     return
   }
   $('banner-title').textContent = mine.stale
-    ? 'Your last save did not compile. Publisher still serves the model from before it.'
-    : 'The package did not load.'
+    ? 'The last save of the model has an error, so Publisher is still using the version before it.'
+    : 'Publisher could not load your package.'
   $('banner-detail').textContent = mine.message || mine.lastError || 'No message.'
   banner.hidden = false
 }
@@ -270,8 +270,8 @@ let framed = false
 try { framed = window.self !== window.top } catch { framed = true }
 if (framed) {
   document.body.replaceChildren(h('p', { class: 'framed-note' },
-    'The tour board opens in its own tab. ',
-    h('a', { href: location.href, target: '_blank', rel: 'noopener', text: 'Open the tour board' })))
+    'The board works only in its own tab. ',
+    h('a', { href: location.href, target: '_blank', rel: 'noopener', text: 'Open the board' })))
   document.body.classList.add('is-framed')
   const post = () => { try { window.parent.postMessage({ type: 'publisher:resize', height: Math.ceil(document.body.scrollHeight) + 24 }, '*') } catch {} }
   post(); setTimeout(post, 200)

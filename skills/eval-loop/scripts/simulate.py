@@ -991,6 +991,10 @@ def covers(table: dict[str, Any], row: dict[str, Any]) -> tuple[bool, str | None
     measure is stored, and every measure can be added up (`NOT_MERGEABLE`
     otherwise, read from the model by measure_kinds). A materialized source
     answers any query on it."""
+    if row.get("qid") in (table.get("served_refusals") or []):
+        # A replay under simulated materialization saw the router refuse it,
+        # which it does whether the table is built or not (served_refusals).
+        return False, "REFUSED: refused on this source under simulated materialization"
     if table.get("answers") is not None:
         # A table a model change adds answers the queries the change rewrote
         # to read it, which the person names: the grain rule cannot see them.
@@ -1034,7 +1038,12 @@ def covers(table: dict[str, Any], row: dict[str, Any]) -> tuple[bool, str | None
     missing = sorted(dims(shape) - set(table["grain"]))
     if missing:
         return False, f"GRAIN_TOO_COARSE: the grain lacks {', '.join(missing)}"
-    absent = sorted(set(shape.get("measures") or []) - set(table["measures"]))
+    # A joined field a filtered measure reads (`species.is_raptor` in
+    # `checklist_count { where: species.is_raptor }`) is listed among the
+    # measures, but classify_rows moved it to needs_grain: the grain holds it
+    # (checked above), so it is no stored measure.
+    absent = sorted(set(shape.get("measures") or []) - set(table["measures"])
+                    - set(row.get("needs_grain") or []))
     if absent:
         return False, f"MISSING_FIELD: the table does not store {', '.join(absent)}"
     return True, None
@@ -1744,22 +1753,35 @@ def block_tables(tables: list[dict[str, Any]],
     return kept
 
 
+# The path report's kinds for a persisted view or named query: the plan's
+# `answer` (a stored result).
+STORED_RESULT_KINDS = ("view", "query")
+
+
 def served_coverage(tables: list[dict[str, Any]], served: list[dict[str, Any]]) -> list[str]:
     """Which queries each table answers, read off a replay of the candidate
     under simulated materialization: the path report's table, matched to a
     candidate by kind and source. A table so matched answers exactly those
     queries (`coverage_basis: exact`). Two candidates of one kind on one
     source cannot be told apart this way, so they keep the grain rule; the
-    names of those are returned."""
+    names of those are returned. A stored view or named query (`answer`)
+    answers only a call of it by name (stored_view_answers): it keeps those
+    of its calls the replay saw a stored result answer."""
     hits: dict[tuple[str, str], list[str]] = {}
+    stored: set[str] = set()
     for r in served:
         sb = r.get("served_by") or {}
         if sb.get("kind") in ("live", None):
             continue
+        if sb["kind"] in STORED_RESULT_KINDS:
+            stored.add(r["qid"])
+            continue
         src = (r.get("shape") or {}).get("sourceName") or r.get("source")
-        # A persisted view or named query is a stored table to the plan.
-        kind = "materialized" if sb["kind"] in ("view", "query") else sb["kind"]
-        hits.setdefault((kind, str(src)), []).append(r["qid"])
+        hits.setdefault((sb["kind"], str(src)), []).append(r["qid"])
+    for t in tables:
+        if t.get("kind") == "answer" and t.get("answers") is not None:
+            t["answers"] = [q for q in t["answers"] if q in stored]
+            t["coverage_basis"] = "exact"
     by_key: dict[tuple[str, str], list[dict[str, Any]]] = {}
     for t in tables:
         if t.get("kind") in ("rollup", "materialized"):
@@ -2793,7 +2815,9 @@ def options(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
     for o in opts:
         if o["option"] == "closest":
             o["closest"] = True
-        if o["option"] == "fastest" and archive.get("pareto") is not None:
+        # The fastest set may be another option's too (`also`): the archive
+        # is its search's, whichever name the option shows.
+        if is_option(o, "fastest") and archive.get("pareto") is not None:
             o["pareto"] = archive["pareto"]
             o["sets_scored"] = archive.get("sets_scored")
     for name, how in failed:
@@ -2909,10 +2933,34 @@ def check(sim: dict[str, Any], replay_rows: list[dict[str, Any]],
     def grain(x: dict[str, Any]) -> tuple[str, ...] | None:
         g = x.get("grain")
         return tuple(sorted(g)) if g else None
-    in_replay = ({(rules.kind(r), src(r), grain(r.get("served_by") or {})) for r in replay_rows
-                  if rules.kind(r) not in (rules.LIVE, None)}
-                 | {(k.get("kind"), src(r), grain(k)) for r in replay_rows for k in r.get("skipped") or []
-                    if k.get("kind")})
+    # The path report names a stored view or named query `view` or `query`;
+    # the plan calls both `answer`, keyed by the source it was planned on
+    # (for a dry-run named query, the query's own name), so a replay row one
+    # answered is read under both its own source and that one.
+    answer_src = {q: t.get("source") for t in opt.get("tables") or [] if t.get("kind") == "answer"
+                  for q in t.get("answers") or []}
+    # Two stored views on one source are one tuple above. For those, a view is
+    # in the replay only when a call of it was answered by, or passed over,
+    # a stored result: the replay of another view on that source says
+    # nothing of it.
+    answer_of: dict[str, set[int]] = {}
+    views_on: dict[Any, set[int]] = {}
+    for i, t in enumerate(opt.get("tables") or []):
+        for q in t.get("answers") or [] if t.get("kind") == "answer" else []:
+            answer_of.setdefault(q, set()).add(i)
+            views_on.setdefault(t.get("source"), set()).add(i)
+    answer_seen = set().union(*[answer_of[r["qid"]] for r in replay_rows if r.get("qid") in answer_of and (
+        rules.kind(r) in STORED_RESULT_KINDS
+        or any(k.get("kind") in STORED_RESULT_KINDS for k in r.get("skipped") or []))])
+
+    def seen_as(k: str | None, r: dict[str, Any], g: tuple[str, ...] | None) -> set[tuple]:
+        if k not in STORED_RESULT_KINDS:
+            return {(k, src(r), g)}
+        return {("answer", src(r), None), ("answer", answer_src.get(r.get("qid"), src(r)), None)}
+    in_replay = (set().union(*[seen_as(rules.kind(r), r, grain(r.get("served_by") or {})) for r in replay_rows
+                               if rules.kind(r) not in (rules.LIVE, None)])
+                 | set().union(*[seen_as(k.get("kind"), r, grain(k)) for r in replay_rows
+                                 for k in r.get("skipped") or [] if k.get("kind")]))
     planned = {(t.get("kind"), t.get("source"), grain(t) if t.get("kind") == "rollup" else None)
                for t in opt.get("tables") or []}
     if not planned:
@@ -2940,8 +2988,12 @@ def check(sim: dict[str, Any], replay_rows: list[dict[str, Any]],
             continue
         m = measured[p["qid"]]
         got = (rules.kind(m), src(m), grain(m.get("served_by") or {}))
+        if got[0] in STORED_RESULT_KINDS:
+            got = ("answer", answer_src.get(p["qid"], src(m)), None)
         if (p.get("answered_by") not in (None, rules.LIVE)
                 and not any(r_[:2] == (p["answered_by"], p.get("source")) for r_ in in_replay)) or (
+                p.get("answered_by") == "answer" and len(views_on.get(answer_src.get(p["qid"]), ())) > 1
+                and not answer_of[p["qid"]] & answer_seen) or (
                 got[0] not in (rules.LIVE, None) and not any(same(p_, got) for p_ in planned)):
             skipped.append(p["qid"])
             continue
@@ -3413,7 +3465,7 @@ def report(sim: dict[str, Any]) -> str:
                      f"{o['objective']} {x['objective_before']} -> {x['objective_after']}{band}, "
                      f"{x['covered']} queries answered by a table{gb}{usd}"
                      + (f"  ({x['why_not']})" if x["why_not"] else ""))
-    best = next((x for x in sim["options"] if x["option"] == "fastest" and x["feasible"]), None)
+    best = next((x for x in sim["options"] if is_option(x, "fastest") and x["feasible"]), None)
     if latency:
         if best and best.get("tables"):
             lines += ["", "fastest stores or builds: " + "; ".join(
@@ -3422,14 +3474,14 @@ def report(sim: dict[str, Any]) -> str:
         elif any(x.get("tables") for x in sim["options"]):
             lines += ["", "fastest is the model as it is: no table here is forecast to make a query faster by "
                           "more than the noise band within the limits. Each option above says why."]
-        lines += per_query(sim, "fastest")
+        lines += per_query(sim, best["option"] if best else "fastest")
     lines += surface_lines(best)
     lines += pareto_lines(sim.get("pareto"), latency)
     if best:
         lines += annotation_lines(best)
         methods: dict[str, int] = {}
         for pr in sim["predictions"]:
-            if pr["option"] == "fastest" and pr["covered"]:
+            if pr["option"] == best["option"] and pr["covered"]:
                 methods[pr["method"]] = methods.get(pr["method"], 0) + 1
         if methods:
             lines += ["", "how the fastest option's table reads were forecast:"]
@@ -3494,7 +3546,7 @@ def surface_lines(option: dict[str, Any] | None) -> list[str]:
     out = ["", f"by surface, today -> {option['option']} (open time if a surface's queries load together; "
                f"{rows_[0]['open_basis']}):"]
     for x in sorted(rows_, key=lambda x: -x["open_before_ms"]):
-        out.append(f"  {x['surface'][:18]:18s} {x['queries']:3d} queries {x['runs']:5d} runs/day  "
+        out.append(f"  {x['surface'][:18]:18s} {x['queries']:3d} queries {domains.runs_text(x['runs'], 5)} runs/day  "
                    f"p95 {span(x['p95_before_ms']):>8} -> {span(x['p95_after_ms']):>8}  "
                    f"over {span(option.get('slow_query_ms'))}: {x['slow_share_before']:.0%} -> "
                    f"{x['slow_share_after']:.0%}  open {span(x['open_before_ms']):>8} -> "
@@ -3535,6 +3587,12 @@ def dry_run_lines(d: dict[str, Any] | None) -> list[str]:
                    f"{c['max_ratio']:g})")
     out += [f"dry run failed: {f}" for f in d.get("failed") or []][:10]
     return out
+
+
+def is_option(o: dict[str, Any], name: str) -> bool:
+    """Whether option `o` is `name`: its own name, or one of the names it
+    also goes by when two searches picked the same tables (`also`)."""
+    return o.get("option") == name or name in (o.get("also") or [])
 
 
 def per_query(sim: dict[str, Any], option: str) -> list[str]:
@@ -3707,18 +3765,25 @@ def count_rows(cfg: Any, rows: list[dict[str, Any]], tables: list[dict[str, Any]
         errs = []
 
         def ask(q: str) -> Any:
+            """The count `q` answers, or None (the reason in `errs`). An
+            answer with no count in it (a body rows_from_result could not
+            read) is a failed count, never a count of None."""
             try:
-                return publisher_rest.query(cfg.model_publisher(), cfg.get("model", "environment"),
-                                            cfg.get("model", "package"),
-                                            model_of.get(t["source"]) or "index.malloy", q)
+                got = publisher_rest.query(cfg.model_publisher(), cfg.get("model", "environment"),
+                                           cfg.get("model", "package"),
+                                           model_of.get(t["source"]) or "index.malloy", q)
             except Exception as e:  # noqa: BLE001 - one failed count leaves that table unknown
                 body = e.read().decode(errors="replace")[:300] if hasattr(e, "read") else ""
                 errs.append(f"{str(e)[:200]} {body}".strip())
                 return None
+            n = got[0].get("rows__") if got and isinstance(got[0], dict) else None
+            if n is None:
+                errs.append("the answer held no row count")
+            return n
         for q in tries:
             got = ask(q)
             if got is not None:
-                t["rows"] = got[0]["rows__"] if got else None
+                t["rows"] = got
                 t["rows_method"] = "counted"
                 known[key] = t["rows"]
                 break
@@ -3727,8 +3792,7 @@ def count_rows(cfg: Any, rows: list[dict[str, Any]], tables: list[dict[str, Any]
             t["rows_method"] = "not counted (the grain could not be counted)"
             if t["kind"] == "rollup" and grain:
                 # The most groups it can have, said beside it, never as its rows.
-                got = ask(whole)
-                t["rows_at_most"] = got[0]["rows__"] if got else None
+                t["rows_at_most"] = ask(whole)
             failed.append(f"{t['source']} [{', '.join(grain)}]: {errs[0]}"
                           + (f"; kept with rows unknown (at most its source's {t['rows_at_most']:,})"
                              if t.get("rows_at_most") is not None else "; kept with rows unknown"))

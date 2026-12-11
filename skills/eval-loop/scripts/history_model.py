@@ -346,7 +346,7 @@ CANDIDATE_STATUS = """with ro as (
     -- a reopened candidate is read from the events after its last reopening
     -- (and its `open`), so it reads as open until it is decided again
     ce as (
-      select e.* from ({candidate_event}) e left join ro using (candidate_id)
+      select e.*, ro.reopened_at from ({candidate_event}) e left join ro using (candidate_id)
       where e.event <> 'reopened' and (ro.reopened_at is null or e."at" >= ro.reopened_at or e.event = 'open')),
     ev as (
       select candidate_id,
@@ -360,7 +360,8 @@ CANDIDATE_STATUS = """with ro as (
         max(nullif(pr_url, '')) as pr_url,
         arg_max(nullif(version, ''), "at") filter (where nullif(version, '') is not null) as version,
         arg_max(nullif(reason, ''), "at") filter (where event = 'rejected') as rejected_because,
-        max("at") as last_event_at
+        -- the reopening is activity too, though its row is not read above
+        greatest(max("at"), coalesce(max(reopened_at), max("at"))) as last_event_at
       from ce group by candidate_id),
     -- the questions a candidate screened on `focus` answered: its effect is
     -- counted on those alone, on the base and with it, so both sides are the
@@ -832,7 +833,8 @@ ANSWER_RETRIEVAL = """select x.*,
 # candidate's draft, a rerun of chosen questions, focus questions, or a run
 # that did not complete); only
 # those make the trend. `is_latest`: a target's newest such try. `run_id` is its
-# first part, the page a link opens.
+# first part, the page a link opens; `run_ids` is every part's, comma-joined,
+# for what was stored per part (its misses, its issues).
 RETRIEVAL_POINTS = """select p.*, p.found * 1.0 / nullif(p.checked, 0) as found_share,
       p.entities_found * 1.0 / nullif(p.entities_needed, 0) as entity_share,
       p.passed * 1.0 / nullif(p.scored, 0) as pass_rate,
@@ -841,6 +843,7 @@ RETRIEVAL_POINTS = """select p.*, p.found * 1.0 / nullif(p.checked, 0) as found_
     from (select coalesce(m.workflow_run_id || '|' || m.check_n::varchar || '|' || nullif(m.side, ''), m.run_id) as point_key,
             max(m.target) as target, max(m.workflow_run_id) as workflow_run_id, max(m.check_n) as check_n,
             max(m.side) as side, min(m.run_id) as run_id, count(distinct m.run_id) as parts,
+            string_agg(distinct m.run_id, ',' order by m.run_id) as run_ids,
             min(m.started_at) as started_at, min(m.label) as label, max(m.role) as role,
             max(m.candidate_id) as candidate_id, max(m.base_version) as base_version,
             bool_and(coalesce(m.role, '') <> 'candidate' and m.rerun is null and m.selection = 'all' and {complete})
@@ -1709,7 +1712,7 @@ source: retrieval_points is {db}.sql(\"\"\"{retrieval_points}\"\"\") extend {{
   // score after the baseline it beat; every other reader keeps to `in_use`.
   view: trend is {{
     where: in_use = true or full_candidate = true
-    select: point_key, target, workflow_run_id, check_n, side, run_id, parts, started_at, label, role, candidate_id,
+    select: point_key, target, workflow_run_id, check_n, side, run_id, run_ids, parts, started_at, label, role, candidate_id,
       base_version, in_use, full_candidate, answers, passed, scored, found_right, found_wrong, missed_right, missed_wrong,
       not_checkable, not_scored, checked, found, mean_recall, found_share, entities_needed, entities_found,
       entity_share, pass_rate
@@ -1718,7 +1721,7 @@ source: retrieval_points is {db}.sql(\"\"\"{retrieval_points}\"\"\") extend {{
   }}
   // Every try of one workflow run, filtered by workflow_run_id.
   view: in_run is {{
-    select: point_key, target, workflow_run_id, check_n, side, run_id, parts, started_at, label, role, candidate_id,
+    select: point_key, target, workflow_run_id, check_n, side, run_id, run_ids, parts, started_at, label, role, candidate_id,
       base_version, in_use, answers, passed, scored, found_right, found_wrong, missed_right, missed_wrong,
       not_checkable, not_scored, checked, found, mean_recall, found_share, entities_needed, entities_found,
       entity_share, pass_rate
@@ -1728,7 +1731,7 @@ source: retrieval_points is {db}.sql(\"\"\"{retrieval_points}\"\"\") extend {{
   // Each target's newest try of a model people use.
   view: by_target is {{
     where: is_latest = true
-    select: point_key, target, workflow_run_id, check_n, side, run_id, parts, started_at, label, role, candidate_id,
+    select: point_key, target, workflow_run_id, check_n, side, run_id, run_ids, parts, started_at, label, role, candidate_id,
       base_version, in_use, answers, passed, scored, found_right, found_wrong, missed_right, missed_wrong,
       not_checkable, not_scored, checked, found, mean_recall, found_share, entities_needed, entities_found,
       entity_share, pass_rate

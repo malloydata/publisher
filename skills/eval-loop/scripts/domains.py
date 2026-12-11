@@ -130,15 +130,29 @@ def report_of(row: dict[str, Any], reports: set[str]) -> str | None:
     return path if path and path in reports else None
 
 
-def surfaces_of(row: dict[str, Any]) -> dict[str, int]:
+def runs_a_day(v: Any) -> float | int:
+    """A runs-a-day count as given: a whole number stays one, and a fraction
+    (0.4286 is three runs over a week, as workload_from_logs writes it) is
+    kept, never cut to 0."""
+    f = float(v or 0)
+    return int(f) if f.is_integer() else f
+
+
+def surfaces_of(row: dict[str, Any]) -> dict[str, float | int]:
     """The surfaces that ask this query and how many times a day each does:
     a replay's `surfaces` ({name: runs}), else a workload line's `surface`
     with its `count`. Empty when the workload names none."""
     if isinstance(row.get("surfaces"), dict) and row["surfaces"]:
-        return {str(k): int(v or 0) for k, v in row["surfaces"].items()}
+        return {str(k): runs_a_day(v) for k, v in row["surfaces"].items()}
     if row.get("surface"):
-        return {str(row["surface"]): int(row.get("count") or 1)}
+        return {str(row["surface"]): runs_a_day(row.get("count") or 1)}
     return {}
+
+
+def runs_text(n: float | int, width: int) -> str:
+    """A runs-a-day count for a report column: whole numbers as they are, a
+    fraction to two places."""
+    return f"{n:{width},.0f}" if float(n).is_integer() else f"{n:{width}.2f}"
 
 
 def reports_of(row: dict[str, Any], reports: set[str]) -> list[str]:

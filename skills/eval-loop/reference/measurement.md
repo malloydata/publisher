@@ -233,7 +233,11 @@ earlier runs, or $0.25 before any), times 1.5, and at least $2. A flag
 after `--` (`R measure -- --max-cost-usd 30`) still sets it by hand. When
 `R begin` or `eval.py optimize` set a budget for the whole run, `R measure`
 refuses a run whose estimate would pass what is left, and says to end the
-run as stopped, `budget_reached`.
+run as stopped, `budget_reached`. Answering voided answers again (`R
+measure` does it itself, and `R check --recover`) is not checked against
+the cap or the budget first. It is bounded: each voided answer is answered
+once more, and a run with more than half its answers voided is not
+recovered. Its cost counts toward the run's spend afterwards.
 
 `R check --recover` reads nothing in the set. The harness scores each answer
 it gives again, a holdout answer included, the same way it scored the first.

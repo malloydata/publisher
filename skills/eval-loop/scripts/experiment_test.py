@@ -37,5 +37,27 @@ class Snapshot(unittest.TestCase):
         self.assertFalse(self.same_file("local.duckdb.wal"))
 
 
+class Worktree(unittest.TestCase):
+    def test_an_ignored_file_with_a_non_ascii_name_is_brought_along(self):
+        import subprocess
+        root = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root, ignore_errors=True)
+        repo = root / "repo"
+        repo.mkdir()
+        g = lambda *x: subprocess.run(["git", "-C", str(repo), *x], capture_output=True, check=True)  # noqa: E731
+        g("init", "-q")
+        g("config", "user.email", "t@example.com")
+        g("config", "user.name", "t")
+        (repo / ".gitignore").write_text("*.csv\n")
+        (repo / "m.malloy").write_text("m\n")
+        g("add", "-A")
+        g("commit", "-qm", "base")
+        (repo / "caf\u00e9.csv").write_text("a\n")
+        pkg = experiment.worktree(repo, "HEAD", root / "wt")
+        self.addCleanup(subprocess.run, ["git", "-C", str(repo), "worktree", "remove", "--force", str(root / "wt")],
+                        capture_output=True)
+        self.assertEqual((pkg / "caf\u00e9.csv").read_text(), "a\n")
+
+
 if __name__ == "__main__":
     unittest.main()
