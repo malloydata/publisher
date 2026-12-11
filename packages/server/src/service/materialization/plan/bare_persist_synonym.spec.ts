@@ -24,6 +24,7 @@
 import { DuckDBConnection } from "@malloydata/db-duckdb";
 import {
    FixedConnectionMap,
+   Manifest,
    Runtime,
    type URLReader,
 } from "@malloydata/malloy";
@@ -47,6 +48,11 @@ import {
 } from "./build_plan";
 import { runLoadGateText } from "./build_plan_compile";
 import { materializeNotes, readNotes } from "./declaration";
+import {
+   buildSQLOf,
+   compilerBuildId,
+   computeSourceEntityId,
+} from "./addressing";
 
 const dirs: string[] = [];
 const connections: DuckDBConnection[] = [];
@@ -356,7 +362,8 @@ source: pb is raw2 -> { group_by: id, e }
          const { c } = await packages.plan({
             "m.malloy": `${TWO(spelling)}source: r is pb extend {
   join_one: pa on pa.id = id
-  #(rollup) grain=["e"]
+  dimension: pc is pa.c
+  #(rollup) grain=["e", "pc"]
   measure: n is count()
 }
 `,
@@ -367,6 +374,35 @@ source: pb is raw2 -> { group_by: id, e }
             edges: ["pa", "pb"],
             refused: [],
          });
+         // Its grain reads a field of each upstream, and its build reads
+         // both stored tables.
+         const tableOf = (n: string) =>
+            Object.values(c.tables).find((t) => t.source.name === n)!;
+         const manifest = new Manifest();
+         for (const [n, table] of [
+            ["pa", "rt2_pa_table"],
+            ["pb", "rt2_pb_table"],
+         ] as const) {
+            const t = tableOf(n);
+            manifest.update(
+               computeSourceEntityId(t.source, c.connectionDigests),
+               {
+                  tableName: table,
+               },
+            );
+            manifest.update(compilerBuildId(t.source), { tableName: table });
+         }
+         const rollup = Object.values(c.tables).find((t) =>
+            /^r__rollup__/.test(t.source.name),
+         ) as
+            | { overStoredBase?: { source: Parameters<typeof buildSQLOf>[0] } }
+            | undefined;
+         const sql = buildSQLOf(
+            rollup!.overStoredBase!.source,
+            manifest.buildManifest,
+         );
+         expect(sql).toContain("rt2_pa_table");
+         expect(sql).toContain("rt2_pb_table");
       });
 
       it(`builds a rollup over a ${spelling} base declared in another file over its table`, async () => {
