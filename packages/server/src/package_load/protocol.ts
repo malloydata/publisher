@@ -144,17 +144,17 @@ export interface LoadInputsRequest {
    capture?: boolean;
    /**
     * The version's stored contract, in the machine form (docs/inputs.md,
-    * §8). The binding check reads each input's live schema; the compile
-    * answers from the contract every input it holds (under `enforce`), or
-    * only those whose live schema is the captured one (under `observe`).
+    * §8). Under `enforce` the compile answers every input it holds from it;
+    * under `observe` the compile reads live, exactly as before contracts,
+    * and the binding check compares what it read with the contract.
     */
    contract?: VersionContract;
    /** The check file of the contract's declared inputs, written on the main thread. */
    checkFile?: CheckFile;
    /**
-    * `INPUT_CHECK_MODE`: under `observe`, an input whose live schema changed
-    * since capture compiles live, as before contracts; under `enforce`,
-    * every input the contract holds compiles against it.
+    * `INPUT_CHECK_MODE`: under `observe`, every input compiles live, as
+    * before contracts; under `enforce`, every input the contract holds
+    * compiles against it.
     */
    mode?: "observe" | "enforce";
    /** The `contractLargeColumns` setting, read on the main thread. */

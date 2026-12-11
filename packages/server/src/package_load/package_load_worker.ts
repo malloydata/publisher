@@ -180,10 +180,7 @@ import {
 import { buildContract } from "../service/inputs/contract";
 import { getDialect } from "@malloydata/malloy";
 import { errorCodeOf } from "../error_code";
-import {
-   ContractSchemas,
-   sameFields,
-} from "../service/inputs/contract_schemas";
+import { ContractSchemas } from "../service/inputs/contract_schemas";
 
 /** The `contractLargeColumns` default, for a job that names none. */
 const DEFAULT_CONTRACT_LARGE_COLUMNS = 5000;
@@ -356,7 +353,7 @@ const writeEntry = logger.write.bind(logger) as (entry: unknown) => boolean;
 /** A version's contract as a load's connections answer from it, and how. */
 interface ContractAnswers {
    schemas: ContractSchemas;
-   /** `observe`: a held read is fetched too, and answered from the contract only when its fields match. */
+   /** `observe`: a held read is fetched and answered live, the contract only compared against; `enforce`: answered from the contract. */
    mode: "observe" | "enforce";
 }
 
@@ -464,19 +461,28 @@ class ProxyConnection {
          this.inputs?.recordTables(this.name, tables, answer.schemas);
          return answer;
       }
-      // A read the version's contract holds is answered from it: under
-      // enforce never fetched; under observe fetched as before, and the
-      // contract answers only when the live read has the same fields.
+      // A read the version's contract holds: under enforce answered from it
+      // and never fetched; under observe fetched and answered live, exactly
+      // as before contracts, the live read kept for the binding check. The
+      // stored schema is only compared against, never answered.
       const held = Object.entries(tables).filter(([, path]) =>
          contract.schemas.holdsTable(this.name, path),
       );
+      if (contract.mode === "observe") {
+         const answer = await this.fetchTables(tables, options);
+         for (const [key, path] of held) {
+            const live = answer.schemas[key];
+            this.inputs?.live.set(inputKey(this.name, path), {
+               ...(live ? { schema: structuredClone(live) } : {}),
+               ...(answer.errors[key] ? { error: answer.errors[key] } : {}),
+            });
+         }
+         return answer;
+      }
       const heldKeys = new Set(held.map(([key]) => key));
-      const toFetch =
-         contract.mode === "enforce"
-            ? Object.fromEntries(
-                 Object.entries(tables).filter(([key]) => !heldKeys.has(key)),
-              )
-            : tables;
+      const toFetch = Object.fromEntries(
+         Object.entries(tables).filter(([key]) => !heldKeys.has(key)),
+      );
       const answer =
          Object.keys(toFetch).length > 0
             ? await this.fetchTables(toFetch, options)
@@ -484,29 +490,14 @@ class ProxyConnection {
       const schemas: Record<string, TableSourceDef> = { ...answer.schemas };
       const errors: Record<string, string> = { ...answer.errors };
       for (const [key, path] of held) {
-         const live = answer.schemas[key];
-         if (contract.mode === "observe") {
-            this.inputs?.live.set(inputKey(this.name, path), {
-               ...(live ? { schema: structuredClone(live) } : {}),
-               ...(answer.errors[key] ? { error: answer.errors[key] } : {}),
-            });
-         }
          const stored = contract.schemas.answerTable(
             this.name,
             this.dialectName,
             path,
          );
          if (!stored) continue;
-         if ("refused" in stored) {
-            delete schemas[key];
-            errors[key] = stored.refused;
-         } else if (
-            contract.mode === "enforce" ||
-            (live !== undefined && sameFields(live, stored.schema))
-         ) {
-            delete errors[key];
-            schemas[key] = stored.schema;
-         }
+         if ("refused" in stored) errors[key] = stored.refused;
+         else schemas[key] = stored.schema;
       }
       return { schemas, errors };
    }
@@ -714,34 +705,26 @@ class ProxyConnection {
          }
          return answer;
       }
-      // As fetchSchemaForTables, for the SQL the compile asks for.
-      const live =
-         contract.mode === "enforce"
-            ? undefined
-            : await this.fetchSql(sentence, options);
-      if (live) {
+      // As fetchSchemaForTables, for the SQL the compile asks for: under
+      // observe answered live, under enforce from the contract.
+      if (contract.mode === "observe") {
+         const live = await this.fetchSql(sentence, options);
          this.inputs?.live.set(inputKey(this.name, sentence.selectStr), {
             ...(live.structDef
                ? { schema: structuredClone(live.structDef) }
                : {}),
             ...(live.error !== undefined ? { error: live.error } : {}),
          });
+         return live;
       }
       const stored = contract.schemas.answerSql(
          this.name,
          this.dialectName,
          sentence.selectStr,
       );
-      if (stored && "refused" in stored) return { error: stored.refused };
-      if (
-         stored &&
-         (contract.mode === "enforce" ||
-            (live?.structDef !== undefined &&
-               sameFields(live.structDef, stored.schema)))
-      ) {
-         return { structDef: stored.schema };
-      }
-      return live ?? { error: "No schema returned for the SQL" };
+      if (!stored) return { error: "No schema returned for the SQL" };
+      if ("refused" in stored) return { error: stored.refused };
+      return { structDef: stored.schema };
    }
 
    private async fetchSql(

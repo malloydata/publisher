@@ -22,6 +22,12 @@
  */
 
 import { identifier, stringLiteral } from "../malloy_text";
+import {
+   columnShape,
+   declaredFieldsRefusal,
+   defShape,
+   schemaRefusal,
+} from "./schema_shape";
 import type { InputKind, InputRead } from "../governance/ir/column_reads";
 
 /** The machine form's format; a stored contract in another is not read. */
@@ -157,7 +163,7 @@ export function buildContract(
             columns,
             // The declared type's fields, as compiled: what the check file
             // declares again.
-            schema: { fields: read.declaredFields ?? [] },
+            schema: { fields: (read.declaredFields ?? []).map(columnShape) },
          });
          continue;
       }
@@ -198,7 +204,9 @@ export function buildContract(
          origin: "inferred",
          columns,
          ...(whole ? { wholeRelation: true as const } : {}),
-         schema,
+         // Only what a connection answers a schema with: the compile's own
+         // annotations of the object (its location) are not kept.
+         schema: defShape(schema, read.kind === "sql" ? "sql_select" : "table"),
          ...(read.selectStr !== undefined ? { selectStr: read.selectStr } : {}),
       });
    }
@@ -390,17 +398,6 @@ const MAX_HANDLE_LENGTH = 4096;
 const CONTROL_CHARACTER = /[\u0000-\u001f\u007f]/;
 
 /**
- * Whether a schema field carries an expression, where a column has none.
- * An array's own members (`value`, `each`) are Malloy's, and pass.
- */
-function fieldHasExpression(field: unknown): boolean {
-   if (!isRecord(field)) return true;
-   if (field.e !== undefined) return true;
-   if (field.type === "array") return false;
-   return Array.isArray(field.fields) && field.fields.some(fieldHasExpression);
-}
-
-/**
  * `raw` as a {@link VersionContract}, or {@link ContractUnreadableError}.
  * A contract is the host's to keep, so everything it carries is checked
  * before use: each input's handle, and that its schema is the relation its
@@ -474,13 +471,11 @@ export function decodeContract(raw: unknown): VersionContract {
          fail(`inputs[${i}].handle is not a handle`);
       }
       const schema = x.schema as Record<string, unknown> | undefined;
-      if (schema && (schema.fields as unknown[]).some(fieldHasExpression)) {
-         fail(`inputs[${i}].schema has a field that is not a column`);
-      }
       if (x.kind === "table") {
+         const why = schemaRefusal(schema, "table");
+         if (why) fail(`inputs[${i}].schema: ${why}`);
          if (
-            schema?.type !== "table" ||
-            schema.tablePath !== handle ||
+            schema?.tablePath !== handle ||
             schema.connection !== x.connectionName
          ) {
             fail(
@@ -488,20 +483,30 @@ export function decodeContract(raw: unknown): VersionContract {
             );
          }
       } else if (x.kind === "sql") {
+         const why = schemaRefusal(schema, "sql_select");
+         if (why) fail(`inputs[${i}].schema: ${why}`);
          if (
             !handle.startsWith("sql:") ||
             typeof x.selectStr !== "string" ||
             x.selectStr.length === 0 ||
-            schema?.type !== "sql_select" ||
-            schema.selectStr !== x.selectStr ||
+            schema?.selectStr !== x.selectStr ||
             schema.connection !== x.connectionName
          ) {
             fail(
                `inputs[${i}].schema is not the .sql() output its SQL and connection name`,
             );
          }
-      } else if (x.selectStr !== undefined) {
-         fail(`inputs[${i}] is a virtual() handle with SQL`);
+      } else {
+         if (
+            schema !== undefined &&
+            (Object.keys(schema).some((k) => k !== "fields") ||
+               declaredFieldsRefusal(schema.fields) !== undefined)
+         ) {
+            fail(`inputs[${i}].schema is not a declared type's columns`);
+         }
+         if (x.selectStr !== undefined) {
+            fail(`inputs[${i}] is a virtual() handle with SQL`);
+         }
       }
    }
    return raw as VersionContract;

@@ -67,6 +67,15 @@ describe("a version compiled against its stored contract", () => {
       const fromContract = await load({ contract });
       expect(fromContract.capturedInputContract()).toBe(false);
       expect(modelDefOf(fromContract)).toEqual(modelDefOf(captured));
+      // Answered from the stored schemas (enforce), the compile is the same.
+      setInputCheckModeForTests("enforce");
+      try {
+         expect(modelDefOf(await load({ contract }))).toEqual(
+            modelDefOf(captured),
+         );
+      } finally {
+         setInputCheckModeForTests(undefined);
+      }
    });
 
    it("keeps a bigint as the contract captured it", () => {
@@ -106,19 +115,24 @@ describe("a version compiled against its stored contract", () => {
       }
    });
 
-   it("refuses a contract that would put another table path in the SQL", async () => {
-      for (const tablePath of [
-         "other_table",
-         "data/orders.csv; DROP TABLE x",
-      ]) {
-         const tampered = JSON.parse(
-            JSON.stringify(contract),
-         ) as VersionContract;
-         const table = tampered.inputs.find((i) => i.kind === "table")!;
-         (table.schema as { tablePath: string }).tablePath = tablePath;
-         await expect(load({ contract: tampered })).rejects.toThrow(
-            /is not the table asked for; it is refused/,
-         );
+   it("refuses a contract that would put another table path in the SQL (enforce; observe never answers from it)", async () => {
+      setInputCheckModeForTests("enforce");
+      try {
+         for (const tablePath of [
+            "other_table",
+            "data/orders.csv; DROP TABLE x",
+         ]) {
+            const tampered = JSON.parse(
+               JSON.stringify(contract),
+            ) as VersionContract;
+            const table = tampered.inputs.find((i) => i.kind === "table")!;
+            (table.schema as { tablePath: string }).tablePath = tablePath;
+            await expect(load({ contract: tampered })).rejects.toThrow(
+               /is not the table asked for; it is refused/,
+            );
+         }
+      } finally {
+         setInputCheckModeForTests(undefined);
       }
    });
 });

@@ -17,9 +17,8 @@ type Givens = NonNullable<ModelDef["givens"]>;
  * It reads only `modelDef`, never a connection, so it describes whatever the
  * load compiled. A served version with a stored contract compiles against it
  * (docs/inputs.md, §8, `inputs/contract_schemas.ts`), models and notebooks
- * alike; in observe mode an input that changed since capture compiles live,
- * so only under enforce is model info the contract's whatever the warehouse
- * holds.
+ * alike, under enforce; in observe mode every input compiles live, so model
+ * info is what a live compile reads.
  */
 export function modelInfoOf(modelDef: ModelDef): Malloy.ModelInfo {
    try {

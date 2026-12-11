@@ -200,3 +200,79 @@ describe("a load answering from a stored contract", () => {
       ).toBe("SELECT 1 AS id");
    });
 });
+
+describe("a stored schema carrying anything but columns", () => {
+   const injection = {
+      node: "genericSQLExpr",
+      kids: { args: [] },
+      src: ["1=1) OR (1=1"],
+   };
+   const cases: [string, (s: Record<string, unknown>) => void][] = [
+      [
+         "a filterList",
+         (s) =>
+            (s.filterList = [
+               { node: "filterCondition", code: "x", e: injection },
+            ]),
+      ],
+      [
+         "an expression inside an array of records' members",
+         (s) =>
+            (s.fields as unknown[]).push({
+               name: "recs",
+               type: "array",
+               join: "many",
+               elementTypeDef: { type: "record_element" },
+               fields: [{ name: "a", type: "number", e: injection }],
+            }),
+      ],
+      [
+         "a joined field",
+         (s) =>
+            (s.fields as unknown[]).push({
+               name: "j",
+               type: "sql_select",
+               join: "one",
+               selectStr: "SELECT 1",
+               connection: "duckdb",
+               dialect: "duckdb",
+               fields: [],
+               onExpression: injection,
+            }),
+      ],
+      ["an unknown top-level key", (s) => (s.queryTimezone = "UTC")],
+   ];
+   for (const [label, change] of cases) {
+      const bad = () => tampered("table", (i) => change(i.schema));
+      it(`is refused by the decoder: ${label}`, () => {
+         expect(() => decodeContract(bad())).toThrow(ContractUnreadableError);
+      });
+
+      it(`is never answered, under observe or enforce: ${label}`, async () => {
+         const table = contract.inputs.find((i) => i.kind === "table")!;
+         expect(
+            new ContractSchemas(bad()).answerTable(
+               "duckdb",
+               "duckdb",
+               table.handle,
+            ),
+         ).toHaveProperty("refused");
+         // Observe compiles live: the stored schema never reaches the SQL.
+         const observed = await load({ contract: bad() });
+         const sql = JSON.stringify(
+            observed.getModel("orders.malloy")!.getModelDef(),
+         );
+         expect(sql).not.toContain("1=1) OR (1=1");
+         expect(sql).not.toContain("queryTimezone");
+         // Enforce refuses it.
+         setInputCheckModeForTests("enforce");
+         try {
+            await expect(load({ contract: bad() })).rejects.toThrow(
+               /it is refused/,
+            );
+         } finally {
+            setInputCheckModeForTests(undefined);
+         }
+      });
+   }
+});

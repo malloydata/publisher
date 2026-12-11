@@ -4,9 +4,9 @@
 /**
  * The contract-backed connection's answers (docs/inputs.md, §8): a served
  * version compiles a table or `.sql()` read its stored contract holds
- * against the schema captured for it (under enforce; in observe mode only
- * where the read the compile makes live finds the same fields, see the
- * package-load worker). Malloy fetches every
+ * against the schema captured for it, under enforce. In observe mode a load
+ * compiles live, exactly as before contracts, and the stored schema is only
+ * compared against (the package-load worker). Malloy fetches every
  * table schema through `fetchSchemaForTables` and every `.sql()` output
  * through `fetchSchemaForSQLStruct`; the package-load worker's connection
  * answers both from here, so the version compiles as it did when the
@@ -26,6 +26,7 @@ import { getDialect } from "@malloydata/malloy";
 import type { SQLSourceDef, TableSourceDef } from "@malloydata/malloy";
 import { inputKey } from "../governance/ir/column_reads";
 import type { VersionContract } from "./contract";
+import { schemaRefusal } from "./schema_shape";
 
 export class ContractSchemas {
    private readonly tables = new Map<string, unknown>();
@@ -106,14 +107,6 @@ export class ContractSchemas {
    }
 }
 
-/** Whether `a` and `b` have the same fields (what a compile reads of a schema). */
-export function sameFields(a: unknown, b: unknown): boolean {
-   return (
-      JSON.stringify((a as { fields?: unknown } | undefined)?.fields) ===
-      JSON.stringify((b as { fields?: unknown } | undefined)?.fields)
-   );
-}
-
 /**
  * Why a contract's `schema` may not answer the read the compile asked for,
  * or undefined when it may: it must be a schema of that kind, on that
@@ -169,18 +162,7 @@ function refusedAnswer(
    if (asked.selectStr !== undefined && s.selectStr !== asked.selectStr) {
       return refuse(`it answers another SQL than the one asked for`);
    }
-   if (!Array.isArray(s.fields) || s.fields.some(hasExpression)) {
-      return refuse(`a field is not a column`);
-   }
+   const shape = schemaRefusal(schema, asked.type);
+   if (shape) return refuse(shape);
    return undefined;
-}
-
-/** Whether a schema field carries an expression where a column has none. */
-function hasExpression(field: unknown): boolean {
-   const f = field as { e?: unknown; type?: unknown; fields?: unknown };
-   if (f === null || typeof f !== "object") return true;
-   if (f.e !== undefined) return true;
-   // An array's own `each` member is Malloy's expression over its values.
-   if (f.type === "array") return false;
-   return Array.isArray(f.fields) && f.fields.some(hasExpression);
 }
