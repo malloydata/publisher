@@ -1956,29 +1956,42 @@ source: orders is duckdb.table('shared_t') extend {
    });
 
    it("loads every package of a boot queue deeper than the deadline: a load nobody waits on starts it at dispatch", async () => {
-      // Each load takes about 700 ms on the one worker; four queued at once
-      // take about 2.8 s, past a 1.5 s deadline counted from their start.
+      // Each load waits 700 ms on its own read of the table (no worker cache,
+      // no refresh to share): four queued behind the one worker take about
+      // 2.8 s, so the last ones wait past the 1.5 s deadline before a
+      // worker takes them.
       fs.writeFileSync(
          path.join(tempDir, "slow.malloy"),
          `source: slow is duckdb.table('slow_t')\n`,
       );
-      const { duckdb, load, tearDown } = await setUp(
+      const settings = installSettings({
+         env: {
+            PUBLISHER_PACKAGE_LOAD_TIMEOUT_MS: "1500",
+            PACKAGE_LOAD_SCHEMA_CACHE_BYTES: "0",
+         },
+      });
+      const { duckdb, load, tableFetches, tearDown } = await setUp(
          (tables) =>
             tables.includes("slow_t") ? sleep(700) : Promise.resolve(),
          { jobTimeoutMs: 600_000 },
       );
-      const settings = installSettings({
-         env: { PUBLISHER_PACKAGE_LOAD_TIMEOUT_MS: "1500" },
-      });
       try {
          await duckdb.runSQL("create or replace table slow_t as select 1 as a");
          // Warm the worker, so its start does not count against any load.
          await load(false);
+         const reads = () =>
+            tableFetches.filter((t) => t.includes("slow_t")).length;
+         const before = reads();
+         const started = performance.now();
          const outcomes = await Promise.all(
             [1, 2, 3, 4].map(() =>
-               withPackageLoadDeadline("pkg", () => load(false, true)),
+               withPackageLoadDeadline("pkg", () => load(false)),
             ),
          );
+         // Every load read the table itself, one after another, so the
+         // last waited in the queue past its 1.5 s from the start.
+         expect(reads() - before).toBe(4);
+         expect(performance.now() - started).toBeGreaterThan(2000);
          for (const outcome of outcomes) {
             expect(outcome.models.map((m) => m.compilationError)).toEqual([
                undefined,
