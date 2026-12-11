@@ -28,7 +28,8 @@ has the detail.
 | --- | --- | --- | --- |
 | A query-shaped `#@ persist` source | Built by the persist leg | Built by the `#(materialize)` leg, at the same content address: nothing rebuilds | Nothing. Moving the line to `#(materialize)` rebuilds it once |
 | A table-shaped `#@ persist` source (a filtered pass-through, a table with added fields, an inline join) | Failed the load, `persist-not-materializable` | Builds | Nothing; remove the annotation if you did not want a table |
-| A bare `#@ persist` source whose bare `#@ persist` extension inherits its given-reading `where:` | Both refused, `inherited_where_with_given` | The source builds, its `where:` applied at read; the extension is still refused | Nothing |
+| A `#@ persist` source whose `#@ persist` extension inherits its given-reading `where:`, when the two do not write two different `name=`s: both bare, a keyed source with a bare extension, or one `name=` on both | Both refused, `inherited_where_with_given` | The source builds, its `where:` applied at read; the extension is still refused | Nothing |
+| One bare `#@ persist` statement declaring a source and an extension that inherits its given-reading `where:` | The extension planned at the source's address, served from its table | The extension is refused (`inherited_where_with_given`, `materialize-not-built`) and answered live, with the same answers; the source keeps its address | Nothing; or give the extension its own declaration without the inherited `where:` |
 | Two `#@ persist` sources writing one `name=` on a connection | Refused at publish | Refused at load, `materialization-table-collision` | Give each source its own `name=` |
 | A refusal of a `#@ persist` source (a given or gate in the build, `.sql()`, `@env.`, an empty `storage=`, a reserved `name=`) | `persist-not-built`, `persist-invalid` | `materialize-not-built`, `materialize-invalid`, same outcome | Nothing |
 | A `#(rollup)` on a gated extension of a stored source that only inherits | Refused, `upstream_table_unusable` | Planned over the base's table, gate applied at read | Nothing |
@@ -50,6 +51,6 @@ has the detail.
   metrics read `materialize`. Update dashboards and alerts that filter on `persist` (#2395).
 - **Rebuilds.** None on upgrade: a query-shaped `#@ persist` source keeps its content address, and
   a bound table keeps serving, also when a source sharing its build is refused (#2395). A source
-  that had no table before (a table-shaped one, or a bare one whose extension was refused with it)
-  is built for the first time on the next run. Moving a line to `#(materialize)` rebuilds that
+  that had no table before (a table-shaped one, or one whose extension was refused with it, in the
+  shapes listed in section 1) is built for the first time on the next run. Moving a line to `#(materialize)` rebuilds that
   source once.

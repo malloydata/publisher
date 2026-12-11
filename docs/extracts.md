@@ -1454,10 +1454,11 @@ with `reason` `extract_reader_stored` (v0) or `EXTRACT_READER_STORED` (v1) and t
 Its serve verdict is `extract`, and its materialization summary row says `serves: extract`: it has
 no table of its own, and its queries are answered from the extract's copy, never live.
 Its warning code and route are the stored source's own mechanism's, as any other refusal of it:
-`materialize-not-built` on route `materialize` for a `#(materialize)` source, `rollup-not-built`
-on route `rollup` for a `#(rollup)` rollup, `persist-view-not-built` or
-`persist-query-not-built` on route `@` for a persisted view or query, and `persist-not-built` on
-route `@` for a `#@ persist` source. The package gets a load warning line,
+`materialize-not-built` on route `materialize` for a `#(materialize)` source (and a `#@ persist`
+source, its synonym), `rollup-not-built` on route `rollup` for a `#(rollup)` rollup, and, for a
+persisted view or query, `materialize-view-not-built` or `materialize-query-not-built` on route
+`materialize` when written `#(materialize)`, `persist-view-not-built` or `persist-query-not-built`
+on route `@` when written `#@ persist`. The package gets a load warning line,
 `<file>:<line>: [<code>] <message>` (severity `warn`, 1-based line). The refused source is not stored: a query on it runs over the
 extract's copy, never the origin.
 

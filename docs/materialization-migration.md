@@ -58,6 +58,12 @@ connection (`materialization-table-collision`), as two `#(materialize)` sources 
 build would overwrite the other's table. Such a package was already refused at publish; give each
 source its own `name=`.
 
+**What is now refused alone, and answered live:** in one bare `#@ persist` statement that declares a
+source and an extension inheriting its given-reading `where:` (`#@ persist source: m1 is (…) extend
+{ where: … } m2 is m1 extend { … }`), the extension was planned at the source's address and served
+from its table. It is now refused (`inherited_where_with_given`, a `materialize-not-built` warning)
+and answered live, with the same answers. The source keeps its address.
+
 **What now loads or builds that did not:**
 
 - **A table-shaped source** (a filtered pass-through, a table with added fields, an inline join):
@@ -70,10 +76,10 @@ source its own `name=`.
 - **A `#(materialize)` source in a file under a dot-directory** (`.shared/base.malloy`) that a model
   imports now plans, as a `#@ persist` one always did.
 - **A `#(materialize)` query over a `#@ persist` source** reads that source's table.
-- **A bare `#@ persist` source whose bare `#@ persist` extension inherits its given-reading
-  `where:`**: both were refused; now the source builds, its `where:` applied at read, and only the
-  extension is refused (`inherited_where_with_given`). Keyed, the source kept its table and keeps its
-  address.
+- **A `#@ persist` source whose `#@ persist` extension inherits its given-reading `where:`**,
+  when the two do not write two different `name=`s: both bare, a keyed source with a bare extension, or one `name=` on both: both were refused; now the source builds, its `where:` applied at read, and only
+  the extension is refused (`inherited_where_with_given`). With a different `name=` on each, the
+  source kept its table and keeps its address.
 - **A rollup on an extension of a stored source that declares its own gate** is planned over the
   base's table with its gate applied at read, as over a `#(materialize)` base.
 
@@ -655,7 +661,7 @@ source the package serves may be at its name, or while another of the rule's gua
 - **`realization=`** is retired: on `#@ persist` it is `persist-retired-key`, and on `#(materialize)`, which never read it, `materialize-unknown-key`. Remove it; every table is built by CREATE TABLE AS SELECT.
 - **`partition=`** is retired on both forms, and fails the publish and the load; remove it.
 - **An incremental source on a DuckDB origin**: refused alone and answered live
-  (`materialize-not-built`), as v1 refuses it (`persist-not-built`). Say `refresh="full"`.
+  (`materialize-not-built`, under either spelling). Say `refresh="full"`.
 
 ## Known limitations you may hit
 
@@ -668,7 +674,7 @@ source again (#1763). One case below can still differ from live when the data br
 
 | What you wrote | What happens | Plan |
 | --- | --- | --- |
-| A database `#(materialize)` on BigQuery with no dataset-qualified `name=` | Not built: `materialize-not-built` (reason `needs_qualified_name`) | Not built either: `persist-not-built`, or `rollup-not-built` for a rollup, refused at plan with the same reason |
+| A database `#(materialize)` on BigQuery with no dataset-qualified `name=` | Not built: `materialize-not-built` (reason `needs_qualified_name`) | Not built either: `materialize-not-built` for a `#@ persist` source, `persist-view-not-built` or `persist-query-not-built` for a `#@ persist` view or query, or `rollup-not-built` for a rollup, refused at plan with the same reason |
 | An extension table whose parent is in another file | Served, but built from the warehouse rather than over the parent's table, so its build scans the warehouse | P10 (same-file only) |
 | `inline=` on a path through a join_one | Not built: `materialize-not-built` | Row 9 |
 | A pair-table query that reads two blocks, or aggregates a middle level beside the leaf; an incremental refresh of a path or a multi-block table | Answered live; the table rebuilds in full (`materialize-pair-full-refresh`) | Row 9 |
