@@ -20,7 +20,7 @@ Each row cites the pull request that made the change. The release notes on the
 ## What 0.24.0 includes
 
 Every change below has merged to `main` and ships in 0.24.0. Each row cites the pull request that
-made it: #2423.
+made it: #2423, #2483.
 
 ## 1. Package authors (models)
 
