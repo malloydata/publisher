@@ -2932,7 +2932,8 @@ class McpCallToolErrors(unittest.TestCase):
         # call that an unrecognised value and refuse the run and the replay.
         a = argparse.Namespace(mcp_url="http://x/mcp", environment="e",
                                package="p")
-        for payload in ({"sources": [], "retrieval": "lexical"},
+        for payload in ({"sources": [], "retrieval": "lexical",
+                         "judge_model": "off"},
                         {"sources": []}):
             result = {"isError": False, "content": [
                 {"type": "text", "text": json.dumps(payload)}]}
@@ -2943,6 +2944,19 @@ class McpCallToolErrors(unittest.TestCase):
             self.assertEqual(said, "no embedding provider configured, so "
                                    "every call is lexical; the run is "
                                    "consistent")
+
+    def test_a_bare_lexical_from_a_server_that_names_no_models_is_refused(self):
+        # An old server could answer so while a configured provider warmed.
+        a = argparse.Namespace(mcp_url="http://x/mcp", environment="e",
+                               package="p")
+        result = {"isError": False, "content": [
+            {"type": "text",
+             "text": json.dumps({"sources": [], "retrieval": "lexical"})}]}
+        with self.reply(result), \
+                mock.patch.object(rb.time, "sleep", lambda s: None):
+            ready, said = rb.wait_retrieval_ready(a)
+        self.assertFalse(ready)
+        self.assertIn("unrecognised retrieval value 'lexical'", said)
 
     def test_a_lexical_answer_with_a_reason_is_still_refused(self):
         # A withheld key is not "no provider": waiting does not supply one.
