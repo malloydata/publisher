@@ -318,3 +318,23 @@ source: q is unrelated -> { aggregate: n is count() }
       }
    }
 });
+
+describe("a keyed #@ persist source under a dot-directory", () => {
+   for (const mode of MODES) {
+      it(`warns deprecated-persist-keys for the reached source only (${mode})`, async () => {
+         const parts = await planPackage(
+            {
+               ".shared/base.malloy": SHARED,
+               "m.malloy": importing(".shared", "a"),
+            },
+            ["m.malloy"],
+            mode,
+         );
+         expect(
+            parts.annotationFindings
+               .filter((f) => f.code === "deprecated-persist-keys")
+               .map((f) => [f.subject, f.model]),
+         ).toEqual([["a", ".shared/base.malloy"]]);
+      });
+   }
+});

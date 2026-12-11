@@ -2033,6 +2033,38 @@ function dotDirectoryFiles(
 }
 
 /**
+ * The `#@` line findings (a deprecated key, a line that does not parse) of
+ * the sources a model reaches in a dot-directory file, and of the sources
+ * their chains refine there, as a model's own file reports them
+ * ({@link collectPersistLines}); the file's other declarations are left
+ * out.
+ */
+function dotDirectoryPersistLines(
+   parts: BuildPlanParts,
+   model: MalloyModel,
+   file: { href: string; modelPath: string; sourceIDs: ReadonlySet<string> },
+): void {
+   const def = modelDefOf(model);
+   const map = SourceMap.of(def);
+   const reached = new Set<string>();
+   for (const id of file.sourceIDs) {
+      for (const up of map.refinementChain(id)) {
+         const name = parseSourceID(up)?.name;
+         if (name !== undefined) reached.add(name);
+      }
+   }
+   for (const finding of persistLineFindings(
+      (def.contents ?? {}) as Record<string, unknown>,
+      (url) => sameFile(url, file.href),
+      file.modelPath,
+   )) {
+      if (finding.subject !== undefined && reached.has(finding.subject)) {
+         addAnnotationFinding(parts, finding);
+      }
+   }
+}
+
+/**
  * The sourceID of each source in `authorDef` whose own notes hold one of
  * `findings`' locations: the source each finding is about, by its ID.
  */
@@ -2222,6 +2254,7 @@ async function collectGeneratedTables(
                   ? { boundTableContract: args.boundTableContract }
                   : {}),
             });
+            dotDirectoryPersistLines(parts, compiled.model, file);
          });
          recordLegOutcome(parts, dotMat, file.modelPath);
       }
