@@ -118,4 +118,14 @@ describe("the lane rule", () => {
          ).toBeGreaterThanOrEqual(n);
       }
    });
+
+   // A deployment that sets the deprecated postgres.poolMax: 10 (the file
+   // key, or PUBLISHER_POSTGRES_POOL_MAX=10) runs sessions.perDatabase 10, so
+   // these lanes (the alias itself is pinned in settings/contract.spec.ts).
+   it("at cap 10: query 5 to 9, metadata 1 to 4 (2 catalog statements at once), build 0 to 3", () => {
+      expect(laneLimits(10)).toEqual({
+         floor: { query: 5, metadata: 1, build: 0 },
+         ceiling: { query: 9, metadata: 4, build: 3 },
+      });
+   });
 });
