@@ -70,7 +70,7 @@ describe("annotation routes outside the compiler", () => {
     ).toEqual(COMPILER);
   });
 
-  const PYTHON_TIMEOUT_MS = 60_000;
+  const PYTHON_TIMEOUT_MS = 30_000;
   const python = spawnSync("python3", ["--version"]);
   it.skipIf(python.status !== 0)(
     "the eval-loop's Python reads every prefix as Malloy does",
@@ -111,8 +111,9 @@ describe("annotation routes outside the compiler", () => {
       expect(got).toEqual(COMPILER);
     },
     // This checks what Python prints, not how fast it starts. On a Windows
-    // runner one Python start has taken from 0.3 s to over 5 s on the same
-    // image, and the default 5 s limit then failed the release gate.
+    // runner one Python start has taken from 0.3 s to about 8 s on the same
+    // image, and the default 5 s limit then failed the release gate. The
+    // limit is about three times the slowest start seen.
     PYTHON_TIMEOUT_MS,
   );
 });
