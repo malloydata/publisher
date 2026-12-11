@@ -203,13 +203,41 @@ query: n is c -> { aggregate: k is count() }`,
       ).toEqual({ "lake customers": [], "lake orders": ["note"] });
    });
 
-   it("surfaces an internal field, which a caller may re-expose, and not a private one", async () => {
+   it("surfaces internal and private fields, which a caller or a build may read", async () => {
       expect(
          await readsOf(
             `##! experimental.access_modifiers
 source: o is lake.table('orders') include { public: id; internal: amount; private: cid }`,
             "all",
          ),
-      ).toEqual({ "lake orders": ["amount", "id"] });
+      ).toEqual({
+         "lake orders": ["amount", "cid", "id", "note", "org", "rec", "unused"],
+      });
+   });
+
+   it("keeps every field any declaration of a virtual() handle declares", async () => {
+      const declare = (fields: string) => `##! experimental.virtual_source
+type: T is { ${fields} }
+source: v is lake.virtual('shop.orders')::T`;
+      const reads = new ColumnReads();
+      for (const text of [
+         declare("id :: number"),
+         declare("id :: number, amount :: number"),
+      ]) {
+         const runtime = new Runtime({
+            urlReader: new InMemoryURLReader(
+               new Map([[`${ROOT}m.malloy`, text]]),
+            ),
+            connections,
+         });
+         const compiled = await runtime
+            .loadModel(new URL(`${ROOT}m.malloy`))
+            .getModel();
+         reads.addModel(modelDefOf(compiled), { surface: "all" });
+      }
+      const read = reads.inputs.get(inputKey("lake", "shop.orders"));
+      expect(
+         (read?.declaredFields as { name: string }[]).map((f) => f.name),
+      ).toEqual(["id", "amount"]);
    });
 });

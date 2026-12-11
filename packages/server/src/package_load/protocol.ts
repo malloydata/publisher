@@ -790,12 +790,6 @@ export interface UpstreamSchemasRequest {
    requestId: string;
    jobId: string;
    tables: UpstreamTable[];
-   /**
-    * Keep a reading this process already made of a table, even under a
-    * refreshing load: the input contract's native types (docs/inputs.md,
-    * §2), which a table read once per process serves.
-    */
-   reuse?: true;
 }
 
 export interface UpstreamSchemasResponse {

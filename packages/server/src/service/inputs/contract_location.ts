@@ -123,6 +123,7 @@ function isNotFound(error: unknown): boolean {
    } | null;
    return (
       e?.code === "ENOENT" ||
+      e?.code === "ENOTDIR" ||
       e?.code === 404 ||
       e?.name === "NoSuchKey" ||
       e?.name === "NoSuchBucket" ||

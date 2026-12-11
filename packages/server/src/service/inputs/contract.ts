@@ -417,7 +417,10 @@ export function decodeContract(raw: unknown): VersionContract {
             (c) =>
                isRecord(c) &&
                typeof c.name === "string" &&
-               typeof c.type === "string",
+               typeof c.type === "string" &&
+               (c.nativeType === undefined ||
+                  typeof c.nativeType === "string") &&
+               (c.numberKind === undefined || isNumberKind(c.numberKind)),
          )
       ) {
          fail(`inputs[${i}].columns is not a list of named, typed columns`);

@@ -3689,6 +3689,18 @@ export class Environment {
       version: { versionId: string; contentHash: string },
       served: Package,
    ): Promise<ReturnType<Package["inputsAnswer"]>> {
+      // Under the package's lock, so two capture loads of one version
+      // cannot both find no contract and both store one.
+      return this.withPackageLock(packageName, () =>
+         this.captureVersionContractLocked(packageName, version, served),
+      );
+   }
+
+   private async captureVersionContractLocked(
+      packageName: string,
+      version: { versionId: string; contentHash: string },
+      served: Package,
+   ): Promise<ReturnType<Package["inputsAnswer"]>> {
       const { versionId } = version;
       const stored = await this.storedContractOf(packageName, versionId);
       if (stored === "unread") {

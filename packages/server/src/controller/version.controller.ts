@@ -1,6 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import { requestedVersionId } from "../service/versions/version_service";
 import {
    readContractLocation,
    requestContractLocation,
@@ -143,7 +144,9 @@ export class VersionController {
       // contract is refused and binds nothing, and the bind's load (a
       // version not loaded yet) reads the new location, not the old.
       const { versions, environment } = await this.service(environmentName);
-      if (contractLocation) {
+      // A concrete version only: `latest` is refused by the bind below, and
+      // must not record anything first.
+      if (contractLocation && requestedVersionId(version) !== undefined) {
          await readContractLocation(contractLocation);
          const resolved = await versions.resolve(packageName, version);
          if (resolved) {

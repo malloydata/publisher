@@ -221,6 +221,18 @@ export class ColumnReads {
                : {}),
          };
          this.inputs.set(key, read);
+      } else if (read.kind === "virtual" && read.declaredFields) {
+         // Another declaration of the same handle: every field any of them
+         // declares is checked.
+         const known = new Set(
+            read.declaredFields.map((f) => nameOf(f as Obj)),
+         );
+         for (const f of fieldsOf(struct)) {
+            if (f.e === undefined && !isJoin(f) && !known.has(nameOf(f))) {
+               read.declaredFields.push(f);
+               known.add(nameOf(f));
+            }
+         }
       }
       read.sources.add(sourceName);
       return read;
@@ -419,9 +431,9 @@ export class ColumnReads {
       if (depth > MAX_DEPTH || this.surfaced.has(struct)) return;
       this.surfaced.add(struct);
       for (const field of fieldsOf(struct)) {
-         // A private field is not a caller's to name; an internal one is,
-         // once a caller's query re-exposes it (`include { public: x }`).
-         if (field.accessModifier === "private") continue;
+         // Every field, private ones included: a caller may re-expose an
+         // internal one, and a build (`#(materialize)`, `#@ persist`) stores
+         // a private one. Over-approximating reports more drift, never less.
          const name = nameOf(field);
          if (name === undefined || field.type === "turtle") continue;
          if (isJoin(field)) {

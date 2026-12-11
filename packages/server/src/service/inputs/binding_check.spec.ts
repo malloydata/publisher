@@ -252,3 +252,26 @@ describe("the binding check's rules", () => {
       ).toEqual(["load-type-field-mismatch"]);
    });
 });
+
+describe("a stored contract", () => {
+   it("is unreadable with a column whose native type is not a string", async () => {
+      const { decodeContract, ContractUnreadableError } = await import(
+         "./contract"
+      );
+      const contract = {
+         formatVersion: 1,
+         capturedAt: "2026-01-01T00:00:00.000Z",
+         inputs: [
+            {
+               connectionName: "lake",
+               handle: "t",
+               kind: "table",
+               origin: "inferred",
+               columns: [{ name: "id", type: "number", nativeType: 7 }],
+               schema: { fields: [{ name: "id", type: "number" }] },
+            },
+         ],
+      };
+      expect(() => decodeContract(contract)).toThrow(ContractUnreadableError);
+   });
+});

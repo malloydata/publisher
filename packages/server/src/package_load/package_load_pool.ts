@@ -172,6 +172,11 @@ const WORKER_SPAWN_TIMEOUT_MS = 30_000;
 // ──────────────────────────────────────────────────────────────────────
 
 interface JobContext {
+   /**
+    * The upstream tables' catalog readings this job made, by
+    * `upstreamTableKey`: a later ask for the same table answers from them.
+    */
+   upstreamReadings?: Map<string, UpstreamSchemaReading>;
    jobId: string;
    pw: PoolWorker;
    connections: LookupConnection<InfoConnection>;
@@ -1449,16 +1454,36 @@ export class PackageLoadPool {
                      { unread: "unparseable" } as UpstreamSchemaReading,
                   ]),
                ));
-         const readings = await read({
-            tables: msg.tables,
-            // The job's own connections, on this thread: real ones, which
-            // run SQL (the lookup's type is the compile's narrower view).
-            connection: async (name) =>
-               (await ctx.connections.lookupConnection(
-                  name,
-               )) as unknown as Connection,
-            refresh: msg.reuse !== true && ctx.refreshRequestedAt !== undefined,
-         });
+         // A table this job already read answers from that reading: the
+         // contract's capture and the plan share one read per table, fresh
+         // under a refreshing load (docs/inputs.md, §2).
+         const known = (ctx.upstreamReadings ??= new Map());
+         const unread = msg.tables.filter(
+            (t) => !known.has(upstreamTableKey(t)),
+         );
+         const fresh =
+            unread.length === 0
+               ? {}
+               : await read({
+                    tables: unread,
+                    // The job's own connections, on this thread: real ones,
+                    // which run SQL (the lookup's type is the compile's
+                    // narrower view).
+                    connection: async (name) =>
+                       (await ctx.connections.lookupConnection(
+                          name,
+                       )) as unknown as Connection,
+                    refresh: ctx.refreshRequestedAt !== undefined,
+                 });
+         for (const [key, reading] of Object.entries(fresh)) {
+            known.set(key, reading);
+         }
+         const readings = Object.fromEntries(
+            msg.tables
+               .map((t) => upstreamTableKey(t))
+               .filter((key) => known.has(key))
+               .map((key) => [key, known.get(key)!]),
+         );
          reply({
             type: "upstream-schemas-response",
             requestId: msg.requestId,
