@@ -309,7 +309,8 @@ function keywordConnectionString(text: string): ClientConfig | undefined {
    }
    if (Object.keys(fields).length === 0) return undefined;
    const own: ClientConfig = {
-      host: fields.host ?? fields.hostaddr,
+      // libpq dials hostaddr when both are set: the database is there.
+      host: fields.hostaddr ?? fields.host,
       port: fields.port === undefined ? undefined : Number(fields.port),
       database: fields.dbname,
       user: fields.user,
@@ -586,6 +587,8 @@ export function brokeredPgPool(args: {
          : {}),
       // A probe's session is closed after its statement, never kept.
       reuse: pooler === "none" && !args.probe,
+      // A pooler's logins are per statement; a probe's still take a token.
+      ...(pooler === "transaction" ? { loginRateExempt: true } : {}),
       driver: postgresSessionDriver({
          clientConfig: args.clientConfig,
          setup: args.setup,

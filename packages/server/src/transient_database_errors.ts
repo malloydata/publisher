@@ -189,7 +189,7 @@ const TRANSIENT_MESSAGES = [
    /^Connection '[^']*' has no free database session/,
    // A login of this server's that did not finish in sessions.waitMs
    // (SessionLoginTimeoutError).
-   /^Connection '[^']*' did not finish logging in to its database/,
+   /^Connection '.*' did not finish logging in to its database/,
    // A Node socket error as a driver words it with the code dropped.
    /^(connect|read|write|getaddrinfo) (ECONNRESET|ECONNREFUSED|ETIMEDOUT|EPIPE|EAI_AGAIN)\b/,
    // PgBouncer's max_client_conn; Supavisor's session limit and checkout

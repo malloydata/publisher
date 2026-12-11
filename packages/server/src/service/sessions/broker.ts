@@ -112,8 +112,13 @@ export interface MemberSpec<S> {
    connectionName: string;
    /** The connection's `sessionLimit`, if it sets one. */
    sessionLimit?: number;
-   /** false (`pooler: "transaction"`): one session per statement, no lane settings. */
+   /** false (`pooler: "transaction"`, a connection test): one session per statement, no lane settings. */
    reuse: boolean;
+   /**
+    * Behind a transaction-mode pooler: each statement logs in to the pooler,
+    * so its logins skip the login rate (the cap and the breaker still hold).
+    */
+   loginRateExempt?: boolean;
    driver: SessionDriver<S>;
    /** A long-lived DuckDB attach's reservation ({@link DatabaseStatus} findings). */
    longLivedAttach?: true;
@@ -891,6 +896,7 @@ export class SessionBroker {
          if (
             !waiter.reservation &&
             this.loginsHeld(db) &&
+            db.loginsHeldFailFast &&
             this.failFastDuringCooldown(waiter)
          ) {
             return "served";
@@ -986,7 +992,9 @@ export class SessionBroker {
       // A connection behind a transaction-mode pooler logs in to the pooler,
       // once per statement: the login rate would cap its statements, so it
       // skips the bucket. The cap and the breaker still hold.
-      if (waiter.group.reuse && !this.takeToken(db)) return "login_rate";
+      if (!waiter.member.spec.loginRateExempt && !this.takeToken(db)) {
+         return "login_rate";
+      }
       for (let i = 0; i < overBy; i++) this.evictIdle(db, waiter.group);
       if (this.totalOpen + this.totalOpening + 1 > limits.total) {
          this.evictIdleAnywhere(db);

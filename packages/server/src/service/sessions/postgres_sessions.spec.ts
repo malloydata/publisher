@@ -86,6 +86,15 @@ describe("the database a Postgres connection reaches", () => {
       ).toMatchObject({ host: "inner.example", database: "sales" });
    });
 
+   it("keys a keyword string by hostaddr when it also names a host, as libpq dials it", () => {
+      expect(
+         postgresTarget({
+            connectionString:
+               "host=db.example hostaddr=10.0.0.5 port=5432 dbname=d user=u",
+         }),
+      ).toEqual({ host: "10.0.0.5", port: 5432, database: "d" });
+   });
+
    it("shares one key across a host name's cases, but not a socket path's", () => {
       expect(
          postgresDatabaseKey({ host: "DB.Example", port: 5432, database: "d" }),
@@ -337,13 +346,17 @@ describe.skipIf(!url)("a brokered Postgres statement", () => {
             );
          const first = await connection.schemaReadClient();
          await first.connect();
-         const before = await pidOf(first);
-         await first.query("SET statement_timeout = 50");
-         const err = await first
-            .query("SELECT pg_sleep(2)")
-            .catch((e: { code?: string }) => e);
-         expect((err as { code?: string }).code).toBe("57014");
-         await first.end();
+         let before: number;
+         try {
+            before = await pidOf(first);
+            await first.query("SET statement_timeout = 50");
+            const err = await first
+               .query("SELECT pg_sleep(2)")
+               .catch((e: { code?: string }) => e);
+            expect((err as { code?: string }).code).toBe("57014");
+         } finally {
+            await first.end();
+         }
          const second = await connection.schemaReadClient();
          await second.connect();
          try {
