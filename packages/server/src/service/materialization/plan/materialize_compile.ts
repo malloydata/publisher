@@ -2429,8 +2429,6 @@ async function withCrossFileColumnsKept(
    };
    let raw: CompanionRound | undefined;
    const rawShape = async (p: MaterializePlan) => {
-      const fromAuthor = authored(p);
-      if (fromAuthor !== undefined) return fromAuthor;
       raw ??= await companionCompiler(
          args,
          path.resolve(args.packagePath, args.modelPath),
@@ -2463,10 +2461,46 @@ async function withCrossFileColumnsKept(
            )
          : undefined;
    };
+   // The build source's stored columns, as `authored` lists them: a
+   // `#@ persist` synonym's build source is the source itself, so its
+   // fields include the dimensions its `extend` computes, which no table
+   // stores.
+   const storedShape = (
+      generated: GeneratedMaterialize | undefined,
+      p: MaterializePlan,
+   ) => {
+      const def = (
+         generated
+            ? modelDefIfAny(
+                 generated.model as unknown as {
+                    _modelDef?: { contents?: Record<string, unknown> };
+                 },
+              )?.contents?.[p.buildSourceName]
+            : undefined
+      ) as
+         | { fields?: { name?: unknown; as?: unknown; type?: unknown }[] }
+         | undefined;
+      const types = new Map(
+         (def?.fields ?? []).map((f) => [String(f.as ?? f.name), f.type]),
+      );
+      const out: [string, string][] = [];
+      for (const c of p.columns) {
+         const type = types.get(c.column);
+         if (typeof type !== "string") return undefined;
+         out.push([c.column, type]);
+      }
+      return JSON.stringify(out);
+   };
    const differ: MaterializePlan[] = [];
    for (const p of chained) {
-      const kept = shape(round.generated, p.buildSourceName);
-      if (kept === undefined || kept !== (await rawShape(p))) differ.push(p);
+      const fromAuthor = authored(p);
+      const kept =
+         p.persistSynonym && fromAuthor !== undefined
+            ? storedShape(round.generated, p)
+            : shape(round.generated, p.buildSourceName);
+      if (kept === undefined || kept !== (fromAuthor ?? (await rawShape(p)))) {
+         differ.push(p);
+      }
    }
    if (differ.length === 0) return round;
    for (const plan of differ) {

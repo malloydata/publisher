@@ -954,3 +954,40 @@ source: n is fresh -> { aggregate: k is count() }
       });
    }
 });
+
+/**
+ * A `#@ persist` query in another file over a `#@ persist` source, with a
+ * dimension of its own computed in its `extend`: that dimension is not a
+ * stored column, so the cross-file column check does not count it, and
+ * the query still reads the parent's table.
+ */
+describe("a #@ persist query in another file with a computed dimension of its own", () => {
+   const packages = planPackages();
+   for (const spelling of ["#@ persist", "#(materialize)"]) {
+      it(`reads the parent's table (${spelling})`, async () => {
+         const { c } = await packages.plan({
+            "a.malloy": `##! experimental { persistence }
+source: raw is duckdb.sql("SELECT 'a' AS cat, 1.5 AS amt")
+#@ persist name="rt_a"
+source: a is raw -> { select: cat, amt }
+`,
+            "m.malloy": `##! experimental { persistence }
+import { a } from "a.malloy"
+${spelling} name="rt_b"
+source: b is a -> { group_by: cat; aggregate: total is amt.sum() } extend {
+  dimension: doubled is total * 2
+}
+`,
+         });
+         const b = Object.values(c.tables).find((t) => t.source.name === "b");
+         expect(
+            (b?.materialize?.buildsOver?.sourceID ?? "").split("@")[0],
+         ).toBe("a");
+         expect(
+            Object.values(
+               derivePackagePlan(c, null).plan?.refusedSources ?? {},
+            ),
+         ).toEqual([]);
+      });
+   }
+});
