@@ -40,6 +40,7 @@ interface ContainedParts {
    };
    persistedViews: Record<string, unknown>;
    persistedQueries: Record<string, unknown>;
+   foldSiblings: Record<string, unknown>;
    omittedSources: Omission[];
    accessReads: string[];
 }
@@ -126,17 +127,21 @@ export function checkpointParts(parts: ContainedParts): Checkpoint {
       tables: parts.tables,
       persistedViews: parts.persistedViews,
       persistedQueries: parts.persistedQueries,
+      foldSiblings: parts.foldSiblings,
    };
    const tables = journaled(raw.tables);
    const persistedViews = journaled(raw.persistedViews);
    const persistedQueries = journaled(raw.persistedQueries);
+   const foldSiblings = journaled(raw.foldSiblings);
    parts.tables = tables.proxy;
    parts.persistedViews = persistedViews.proxy;
    parts.persistedQueries = persistedQueries.proxy;
+   parts.foldSiblings = foldSiblings.proxy;
    const release = () => {
       parts.tables = raw.tables;
       parts.persistedViews = raw.persistedViews;
       parts.persistedQueries = raw.persistedQueries;
+      parts.foldSiblings = raw.foldSiblings;
    };
    return {
       release,
@@ -146,6 +151,7 @@ export function checkpointParts(parts: ContainedParts): Checkpoint {
          tables.undo();
          persistedViews.undo();
          persistedQueries.undo();
+         foldSiblings.undo();
          parts.builds.length = lengths.builds;
          parts.omittedSources.length = lengths.omittedSources;
          const findings = parts.annotationFindings.splice(
