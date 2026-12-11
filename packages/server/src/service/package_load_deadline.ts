@@ -361,3 +361,21 @@ export async function runExclusiveUnlessAborted<T>(
       release();
    }
 }
+
+/**
+ * `fn` as a package load a request asked for (a publish, a dry run, a
+ * reload): its deadline runs from `startedAt`, the request's arrival, and the
+ * client's `disconnect` cancels it. Every route that publishes or reloads,
+ * its legacy aliases included, goes through this.
+ */
+export function withRequestLoadDeadline<T>(
+   packageName: string,
+   disconnect: AbortSignal | undefined,
+   fn: () => Promise<T>,
+   startedAt: number = performance.now(),
+): Promise<T> {
+   return withPackageLoadDeadline(packageName, fn, {
+      ...(disconnect && { disconnect }),
+      startedAt,
+   });
+}

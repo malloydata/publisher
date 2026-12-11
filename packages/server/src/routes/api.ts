@@ -8,7 +8,7 @@
  * overlap (the `models/*?` routes), so keep it.
  */
 
-import { withPackageLoadDeadline } from "../service/package_load_deadline";
+import { withRequestLoadDeadline } from "../service/package_load_deadline";
 import { TABLE_INCLUDES } from "../controller/connection.controller";
 import { recordDeprecatedUsage } from "../deprecated_usage_metrics";
 import {
@@ -604,10 +604,7 @@ function registerPackageRoutes(
             const dryRun = booleanParam(req, "dryRun");
             const packageName = String(req.body?.name ?? "");
             const load = <T>(fn: () => Promise<T>) =>
-               withPackageLoadDeadline(packageName, fn, {
-                  ...(disconnect && { disconnect }),
-                  startedAt,
-               });
+               withRequestLoadDeadline(packageName, disconnect, fn, startedAt);
             if (dryRun) {
                return load(() =>
                   packageController.dryRunPackage(
@@ -652,10 +649,12 @@ function registerPackageRoutes(
             // A reload is a load: one deadline from the request's arrival,
             // which the client's going away also cancels.
             return reload
-               ? withPackageLoadDeadline(req.params.packageName, get, {
-                    ...(disconnect && { disconnect }),
+               ? withRequestLoadDeadline(
+                    req.params.packageName,
+                    disconnect,
+                    get,
                     startedAt,
-                 })
+                 )
                : get();
          },
          { cancelOnDisconnect: true },
