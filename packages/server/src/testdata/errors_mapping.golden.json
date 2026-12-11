@@ -5201,7 +5201,7 @@
       "message": "Package sales did not load within packageLoad.timeoutMs (240000 ms): it was waiting for a package-load worker when the deadline passed, so the load was cancelled and nothing was committed. Raise PUBLISHER_PACKAGE_LOAD_TIMEOUT_MS if the package needs longer. [package-load-timeout]",
       "suggestions": [
         "Nothing was committed: a package that was serving keeps serving what it served before the load.",
-        "A retry meets the same deadline. Retry once the database the package reads is less busy, or ask the operator to raise the setting the message names."
+        "Do not retry at once in a loop: the same load usually meets the same bound. A retry later can succeed when the time went to waiting (another operation holding the package, a slow database); otherwise ask the operator to raise the setting the message names."
       ],
       "reason": "PACKAGE_LOAD_TIMEOUT",
       "logs": []
@@ -5210,7 +5210,43 @@
       "message": "Package sales did not load within packageLoad.timeoutMs (240000 ms): it was waiting for a package-load worker when the deadline passed, so the load was cancelled and nothing was committed. Raise PUBLISHER_PACKAGE_LOAD_TIMEOUT_MS if the package needs longer. [package-load-timeout]",
       "suggestions": [
         "Nothing was committed: a package that was serving keeps serving what it served before the load.",
-        "A retry meets the same deadline. Retry once the database the package reads is less busy, or ask the operator to raise the setting the message names."
+        "Do not retry at once in a loop: the same load usually meets the same bound. A retry later can succeed when the time went to waiting (another operation holding the package, a slow database); otherwise ask the operator to raise the setting the message names."
+      ],
+      "reason": "PACKAGE_LOAD_TIMEOUT",
+      "logs": [
+        [
+          "warn",
+          "[MCP Tool executeQuery] model setup refused"
+        ]
+      ]
+    }
+  },
+  "PackageLoadTimeoutError after a request recorded something": {
+    "class": "PackageLoadTimeoutError",
+    "http": {
+      "status": 504,
+      "json": {
+        "code": 504,
+        "message": "Package sales did not load: its compile ran past twice packageLoad.jobTimeoutMs (240000 ms in all), so its package-load worker was stopped, the load was cancelled and nothing else was committed, but version 1.0.0's manifest location <storage path> was recorded before the load, and stays. Raise PUBLISHER_PACKAGE_LOAD_JOB_TIMEOUT_MS if the package needs longer to compile. [package-load-timeout]",
+        "reason": "PACKAGE_LOAD_TIMEOUT"
+      },
+      "logged": false,
+      "logs": []
+    },
+    "mcp": {
+      "message": "Package sales did not load: its compile ran past twice packageLoad.jobTimeoutMs (240000 ms in all), so its package-load worker was stopped, the load was cancelled and nothing else was committed, but version 1.0.0's manifest location gs://b/m.json was recorded before the load, and stays. Raise PUBLISHER_PACKAGE_LOAD_JOB_TIMEOUT_MS if the package needs longer to compile. [package-load-timeout]",
+      "suggestions": [
+        "The package serves what it served before, but what the message says the request recorded stays recorded.",
+        "Do not retry at once in a loop: the same load usually meets the same bound. A retry later can succeed when the time went to waiting (another operation holding the package, a slow database); otherwise ask the operator to raise the setting the message names."
+      ],
+      "reason": "PACKAGE_LOAD_TIMEOUT",
+      "logs": []
+    },
+    "mcpSetup": {
+      "message": "Package sales did not load: its compile ran past twice packageLoad.jobTimeoutMs (240000 ms in all), so its package-load worker was stopped, the load was cancelled and nothing else was committed, but version 1.0.0's manifest location gs://b/m.json was recorded before the load, and stays. Raise PUBLISHER_PACKAGE_LOAD_JOB_TIMEOUT_MS if the package needs longer to compile. [package-load-timeout]",
+      "suggestions": [
+        "The package serves what it served before, but what the message says the request recorded stays recorded.",
+        "Do not retry at once in a loop: the same load usually meets the same bound. A retry later can succeed when the time went to waiting (another operation holding the package, a slow database); otherwise ask the operator to raise the setting the message names."
       ],
       "reason": "PACKAGE_LOAD_TIMEOUT",
       "logs": [
@@ -5237,7 +5273,7 @@
       "message": "Package sales did not load: its compile ran past twice packageLoad.jobTimeoutMs (240000 ms in all), so its package-load worker was stopped, the load was cancelled and nothing was committed. Raise PUBLISHER_PACKAGE_LOAD_JOB_TIMEOUT_MS if the package needs longer to compile. [package-load-timeout]",
       "suggestions": [
         "Nothing was committed: a package that was serving keeps serving what it served before the load.",
-        "A retry meets the same deadline. Retry once the database the package reads is less busy, or ask the operator to raise the setting the message names."
+        "Do not retry at once in a loop: the same load usually meets the same bound. A retry later can succeed when the time went to waiting (another operation holding the package, a slow database); otherwise ask the operator to raise the setting the message names."
       ],
       "reason": "PACKAGE_LOAD_TIMEOUT",
       "logs": []
@@ -5246,7 +5282,7 @@
       "message": "Package sales did not load: its compile ran past twice packageLoad.jobTimeoutMs (240000 ms in all), so its package-load worker was stopped, the load was cancelled and nothing was committed. Raise PUBLISHER_PACKAGE_LOAD_JOB_TIMEOUT_MS if the package needs longer to compile. [package-load-timeout]",
       "suggestions": [
         "Nothing was committed: a package that was serving keeps serving what it served before the load.",
-        "A retry meets the same deadline. Retry once the database the package reads is less busy, or ask the operator to raise the setting the message names."
+        "Do not retry at once in a loop: the same load usually meets the same bound. A retry later can succeed when the time went to waiting (another operation holding the package, a slow database); otherwise ask the operator to raise the setting the message names."
       ],
       "reason": "PACKAGE_LOAD_TIMEOUT",
       "logs": [

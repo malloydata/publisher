@@ -894,6 +894,17 @@ const CASES: Array<[string, () => unknown]> = [
          ),
    ],
    [
+      "PackageLoadTimeoutError after a request recorded something",
+      () =>
+         new PackageLoadTimeoutError(
+            "sales",
+            "compiling",
+            "packageLoad.jobTimeoutMs",
+            240000,
+            "version 1.0.0's manifest location gs://b/m.json was recorded before the load, and stays",
+         ),
+   ],
+   [
       "PackageLoadTimeoutError past the compile budget",
       () =>
          new PackageLoadTimeoutError(

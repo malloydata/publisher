@@ -7,6 +7,7 @@ import * as fs from "fs";
 import * as path from "path";
 import {
    internalErrorToHttpError,
+   PackageLoadTimeoutError,
    PackageVersionError,
    type PackageVersionErrorReason,
    VersionFilesMissingError,
@@ -1124,6 +1125,51 @@ describe("the registry records requests read", () => {
          "VERSION_ID_INVALID",
       );
       await expectReason(svc.getVersion(PKG, "latest"), "VERSION_ID_INVALID");
+   });
+});
+
+describe("a same-version publish whose load runs out of time after it recorded a new manifest", () => {
+   it("says the manifest location stays recorded, not that nothing was committed", async () => {
+      await publish(service(), "1.0.0");
+      // A server that has not loaded the version: the publish's load runs
+      // after the row is written.
+      const svc = new VersionService<Loaded>(
+         repo,
+         ENV_ID,
+         new VersionStore(envPath),
+         {
+            ...host(),
+            loadVersion: async () => {
+               throw new PackageLoadTimeoutError(
+                  PKG,
+                  "compiling",
+                  "packageLoad.jobTimeoutMs",
+                  240_000,
+               );
+            },
+         },
+      );
+      const dir = path.join(root, "src", "1.0.0");
+      const failure = await svc
+         .publish(
+            PKG,
+            async (staging) => {
+               await fs.promises.cp(dir, staging, { recursive: true });
+            },
+            {
+               sourceLocation: dir,
+               promotion: "on-publish",
+               manifestLocation: "gs://bucket/build-3/manifest.json",
+            },
+         )
+         .catch((error: unknown) => error);
+      expect(failure).toBeInstanceOf(PackageLoadTimeoutError);
+      const message = (failure as Error).message;
+      expect(message).not.toContain("and nothing was committed");
+      expect(message).toContain("gs://bucket/build-3/manifest.json");
+      expect(message).toContain("[package-load-timeout]");
+      const row = await repo.getVersion(ENV_ID, PKG, "1.0.0");
+      expect(row?.manifestPath).toBe("gs://bucket/build-3/manifest.json");
    });
 });
 

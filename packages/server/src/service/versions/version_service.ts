@@ -11,6 +11,7 @@ import { Mutex } from "async-mutex";
 import type { VersionPromotionMode } from "../../config";
 import {
    BadRequestError,
+   PackageLoadTimeoutError,
    PackageNotFoundError,
    PackageVersionError,
    refuseVersionDelete,
@@ -889,7 +890,22 @@ export class VersionService<P = unknown> {
 
          // Loaded before `latest` can point at it: a version that cannot load
          // must never become what every request without a version reaches.
-         const loaded = await this.cache.get(packageName, versionId);
+         // A load that runs out of time after the row was written says so:
+         // the new manifest location stays recorded.
+         const loaded = await this.cache
+            .get(packageName, versionId)
+            .catch((error: unknown) => {
+               if (newManifest && error instanceof PackageLoadTimeoutError) {
+                  throw new PackageLoadTimeoutError(
+                     error.packageName,
+                     error.phase,
+                     error.setting,
+                     error.limitMs,
+                     `version ${versionId}'s manifest location ${newManifest} was recorded before the load, and stays: the version binds it when it next loads`,
+                  );
+               }
+               throw error;
+            });
          // A load already running when the manifest was written binds the
          // one it read before; bring it up to the row.
          if (

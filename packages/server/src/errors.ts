@@ -3310,11 +3310,20 @@ export class PackageLoadTimeoutError extends Error {
       readonly phase: string,
       readonly setting: PackageLoadTimeoutSetting,
       readonly limitMs: number,
+      /**
+       * What the request committed before the load that ran out of time
+       * (a same-version publish's new manifest location), which stays.
+       * Absent: nothing was committed.
+       */
+      readonly retained?: string,
    ) {
+      const committed = retained
+         ? `nothing else was committed, but ${retained}`
+         : "nothing was committed";
       super(
          setting === "packageLoad.timeoutMs"
-            ? `Package ${packageName} did not load within packageLoad.timeoutMs (${limitMs} ms): it was ${phase} when the deadline passed, so the load was cancelled and nothing was committed. Raise PUBLISHER_PACKAGE_LOAD_TIMEOUT_MS if the package needs longer. [package-load-timeout]`
-            : `Package ${packageName} did not load: its compile ran past twice packageLoad.jobTimeoutMs (${limitMs} ms in all), so its package-load worker was stopped, the load was cancelled and nothing was committed. Raise PUBLISHER_PACKAGE_LOAD_JOB_TIMEOUT_MS if the package needs longer to compile. [package-load-timeout]`,
+            ? `Package ${packageName} did not load within packageLoad.timeoutMs (${limitMs} ms): it was ${phase} when the deadline passed, so the load was cancelled and ${committed}. Raise PUBLISHER_PACKAGE_LOAD_TIMEOUT_MS if the package needs longer. [package-load-timeout]`
+            : `Package ${packageName} did not load: its compile ran past twice packageLoad.jobTimeoutMs (${limitMs} ms in all), so its package-load worker was stopped, the load was cancelled and ${committed}. Raise PUBLISHER_PACKAGE_LOAD_JOB_TIMEOUT_MS if the package needs longer to compile. [package-load-timeout]`,
       );
       this.name = "PackageLoadTimeoutError";
    }
@@ -4499,9 +4508,11 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
       reason: "PACKAGE_LOAD_TIMEOUT",
       mcp: {
          advice: "fixed",
-         suggestions: [
-            "Nothing was committed: a package that was serving keeps serving what it served before the load.",
-            "A retry meets the same deadline. Retry once the database the package reads is less busy, or ask the operator to raise the setting the message names.",
+         suggestions: (error) => [
+            error.retained
+               ? "The package serves what it served before, but what the message says the request recorded stays recorded."
+               : "Nothing was committed: a package that was serving keeps serving what it served before the load.",
+            "Do not retry at once in a loop: the same load usually meets the same bound. A retry later can succeed when the time went to waiting (another operation holding the package, a slow database); otherwise ask the operator to raise the setting the message names.",
          ],
       },
       mcpSetup: "resource",
