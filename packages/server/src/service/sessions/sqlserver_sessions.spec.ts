@@ -789,6 +789,39 @@ describe("Malloy's SQL Server connection over the broker", () => {
       }
    });
 
+   it("shares its sessions with an identical connection after a drain and a rejoin", async () => {
+      const original = BrokeredSqlServerPool.prototype as unknown as {
+         _poolCreate: () => Promise<TdsConnection>;
+      };
+      const saved = original._poolCreate;
+      original._poolCreate = async () => new FakeTds();
+      const config = { server: "rejoin.example.com", database: "d", user: "u" };
+      const first = new EnvironmentSQLServerConnection(
+         "mssql_rejoin_a",
+         config,
+      );
+      const second = new EnvironmentSQLServerConnection(
+         "mssql_rejoin_b",
+         config,
+      );
+      try {
+         await first.runRawSQL("SELECT 1");
+         await first.drain();
+         await tick();
+         // Rejoined after its group retired, then an identical connection.
+         await first.runRawSQL("SELECT 1");
+         await tick();
+         await second.runRawSQL("SELECT 1");
+         await tick();
+         // One login before the drain, one after, shared by both.
+         expect(FakeTds.made.length).toBe(2);
+      } finally {
+         await first.close();
+         await second.close();
+         original._poolCreate = saved;
+      }
+   });
+
    it("uses the one mssql the connector does, so its types are the pool's", () => {
       const fromServer = createRequire(import.meta.url).resolve("mssql");
       const connector = createRequire(

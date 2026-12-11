@@ -639,7 +639,6 @@ export class BrokeredSqlServerPool extends MssqlPool {
    private retired = false;
    private readonly leases = new Map<TdsConnection, Lease<SqlServerSession>>();
    private readonly databaseKey: string;
-   private readonly groupKey: string;
 
    constructor(private readonly args: BrokeredSqlServerPoolArgs) {
       const config = driverConfig(args.config) as MssqlConfig;
@@ -657,7 +656,6 @@ export class BrokeredSqlServerPool extends MssqlPool {
       // session already marks itself broken.
       this.on("error", () => undefined);
       this.databaseKey = sqlserverDatabaseKey(this.config);
-      this.groupKey = sqlserverGroupKey(this.config);
       if (
          args.pooler === "transaction" &&
          !warnedPooler.has(args.connectionName)
@@ -686,7 +684,9 @@ export class BrokeredSqlServerPool extends MssqlPool {
       if (this.retired) {
          throw new Error(`Connection '${this.args.connectionName}' is closed`);
       }
-      const groupKey = this.groupKey;
+      // Numbered again at each join: a drain retires the old number with its
+      // group, and an identical pool joining later must find this one's.
+      const groupKey = sqlserverGroupKey(this.config);
       const requestTimeout = this.config.requestTimeout ?? 0;
       this.member = sessionBroker().register<SqlServerSession>({
          databaseKey: this.databaseKey,
