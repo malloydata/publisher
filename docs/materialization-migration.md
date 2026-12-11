@@ -88,7 +88,10 @@ and answered live, with the same answers. The source keeps its address.
 
 **What builds the same:** a query over a `#@ persist` source (`monthly is daily -> { … }`) reads
 `daily`'s table, as before, whichever annotation `monthly` carries: `daily`'s table is its own
-query output, so its build is the source itself and its address does not move. A persisted view,
+query output, so its build is the source itself and its address does not move. The one exception
+is a `daily` whose `where:` holds a current-time upper bound its build leaves out (such a source was
+refused before 0.24.0): `monthly` would consume rows that bound excludes, so it is built from the
+warehouse. A persisted view,
 named query or rollup over stored sources, joined or in another file, reads their tables. An
 extension that writes its own `#@` line inherits its base's keys, as before.
 
