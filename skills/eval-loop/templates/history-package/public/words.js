@@ -1831,6 +1831,8 @@ export const GAP_WORDS = {
 
 // ---- One answer: what it needed, and what search returned ----
 const entityParts = (id) => { const [kind, source, ...rest] = String(id ?? '').trim().split(':'); return { kind, source, name: rest.join(':') || source || String(id ?? '') } }
+// A search by its words, or, for one that sent none, what it listed.
+const searchName = (t) => (String(t.search_text ?? '').trim() ? `the search “${String(t.search_text).trim()}”` : `listing every ${String(t.target_type || 'thing').replace(/_/g, ' ')}`)
 const sameKind = (want, type) => want.some((k) => k === type || (k === 'dimension' && type === 'dimensional_value') || (k === 'query' && type === 'view'))
 const andList = (xs) => (xs.length < 2 ? xs.join('') : `${xs.slice(0, -1).join(', ')} and ${xs.at(-1)}`)
 /** "site_description_count and described_site_count (on sites)": names grouped by the source they are on, in order. */
@@ -1860,14 +1862,14 @@ export function neededRows(needs, targets = [], hits = []) {
     if (n.found) {
       const hit = hits.filter((h) => alts.includes(h.entity_id)).sort((x, y) => (target(y) ? 1 : 0) - (target(x) ? 1 : 0))[0]
       const t = hit && target(hit)
-      return { name, found: true, text: t ? `Found by the search “${t.search_text}”.` : 'Returned by search.' }
+      return { name, found: true, text: t ? `Found by ${searchName(t)}.` : 'Returned by search.' }
     }
     const sent = targets.filter((t) => sameKind(kinds, t.target_type))
     if (!sent.length) return { name, found: false, text: `Not returned: the agent never searched for a ${kinds.join(' or ') || 'field'}.` }
     const said = sent.map((t) => {
       const back = hits.filter((h) => Number(h.seq) === Number(t.seq) && Number(h.target_index) === Number(t.target_index)).map((h) => h.entity_id)
       const on = namesOn(back)
-      return on ? `the search “${t.search_text}” returned ${on} instead` : `the search “${t.search_text}” returned nothing`
+      return on ? `${searchName(t)} returned ${on} instead` : `${searchName(t)} returned nothing`
     })
     return { name, found: false, text: `Not returned: ${andList(said)}.` }
   })

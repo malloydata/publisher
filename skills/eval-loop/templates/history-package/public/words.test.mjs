@@ -1195,6 +1195,7 @@ test('an answer’s needs say what search returned, and the right answer reads p
   assert.equal(rows[1].text, 'Found by the search “season”.')
   assert.equal(rows[2].text, 'Not returned: the agent never searched for a view.')
   assert.equal(rows[3].found, null)
+  assert.equal(neededRows([{ need: 'dimension:a:b', kind: 'dimension', found: true }], [{ seq: 1, target_index: 1, target_type: 'dimension', search_text: null }], [{ seq: 1, target_index: 1, entity_id: 'dimension:a:b' }])[0].text, 'Found by listing every dimension.')
   assert.equal(namesOn(['measure:a:x', 'measure:a:y', 'dimension:b:z']), 'x and y (on a); z (on b)')
   assert.equal(readableValue({ value: 5819 }), '5,819')
   assert.equal(readableValue({ value: 0.0572 }), '5.7% (0.0572)')

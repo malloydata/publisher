@@ -2059,6 +2059,25 @@ function partLink(p) {
 }
 function measurementPage(s) {
   const id = s.id
+  // A replay has no answers and no diagnosis: its first block hides their folds once it knows the kind.
+  const answersFold = fold('Every answer, with filters', blocks(
+      tableBlock({
+        kicker: ANSWERS, queries: () => [Q.answers(id)], hideEmpty: true, open: { entity: 'answer', key: 'key' },
+        what: 'Each question answered once in this measurement, with the judge’s verdict, how much of what the right answer needs search returned, how long the agent took, its turns and the tokens it read (cache included). The other try disagreed means the second measurement of the same model gave a different verdict. Open a row for the answer itself.',
+        rows: ([rows]) => rows.map((a) => ({ ...a, tokens: a.input_tokens, result: verdictText(a), flip: a.flip_cause ? `Yes: ${a.flip_cause_label || 'not classified'}` : '', search: searchShort(a), splitName: SPLIT_LEAD[a.split] || a.split })),
+        filter: { label: 'Show', initial: 'all', none: (o) => `No answer in this measurement is ${o.label.toLowerCase()}.`, options: ANSWER_FILTERS },
+        columns: [{ key: 'key', label: 'Question', format: answerName }, { key: 'splitName', label: 'Split' }, { key: 'result', label: 'Verdict' }, { key: 'search', label: 'Search returned' }, { key: 'flip', label: 'The other try disagreed' },
+          { key: 'seconds', label: 'Took', format: (v) => dur(v) ?? '', align: 'right' }, { key: 'turns', label: 'Turns', format: (v) => v ?? '', align: 'right' }, { key: 'tokens', label: 'Tokens read', format: (v) => count(v) ?? '', align: 'right' }],
+      }),
+  ))
+  const diagnosisFold = fold('What the diagnosis found', blocks(
+      tableBlock({
+        kicker: 'Diagnosed issues', queries: () => [Q.issues(id)], hideEmpty: true, open: { entity: 'question', key: 'qid' },
+        what: 'What the diagnosis of this measurement’s wrong answers found: each issue in words, the kind of gap, who owns the fix, and the question it explains. The diagnosis prose is not stored; the run’s pull request or reply carries it.',
+        rows: ([rows]) => rows.map((r) => ({ ...r, issue: issueWords(r.issue_id), kind: GAP_WORDS[r.code] || cap(String(r.code || '').toLowerCase().replace(/[-_]/g, ' ')), who: OWNER[r.owner] || cap(String(r.owner || '').replace(/[-_]/g, ' ')) })),
+        columns: [{ key: 'qid', label: 'Question', format: questionText }, { key: 'issue', label: 'Issue' }, { key: 'kind', label: 'Kind of gap' }, { key: 'who', label: 'Who fixes it' }],
+      }),
+  ))
   return [
     head({ crumbs: () => { const wf = names.measurement.get(id)?.workflow_run_id; return [['runs', null, 'Runs'], ...(wf ? [['run', wf, runName(wf)]] : [])] }, title: () => measurementTitleOf(id), sub: () => measurementSub(id) }),
     blocks(
@@ -2075,6 +2094,8 @@ function measurementPage(s) {
         draw: ([[m], sp, ans], body) => {
           if (!m) return put(body, state('This measurement is not in the history this version of the app reads. It may have been recorded after this version was built.'))
           if (m.kind === 'latency') {
+            answersFold.hidden = true
+            diagnosisFold.hidden = true
             if (usable(m)) put(body, facts([['Under 1 second', pct(m.share_instant ?? 0)], ['Over 5 seconds', pct(m.share_slow ?? 0)], ['Failed', m.failed ? `${m.failed} of ${m.queries}` : 'None']]))
             return
           }
@@ -2099,16 +2120,7 @@ function measurementPage(s) {
         },
       }),
     ),
-    fold('Every answer, with filters', blocks(
-      tableBlock({
-        kicker: ANSWERS, queries: () => [Q.answers(id)], hideEmpty: true, open: { entity: 'answer', key: 'key' },
-        what: 'Each question answered once in this measurement, with the judge’s verdict, how much of what the right answer needs search returned, how long the agent took, its turns and the tokens it read (cache included). The other try disagreed means the second measurement of the same model gave a different verdict. Open a row for the answer itself.',
-        rows: ([rows]) => rows.map((a) => ({ ...a, tokens: a.input_tokens, result: verdictText(a), flip: a.flip_cause ? `Yes: ${a.flip_cause_label || 'not classified'}` : '', search: searchShort(a), splitName: SPLIT_LEAD[a.split] || a.split })),
-        filter: { label: 'Show', initial: 'all', none: (o) => `No answer in this measurement is ${o.label.toLowerCase()}.`, options: ANSWER_FILTERS },
-        columns: [{ key: 'key', label: 'Question', format: answerName }, { key: 'splitName', label: 'Split' }, { key: 'result', label: 'Verdict' }, { key: 'search', label: 'Search returned' }, { key: 'flip', label: 'The other try disagreed' },
-          { key: 'seconds', label: 'Took', format: (v) => dur(v) ?? '', align: 'right' }, { key: 'turns', label: 'Turns', format: (v) => v ?? '', align: 'right' }, { key: 'tokens', label: 'Tokens read', format: (v) => count(v) ?? '', align: 'right' }],
-      }),
-    )),
+    answersFold,
     fold('How it was measured', blocks(
       block({
         kicker: 'How it was measured', period: false, allowEmpty: true, reserve: 200, queries: () => [Q.measurement(id), Q.splits(id)],
@@ -2152,14 +2164,7 @@ function measurementPage(s) {
           { key: 'tables', label: 'Tables' }, { key: 'indexes', label: 'Indexes' }, { key: 'notMade', label: 'Not made, and why' }],
       }),
     ),
-    fold('What the diagnosis found', blocks(
-      tableBlock({
-        kicker: 'Diagnosed issues', queries: () => [Q.issues(id)], hideEmpty: true, open: { entity: 'question', key: 'qid' },
-        what: 'What the diagnosis of this measurement’s wrong answers found: each issue in words, the kind of gap, who owns the fix, and the question it explains. The diagnosis prose is not stored; the run’s pull request or reply carries it.',
-        rows: ([rows]) => rows.map((r) => ({ ...r, issue: issueWords(r.issue_id), kind: GAP_WORDS[r.code] || cap(String(r.code || '').toLowerCase().replace(/[-_]/g, ' ')), who: OWNER[r.owner] || cap(String(r.owner || '').replace(/[-_]/g, ' ')) })),
-        columns: [{ key: 'qid', label: 'Question', format: questionText }, { key: 'issue', label: 'Issue' }, { key: 'kind', label: 'Kind of gap' }, { key: 'who', label: 'Who fixes it' }],
-      }),
-    )),
+    diagnosisFold,
   ]
 }
 
@@ -2551,7 +2556,8 @@ function queryTimes(id, { hideEmpty = false } = {}) {
         chips.querySelectorAll('button').forEach((x) => x.setAttribute('aria-pressed', String(x.dataset.key === on.key)))
         const list = choose(on)
         holder.replaceChildren(list.length ? plainTable(list, [
-          { label: 'Query', cell: queryLine },
+          // Query text is code: the page check reads `!= null` in it as a value the page failed to fill.
+          { label: 'Query', cell: (t) => h('code', { class: 'qline', text: queryLine(t) }) },
           counted ? { label: 'Runs in the workload', cell: (t) => t.times_run ?? '', num: true } : null,
           { label: 'Median time', cell: (t) => secs(t.median_ms) ?? '', num: true },
           { label: 'Noise band (fastest to slowest repeat)', cell: (t) => (t.max_ms == null && t.min_ms == null ? '' : t.min_ms == null ? secsRange(null, t.max_ms) : h('span', { class: 'withbar' }, bar(t.min_ms, t.max_ms ?? t.median_ms, maxBand, 'bar--band'), secsRange(t.min_ms, t.max_ms))) },
@@ -2562,7 +2568,7 @@ function queryTimes(id, { hideEmpty = false } = {}) {
           { label: 'Error', optional: true, cell: (t) => errorText(t.error) },
         ], { open: (t) => ['query', t.query_id], limit: 25 }) : state(on.key === 'stored' ? 'No query in this replay was answered from a stored table: every one ran live (raw data).' : on.key === 'errored' ? 'No query failed in this replay.' : 'No query to show.'))
       }
-      for (const f of filters) chips.append(h('button', { type: 'button', class: 'chip', 'data-key': f.key, onclick: () => (picked.set(KICKER, f.key), paint()) }, f.label, h('span', { text: String(choose(f).length) })))
+      for (const f of filters.filter((x) => x.key === 'all' || choose(x).length)) chips.append(h('button', { type: 'button', class: 'chip', 'data-key': f.key, onclick: () => (picked.set(KICKER, f.key), paint()) }, f.label, h('span', { text: String(choose(f).length) })))
       put(body, counted ? null : h('p', { class: 'missing', text: 'How often the workload runs each query was not stored with this replay (an older run did not record it), so each query counts once.' }),
         known === 'some' ? h('p', { class: 'missing', text: SOME_BYTES_NOTE }) : null, chips, holder)
       paint()

@@ -385,3 +385,5 @@ dfn.term:focus-visible::after { content: attr(data-plain); position: absolute; l
 /* The story of one answer, said in a sentence with its links, over the list it comes from. */
 .story-line { margin: 0 0 14px; font-size: 17px; line-height: 1.5; color: var(--ink); }
 .story-line a { color: var(--ink); }
+/* A query's text in a list: code, in the page's text size, wrapping. */
+code.qline { font-size: 12.5px; white-space: normal; overflow-wrap: anywhere; }
