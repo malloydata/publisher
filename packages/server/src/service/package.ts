@@ -1499,17 +1499,23 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
             extracts ? { packageName, environment: extracts } : undefined,
          );
 
-         return await Package.loadViaWorker(
-            environmentName,
-            packageName,
-            packagePath,
-            malloyConfig,
-            startTime,
-            manifestValidationTime,
-            dryRun,
-            versionId,
-            database,
-            refreshSchemas,
+         // Everything the load runs on the package's own sandbox (the data-file
+         // probe, an extract's DESCRIBE and collation reads) is its upkeep,
+         // never a query (package_sandbox_use.ts).
+         const config = malloyConfig;
+         return await withPackageSandboxUse({ upkeep: true }, () =>
+            Package.loadViaWorker(
+               environmentName,
+               packageName,
+               packagePath,
+               config,
+               startTime,
+               manifestValidationTime,
+               dryRun,
+               versionId,
+               database,
+               refreshSchemas,
+            ),
          );
       } catch (error) {
          // No caller ever holds a package whose load failed, so its own

@@ -3,19 +3,21 @@
 
 import { DuckDBConnection } from "@malloydata/db-duckdb";
 import { MalloyConfig } from "@malloydata/malloy";
-import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import "./connection";
+import { logger } from "../logger";
 import { kill } from "../test_helpers/duckdb_fatal_fake";
-import { closeMalloyConfig } from "./duckdb_hard_close";
+import { closeMalloyConfig, duckDBInstanceUse } from "./duckdb_hard_close";
 import {
    readDuckDBMemory,
    readDuckDBMemoryOf,
    resetDuckDBMemoryReaderForTesting,
 } from "./duckdb_instance_memory";
 import {
+   holdDuckDBInstanceOpen,
    openDuckDBInstances,
    withDuckDBIsolationScope,
 } from "./duckdb_instance_sharing";
@@ -304,6 +306,91 @@ describe("DuckDB instance memory", () => {
 
       const after = await readDuckDBMemoryOf([other], 10_000);
       expect(after?.read).toBe(1);
+   });
+
+   it("logs a native read failure once at warn with its code and instance, and counts the instance at its last reading", async () => {
+      const sandbox = await sandboxOf(packageConfig());
+      await holdTable(sandbox, 100_000);
+      const entry = listed(sandbox);
+      const first = await readDuckDBMemoryOf([entry], 10_000);
+      const instance = entry.activeDB.instance as unknown as {
+         connect(): Promise<unknown>;
+      };
+      const connect = instance.connect;
+      instance.connect = () => Promise.reject(new Error("connect refused"));
+      const warn = spyOn(logger, "warn");
+      const debug = spyOn(logger, "debug");
+      try {
+         const failed = await readDuckDBMemoryOf([entry], 10_000);
+         expect(failed?.leftOut).toBe(1);
+         expect(failed?.bytesByOwner.get("package")).toBe(
+            first?.bytesByOwner.get("package") ?? -1,
+         );
+         await readDuckDBMemoryOf([entry], 10_000);
+
+         const warned = warn.mock.calls.filter(([message]) =>
+            String(message).startsWith(
+               "Reading a DuckDB instance's memory failed",
+            ),
+         );
+         expect(warned).toHaveLength(1);
+         // The logger's overloads type a call as one object; ours passes fields second.
+         const fields = (warned[0] as unknown[])[1] as Record<string, unknown>;
+         expect(typeof fields.errorCode).toBe("string");
+         expect(typeof fields.instance).toBe("number");
+         // The message never reaches the log, only its code.
+         expect(JSON.stringify(fields)).not.toContain("connect refused");
+         expect(
+            debug.mock.calls.filter(([message]) =>
+               String(message).startsWith(
+                  "Reading a DuckDB instance's memory failed",
+               ),
+            ),
+         ).toHaveLength(1);
+      } finally {
+         warn.mockRestore();
+         debug.mockRestore();
+         instance.connect = connect;
+      }
+   });
+
+   it("logs nothing for a read skipped past its budget", async () => {
+      const sandbox = await sandboxOf(packageConfig());
+      const entry = listed(sandbox);
+      const warn = spyOn(logger, "warn");
+      try {
+         await readDuckDBMemoryOf([entry], 0);
+         expect(
+            warn.mock.calls.filter(([message]) =>
+               String(message).includes("memory"),
+            ),
+         ).toEqual([]);
+      } finally {
+         warn.mockRestore();
+      }
+   });
+
+   it("counts an instance with no bound wrapper (still opening) as busy, and never connects to it", async () => {
+      const config = packageConfig();
+      const sandbox = await sandboxOf(config);
+      const entry = listed(sandbox);
+      // Another holder keeps the instance open while its only wrapper is
+      // released: open, but with no wrapper bound, as during a first open's
+      // preload.
+      const unpin = holdDuckDBInstanceOpen(entry.activeDB, {});
+      expect(unpin).toBeDefined();
+      await closeMalloyConfig(config);
+      try {
+         expect(duckDBInstanceUse(entry.activeDB)?.wrappers).toEqual([]);
+         const connects = spyOnConnects(entry.activeDB);
+         const snapshot = await readDuckDBMemoryOf([entry], 10_000);
+         connects.restore();
+         expect(connects.count).toBe(0);
+         expect(snapshot?.busy).toBe(1);
+         expect(snapshot?.read).toBe(0);
+      } finally {
+         unpin?.();
+      }
    });
 
    it("never touches an instance that attached a catalog", async () => {

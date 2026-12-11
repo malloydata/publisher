@@ -20,8 +20,13 @@ import { closeMalloyConfig } from "./duckdb_hard_close";
 import { openDuckDBInstances } from "./duckdb_instance_sharing";
 import type { EnvironmentStore } from "./environment_store";
 import { Package } from "./package";
+import { writePackageFiles } from "../test_helpers/temp_package";
+import { duckDBInstanceUse } from "./duckdb_hard_close";
+import { Environment } from "./environment";
+import { parsePackageName } from "./identity";
 import {
    PACKAGE_SANDBOX_OPEN_TRIGGERS,
+   packageInstanceHasQueried,
    packageSandboxOpenTrigger,
    withPackageSandboxUse,
 } from "./package_sandbox_use";
@@ -330,6 +335,54 @@ describe("package sandbox opens", () => {
 
       expect(await opens("named_duckdb")).toBe(1);
       expect(await opens("connection_route")).toBe(0);
+   });
+
+   it("leaves a sandbox unqueried after a main-thread compile reads a new source's schema, and marks it on a query", async () => {
+      const root = packageDir();
+      const envPath = path.join(root, "env");
+      fs.mkdirSync(envPath, { recursive: true });
+      const env = await Environment.create("compileEnv", envPath, []);
+      await env.installPackage("pkg", async (stagingPath) =>
+         writePackageFiles(stagingPath, {
+            "model.malloy": 'source: raw is duckdb.sql("SELECT 1 AS a")\n',
+         }),
+      );
+      const pkg = await env.getPackage(parsePackageName("pkg"), false);
+      const sandbox = (await pkg.getMalloyConnection(
+         "duckdb",
+      )) as DuckDBConnection;
+      await withPackageSandboxUse({ upkeep: true }, () =>
+         sandbox.runSQL("SELECT 1"),
+      );
+      const instance =
+         DuckDBConnection.activeDBs[
+            (sandbox as unknown as { shareKey: string }).shareKey
+         ];
+      const queried = () =>
+         packageInstanceHasQueried(
+            instance,
+            duckDBInstanceUse(instance)?.wrappers ?? [],
+         );
+      expect(queried()).toBe(false);
+
+      // An edit at file scope adds a source the schema cache has not seen: its
+      // DESCRIBE runs on the sandbox.
+      const compiled = await env.compileSource(
+         "pkg",
+         "model.malloy",
+         'source: raw is duckdb.sql("SELECT 1 AS a")\n' +
+            'source: fresh is duckdb.sql("SELECT 42 AS fresh")\n',
+         false,
+         undefined,
+         "file",
+      );
+      expect(compiled.problems.filter((p) => p.severity === "error")).toEqual(
+         [],
+      );
+      expect(queried()).toBe(false);
+
+      await sandbox.runSQL("SELECT 42 AS answer");
+      expect(queried()).toBe(true);
    });
 
    it("reads the trigger from the enclosing scope, else from the name", () => {

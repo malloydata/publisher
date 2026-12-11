@@ -28,11 +28,13 @@
  * settles holds one instance open, not one more per scrape.
  */
 
+import { errorCodeOf } from "../error_code";
 import { logger } from "../logger";
 import {
    duckDBInstanceCarriesCatalog,
    duckDBInstanceUse,
    type DuckDBActiveInstance,
+   instanceIdOf,
    isDeadDuckDBInstance,
    isStrandedDuckDBInstance,
    withFreshDuckDBConnection,
@@ -92,6 +94,8 @@ const reading = new WeakSet<DuckDBActiveInstance>();
 let outstanding = 0;
 /** Whose pin holds an instance open during a read (duckdb_lockdown.ts records it). */
 const READER = {};
+/** Instances whose failed read was logged at warn already. */
+const warnedFailure = new WeakSet<DuckDBActiveInstance>();
 /** Why a read whose connect outlasted the budget ran no statement. */
 const PAST_BUDGET = new Error("DuckDB memory read past its budget");
 
@@ -115,8 +119,8 @@ export function readDuckDBMemory(): Promise<DuckDBMemorySnapshot | undefined> {
          return snapshot;
       })
       .catch((error: unknown) => {
-         logger.debug("Reading DuckDB instance memory failed", {
-            error: error instanceof Error ? error.message : String(error),
+         logger.warn("Reading DuckDB instance memory failed", {
+            errorCode: errorCodeOf(error),
          });
          return undefined;
       })
@@ -160,12 +164,7 @@ export async function readDuckDBMemoryOf(
    for (const { activeDB, owner } of instances) {
       const use = duckDBInstanceUse(activeDB);
       if (!use) return undefined;
-      const bytes = await bytesOf(
-         activeDB,
-         use.callsInFlight,
-         deadline,
-         snapshot,
-      );
+      const bytes = await bytesOf(activeDB, use, deadline, snapshot);
       bytesByOwner.set(owner, (bytesByOwner.get(owner) ?? 0) + bytes);
       if (owner === "package") {
          const queried = packageInstanceHasQueried(activeDB, use.wrappers)
@@ -182,7 +181,7 @@ export async function readDuckDBMemoryOf(
 /** `activeDB`'s bytes now, or at its last reading when it cannot be read now. */
 async function bytesOf(
    activeDB: DuckDBActiveInstance,
-   callsInFlight: number,
+   use: { wrappers: object[]; callsInFlight: number },
    deadline: number,
    snapshot: DuckDBMemorySnapshot,
 ): Promise<number> {
@@ -194,12 +193,20 @@ async function bytesOf(
    if (
       isDeadDuckDBInstance(activeDB) ||
       isStrandedDuckDBInstance(activeDB) ||
-      duckDBInstanceCarriesCatalog(activeDB)
+      duckDBInstanceCarriesCatalog(activeDB) ||
+      // Closing or closed: nothing holds it, so nothing is left to read.
+      activeDB.connections.length === 0
    ) {
       snapshot.leftOut += 1;
       return 0;
    }
-   if (callsInFlight > 0 || reading.has(activeDB)) {
+   // An instance with no bound wrapper is still opening (its preload's LOAD
+   // and SET statements run before the bind), so it counts as busy too.
+   if (
+      use.callsInFlight > 0 ||
+      use.wrappers.length === 0 ||
+      reading.has(activeDB)
+   ) {
       snapshot.busy += 1;
       return previous;
    }
@@ -237,6 +244,23 @@ async function bytesOf(
       release();
    });
    const outcome = await withinMs(read, remaining);
+   if (outcome && "error" in outcome && outcome.error !== PAST_BUDGET) {
+      // A native failure, not a budget skip: say so, once per instance at
+      // warn (a scrape every few seconds would repeat it), then at debug.
+      const fields = {
+         instance: instanceIdOf(activeDB),
+         errorCode: errorCodeOf(outcome.error),
+      };
+      if (warnedFailure.has(activeDB)) {
+         logger.debug("Reading a DuckDB instance's memory failed", fields);
+      } else {
+         warnedFailure.add(activeDB);
+         logger.warn(
+            "Reading a DuckDB instance's memory failed; it counts at its last reading",
+            fields,
+         );
+      }
+   }
    if (!outcome || "error" in outcome || !Number.isFinite(outcome.value)) {
       snapshot.leftOut += 1;
       return previous;
