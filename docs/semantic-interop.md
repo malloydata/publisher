@@ -225,8 +225,10 @@ finding arises only for a dbt import, the one front end with a `virtual()` step,
 to the dbt-named family, as decision 11 keeps dbt-only checks (`dbt-*`, name pending: Kyle). It
 carries no `fix`: no edit kind defined today expresses a file copy, so the advice goes in `why`, as
 the [check format](check-format.md#a-problem) says for a problem with no edit to offer. The importer
-switches the generated file to the virtual form only once that finding is clear, so no fixture test
-runs against the new handle before its data has moved. For a Snowflake, Databricks or Ossie import
+switches the generated file to the virtual form only once that finding is clear: in every fixture
+set and test, each place that holds the old key (a fixture file, a `fixture-set.json` default, an
+inline `fixture_rows` entry) has a counterpart under the new key. The old keys may stay. So no
+fixture test runs against the new handle before its data has moved. For a Snowflake, Databricks or Ossie import
 there is no such step: `conn.table('<path>')::T` is final, because inputs has no `virtual()`
 spelling for a plain table read ([inputs §2](inputs.md#2-contracts)).
 
