@@ -230,3 +230,37 @@ source: rolled is a extend {
       ).toEqual(["a"]);
    });
 });
+
+describe("a persisted view over a refused #(materialize) source", () => {
+   // `bad` is refused (column_name_case_collision); whether a sibling in its
+   // file plans must not change the view's outcome.
+   for (const sibling of [false, true]) {
+      it(`is refused upstream_table_unusable${sibling ? " beside a sibling that plans" : ""}`, async () => {
+         const { refused, names } = await refusedOf({
+            "m.malloy": `##! experimental { persistence }
+source: raw is duckdb.sql("SELECT 1 AS id, 'x' AS region")
+source: unlike is raw extend {
+  dimension: LOUD is upper(region)
+  dimension: loud is lower(region)
+}
+#(materialize)
+source: bad is unlike extend { primary_key: id }
+${
+   sibling
+      ? `#(materialize)
+source: good is raw extend { primary_key: id }
+`
+      : ""
+}source: s is bad extend {
+  #(materialize) name="pq_v"
+  view: v is { group_by: region; aggregate: n is count() }
+}
+`,
+         });
+         expect(names).not.toContain("s__v__view");
+         expect(
+            refused.filter((r) => r.name === "s__v__view").map((r) => r.reason),
+         ).toEqual([UPSTREAM_TABLE_UNUSABLE_REASON]);
+      });
+   }
+});
