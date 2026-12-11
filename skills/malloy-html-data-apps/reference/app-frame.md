@@ -243,7 +243,9 @@ nothing matches, and has an info mark that turns it over to "How it's made".
 | `blocks(...)` | Lays blocks out: span-12 ones take the row, span-6 ones pair | |
 
 `rank`, `share`, `trend`, `watch` and `heat` take `where`, a Malloy condition that narrows that block alone
-(`where: "area_type = 'State'"` ranks the states and leaves out the regions beside them).
+(`where: "area_type = 'State'"` ranks the states and leaves out the regions beside them). It filters
+rows: the block puts it in the query's `where:`, so it takes a condition on dimensions. A condition on a
+measure (`where: "checklist_count > 0"`) fails there and is not supported.
 
 `S.run(view, state, opts)` writes a query over the source with the state's period and filters: `view` is a view the
 model names or a block in braces. `S.breakdownQuery`, `S.kpiQuery` and `S.seriesQuery` are what the blocks use.
