@@ -228,8 +228,9 @@ describe("#@ persist on a source plans as #(materialize)", () => {
          const { deprecated: none, ...expected } = materialize;
          expect(rest).toEqual(expected);
          expect(none).toEqual([]);
-         // A Publisher key on the line still warns, once per source.
-         expect(deprecated.length > 0).toBe(body.includes("{A} "));
+         // A Publisher key on the line still warns, once per source: only `s`
+         // carries one, so it alone warns, and a bare line warns nothing.
+         expect(deprecated).toEqual(body.includes("{A} ") ? ["s"] : []);
       });
    }
 
