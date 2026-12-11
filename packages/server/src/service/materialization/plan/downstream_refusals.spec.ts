@@ -293,3 +293,32 @@ source: rolled is a extend {
       ).toEqual(["a"]);
    });
 });
+
+describe("a rollup over a stored base in another file, in a model with an escaped import", () => {
+   it("builds over that base's table, the unrelated import left as written", async () => {
+      const { c } = await packages.plan({
+         "other.malloy": `source: other is duckdb.sql("SELECT 1 AS x")
+`,
+         "a.malloy": `${RAW}
+#(materialize)
+source: a is raw extend { dimension: cat2 is cat }
+`,
+         "m.malloy": `##! experimental { persistence }
+import "a.malloy"
+import "other\\u002emalloy"
+source: rolled is a extend {
+  #(rollup) grain=["cat"]
+  measure: total is amt.sum()
+}
+`,
+      });
+      const rollup = Object.values(c.tables).find((t) => t.kind === "rollup");
+      expect(
+         (
+            rollup as
+               | { overStoredBase?: { upstreamSourceIDs?: string[] } }
+               | undefined
+         )?.overStoredBase?.upstreamSourceIDs?.map((id) => id.split("@")[0]),
+      ).toEqual(["a"]);
+   });
+});
