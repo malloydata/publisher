@@ -28,7 +28,12 @@ import {
    installDuckDBInstanceSharing,
    withInstanceMemoryBounds,
 } from "./duckdb_instance_sharing";
-import { runInternalSQL, sandboxedDuckDBOptions } from "./duckdb_lockdown";
+import {
+   localLockedDuckDBOptions,
+   runInternalSQL,
+   sandboxedDuckDBOptions,
+} from "./duckdb_lockdown";
+import { duckDBInstanceOwnCap } from "./duckdb_instance_caps";
 import { applyLoadSessionSettings } from "./materialization/run/materialization_build_session";
 
 const GiB = 2 ** 30;
@@ -231,6 +236,48 @@ describe("a package sandbox, locked as it opens", () => {
    });
 });
 
+describe("a cap an operator's setupSQL sets", () => {
+   it.each([
+      ["an unlocked connection", (_root: string) => ({})],
+      [
+         "a connection locked around its setup",
+         (root: string) => localLockedDuckDBOptions(root),
+      ],
+   ])(
+      "is recorded for %s, and summed in place of the default",
+      async (_name, options) => {
+         installEnv({ PUBLISHER_MEMORY_MAX_BYTES: String(8 * GiB) });
+         installDuckDBInstanceSharing();
+         const root = fs.mkdtempSync(path.join(os.tmpdir(), "budget-setup-"));
+         const connection = new DuckDBConnection({
+            name: "warehouse",
+            databasePath: ":memory:",
+            setupSQL: "SET memory_limit = '3GiB'",
+            ...options(root),
+         });
+         try {
+            await runInternalSQL(connection, "SELECT 1");
+            const shareKey = (connection as unknown as { shareKey: string })
+               .shareKey;
+            const instance = DuckDBConnection.activeDBs[shareKey].instance;
+            expect(duckDBInstanceOwnCap(instance)).toBe(3 * GiB);
+            // Three such connections alone exceed 8 GiB; at the derived 512MiB
+            // they would not.
+            expect(
+               duckDBMemoryOvercommit(0, new Map([["environment", 3]]), [
+                  { owner: "environment", bytes: 3 * GiB },
+                  { owner: "environment", bytes: 3 * GiB },
+                  { owner: "environment", bytes: 3 * GiB },
+               ]),
+            ).toMatchObject({ committedBytes: 9 * GiB + 512 * MiB });
+         } finally {
+            await connection.close();
+            fs.rmSync(root, { recursive: true, force: true });
+         }
+      },
+   );
+});
+
 describe("duckDBMemoryCommitment", () => {
    const owners = (entries: [string, number][]) => new Map(entries);
 
@@ -244,10 +291,11 @@ describe("duckDBMemoryCommitment", () => {
                ["session", 0],
                ["unscoped", 0],
             ]),
-            loadedPackageCopies: 3,
+            unopenedSandboxes: 0,
             instanceLimitBytes: 256 * MiB,
             destinationLimitBytes: 2 * GiB,
             ceilingBytes: 4 * GiB,
+            detectedBytes: 4 * GiB,
          }),
       ).toEqual({
          instances: 7,
@@ -255,28 +303,34 @@ describe("duckDBMemoryCommitment", () => {
       });
    });
 
-   it("counts a sandbox for every loaded package copy whose own has not opened", () => {
+   it("adds a sandbox for every loaded copy whose own has not opened to the open ones", () => {
+      // An open sandbox of a version still draining after its unload, and a
+      // loaded version whose sandbox has not opened: two, not one.
       expect(
          duckDBMemoryCommitment({
             instancesByOwner: owners([["package", 1]]),
-            loadedPackageCopies: 110,
+            unopenedSandboxes: 1,
             instanceLimitBytes: 256 * MiB,
             destinationLimitBytes: 256 * MiB,
             ceilingBytes: 4 * GiB,
+            detectedBytes: 4 * GiB,
          }).instances,
-      ).toBe(111);
+      ).toBe(3);
    });
 
-   it("counts an uncapped instance at DuckDB's 80% default", () => {
+   it("counts an uncapped instance at 80% of what DuckDB detects, not of the ceiling", () => {
+      // memory.maxBytes of 1 GiB on an 8 GiB host: DuckDB sizes its default
+      // from the 8 GiB it detects.
       expect(
          duckDBMemoryCommitment({
             instancesByOwner: owners([["environment", 1]]),
-            loadedPackageCopies: 0,
+            unopenedSandboxes: 0,
             instanceLimitBytes: undefined,
             destinationLimitBytes: undefined,
-            ceilingBytes: 10 * GiB,
+            ceilingBytes: 1 * GiB,
+            detectedBytes: 8 * GiB,
          }).committedBytes,
-      ).toBe(2 * Math.floor(10 * GiB * 0.8));
+      ).toBe(2 * Math.floor(8 * GiB * 0.8));
    });
 });
 
@@ -308,7 +362,7 @@ describe("duckDBMemoryOvercommit", () => {
       });
       expect(
          duckDBMemoryOvercommit(
-            105,
+            0,
             new Map([
                ["environment", 3],
                ["destination", 1],

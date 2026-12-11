@@ -4,6 +4,7 @@
 import { lazyCounter, lazyInstrument, publisherMeter } from "../telemetry";
 
 import type { MemoryGovernorConfig } from "../config";
+import { errorCodeOf } from "../error_code";
 import { logger } from "../logger";
 
 /** Snapshot returned by {@link PackageMemoryGovernor.getStatus}. */
@@ -72,6 +73,8 @@ export class PackageMemoryGovernor {
    private lastSampledRss = 0;
    private lastSampledAt: number | null = null;
    private releaser: MemoryReleaser | null = null;
+   /** Successful RSS samples so far: an unload decision needs one of its own. */
+   private samples = 0;
    /** The clock release passes are timed by ({@link setReleaser}). */
    private releaseNow: () => number = Date.now;
    /** When back-pressure last activated, while it holds. */
@@ -204,7 +207,10 @@ export class PackageMemoryGovernor {
       // Asked at the unload decision, not at the pass's start: the flush and
       // squeeze before it may have cleared the pressure.
       const unload = (): boolean => {
+         const before = this.samples;
          this.tick();
+         // A failed sample is no fresh reading: nothing is unloaded on it.
+         if (this.samples === before) return false;
          return (
             this.backpressured &&
             episode !== null &&
@@ -222,7 +228,7 @@ export class PackageMemoryGovernor {
             await releaser({ unload });
          } catch (err) {
             logger.warn("PackageMemoryGovernor: a memory release pass failed", {
-               error: err,
+               errorCode: errorCodeOf(err),
             });
          }
          this.releasing = null;
@@ -260,6 +266,7 @@ export class PackageMemoryGovernor {
       }
       this.lastSampledRss = rss;
       this.lastSampledAt = Date.now();
+      this.samples++;
 
       if (!this.config.backpressureEnabled) {
          // Monitoring-only mode: sample for metrics, never flip the flag.

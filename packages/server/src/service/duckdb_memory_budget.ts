@@ -20,10 +20,12 @@ import {
    type DuckDBMemoryLimitSource,
    getDuckDBDestinationMemoryLimit,
    getDuckDBMemoryLimit,
+   detectedMemoryBytes,
    memoryCeiling,
    type MemoryCeilingSource,
 } from "../config";
 import { logger } from "../logger";
+import { duckDBInstanceOwnCap } from "./duckdb_instance_caps";
 import {
    openDuckDBInstances,
    openDuckDBInstancesByOwner,
@@ -41,15 +43,20 @@ export interface DuckDBMemoryCommitmentInput {
    instancesByOwner: ReadonlyMap<string, number>;
    /**
     * Package copies held in memory (unversioned packages and loaded
-    * versions): each opens a sandbox on its first statement, so the expected
-    * sandboxes are at least this many even before they open.
+    * versions) whose sandbox has not opened: each opens one on its first
+    * statement. A copy whose sandbox is open is among the open instances.
     */
-   loadedPackageCopies: number;
+   unopenedSandboxes: number;
    /** The `memory_limit` of an instance that is not a destination's; undefined under `off`. */
    instanceLimitBytes: number | undefined;
    /** The `memory_limit` of a storage destination's instance; undefined under `off`. */
    destinationLimitBytes: number | undefined;
    ceilingBytes: number;
+   /**
+    * The memory DuckDB detects on its own (the cgroup or host memory, not
+    * `memory.maxBytes`): an instance under `off` may reach 80% of it.
+    */
+   detectedBytes: number;
    /**
     * Open instances that set a cap of their own after they opened (an admin
     * load's session takes `admin.memoryLimit`), each counted in
@@ -70,13 +77,14 @@ export interface DuckDBMemoryCommitment {
  * for every loaded package copy whose own has not opened yet, and the
  * metadata store (not a db-duckdb instance, so not in the counts). An
  * instance under `off` is counted at DuckDB's own default, 80% of the
- * ceiling. Pure.
+ * memory it detects (`detectedBytes`), whatever the ceiling the sum is
+ * compared with. Pure.
  */
 export function duckDBMemoryCommitment(
    input: DuckDBMemoryCommitmentInput,
 ): DuckDBMemoryCommitment {
    const uncapped = Math.floor(
-      input.ceilingBytes * DUCKDB_DEFAULT_LIMIT_FRACTION,
+      input.detectedBytes * DUCKDB_DEFAULT_LIMIT_FRACTION,
    );
    const instanceCap = input.instanceLimitBytes ?? uncapped;
    const destinationCap = input.destinationLimitBytes ?? uncapped;
@@ -92,11 +100,7 @@ export function duckDBMemoryCommitment(
       if (owner === "destination") destinations += count;
       else if (owner !== "package") others += count;
    }
-   const sandboxes = Math.max(
-      byOwner.get("package") ?? 0,
-      input.loadedPackageCopies -
-         (input.ownCaps ?? []).filter((c) => c.owner === "package").length,
-   );
+   const sandboxes = (byOwner.get("package") ?? 0) + input.unopenedSandboxes;
    const metadataStore = 1;
    const ownCapped = input.ownCaps?.length ?? 0;
    const instances =
@@ -130,28 +134,11 @@ function bytesOf(size: string | undefined): number | undefined {
    }
 }
 
-/** Caps set on an open instance after it opened, by native instance. */
-const instanceOwnCaps = new WeakMap<object, number>();
-
-/**
- * Record that the native `instance` now runs under `memoryLimit` (a DuckDB
- * size), set after it opened: an admin load's session sets
- * `admin.memoryLimit`, which may exceed the derived general limit. The sum
- * counts that instance at this cap while it is open.
- */
-export function recordDuckDBInstanceMemoryLimit(
-   instance: object | undefined,
-   memoryLimit: string,
-): void {
-   const bytes = bytesOf(memoryLimit);
-   if (instance && bytes !== undefined) instanceOwnCaps.set(instance, bytes);
-}
-
-/** The open instances carrying a cap of their own ({@link recordDuckDBInstanceMemoryLimit}). */
+/** The open instances carrying a cap of their own (duckdb_instance_caps.ts). */
 function openOwnCaps(): { owner: string; bytes: number }[] {
    const caps: { owner: string; bytes: number }[] = [];
    for (const { activeDB, owner } of openDuckDBInstances()) {
-      const bytes = instanceOwnCaps.get(activeDB.instance as object);
+      const bytes = duckDBInstanceOwnCap(activeDB.instance as object);
       if (bytes !== undefined) caps.push({ owner, bytes });
    }
    return caps;
@@ -163,7 +150,7 @@ function openOwnCaps(): { owner: string; bytes: number }[] {
  * the settings, so `/status` can call it on every poll.
  */
 export function duckDBMemoryOvercommit(
-   loadedPackageCopies: number,
+   unopenedSandboxes: number,
    instancesByOwner: ReadonlyMap<string, number> = openDuckDBInstancesByOwner(),
    ownCaps: readonly { owner: string; bytes: number }[] = openOwnCaps(),
 ): DuckDBMemoryOvercommit | undefined {
@@ -171,10 +158,11 @@ export function duckDBMemoryOvercommit(
    const memoryLimit = getDuckDBMemoryLimit();
    const { instances, committedBytes } = duckDBMemoryCommitment({
       instancesByOwner,
-      loadedPackageCopies,
+      unopenedSandboxes,
       instanceLimitBytes: bytesOf(memoryLimit),
       destinationLimitBytes: bytesOf(getDuckDBDestinationMemoryLimit()),
       ceilingBytes: ceiling.bytes,
+      detectedBytes: detectedMemoryBytes(),
       ownCaps,
    });
    if (committedBytes <= ceiling.bytes) return undefined;
@@ -193,9 +181,9 @@ export function duckDBMemoryOvercommit(
  * memory ceiling; and log the limit in force either way.
  */
 export function warnIfDuckDBMemoryOvercommitted(
-   loadedPackageCopies: number,
+   unopenedSandboxes: number,
 ): void {
-   const over = duckDBMemoryOvercommit(loadedPackageCopies);
+   const over = duckDBMemoryOvercommit(unopenedSandboxes);
    if (!over) return;
    const mib = (bytes: number) => `${Math.round(bytes / (1024 * 1024))} MiB`;
    logger.warn(

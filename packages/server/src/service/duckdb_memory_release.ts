@@ -42,6 +42,7 @@ import {
    DuckDBInstance,
    type DuckDBConnection as NativeConnection,
 } from "@duckdb/node-api";
+import { errorCodeOf } from "../error_code";
 import { logger } from "../logger";
 import { lazyCounter } from "../telemetry";
 import {
@@ -113,15 +114,19 @@ export function isLockedConfigurationError(error: unknown): boolean {
  */
 export async function squeezeIdleInstances(
    targets: Iterable<SqueezeTarget>,
-): Promise<SqueezeOutcome> {
-   const outcome: SqueezeOutcome = {
+   { limit = Infinity }: { limit?: number } = {},
+): Promise<SqueezeOutcome & { lastAttempted?: number }> {
+   const outcome: SqueezeOutcome & { lastAttempted?: number } = {
       squeezed: 0,
       skippedBusy: 0,
       skippedLocked: 0,
       failed: 0,
       freedBytes: 0,
    };
+   let attempts = 0;
    for (const target of targets) {
+      // Only a squeeze costs work; a skip is a read of two flags.
+      if (attempts >= limit) break;
       if (target.locked()) {
          outcome.skippedLocked++;
          continue;
@@ -130,6 +135,8 @@ export async function squeezeIdleInstances(
          outcome.skippedBusy++;
          continue;
       }
+      attempts++;
+      outcome.lastAttempted = target.id;
       try {
          const { beforeBytes, afterBytes } = await target.squeeze();
          outcome.squeezed++;
@@ -143,7 +150,7 @@ export async function squeezeIdleInstances(
             outcome.failed++;
             logger.warn("Could not squeeze an idle DuckDB instance's memory", {
                instance: target.id,
-               error: error instanceof Error ? error.message : String(error),
+               errorCode: errorCodeOf(error),
             });
          }
       }
@@ -433,6 +440,27 @@ export function pickVersionToUnload(
       .sort((a, b) => a.lastUsedAt - b.lastUsedAt)[0];
 }
 
+/** At most this many instances are squeezed in one pass; the next pass goes on from there. */
+export const SQUEEZES_PER_PASS = 8;
+
+/** The instance id the last pass squeezed last: the next pass starts after it. */
+let squeezeCursor: number | undefined;
+
+/**
+ * `targets` in instance-id order, starting after `cursor` and wrapping, so a
+ * pass bounded by {@link SQUEEZES_PER_PASS} reaches every instance over
+ * successive passes. Pure.
+ */
+export function rotatedPast(
+   targets: Iterable<SqueezeTarget>,
+   cursor: number | undefined,
+): SqueezeTarget[] {
+   const sorted = [...targets].sort((a, b) => (a.id ?? 0) - (b.id ?? 0));
+   if (cursor === undefined) return sorted;
+   const at = sorted.findIndex((t) => (t.id ?? 0) > cursor);
+   return at <= 0 ? sorted : [...sorted.slice(at), ...sorted.slice(0, at)];
+}
+
 /** What one release pass did. */
 export interface MemoryReleaseOutcome {
    flushed: boolean;
@@ -470,7 +498,7 @@ export async function releaseDuckDBMemory(
       releases().add(1, { action: "flush" });
    } catch (error) {
       logger.warn("Could not flush DuckDB's allocator", {
-         error: error instanceof Error ? error.message : String(error),
+         errorCode: errorCodeOf(error),
       });
    }
    let targets: Iterable<SqueezeTarget> = [];
@@ -479,7 +507,13 @@ export async function releaseDuckDBMemory(
    } catch {
       // The instance cache was not where it is expected: nothing to squeeze.
    }
-   const squeeze = await squeezeIdleInstances(targets);
+   const squeeze = await squeezeIdleInstances(
+      rotatedPast(targets, squeezeCursor),
+      { limit: SQUEEZES_PER_PASS },
+   );
+   if (squeeze.lastAttempted !== undefined) {
+      squeezeCursor = squeeze.lastAttempted;
+   }
    if (squeeze.squeezed > 0) {
       releases().add(squeeze.squeezed, { action: "squeeze" });
    }
@@ -506,7 +540,7 @@ export async function releaseDuckDBMemory(
          logger.warn(
             "Could not unload a package version under memory pressure",
             {
-               error: error instanceof Error ? error.message : String(error),
+               errorCode: errorCodeOf(error),
             },
          );
       }

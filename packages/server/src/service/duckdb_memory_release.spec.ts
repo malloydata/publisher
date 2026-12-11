@@ -27,6 +27,8 @@ import {
    pickVersionToUnload,
    releaseDuckDBMemory,
    type SqueezeTarget,
+   rotatedPast,
+   SQUEEZES_PER_PASS,
    squeezeIdleInstances,
    squeezeNativeInstance,
    type UnloadCandidate,
@@ -60,6 +62,7 @@ describe("squeezeIdleInstances", () => {
          skippedLocked: 0,
          failed: 0,
          freedBytes: 42,
+         lastAttempted: 1,
       });
    });
 
@@ -106,6 +109,68 @@ describe("squeezeIdleInstances", () => {
          }),
       ]);
       expect(outcome).toMatchObject({ skippedLocked: 1, failed: 1 });
+   });
+});
+
+describe("a pass's bounded squeeze", () => {
+   it("squeezes at most the limit, and the next pass goes on after the last one", async () => {
+      const targets = Array.from({ length: 20 }, (_, i) =>
+         target({ id: i + 1 }),
+      );
+      const squeezedIds = (ts: typeof targets) =>
+         ts.filter((t) => t.squeezes > 0).map((t) => t.id);
+      const first = await squeezeIdleInstances(
+         rotatedPast(targets, undefined),
+         {
+            limit: 8,
+         },
+      );
+      expect(first.squeezed).toBe(8);
+      expect(squeezedIds(targets)).toEqual([1, 2, 3, 4, 5, 6, 7, 8]);
+      const second = await squeezeIdleInstances(
+         rotatedPast(targets, first.lastAttempted),
+         { limit: 8 },
+      );
+      expect(second.lastAttempted).toBe(16);
+      const third = await squeezeIdleInstances(
+         rotatedPast(targets, second.lastAttempted),
+         { limit: 8 },
+      );
+      // Wraps: 17 to 20, then 1 to 4 again.
+      expect(third.lastAttempted).toBe(4);
+      expect(targets.map((t) => t.squeezes)).toEqual([
+         2, 2, 2, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+      ]);
+   });
+
+   it("does not spend the limit on instances it skips", async () => {
+      const targets = [
+         target({ id: 1, locked: () => true }),
+         target({ id: 2, busy: () => true }),
+         target({ id: 3 }),
+      ];
+      expect(await squeezeIdleInstances(targets, { limit: 1 })).toMatchObject({
+         squeezed: 1,
+         skippedLocked: 1,
+         skippedBusy: 1,
+      });
+   });
+
+   it("bounds a real release pass to SQUEEZES_PER_PASS", async () => {
+      const targets = Array.from({ length: SQUEEZES_PER_PASS + 5 }, (_, i) =>
+         target({ id: 1000 + i }),
+      );
+      const outcome = await releaseDuckDBMemory(
+         {
+            flush: async () => {},
+            squeezeTargets: () => targets,
+            unloadCandidates: () => [],
+            unload: () => {},
+            now: () => 0,
+         },
+         { unload: () => false },
+      );
+      expect(outcome.squeeze.squeezed).toBe(SQUEEZES_PER_PASS);
    });
 });
 

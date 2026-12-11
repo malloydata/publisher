@@ -128,7 +128,10 @@ import {
    gateReadsOfSource,
    queryFilterReadsOfQuery,
 } from "./materialization";
-import { ownedDuckDBCallsInFlight } from "./duckdb_hard_close";
+import {
+   ownedDuckDBCallsInFlight,
+   ownsLiveDuckDBConnection,
+} from "./duckdb_hard_close";
 import { Package, upstreamWithdrawalSentences } from "./package";
 import { canonicalJson } from "./package_revision";
 import { applyLoadGates } from "./package_load_gates";
@@ -6493,13 +6496,18 @@ export class Environment {
    }
 
    /**
-    * Package copies held in memory, each with a DuckDB sandbox of its own once
-    * it runs a statement: the unversioned packages and every loaded version.
+    * Package copies held in memory whose sandbox has not opened yet (none
+    * built, or the one built closed): each opens one on its first statement.
+    * A copy whose sandbox is open is counted with the open instances instead.
     */
-   public loadedPackageCopyCount(): number {
-      return (
-         this.packages.size + (this.versionService?.cache.entries().length ?? 0)
-      );
+   public loadedPackageCopiesWithoutSandbox(): number {
+      const copies = [
+         ...this.packages.values(),
+         ...(this.versionService?.cache.entries() ?? []).map(([, , v]) => v),
+      ];
+      return copies.filter(
+         (copy) => !ownsLiveDuckDBConnection(copy.getMalloyConfig()),
+      ).length;
    }
 
    /**

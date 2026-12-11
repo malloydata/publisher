@@ -366,6 +366,15 @@ function containerMemoryCeiling(): {
 }
 
 /**
+ * The memory DuckDB itself detects for an instance with no `memory_limit`
+ * (the tightest cgroup limit, else the host's memory), whatever
+ * `memory.maxBytes` says: what an instance under `off` sizes its 80% from.
+ */
+export function detectedMemoryBytes(): number {
+   return containerMemoryCeiling().bytes;
+}
+
+/**
  * The memory the process may use: `memory.maxBytes` when set (the governor's
  * ceiling), else the container's cgroup limit, else the host's memory.
  */

@@ -74,7 +74,9 @@ describe("applyLoadSessionSettings", () => {
       );
       const { conn, sql } = recorder();
       await applyLoadSessionSettings(conn);
-      return sql;
+      // The open that keys the instance's lane comes first.
+      expect(sql[0]).toBe("SELECT 1");
+      return sql.slice(1);
    };
 
    it("caps a load at 1.5GB of memory and 6GiB of spill when the operator set no limit", async () => {
@@ -111,7 +113,7 @@ describe("applyLoadSessionSettings", () => {
       });
       const { conn, sql } = recorder();
       await applyLoadSessionSettings(conn);
-      expect(sql.slice(0, 2)).toEqual([
+      expect(sql.slice(1, 3)).toEqual([
          "SET memory_limit='2GB'",
          "SET max_temp_directory_size='20GB'",
       ]);

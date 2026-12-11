@@ -1404,7 +1404,9 @@ export class EnvironmentStore
          destinationSessionsReady();
          // Every configured package is loaded now: one sum of the DuckDB
          // instances' memory caps against the ceiling.
-         warnIfDuckDBMemoryOvercommitted(this.loadedPackageCopyCount());
+         warnIfDuckDBMemoryOvercommitted(
+            this.loadedPackageCopiesWithoutSandbox(),
+         );
          this.emitReadinessLine();
       } catch (error) {
          markNotReady();
@@ -2622,21 +2624,23 @@ export class EnvironmentStore
       if (this.initError) {
          status.initError = this.initError;
       }
-      const overcommit = duckDBMemoryOvercommit(this.loadedPackageCopyCount());
+      const overcommit = duckDBMemoryOvercommit(
+         this.loadedPackageCopiesWithoutSandbox(),
+      );
       if (overcommit) {
          status.duckdbMemoryOvercommit = overcommit;
       }
    }
 
    /**
-    * Package copies held in memory across every environment (unversioned
-    * packages and loaded versions), each with a sandbox once it runs a
-    * statement. Loads nothing.
+    * Package copies held in memory across every environment whose sandbox
+    * has not opened yet (Environment.loadedPackageCopiesWithoutSandbox).
+    * Loads nothing.
     */
-   public loadedPackageCopyCount(): number {
+   public loadedPackageCopiesWithoutSandbox(): number {
       let copies = 0;
       for (const environment of this.environments.values()) {
-         copies += environment.loadedPackageCopyCount();
+         copies += environment.loadedPackageCopiesWithoutSandbox();
       }
       return copies;
    }

@@ -394,6 +394,63 @@ describe("PackageMemoryGovernor releases memory under pressure", () => {
       expect(answers).toEqual([false, false]);
    });
 
+   it("does not unload when RSS fell during a sustained pass, before any other sample", async () => {
+      const rss = new FakeRssSampler(0.9 * ONE_GB);
+      let now = 0;
+      const gov = new PackageMemoryGovernor(makeConfig(), rss.sampler);
+      const answers: boolean[] = [];
+      let lower = false;
+      gov.setReleaser(
+         async ({ unload }) => {
+            // The squeeze freed enough; nothing has sampled since.
+            if (lower) rss.set(0.5 * ONE_GB);
+            answers.push(unload());
+         },
+         () => now,
+      );
+      gov.tick();
+      await gov.whenReleased();
+      now += SUSTAINED_PRESSURE_MS;
+      lower = true;
+      gov.tick();
+      await gov.whenReleased();
+      expect(answers).toEqual([false, false]);
+   });
+
+   it("does not unload on a sample that failed", async () => {
+      let fail = false;
+      const rss = 0.9 * ONE_GB;
+      let now = 0;
+      const gov = new PackageMemoryGovernor(makeConfig(), () => {
+         if (fail) throw new Error("no sample");
+         return rss;
+      });
+      const answers: boolean[] = [];
+      gov.setReleaser(
+         async ({ unload }) => {
+            answers.push(unload());
+         },
+         () => now,
+      );
+      gov.tick();
+      await gov.whenReleased();
+      now += SUSTAINED_PRESSURE_MS;
+      gov.tick(); // a pass, sustained
+      await gov.whenReleased();
+      now += RELEASE_INTERVAL_MS;
+      gov.setReleaser(
+         async ({ unload }) => {
+            fail = true;
+            answers.push(unload());
+         },
+         () => now,
+      );
+      gov.tick();
+      await gov.whenReleased();
+      expect(answers).toEqual([false, true, false]);
+      expect(gov.isBackpressured()).toBe(true);
+   });
+
    it("a started governor clears back-pressure as soon as a pass frees enough", async () => {
       const rss = new FakeRssSampler(0.9 * ONE_GB);
       const gov = new PackageMemoryGovernor(

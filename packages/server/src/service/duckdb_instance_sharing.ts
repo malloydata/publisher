@@ -86,8 +86,10 @@ import {
    recordInstancePin,
    relativeReadEntries,
    removeInstanceSecretDirectory,
+   runAsInternalStatement,
    runAsOperatorSetup,
 } from "./duckdb_lockdown";
+import { recordDuckDBInstanceMemoryLimit } from "./duckdb_instance_caps";
 import {
    refuseSetupLeftTransactionOpen,
    rollBackFailedSetup,
@@ -121,6 +123,39 @@ async function rollingBackFailedSetup(
          );
       }
       throw error;
+   }
+}
+
+const SETUP_MEMORY_LIMIT_SQL =
+   "SELECT current_setting('memory_limit') AS memory_limit";
+
+/**
+ * When a connection's setupSQL may have set the instance's `memory_limit`,
+ * record the limit in effect after it (duckdb_instance_caps.ts), so the
+ * memory sum counts the operator's cap rather than the one the instance
+ * opened with. Run in the setup, before any lock refuses a read of it.
+ * Best effort: a read that fails records nothing.
+ */
+async function recordSetupMemoryLimit(
+   connection: DuckDBConnectionInternals,
+): Promise<void> {
+   if (!/memory_limit|max_memory/i.test(connection.normalized.setupSQL ?? "")) {
+      return;
+   }
+   try {
+      const result = await runAsInternalStatement(SETUP_MEMORY_LIMIT_SQL, () =>
+         connection.runDuckDBQuery(SETUP_MEMORY_LIMIT_SQL),
+      );
+      const rows = (result as { rows?: { memory_limit?: unknown }[] }).rows;
+      const limit = rows?.[0]?.memory_limit;
+      if (typeof limit === "string") {
+         recordDuckDBInstanceMemoryLimit(
+            activeDBOf(connection)?.instance,
+            limit,
+         );
+      }
+   } catch {
+      // The sum keeps the instance's own default.
    }
 }
 
@@ -623,6 +658,7 @@ export function installDuckDBInstanceSharing(): void {
                }
             });
             await refuseOpenSetupTransaction(this);
+            await recordSetupMemoryLimit(this);
          });
          this.connectionSetupRan = true;
          return;
@@ -644,6 +680,7 @@ export function installDuckDBInstanceSharing(): void {
             this.connectionSetupRan = false;
             throw error;
          });
+         await recordSetupMemoryLimit(this);
       });
    };
 

@@ -312,6 +312,14 @@ function enter(connection: object): void {
    if (listeners) for (const listener of [...listeners]) listener();
 }
 
+/** Whether `owner` owns a DuckDB connection not yet closed ({@link ownDuckDBConnection}): a package copy whose sandbox exists. */
+export function ownsLiveDuckDBConnection(owner: object): boolean {
+   for (const connection of ownedBy.get(owner) ?? []) {
+      if (!(connection as unknown as Internals).closed) return true;
+   }
+   return false;
+}
+
 /** Native calls running or queued on the connections `owner` owns ({@link ownDuckDBConnection}). */
 export function ownedDuckDBCallsInFlight(owner: object): number {
    let calls = 0;
