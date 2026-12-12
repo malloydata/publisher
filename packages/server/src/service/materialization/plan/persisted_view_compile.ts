@@ -734,9 +734,11 @@ export async function tryCompilePersistedViewCompanion(args: {
  * `#@ persist` synonym), in this model's file or another model file of the
  * package, with the stored bases it reads ({@link storedMaterializeUpstreams},
  * `stored`, by the build sourceID; each base's copy re-rooted on its build
- * source). A base declared in another file is substituted only when this
- * model imports that file itself: a base reached only through another
- * file's import is not, and its downstream has no stored variant. Those
+ * source). A `#(materialize)` base declared in another file is substituted
+ * only when this model imports that file itself: one reached only through
+ * another file's import is not, and its downstream is refused. A `#@
+ * persist` base reached that way is read through pass-through copies of
+ * the files between (`passThroughCopies`, stored_base_copy.ts). Those
  * over a stored upstream whose table they cannot read (another zone, a
  * missing copy, a refused base) are `unusable`, and refused at plan.
  */
