@@ -150,13 +150,12 @@ checkpoint and the choice of the next step come in a message of their own after 
   | The app | http://localhost:4000/environments/default/packages/feederwatch/ |
   | The logs | see step 4 in `reference/part1-steps.md` |
 
-  Once `index.malloy` exports the sources (from step 2c on), every other model file is private.
-  Its code view (`?view=code`) works, but its **Model** page only says "This file is private:
-  people query its sources through index.malloy", with a link to the published source. And the
-  package page no longer lists it under **Models**. So from step 2c on, every `show.url` and
-  every link you give for fields, views, running a view, or the Malloy and SQL buttons is the
-  model page of a published source (`index.malloy?source=<source>`). Never send the person to a
-  private file's **Model** page, or to the package page to click a model file.
+  Every model file but `index.malloy` is private to the package, from setup on: `index.malloy`
+  says which sources people and agents may query. Show a private file only as code
+  (`?view=code`). In watch mode the package page lists it under **Models** and opens it on its
+  **Code** tab. Every `show.url` and every link you give for fields, views, running a view, or
+  the Malloy and SQL buttons is the model page of a published source
+  (`index.malloy?source=<source>`). Never send the person to a private file's **Model** page.
 
   Use a source name `list_packages` or `get_context` returned. Never send the person to the
   server's log or to an `/api/` address. When a log line or an API answer matters, such as who

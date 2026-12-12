@@ -36,12 +36,11 @@ Build nothing yet: the person sees the data, then the starter, before anything c
   one table as the model describes it. Next, I build the model into this same file.
 - Say also, in one or two plain sentences, what the two model files are: `feederwatch.malloy`
   holds the model and is private to the package; `index.malloy` is the package's front door,
-  which says which sources people and agents may query. So the **Model** tab of
-  `feederwatch.malloy` only points to `index.malloy`, and its **Code** tab is where to watch the
-  model being written.
+  which says which sources people and agents may query. The file's **Code** tab is where to
+  watch the model being written.
 - `show.summary`: "This is where we start: one source over the file, and a count of rows." and
-  "`feederwatch.malloy` is private: `index.malloy` says which sources people and agents may
-  query, so this file's **Model** tab points there."
+  "`feederwatch.malloy` is private to the package: `index.malloy` says which sources people
+  and agents may query."
 - The list:
   1. Under **Models**, click `feederwatch.malloy`. It opens on its **Code** tab.
   2. Read the code: one `source:` and a count of rows.
@@ -57,8 +56,8 @@ Before you start, write the working state (SKILL.md, "Update the tour bar"):
   mode the code view reloads on each save, so the person watches the file fill in. This file is
   private, so its page is for code only: never point the person at its **Model** button.
 - `show.summary`: "I'm building the model into `feederwatch.malloy`. Watch the code fill in as
-  I save." and "This file is private, so its **Model** tab points to `index.malloy`, which says
-  which sources people and agents may query."
+  I save." and "This file is private to the package: `index.malloy` says which sources people
+  and agents may query."
 - `show.working`: `label` "Building the model, about 5 minutes", `meanwhile` "Open
   data/species.parquet and data/sites.parquet to see the other two tables.", `since` now.
 
@@ -151,7 +150,7 @@ step 4 shows that search.
 ### 2d. A tour of the finished model
 
 Write the next page without `working`, on the model page of the published source, not on
-`feederwatch.malloy` (a private file, whose **Model** page only links to the published one).
+`feederwatch.malloy` (a private file: show it only as code).
 Give the plain words, the four fields by name and the `#(doc)` lines above in the chat as you
 show this page. The names below are the ones you wrote in `modeling-notes.md`.
 

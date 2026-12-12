@@ -66,7 +66,7 @@ The names in it are examples: use the ones the person's model has.
   {"current": "model", "done": ["setup"],
    "show": {"url": "http://localhost:4000/default/feederwatch/feederwatch.malloy?view=code",
             "summary": ["I'm building the model into `feederwatch.malloy`. Watch the code fill in as I save.",
-                        "This file is private, so its **Model** tab points to `index.malloy`, which says which sources people and agents may query."],
+                        "This file is private to the package: `index.malloy` says which sources people and agents may query."],
             "working": {"label": "Building the model, about 5 minutes",
                         "meanwhile": "Open data/species.parquet and data/sites.parquet to see the other two tables.",
                         "since": "2026-12-11T15:04:00Z"},

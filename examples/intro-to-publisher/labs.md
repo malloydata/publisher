@@ -191,8 +191,8 @@ builds it in several minutes, and tells you when it is done.
    `SUBNATIONAL1_CODE` for the state and `HOW_MANY` for the count.
 2. **The starter model.** On the package page, under **Models**, click `feederwatch.malloy`: one
    source, and a count of rows. This is where you start. This file is private to the package:
-   `index.malloy` says which sources people and agents may query. So this file's **Model** tab
-   only points to `index.malloy`, and its **Code** tab shows the model as it is written.
+   `index.malloy` says which sources people and agents may query. Its **Code** tab shows the
+   model as it is written.
 3. **The model.** The agent builds the model into that same file, without stopping to ask. The
    page shows the file's code, which fills in as the agent saves, and the tour bar says it is
    working and for how long. The data raises choices, such as whether to keep counts
