@@ -506,7 +506,7 @@ Ossie as the default dbt input are in
 behind `##! experimental.virtual_source`. Every annotation, directory, command and code this section
 introduces is a sketch, and none of them is in [the names](#the-names) yet. The section refines three
 parts of this plan: the column pins the importer writes (and the
-binding-shape open question, now decided), unit tests ([governance](#governance-tests-contracts-seeds)), and the typed default
+binding-shape open question, now proposed), unit tests ([governance](#governance-tests-contracts-seeds)), and the typed default
 behind override sources ([variance](#variance-per-tenant-compilation)).
 
 ### One declaration, three uses
