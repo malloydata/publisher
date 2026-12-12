@@ -65,6 +65,8 @@ export class SchemaRefetches<A> {
       }
       // The load this refetch is for: its statements run under its signal.
       const signal = currentSessionScope()?.signal;
+      // A load already cancelled reads nothing and shares nothing.
+      signal?.throwIfAborted();
       const answers = new Map<string, Promise<A | undefined>>();
       const toRefetch: string[] = [];
       /** Whether `entry` was read for another load, since cancelled. */
@@ -88,6 +90,10 @@ export class SchemaRefetches<A> {
          );
       /** `key` read again for this load, or a read again another load began. */
       const readAgain = (key: string): Promise<A | undefined> => {
+         // This load was cancelled too: it answers its cancel, rather than
+         // start a read under a signal already aborted, which would leave a
+         // dead entry for the next load to find.
+         if (signal?.aborted) return Promise.reject(signal.reason);
          const current = recent.get(key);
          if (
             current &&

@@ -157,4 +157,56 @@ describe("SchemaRefetches", () => {
       // One read again, which the second sharer joined.
       expect(reads).toBe(2);
    });
+
+   it("reads nothing again for a sharer cancelled as well, and leaves its entry for the next load", async () => {
+      const conn = connection();
+      const time = clock();
+      const refetches = new SchemaRefetches<string>(60_000, time.now);
+      const owner = new AbortController();
+      const sharer = new AbortController();
+      let reads = 0;
+      const read = (signal: AbortSignal) => async () => {
+         reads += 1;
+         if (reads === 1) {
+            await new Promise((r) =>
+               signal.addEventListener("abort", () => r(undefined)),
+            );
+            return new Map([["t", "canceling statement due to user request"]]);
+         }
+         return new Map([["t", "fresh"]]);
+      };
+      const fetchUnder = (signal: AbortSignal) =>
+         withSessionScope({ signal }, () =>
+            refetches.fetch(conn, ["t"], 0, read(signal)),
+         );
+      const owning = fetchUnder(owner.signal);
+      const sharing = fetchUnder(sharer.signal);
+      const why = new Error("client disconnected");
+      sharer.abort(why);
+      owner.abort(new Error("client disconnected"));
+      await owning;
+      await expect(sharing).rejects.toBe(why);
+      expect(reads).toBe(1);
+      // A later load is not handed a read under a cancelled signal.
+      const later = await fetchUnder(new AbortController().signal);
+      expect(later.get("t")).toBe("fresh");
+      expect(reads).toBe(2);
+   });
+
+   it("refuses a fetch for a load already cancelled", async () => {
+      const refetches = new SchemaRefetches<string>(60_000, clock().now);
+      const cancelled = new AbortController();
+      const why = new Error("cancelled");
+      cancelled.abort(why);
+      let reads = 0;
+      await expect(
+         withSessionScope({ signal: cancelled.signal }, () =>
+            refetches.fetch(connection(), ["t"], 0, async () => {
+               reads += 1;
+               return new Map([["t", "fresh"]]);
+            }),
+         ),
+      ).rejects.toBe(why);
+      expect(reads).toBe(0);
+   });
 });
