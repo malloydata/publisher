@@ -82,6 +82,8 @@ export const PROBES: Record<string, (context: SettingsContext) => unknown> = {
    port: () => readiness().port,
    host: () => settings.get("host"),
    rateLimit: () => settings.get("rateLimit"),
+   contractLargeColumns: () => settings.get("contractLargeColumns"),
+   contractLocationRoots: () => settings.get("contractLocationRoots"),
    frameAncestors: () => parseFrameAncestors(settings.get("frameAncestors")),
    callerHeader: () => callerHeaderName(),
    versionPromotion: () => getVersionPromotionMode(),
@@ -166,6 +168,9 @@ export const PROBES: Record<string, (context: SettingsContext) => unknown> = {
    "memory.checkIntervalMs": () => getMemoryGovernorConfig()?.checkIntervalMs,
    "memory.backpressureEnabled": () =>
       getMemoryGovernorConfig()?.backpressureEnabled,
+   "memory.stuckReadinessAfterMs": () =>
+      getMemoryGovernorConfig()?.stuckReadinessAfterMs,
+   "memory.stuckExitAfterMs": () => getMemoryGovernorConfig()?.stuckExitAfterMs,
    "packageLoad.workers": () => getPackageLoadWorkerCount(),
    "packageLoad.jobTimeoutMs": () => settings.get("packageLoad.jobTimeoutMs"),
    "packageLoad.schemaCacheBytes": () => getPackageLoadSchemaCacheBytes(),

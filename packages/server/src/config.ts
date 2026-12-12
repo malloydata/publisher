@@ -207,6 +207,10 @@ export interface MemoryGovernorConfig {
    checkIntervalMs: number;
    /** When false, the governor samples and emits metrics but never rejects: a monitoring-only rollout. */
    backpressureEnabled: boolean;
+   /** How long back-pressure on native memory, with nothing in flight and RSS not falling, lasts before readiness fails. `0` turns the stuck rule off. */
+   stuckReadinessAfterMs: number;
+   /** How long readiness fails on a stuck governor before the process exits. `0` keeps it running, unready. */
+   stuckExitAfterMs: number;
 }
 
 /**
@@ -224,6 +228,8 @@ export const getMemoryGovernorConfig = (): MemoryGovernorConfig | null => {
    const lowWaterFraction = settings.get("memory.lowWaterFraction");
    const checkIntervalMs = settings.get("memory.checkIntervalMs");
    const backpressureEnabled = settings.get("memory.backpressureEnabled");
+   const stuckReadinessAfterMs = settings.get("memory.stuckReadinessAfterMs");
+   const stuckExitAfterMs = settings.get("memory.stuckExitAfterMs");
 
    // The one rule across settings here; each value's own range is its type's.
    if (lowWaterFraction >= highWaterFraction) {
@@ -238,6 +244,8 @@ export const getMemoryGovernorConfig = (): MemoryGovernorConfig | null => {
       lowWaterFraction,
       checkIntervalMs,
       backpressureEnabled,
+      stuckReadinessAfterMs,
+      stuckExitAfterMs,
    };
 };
 
