@@ -266,32 +266,21 @@ source: daily is raw -> { where: category = $CAT; group_by: category; aggregate:
          `${RAW}#@ persist\nsource: passthrough is duckdb.table('rows.csv') extend { where: a > 0 }\n`,
       ],
       [
-         // A table base with only a measure added: Malloy plans nothing for
-         // it, and a run used to refuse every sibling's build over it.
          "a table base with a measure",
          `${RAW}#@ persist\nsource: passthrough is duckdb.table('rows.csv') extend { measure: n is count() }\n`,
       ],
    ])(
-      "a #@ persist on a shape Malloy does not plan: %s",
+      "#@ persist on a table-shaped source loads, read as #(materialize): %s",
       async (_case, model) => {
-         const message = await loadError(model);
-         expect(message).toContain('#@ persist source "passthrough"');
-         expect(message).toContain("[persist-not-materializable]");
+         const pkg = await loadPackage(model);
+         expect(
+            Object.values(pkg.getBuildPlan()?.sources ?? {}).map((s) => [
+               s.name,
+               s.origin,
+            ]),
+         ).toContainEqual(["passthrough", "materialize"]);
       },
       { timeout: 30000 },
-   );
-
-   it(
-      "names #(materialize) as the fix",
-      async () => {
-         const model = `${RAW}#@ persist\nsource: passthrough is duckdb.table('rows.csv') extend { where: a > 0 }\n`;
-         const on = await withMaterialize(() => loadError(model));
-         expect(on).toContain(
-            "Mark a table-shaped source `#(materialize)` instead, which stores a table-shaped source as well as a query-shaped one",
-         );
-         expect(on).toContain("[persist-not-materializable]");
-      },
-      { timeout: 60000 },
    );
 });
 
@@ -319,13 +308,13 @@ describe("a source over author SQL on a managed connection", () => {
       ]);
 
    it(
-      "is refused at load in the database tier, with persist-not-built",
+      "is refused at load in the database tier, with materialize-not-built",
       async () => {
          managed();
          const pkg = await loadPackage(
             `${RAW}#@ persist name="t"\n${ROLLUP}\n`,
          );
-         const [warning] = coded(pkg, "persist-not-built");
+         const [warning] = coded(pkg, "materialize-not-built");
          expect(warning).toMatchObject({ severity: "warn", subject: "daily" });
          expect(warning.message).toContain(
             "it reads source 'raw', which is an .sql() source, and its connection 'duckdb' is a managed database",
@@ -357,7 +346,7 @@ describe("a source over author SQL on a managed connection", () => {
 source: lab_sql is duckdb.sql("""SELECT 'A' AS category""")
 `,
          );
-         const [warning] = coded(pkg, "persist-not-built");
+         const [warning] = coded(pkg, "materialize-not-built");
          expect(warning.subject).toBe("lab_sql");
          expect(warning.message).toContain(
             "cannot be materialized: it is an .sql() source, and its connection",
@@ -511,7 +500,7 @@ source: v2 is raw extend { where: amount > 0 }
                .split("\n")
                .filter((l) => l.includes("[materialization-table-collision]"));
             expect(
-               lines.some((l) => l.includes('#@ persist source "v1"')),
+               lines.some((l) => l.includes('#(materialize) on source "v1"')),
             ).toBe(true);
             expect(lines.some((l) => l.includes('source "v2"'))).toBe(true);
          });

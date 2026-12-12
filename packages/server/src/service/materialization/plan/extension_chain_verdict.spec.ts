@@ -706,6 +706,22 @@ source: unstored is p extend { dimension: big is amount > 1 }
    );
 
    it(
+      "deltas a query over a #@ persist source on the watermark its query computes",
+      async () => {
+         // Both tables hold the watermark as a column of a query's output,
+         // so nothing about how the parent computed it is compared again.
+         const { c } = await packages.plan(`${TWO_TIMES}
+#@ persist refresh="incremental" watermark="loaded_at"
+source: a is ev2 -> { group_by: id, loaded_at is ingest_time }
+#@ persist refresh="incremental" watermark="loaded_at"
+source: b is a -> { group_by: loaded_at, id }
+`);
+         expect(modeOf(c).get("b")).toEqual(DELTA);
+      },
+      { timeout: 60000 },
+   );
+
+   it(
       "compares across files too",
       async () => {
          const { c } = await packages.plan({

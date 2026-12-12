@@ -84,6 +84,8 @@ measured locally", has the rule and its sources.
    demo's: never read the measured saving as "not worth the build".
    A confirm replay that no stored table answered, or that failed on every
    call, leaves the candidate `undecided`: it measured the model as it was.
+   So does a replay whose comparison file cannot be read: an unread
+   comparison is not a pass.
    R names the likely causes; fix the one that applies and confirm again.
    The latest confirm replay's outcome is the candidate's status.
    When the candidate is published as a separate test package or version

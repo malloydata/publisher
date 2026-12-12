@@ -4,20 +4,20 @@
       {
         "code": "deprecated-persist-keys",
         "key": "name",
-        "message": "#@ persist source \"q\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written. This will fail the load in a future release",
+        "message": "#@ persist source \"q\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. This will fail the load in a future release",
         "model": "uxp.malloy",
         "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"uxp_q\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "rewrite": "write `#(materialize) name=\"uxp_q\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
         "route": "@",
         "subject": "q"
       },
       {
         "code": "deprecated-persist-keys",
         "key": "name",
-        "message": "#@ persist source \"r\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written. This will fail the load in a future release",
+        "message": "#@ persist source \"r\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. This will fail the load in a future release",
         "model": "uxp.malloy",
         "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"uxp_r\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "rewrite": "write `#(materialize) name=\"uxp_r\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
         "route": "@",
         "subject": "r"
       }
@@ -36,10 +36,57 @@
       }
     ],
     "kinds": {
-      "q@<hammer>/uxp/uxp.malloy": "persist",
-      "r@<hammer>/uxp/uxp.malloy": "persist"
+      "q@<hammer>/uxp/uxp.malloy": "materialize",
+      "r@<hammer>/uxp/uxp.malloy": "materialize"
     },
-    "materializePlans": {},
+    "materializePlans": {
+      "q@<hammer>/uxp/uxp.malloy": {
+        "buildSourceName": "q__mat",
+        "columns": [
+          {
+            "column": "region",
+            "computed": false,
+            "dimension": "region"
+          }
+        ],
+        "persist": {
+          "name": "uxp_q"
+        },
+        "persistSynonym": true,
+        "sourceID": "q@<hammer>/uxp/uxp.malloy",
+        "sourceName": "q",
+        "storedColumns": [
+          {
+            "name": "region",
+            "type": "VARCHAR"
+          }
+        ],
+        "zoneFreeRows": true
+      },
+      "r@<hammer>/uxp/uxp.malloy": {
+        "buildSourceName": "r__mat",
+        "columns": [
+          {
+            "column": "order_date",
+            "computed": false,
+            "dimension": "order_date"
+          }
+        ],
+        "persist": {
+          "name": "uxp_r"
+        },
+        "persistSynonym": true,
+        "sourceID": "r@<hammer>/uxp/uxp.malloy",
+        "sourceName": "r",
+        "storedColumns": [
+          {
+            "name": "order_date",
+            "type": "DATE"
+          }
+        ],
+        "zoneFreeRows": true
+      }
+    },
     "rollupPlans": {},
     "sourceGateOutcomes": {
       "q@<hammer>/uxp/uxp.malloy": {
@@ -94,7 +141,7 @@
         "freshness": null,
         "modelPath": "uxp.malloy",
         "name": "q",
-        "origin": "persist",
+        "origin": "materialize",
         "preaggregate": null,
         "queryMetadata": null,
         "reads": [
@@ -123,7 +170,7 @@
         "freshness": null,
         "modelPath": "uxp.malloy",
         "name": "r",
-        "origin": "persist",
+        "origin": "materialize",
         "preaggregate": null,
         "queryMetadata": null,
         "reads": [
