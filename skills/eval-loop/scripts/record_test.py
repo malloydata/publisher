@@ -3690,7 +3690,7 @@ class NamesTest(unittest.TestCase):
         # The boxes name each batch by its value's id (boxes/store.py).
         names += [record.table_name(t, "xx-0123456789abcdef") for t in (
             "workload", "workload_item", "subject", "measurement_item", "scorecard", "search_verdict",
-            "comparison", "comparison_item")]
+            "comparison", "comparison_item", "search_need", "finding")]
         for n in names:
             self.assertLessEqual(len(n), 63, n)
         self.assertEqual({n.split("__")[0][4:] for n in names}, set(record.SCHEMA))

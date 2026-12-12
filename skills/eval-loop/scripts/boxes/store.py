@@ -4,7 +4,7 @@ The rows are record.py's: its SCHEMA, its writer (`record.write`, one CSV
 batch per value, named by the value's id) and its reader (`record.read_rows`).
 Where an existing table already holds a value it is used: a Measurement is a
 `measurement` row and its `tool_call`, `search_target` and `search_hit`
-rows; a Scorecard's needs are `retrieval_need` rows; a Candidate is a
+rows; a Scorecard's needs are `search_need` rows; a Candidate is a
 `candidate` row, its aims `candidate_target` rows and its diff a
 `model_edit` row; a Decision is a `decision` row. What no table held has its
 own table, appended to SCHEMA. Every row names the ids it came from.
@@ -138,13 +138,14 @@ class Store:
             "seq": n, "status": v["status"], "score": v["score"], "recall": v["recall"], "why": v["why"],
             "error": v["error"], "needs": v["needs"], "exact": v["exact"], "weaker": v["weaker"],
             "missed": v["missed"], "first_hits": v["first_hits"], "first_hits_ok": v["first_hits_ok"],
-            "missed_needs_json": j(v["missed_needs"]), "weaker_needs_json": j(v["weaker_needs"])}
+            "missed_needs_json": j(v["missed_needs"]), "weaker_needs_json": j(v["weaker_needs"]),
+            "targets_json": j(v.get("targets") or [])}
             for n, v in enumerate(sc.items, 1)])
-        # retrieval_need is keyed on the run, so it is written under the
-        # Measurement, and names the Scorecard it was scored in.
-        self.put("retrieval_need", sc.id, [{
-            "run_id": sc.measurement_id, "scorecard_id": sc.id, "target": self.target, "qid": v["qid"],
-            "attempt": 0, **n} for v in sc.items for n in v["need_rows"]])
+        # Keyed by the Scorecard, so two Scorecards of one Measurement keep
+        # their own needs. retrieval_need, keyed by run, is the answer run's.
+        self.put("search_need", sc.id, [{
+            "scorecard_id": sc.id, "measurement_id": sc.measurement_id, "target": self.target,
+            "qid": v["qid"], **n} for v in sc.items for n in v["need_rows"]])
         return sc.id
 
     def write_candidate(self, c: values.Candidate) -> str:
@@ -214,7 +215,8 @@ class Store:
     def scorecard(self, sid: str) -> values.Scorecard:
         r = self.one("scorecard", "scorecard", scorecard_id=sid)
         needs: dict[str, list[dict[str, Any]]] = {}
-        for n in self.rows("retrieval_need", scorecard_id=sid):
+        # A Scorecard written before search_need existed kept its needs in retrieval_need.
+        for n in self.rows("search_need", scorecard_id=sid) or self.rows("retrieval_need", scorecard_id=sid):
             needs.setdefault(n["qid"], []).append({k: n[k] for k in ("need", "kind", "found", "delivery",
                                                                      "miss_reason", "unmeasured")})
         items = [{"qid": v["qid"], "status": v["status"], "score": v["score"], "why": v["why"],
@@ -222,7 +224,8 @@ class Store:
                   "missed": v["missed"], "first_hits": v["first_hits"], "first_hits_ok": v["first_hits_ok"],
                   "missed_needs": json.loads(v["missed_needs_json"]),
                   "weaker_needs": json.loads(v["weaker_needs_json"]),
-                  "need_rows": needs.get(v["qid"], []), "recall": v["recall"]}
+                  "need_rows": needs.get(v["qid"], []), "recall": v["recall"],
+                  "targets": json.loads(v.get("targets_json") or "[]")}
                  for v in self.rows("search_verdict", scorecard_id=sid)]
         return values.Scorecard(
             instrument=r["instrument"], measurement_id=r["measurement_id"], key_id=r["key_id"],

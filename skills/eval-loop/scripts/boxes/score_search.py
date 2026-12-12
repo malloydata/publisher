@@ -70,7 +70,16 @@ def case_of(item: dict[str, Any], key: dict[str, Any]) -> dict[str, Any] | None:
 def undecided(qid: str, why: str, error: str | None = None) -> dict[str, Any]:
     return {"qid": qid, "status": UNDECIDED, "score": None, "why": why, "error": error,
             "needs": 0, "exact": 0, "weaker": 0, "missed": 0, "first_hits": 0, "first_hits_ok": 0,
-            "missed_needs": [], "weaker_needs": [], "need_rows": [], "recall": None}
+            "missed_needs": [], "weaker_needs": [], "need_rows": [], "recall": None, "targets": []}
+
+
+def target_outcome(t: dict[str, Any]) -> dict[str, Any]:
+    """What Diagnose reads of one target's outcome (target_outcomes.outcome):
+    what was searched, its first hit and whether that was needed, and the
+    needed fields it did not return."""
+    return {"index": t["index"], "target_type": t["target_type"], "search_text": t["search_text"],
+            "best_pick": t["best_pick"], "best_pick_ok": t["best_pick_ok"], "missing": t["missing"],
+            "absent": t["absent"], "not_found_ok": t["not_found_ok"]}
 
 
 def verdict(item: dict[str, Any], key: dict[str, Any] | None) -> dict[str, Any]:
@@ -111,7 +120,7 @@ def verdict(item: dict[str, Any], key: dict[str, Any] | None) -> dict[str, Any]:
             "needs": len(need_rows), "exact": len(exact), "weaker": len(weaker), "missed": len(missed),
             "first_hits": len(picks), "first_hits_ok": first_ok,
             "missed_needs": missed, "weaker_needs": weaker, "need_rows": need_rows,
-            "recall": row["recall"]}
+            "recall": row["recall"], "targets": [target_outcome(t) for t in targets]}
 
 
 def totals(verdicts: list[dict[str, Any]]) -> dict[str, Any]:
