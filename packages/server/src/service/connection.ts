@@ -3012,7 +3012,7 @@ export function buildEnvironmentMalloyConfig(
    if (origin === "connection" && !probe) {
       for (const [name, metadata] of assembled.metadata) {
          const pg = metadata.apiConnection.postgresConnection;
-         if (metadata.apiConnection.type !== "postgres" || !pg) continue;
+         if (metadata.apiConnection.type !== POSTGRES.type || !pg) continue;
          const limit = metadata.apiConnection.sessionLimit;
          if (metadata.proxy) {
             // Keyed as its tunnelled connection will be: the far end.
