@@ -4702,19 +4702,27 @@ class HistoryModelTest(unittest.TestCase):
             step("b", 1, "improve-quality", "ended", status="stopped", reason="too_few_targets")
             step("b", 2, "improve-quality", "started")
             step("b", 2, "improve-quality", "ended", status="done")
+            # a: the command that passed the second time was voided, so the first still stopped.
+            step("a", 1, "improve-quality", "started")
+            command("a", 2, "stopped", "exit 1", "Baseline, run a of check 1", "q-a-1a")
+            command("a", 3, "done", "", "Baseline, run a of check 1", "q-a-1a")
+            step("a", 3, "improve-quality", "voided", True, label="Baseline, run a of check 1", run_id="q-a-1a")
+            step("a", 1, "improve-quality", "ended", status="done")
         parts = {t: [] for t in record.SCHEMA}
         parts["step"] = [f"read_csv('{f}', all_varchar = true)" for f in sorted(d.glob("opt_step__*.csv"))]
         src = history_model.sources(parts, "t")
         run = lambda sql: subprocess.run(["duckdb", "-csv", "-noheader", "-c", sql], capture_output=True, text=True)  # noqa: E731
         r = run(f"select workflow_run_id || seq || '=' || status from ({src['steps']}) order by 1")
-        self.assertEqual(r.stdout.split(), ["b1=stopped", "b2=done", "f1=done", "f2=stopped", "o1=done", "o2=retried", "o3=done",
+        self.assertEqual(r.stdout.split(), ["a1=done", "a2=stopped", "a3=voided",
+                                            "b1=stopped", "b2=done", "f1=done", "f2=stopped", "o1=done", "o2=retried", "o3=done",
                                             "r1=done", "r2=retried", "r3=done", "r4=done",
                                             "s1=stopped", "s2=stopped"], r.stderr)
         # A kind takes its workflow step's status: a command that failed inside a workflow that ended done is
         # not a stop, whether it was run again or not.
         r = run("select workflow_run_id || '=' || status || ':' || coalesce(reason_label, '') "
                 f"from ({src['kind_status_labelled']}) order by 1")
-        self.assertEqual(r.stdout.splitlines(), ["b=done:", "f=done:", "o=done:", "r=done:", "s=stopped:the budget was reached"],
+        self.assertEqual(r.stdout.splitlines(), ["a=done:", "b=done:", "f=done:", "o=done:", "r=done:",
+                                                 "s=stopped:the budget was reached"],
                          r.stderr)
         # The timeline says which try measured, which was the first attempt, and keeps a diagnosis its own label.
         r = run(f"select seq || '=' || label || '|' || status from ({src['timeline']}) "

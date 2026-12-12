@@ -269,14 +269,15 @@ STEPS = f"""with g0 as (
       reason, run_id
     from g)
     -- `retried`: a command that stopped, and a later command of the same run
-    -- did the same thing and ended done: the same label, or, for a step
-    -- stored before labels, the same measurement. It is not a stop.
+    -- did the same thing and ended done, and was not voided: the same label,
+    -- or, for a step stored before labels, the same measurement. It is not a
+    -- stop.
     -- `voided`: a person said the step must not count (`void_why` says why).
     select s0.* exclude (status0),
       case when s0.voided then 'voided'
            when s0.command and s0.status0 = 'stopped' and exists (
              select 1 from s0 later where later.workflow_run_id = s0.workflow_run_id and later.seq > s0.seq
-               and later.command and later.status0 = 'done'
+               and later.command and later.status0 = 'done' and not later.voided
                and ((s0.label is not null and later.label = s0.label)
                     or (s0.label is null and nullif(s0.run_id, '') is not null and later.run_id = s0.run_id)))
            then 'retried' else s0.status0 end as status
