@@ -76,8 +76,21 @@ describe("a query request's own timeoutMs", () => {
       }
    });
 
+   it("is refused past the longest timer, though query.timeoutMs (the cap's default) is longer", () => {
+      const { restore } = installSettings({
+         env: { PUBLISHER_QUERY_TIMEOUT_MS: "2147483648" },
+      });
+      try {
+         expect(() => requestTimeoutMs(2_147_483_648)).toThrow(
+            "at most 2147483647",
+         );
+      } finally {
+         restore();
+      }
+   });
+
    it("is refused when not a whole number of milliseconds", () => {
-      for (const bad of [0, -5, 1.5, "100"]) {
+      for (const bad of [0, -5, 1.5, "100", null]) {
          expect(() => requestTimeoutMs(bad)).toThrow(BadRequestError);
       }
    });
