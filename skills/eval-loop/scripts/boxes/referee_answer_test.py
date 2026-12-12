@@ -30,7 +30,7 @@ NO_MODEL = mock.patch.object(rb, "claude", side_effect=AssertionError("a model w
 def chain(set_dir, runs, model):
     """Measure and Score each run of one model: one scorecard per run."""
     w = pin.workload(set_dir)
-    k = score_answer.keys(set_dir, w.id)
+    k = score_answer.goldens(set_dir, w.id)
     with NO_MODEL:
         return [score_answer.score(measure_answer.measure_run(d, w.items, F.subject(model), w.id, set_dir), k, w)
                 for d in runs]
@@ -123,7 +123,7 @@ class Referee(unittest.TestCase):
 
     def test_a_doubted_key_that_decides_it_leaves_it_undecided(self):
         old, c, d = self.both("doubt")
-        # Undecided, not dropped: a person repairs the key first.
+        # Undecided, not dropped: a person repairs the golden first.
         self.assertEqual((old["reason"], old["doubtedGoldens"], d.result), ("doubted_golden", ["keep"], "undecided"))
         self.assertEqual(old["haltWhy"], "net would be above 0 without the doubted question(s), and is not "
                                          "with them counted as the edit's losses")
@@ -131,7 +131,7 @@ class Referee(unittest.TestCase):
                          ["score_rises", "doubt_does_not_decide"])
         self.assertEqual([x["name"] for x in d.conditions if x["held"] is False], [])
         self.same_reasons(old, d)
-        # The doubted key is flagged on each candidate verdict, and counted.
+        # The doubted golden is flagged on each candidate verdict, and counted.
         self.assertTrue(all(v["doubted"] for s in self.cards["doubt"] for v in s.items if v["qid"] == "keep"))
         self.assertEqual(self.cards["doubt"][0].totals["working_tries"], 3)
 

@@ -189,7 +189,7 @@ class Formats(unittest.TestCase):
             config.load(make_set({"eval.toml": "", "eval.json": "{}"}))
 
     def test_an_unknown_key_is_refused(self):
-        # A guard bypass is not a key, so it cannot be switched on from a file.
+        # A guard bypass is not a golden, so it cannot be switched on from a file.
         with self.assertRaises(config.ConfigError) as e:
             config.load(make_set({"eval.toml": "[model]\nskip_golden_check = true\n"}))
         self.assertIn("'skip_golden_check' under [model]", str(e.exception))

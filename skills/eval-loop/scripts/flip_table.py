@@ -91,7 +91,7 @@ def verdicts(run: Path) -> dict[str, dict[str, Any]]:
             "reason": (e.get("reason") or "")[:200],
             "final_query": queries.get(e["qid"]),
             "final_givens": givens.get(e["qid"]),
-            # What the verdict was about: the question as sealed, and the key's
+            # What the verdict was about: the question as sealed, and the golden's
             # revision. A case whose question or key moved between two runs is
             # not the same case, and a "flip" across that edit is the edit.
             "golden_revision": e.get("golden_revision"),
@@ -100,7 +100,7 @@ def verdicts(run: Path) -> dict[str, dict[str, Any]]:
             # and not the other.
             "outcome": outcome(v),
             # None for neither, and for an answer that does not count (the
-            # judge says its key is wrong): it is in no pass rate.
+            # judge says its golden is wrong): it is in no pass rate.
             "passed": passed(v) if counts(e) else None,
             "judge_doubt": e.get("judge_doubt"),
         }
@@ -270,7 +270,7 @@ def retrieval_gate(ca: dict, cb: dict, la: str, lb: str,
                    allow: bool) -> int:
     """Refuse a pair whose runs used different retrievers.
 
-    Local retrieval is lexical when no embedding key is set. With a key, the
+    Local retrieval is lexical when no embedding key is set. With a golden, the
     server never answers lexically: it returns `indexing` or `error` instead,
     which reads as an empty or failed call. Either way the two arms searched
     differently, and the flips that produces read as a model
@@ -768,7 +768,7 @@ def main() -> int:
               "and one wrong one. The band says how much movement there is;\n"
               "  these say what it IS.\n")
         # The verdicts and the query diff, never the judge's reason: it quotes
-        # the key, and the conductor reads this console.
+        # the golden, and the conductor reads this console.
         for q in a_only + b_only:
             print(f"  {q}\n     {la}: {A[q]['verdict']}  ->  "
                   f"{lb}: {B[q]['verdict']}")

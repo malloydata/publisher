@@ -28,14 +28,14 @@ SKILL_MD = pathlib.Path(__file__).resolve().parents[3] / "eval-diagnose" / "SKIL
 #   package-skill  a guide the package ships in its default skill set (a file in the model repo)
 #   retrieval      Publisher's search (get_context) ranked or grouped wrong
 #   agent-skill    the shared answering skills, outside this repo
-#   dataset        the question, its key or its rubric
+#   dataset        the question, its golden or its rubric
 #   publisher      Publisher's query serving (a speed finding no edit here fixes)
 OWNERS = ("model", "package-skill", "retrieval", "agent-skill", "dataset", "publisher")
 # Who fixes a finding of each owner, in the words a person reads (the
 # history app shows them, through rules.json).
 OWNER_WORDS = {"model": "The model", "package-skill": "The package’s guide, in the model’s repository",
                "retrieval": "The search tool", "agent-skill": "The agent’s guidance (a skill)",
-               "dataset": "A person: the question, its key or its rubric", "publisher": "Publisher itself"}
+               "dataset": "A person: the question, its golden or its rubric", "publisher": "Publisher itself"}
 # The owners a finding of each kind may carry.
 OWNERS_BY_KIND = {
     "quality": ("model", "package-skill", "retrieval", "agent-skill", "dataset"),
@@ -204,7 +204,7 @@ def finding_key(target: str, code: str | None, component: str | None, subject: s
     """The same finding's name from run to run: its target, its cause (code
     and component) and what it is about (`subject`: the field, term or
     source). Two findings with one code about different fields get two
-    keys."""
+    goldens."""
     subj = re.sub(r"\s+", " ", str(subject or "")).strip().lower()
     return hashlib.sha256(f"{target}|{code or ''}|{component or ''}|{subj}".encode()).hexdigest()[:16]
 
@@ -252,7 +252,7 @@ def flip_class(reply: dict[str, Any]) -> tuple[str, str]:
 
 def failed_run(side: dict[str, Any]) -> bool:
     """A side of a flip the harness, not the answer, explains: an error,
-    contamination, or no verdict for any reason but the key's own state
+    contamination, or no verdict for any reason but the golden's own state
     (a judge reason starting `golden_`)."""
     if side.get("run_error") or side.get("contaminated"):
         return True

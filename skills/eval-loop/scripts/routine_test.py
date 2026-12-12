@@ -324,7 +324,7 @@ class Kinds(unittest.TestCase):
         self.assertEqual(code, routine.DONE)
         self.assertIn("--skip-golden-check", calls[ran.index("run")])
         self.assertIs(result["keysVerified"], False)
-        self.assertIn("the answer keys were not re-derived", result["reason"])
+        self.assertIn("the goldens were not re-derived", result["reason"])
 
     def test_with_a_truth_package_the_run_checks_its_keys(self):
         _, ran, _, calls = self.go("quality", None, {"run": lambda: self.answer_run(self.run_dir)})

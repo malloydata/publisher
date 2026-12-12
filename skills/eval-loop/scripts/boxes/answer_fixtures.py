@@ -19,7 +19,7 @@ from boxes import values
 import ledger  # noqa: E402
 import run_baseline as rb  # noqa: E402
 
-# Three working questions and one held out. Every key is a verified rubric,
+# Three working questions and one held out. Every golden is a verified rubric,
 # so the judge's saved reply decides each verdict.
 CASES = [{"qid": q, "question": f"question {q}?", "split": s,
           "golden": {"kind": "rubric", "rubric": "anything", "status": "verified"}}

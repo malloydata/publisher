@@ -37,7 +37,7 @@ from typing import Any, Callable, Iterable
 
 # --- field specs -------------------------------------------------------------
 #
-# required: the key must be PRESENT (None is a legal value where the schema
+# required: the golden must be PRESENT (None is a legal value where the schema
 # says "null when unknown" -- absence and null are different claims).
 # optional: may be present. Anything else is a write error.
 
@@ -169,8 +169,8 @@ EVENTS: dict[str, dict[str, set[str]]] = {
                      # order, whether they agreed, and why the judge was asked
                      # again (`low_confidence` or `verdict_changed`).
                      "scorer", "judge_votes", "judge_agree", "rejudge_reason",
-                     # The key's own status as the set states it, apart from
-                     # the judge's word about the key (`judge_doubt`); and a
+                     # The golden's own status as the set states it, apart from
+                     # the judge's word about the golden (`judge_doubt`); and a
                      # `judge_doubt` word outside the judge's four, dropped
                      # from `judge_doubt` and kept here so it is reported.
                      "golden_status", "judge_doubt_unknown"},
@@ -273,7 +273,7 @@ RUN_OPTIONAL = {"label", "effort", "environment", "package", "modelPath",
                 # before this, and is not the same field: it was never
                 # populated by this harness.
                 "maxTurns", "answererTimeout",
-                # The questions left out because their key cannot be scored.
+                # The questions left out because their golden cannot be scored.
                 "skippedUnscorable",
                 # How many attempts never reached a verdict for a reason that
                 # is the HARNESS's, not the model's. Both leave the denominator
@@ -359,7 +359,7 @@ RUN_OPTIONAL = {"label", "effort", "environment", "package", "modelPath",
 
 def dataset_sha(set_dir: pathlib.Path) -> str | None:
     """Content hash of the set: `cases.jsonl` plus `set.json`, with the sealed
-    held-out keys read back in (`cases_bytes`).
+    held-out goldens read back in (`cases_bytes`).
 
     Separate from the model's sha ON PURPOSE. A golden repair is not a model
     change, and one pin covering both would make every answer-key fix read as an
@@ -431,19 +431,19 @@ def read_jsonl(p: pathlib.Path) -> list[dict[str, Any]]:
     return [json.loads(l) for l in p.read_text().splitlines() if l.strip()]
 
 
-# --- the sealed held-out keys -------------------------------------------------
+# --- the sealed held-out goldens -------------------------------------------------
 #
 # A set's working copy (`cases.jsonl`, `gold/`) holds every question, and the
-# keys of its dev questions only. The keys of the holdout and test questions
+# keys of its dev questions only. The goldens of the holdout and test questions
 # are kept in `<set>/held-out/`: its `cases.jsonl` holds each question's key
 # fields and nothing else, and its `gold/` the derivation records. The
 # conductor may read the working copy and never the sealed folder
-# (eval-loop's concepts.md, "Who reads which key"). Every script that scores or
-# checks a key reads the set through `read_cases` and `gold_record`, which put
-# the sealed keys back.
+# (eval-loop's concepts.md, "Who reads which golden"). Every script that scores or
+# checks a golden reads the set through `read_cases` and `gold_record`, which put
+# the sealed goldens back.
 #
-# A working line that carries a key wins over the seal: a writer that read the
-# set through `read_cases` and wrote it back whole puts held-out keys in the
+# A working line that carries a golden wins over the seal: a writer that read the
+# set through `read_cases` and wrote it back whole puts held-out goldens in the
 # working file again, and `seal_set` moves them out the next time it runs.
 
 SEALED = "held-out"
@@ -472,7 +472,7 @@ def unseal(case: dict[str, Any], sealed: dict[str, dict[str, Any]]) -> dict[str,
 
 
 def read_cases(set_dir: pathlib.Path) -> list[dict[str, Any]]:
-    """The set's cases with every key in place, the sealed ones included. For
+    """The set's cases with every golden in place, the sealed ones included. For
     scripts only: what a script prints about a held-out case is a status."""
     f = set_dir / "cases.jsonl"
     if not f.is_file():
@@ -537,8 +537,8 @@ def unsealed_line(line: str, c: dict[str, Any], sealed: dict[str, dict[str, Any]
 
 def cases_bytes(set_dir: pathlib.Path) -> bytes:
     """The bytes `dataset_sha` hashes for `cases.jsonl`: the file as it reads
-    with every sealed key back in place. Sealing does not change a set's
-    version, whatever the layout of its lines, and a held-out key repair
+    with every sealed golden back in place. Sealing does not change a set's
+    version, whatever the layout of its lines, and a held-out golden repair
     does. A set sealed before the sealed record kept each original line
     hashes as it did then."""
     f = set_dir / "cases.jsonl"
@@ -558,13 +558,13 @@ def cases_bytes(set_dir: pathlib.Path) -> bytes:
 
 
 def seal_set(set_dir: pathlib.Path) -> int:
-    """Move the keys of the holdout and test questions out of the working
+    """Move the goldens of the holdout and test questions out of the working
     copy into `<set>/held-out/`. Idempotent; a line it does not change keeps
-    its bytes. Returns how many keys and records it moved; prints nothing.
+    its bytes. Returns how many goldens and records it moved; prints nothing.
 
-    A question whose split moved from held out to dev gets its key back: the
-    sealed key returns to its working line, and its derivation record and
-    rows file return to `gold/` and their path. A sealed key a working line
+    A question whose split moved from held out to dev gets its golden back: the
+    sealed golden returns to its working line, and its derivation record and
+    rows file return to `gold/` and their path. A sealed golden a working line
     still points to is never dropped."""
     work = set_dir / "cases.jsonl"
     if not work.is_file():
@@ -588,7 +588,7 @@ def seal_set(set_dir: pathlib.Path) -> int:
                     dst.parent.mkdir(parents=True, exist_ok=True)
                     src.replace(dst)
             else:
-                # Nothing to put back: keep the line, and any sealed key it
+                # Nothing to put back: keep the line, and any sealed golden it
                 # names, as they are.
                 lines.append(line)
                 if qid in old:
@@ -621,7 +621,7 @@ def seal_set(set_dir: pathlib.Path) -> int:
                 lines.append(line)
                 continue
         else:
-            lines.append(line)  # a held-out question with no key: nothing to seal
+            lines.append(line)  # a held-out question with no golden: nothing to seal
             continue
         rest = {k: v for k, v in c.items() if k not in KEY_FIELDS and k != "keySealed"}
         new = json.dumps({**rest, "keySealed": True}, ensure_ascii=False) + "\n"

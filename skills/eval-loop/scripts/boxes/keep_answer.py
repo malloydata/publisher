@@ -20,9 +20,9 @@ from boxes import decide_rules as dr
 
 # The keep rule's version. Bump it when a change can decide a recorded
 # candidate differently: R candidate --reopen allows a candidate decided by an
-# older version to be decided again. 2: a key doubted only with the edit
+# older version to be decided again. 2: a golden doubted only with the edit
 # counts as its loss and halts only when the decision hinges on it. 3: a
-# near match or an unsure judge is neither pass nor fail; a doubted key the
+# near match or an unsure judge is neither pass nor fail; a doubted golden the
 # decision hinges on leaves it undecided, not dropped; an edit that has
 # already lost is dropped without more runs.
 KEEP_RULE_VERSION = 3
@@ -48,7 +48,7 @@ def keep(split: dict[str, str | None], base: dict[str, Tally], cand: dict[str, T
 
     `split` is every case's split; `base` and `cand` each question's tally on
     each side; `answered` the questions any candidate run scored;
-    `doubted` the questions whose key the judge doubted on a candidate run,
+    `doubted` the questions whose golden the judge doubted on a candidate run,
     `doubted_base` on a base run, and `matched` for each doubted question
     the candidate runs that passed it. `other_pins` names the settings that
     moved besides the model ("one change"); `extra_rules` are appended after
@@ -73,25 +73,25 @@ def keep(split: dict[str, str | None], base: dict[str, Tally], cand: dict[str, T
         targets = [q for q in answered if not_passed(base, q) > 0]
     set_aside_targets = sorted(q for q in targets if q in set_aside)
     not_dev = sorted(q for q in targets if split.get(q) in ("holdout", "test"))
-    # Doubted keys (reference/keep-rule.md). A doubt clears when a candidate
-    # run matched that key: the key was reachable, so the doubt is the
+    # Doubted goldens (reference/keep-rule.md). A doubt clears when a candidate
+    # run matched that golden: the golden was reachable, so the doubt is the
     # model's ambiguity and the case counts by its results. A baseline match
     # does not clear it: an edit can change what an entity means and leave
-    # the old key behind. An uncleared doubt the judge also raised on a base
+    # the old golden behind. An uncleared doubt the judge also raised on a base
     # run predates the edit, so no edit caused it: the question is held for
     # repair, left out of every rule, and blocks only itself. An uncleared
     # doubt raised only on the candidate counts as the worst case for the
     # edit: a loss when it was lost, never rerun. When the edit is kept
     # anyway, the question is held for repair. When the decision hinges on it
     # (net would be 0 or less, or the holdout would drop), the result is
-    # undecided: the edit may have changed what the key means, and a person
-    # repairs the key first.
+    # undecided: the edit may have changed what the golden means, and a person
+    # repairs the golden first.
     doubted_all = sorted(set(doubted))
     in_base = set(doubted_base)
     for q in doubted_all:
         matched.setdefault(q, [])
     held = sorted(q for q in doubted_all if not matched[q] and q in in_base)
-    # A question set aside (its key changed since the baseline) compares with
+    # A question set aside (its golden changed since the baseline) compares with
     # nothing, so its doubt neither halts nor holds the edit.
     doubted_ = [q for q in doubted_all if not matched[q] and q not in in_base and q not in set_aside]
     held_targets = sorted(q for q in targets if q in held)
@@ -130,7 +130,7 @@ def keep(split: dict[str, str | None], base: dict[str, Tally], cand: dict[str, T
     rerun_cand: list[str] = []
     if not targets:
         ok, detail = True, ("every target is set aside, held for repair or not a dev case: its "
-                            "question or key changed, the judge doubts its key, or it is on holdout or test"
+                            "question or key changed, the judge doubts its golden, or it is on holdout or test"
                             if set_aside_targets or not_dev or held_targets else "no targets")
     elif (short_base or short_cand) and not final:
         ok, detail = None, (f"more runs needed: each target needs {need} tries on each side; {evidence}")
@@ -171,7 +171,7 @@ def keep(split: dict[str, str | None], base: dict[str, Tally], cand: dict[str, T
         cp, cf, cn = tally(cand, q)
         every = cr.passed_every_try(tally(base, q))
         if q in doubted_:
-            # Worst case, decided now: a rerun against a doubted key measures
+            # Worst case, decided now: a rerun against a doubted golden measures
             # nothing. A holdout one that passed every base try counts as a
             # holdout regression; a dev one counts in the score by its results.
             if split.get(q) == "holdout" and every and cf:
@@ -313,29 +313,29 @@ def keep(split: dict[str, str | None], base: dict[str, Tally], cand: dict[str, T
 
     # Does the decision hinge on a doubted question? Score the edit again
     # without the doubted ones: when that passes where the worst case failed,
-    # the doubt decides, so the result is undecided until the key is repaired.
+    # the doubt decides, so the result is undecided until the golden is repaired.
     halt_why: list[str] = []
     if doubted_ and rules["score rises"]["ok"] is False \
             and score_of([q for q in scored if q not in doubted_], base, cand)["ok"]:
         halt_why.append("net would be above 0 without the doubted question(s), and is not with them "
                         "counted as the edit's losses")
-        rules["score rises"] = {"ok": None, "detail": "hinges on a doubted key; " + score_words}
+        rules["score rises"] = {"ok": None, "detail": "hinges on a doubted golden; " + score_words}
     doubted_holdout = [r for r in holdout_regressions if r.split(" (")[0] in doubted_]
     if doubted_holdout and len(doubted_holdout) == len(holdout_regressions):
         halt_why.append("the holdout drops only on the doubted question(s)")
-        rules["holdout held"] = {"ok": None, "detail": "hinges on a doubted key: " + ", ".join(doubted_holdout)}
+        rules["holdout held"] = {"ok": None, "detail": "hinges on a doubted golden: " + ", ".join(doubted_holdout)}
     halted = doubted_ if halt_why else []
     doubted_with_edit = [q for q in doubted_ if q not in halted]
     held_why = {**{q: "doubted before this edit too" for q in held},
                 **{q: "doubted only with the edit" for q in doubted_with_edit}}
     # The result and its reason: the first rule that failed drops it; a
-    # doubted key it hinges on, or a rule short of tries, leaves it undecided.
+    # doubted golden it hinges on, or a rule short of tries, leaves it undecided.
     failed = [k for k, r in rules.items() if r["ok"] is False]
     unread = [k for k, r in rules.items() if r["ok"] is None]
     if failed:
         result, reason = "dropped", dr.rule_code(failed[0])
     elif halted:
-        result, reason = "undecided", "doubted_golden"   # a person repairs the key first
+        result, reason = "undecided", "doubted_golden"   # a person repairs the golden first
     elif unread:
         result, reason = "undecided", dr.rule_code(unread[0]) if final else "more_runs"
     else:
@@ -420,7 +420,7 @@ def flips(earlier_gained: dict[str, str], earlier_lost: dict[str, str],
 #     did not pass), as accept.check's no --targets does.
 
 # The rules, in accept.check's order, then the two that are not in its
-# `rules`: a doubted key that decides the outcome, and the triggers that
+# `rules`: a doubted golden that decides the outcome, and the triggers that
 # need a written reason (accept's `explain`, which R decide enforces).
 RULE_NAMES = (("two_candidate_runs", "twice"), ("targets_tried", "targets tried"),
               ("regressions_checked", "regressions"), ("score_rises", "score rises"),
@@ -486,10 +486,10 @@ def condition(cond: dict[str, Any], c: Any, aims: list[str]) -> tuple[bool | Non
     name = cond["rule"]
     if name == "doubt":
         if r["doubtedGoldens"]:
-            return None, (f"the judge doubts the key on {', '.join(r['doubtedGoldens'])}, and the decision "
-                          f"hinges on it: {r['haltWhy']}; a person repairs the key first")
+            return None, (f"the judge doubts the golden on {', '.join(r['doubtedGoldens'])}, and the decision "
+                          f"hinges on it: {r['haltWhy']}; a person repairs the golden first")
         held = r["heldForRepair"]
-        return True, "no doubted key decides it" + (f"; held for repair: {', '.join(held)}" if held else "")
+        return True, "no doubted golden decides it" + (f"; held for repair: {', '.join(held)}" if held else "")
     if name == "explain":
         # The flip trigger reads earlier kept decisions, which the rule
         # carries as data (`earlier`: {"gained": {qid: cid}, "lost": {...}}).

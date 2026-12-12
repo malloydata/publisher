@@ -119,7 +119,7 @@ class History(unittest.TestCase):
 class DrillDown(History):
     """The per-question tables behind the app's drill-down: one answer row per
     question per run with the judge's reasons, the agent's tool calls in order,
-    each diagnosed cause once per question it explains, and the key."""
+    each diagnosed cause once per question it explains, and the golden."""
 
     def test_answers_calls_causes_and_keys(self):
         runs = self.root / "w" / "runs"

@@ -3,7 +3,7 @@ question, the sample, and which group a question goes in. Stdlib only.
 
 Each rule is defined here once. sample_logs.py, derive_keys.py, build_set.py,
 set_audit.py, set_store.py, workload_from_logs.py and record.py ask these
-functions; none keeps a copy. Collect never looks at a key.
+functions; none keeps a copy. Collect never looks at a golden.
 
 The groups are stored as `dev`, `holdout` and `test`; a person reads them as
 working, holdout and test (GROUP_NAME).
@@ -19,7 +19,7 @@ from typing import Iterable
 GROUPS = ("dev", "holdout", "test")
 # What a person reads for each stored group name.
 GROUP_NAME = {"dev": "working", "holdout": "holdout", "test": "test"}
-# The groups whose keys the conductor never reads (ledger.HELD_OUT_SPLITS is
+# The groups whose goldens the conductor never reads (ledger.HELD_OUT_SPLITS is
 # the same list; ledger seals them).
 HELD_OUT = ("holdout", "test")
 
@@ -84,7 +84,7 @@ def split_for(qid: str, set_size: int, groups: Iterable[str] = ()) -> str:
 def may_move(old: str | None, new: str | None) -> bool:
     """A question may move only one way: from a held-out group to working,
     as a new revision of the set. Never back, and never between holdout and
-    test: a key the loop has read cannot be held out again."""
+    test: a golden the loop has read cannot be held out again."""
     return not old or old == new or (old in HELD_OUT and new == "dev")
 
 

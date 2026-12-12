@@ -366,7 +366,7 @@ def summary_lines(s: dict[str, Any]) -> list[str]:
              + (f"; {s['values_missing']} left out an example value"
                 if s["values_missing"] else ""),
              f"    2. returned?  over the {s['targets_scored']} asked targets "
-             f"with a key: recall {pct(s.get('target_recall_exact'))} exact "
+             f"with a golden: recall {pct(s.get('target_recall_exact'))} exact "
              f"({pct(s['target_recall'])} credited), precision "
              f"{pct(s['target_precision'])}; per attempt: recall "
              f"{pct(s.get('attempt_recall_exact'))} exact "

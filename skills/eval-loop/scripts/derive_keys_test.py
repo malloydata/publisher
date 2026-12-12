@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Tests for derive_keys.py: a derived key has the shape verify_goldens checks."""
+"""Tests for derive_keys.py: a derived golden has the shape verify_goldens checks."""
 import json
 import contextlib
 import io

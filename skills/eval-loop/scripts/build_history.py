@@ -55,7 +55,7 @@ def all_cases(cfg: config.Config) -> dict[str, dict[str, Any]]:
     for f in [cfg.set_dir / "cases.jsonl",
               *sorted((cfg.optimization_dir() / "sets").glob("*/cases.jsonl"))]:
         if f.is_file():
-            for c in ledger.read_cases(f.parent):  # the held-out keys too: the app shows them to a person
+            for c in ledger.read_cases(f.parent):  # the held-out goldens too: the app shows them to a person
                 out.setdefault(c["qid"], c)
     return out
 
@@ -354,8 +354,8 @@ def touch_rows(cfg: config.Config, questions: list[dict[str, Any]],
             seen.add((origin, qid, kind, name))
             out.append({"origin": origin, "qid": qid, "kind": kind, "name": name})
     for q in questions:
-        # A key that names its entities (`expectedEntities`) says exactly what
-        # it needs, in the served model's names; otherwise read the key's
+        # A golden that names its entities (`expectedEntities`) says exactly what
+        # it needs, in the served model's names; otherwise read the golden's
         # query, which may be written against the truth package's names.
         exp = (cases.get(q["qid"]) or {}).get("expectedEntities") or {}
         ids = [*(exp.get("required") or []), *[e for g in exp.get("requiredAnyOf") or [] for e in g[:1]]]

@@ -237,18 +237,18 @@ def route_of(text: str) -> tuple[str | None, str]:
 
 
 def _blank_strings(payload: str) -> str:
-    """`payload` with each quoted string emptied, so a word inside one is no key."""
+    """`payload` with each quoted string emptied, so a word inside one is no golden."""
     return re.sub(r'"(?:[^"\\]|\\.)*"|\'(?:[^\'\\]|\\.)*\'', '""', payload)
 
 
 def _directives(payload: str, word: str) -> list[str]:
-    """Each `word` or `-word` a `#@` payload writes as a key, in order."""
+    """Each `word` or `-word` a `#@` payload writes as a golden, in order."""
     return [sign for sign, _ in re.findall(rf"(?:^|[\s{{,])(-?)({word})\b(?!\s*[=.])",
                                            _blank_strings(payload))]
 
 
 def _directive(payload: str, word: str) -> bool:
-    """Whether a `#@` payload sets `word` as a key, after any `-word` that deletes it."""
+    """Whether a `#@` payload sets `word` as a golden, after any `-word` that deletes it."""
     found = _directives(payload, word)
     return bool(found) and found[-1] == ""
 
@@ -260,11 +260,11 @@ def _deletes(payload: str, word: str) -> bool:
 
 
 def _writes_retired_preaggregate(payload: str) -> bool:
-    """Whether a `#@` payload writes `preaggregate` as a key, at any depth and
+    """Whether a `#@` payload writes `preaggregate` as a golden, at any depth and
     in any form (`preaggregate`, `x.preaggregate=`, `-preaggregate`,
     `- preaggregate`): Publisher fails every one at load as the retired
     rollup spelling (retired_preaggregate.ts), so none clears a line above
-    it. A value (`name=preaggregate`, a list item) is no key."""
+    it. A value (`name=preaggregate`, a list item) is no golden."""
     text = _blank_strings(payload)
     for m in re.finditer(r"(?<!\w)preaggregate(?!\w)", text, re.I):
         before = text[:m.start()]
@@ -437,7 +437,7 @@ def check_annotations(before: str, after: str) -> dict[str, list[Any]]:
     held, to report and never to refuse.
     """
     def key(a: dict[str, Any]) -> tuple[Any, ...]:
-        # The whole payload, so a key added on a block note's body line counts.
+        # The whole payload, so a golden added on a block note's body line counts.
         return (" ".join(a["text"].split()), " ".join(a["payload"].split()),
                 a.get("on"), a.get("name"))
     old = Counter(key(a) for a in table_annotations(before))

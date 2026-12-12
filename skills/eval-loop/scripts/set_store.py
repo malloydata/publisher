@@ -8,14 +8,14 @@ directory (`cases.jsonl`, `gold/<qid>.json`, `set.json`, `slices.json`). This
 module turns one into the other, so the scripts stay as they are:
 
   rows_from_set(set_dir, target, ...)   a set directory -> rows to store
-  latest(rows)                          the highest revision per key
+  latest(rows)                          the highest revision per golden
   write_set(rows, set_dir)              stored rows -> a set directory
   dangling_hashes(rows)                 the hashes no stored case or golden row has
 
 Rules, each defined here once:
 
 - A row is never changed. A change is a new row with a higher `revision`;
-  readers take the highest revision per key, then the row written later
+  readers take the highest revision per golden, then the row written later
   (`at`). A `case` or `golden` row carries `content_sha` (record.py), so a
   review settles the content it saw (`golden_sha`), not only a number.
 - A case's split is chosen once, and may move only one way: from holdout or
@@ -30,12 +30,12 @@ Rules, each defined here once:
   so: `verified` or `repaired`. `needs_review` with an `accept` review of
   that same revision reads as `verified`; a `reject` reads as `invalid`, and
   the stored row keeps `needs_review`. A `needs_review` key records why in
-  `needsReviewBecause` (golden_rules.NEEDS_REVIEW_BECAUSE). `repaired` is a key
+  `needsReviewBecause` (golden_rules.NEEDS_REVIEW_BECAUSE). `repaired` is a golden
   an agent fixed during a run (`record.py repair`): it is scored at once, and
   a review settles it the same way. `record.py review` is the only writer of
   a review.
 
-- The keys of the holdout and test questions are not in the working copy.
+- The goldens of the holdout and test questions are not in the working copy.
   `write_set` moves them to `<set>/held-out/` (ledger.seal_set), and
   `rows_from_set` reads them back from there (ledger.read_cases).
 
@@ -74,7 +74,7 @@ CASE_SKIP = {"golden", "goldenRevision", "caseRevision", "goldenSha", "caseSha"}
 # golden's own queries. The rest (truthRows, verifyRows) is `record_json`.
 RECORD_SKIP = {"qid", "truthQuery", "verifyQuery", "agreement", "derivedAt", "truthPackage"}
 CASE_STATES = ("selected", "retired")
-# The key statuses and the split rule are Key's and Collect's
+# The golden statuses and the split rule are Golden's and Collect's
 # (eval-loop's boxes/golden_rules.py and boxes/collect_rules.py).
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from boxes import golden_rules  # noqa: E402
@@ -123,7 +123,7 @@ def read_jsonl(path: pathlib.Path) -> list[dict]:
 
 
 def read_cases(set_dir: pathlib.Path) -> list[dict]:
-    """The set's cases with every key in place, the sealed held-out keys
+    """The set's cases with every golden in place, the sealed held-out goldens
     included (ledger.read_cases)."""
     return ledger.read_cases(set_dir)
 
@@ -181,7 +181,7 @@ def golden_row(c: dict, record: dict | None, target: str, wf: str, at: str,
             "canonical_query": g.get("canonicalQuery") or "", "verify_query": verify_query or "",
             "agree": agreement.get("agree") if agreement else None,
             "agreement_note": agreement.get("note") or "", "derived_at": rec.get("derivedAt") or "",
-            # A key derived from live data is true as of the moment it was derived.
+            # A golden derived from live data is true as of the moment it was derived.
             "data_as_of": rec.get("dataAsOf") or rec.get("derivedAt") or "", "truth_package": rec.get("truthPackage") or "",
             "needs_review_because": because or "", "verified_by": g.get("verifiedBy") or "",
             "golden_json": dumps(rest) if rest else "", "record_json": dumps(rows) if record else ""}
@@ -212,7 +212,7 @@ def rows_from_set(set_dir: pathlib.Path, target: str, wf: str, at: str,
 
 
 # What makes two stored rows of a case or a golden the same row; the rest
-# (when and by which run it was written, its revision, its key) does not.
+# (when and by which run it was written, its revision, its golden) does not.
 ROW_IDENTITY_SKIP = ("at", "workflow_run_id", "revision", "key", "batch", "content_sha")
 
 
@@ -226,7 +226,7 @@ def same_row(x: dict, y: dict) -> bool:
 
 def set_behind(set_dir: pathlib.Path, target: str, stored: dict[str, list[dict]]) -> list[dict]:
     """The questions whose case or golden in the set directory is older than
-    the newest one stored, so a run on it would score against a key a person
+    the newest one stored, so a run on it would score against a golden a person
     or a repair has since replaced.
 
     `stored` maps `case` and `golden` to their stored rows (dicts, as any
@@ -252,7 +252,7 @@ def set_behind(set_dir: pathlib.Path, target: str, stored: dict[str, list[dict]]
         st = (c.get("golden") or {}).get("status") if isinstance(c.get("golden"), dict) else None
         rec_path = ledger.gold_record(set_dir, c["qid"])
         rec = json.loads(rec_path.read_text()) if rec_path.is_file() else None
-        # A pulled set carries a reviewed key's effective status (`invalid`),
+        # A pulled set carries a reviewed golden's effective status (`invalid`),
         # which is never stored: that row is compared by its goldenSha stamp.
         # No status at all is golden_row's own default, as storage wrote it.
         g = golden_row(c, rec, target, "", "", st if st in GOLDEN_STATUSES or not st else "needs_review")
@@ -283,7 +283,7 @@ def set_behind(set_dir: pathlib.Path, target: str, stored: dict[str, list[dict]]
 # ---------------------------------------------------------------- rows -> set
 
 def latest(rows: Iterable[dict], keys: tuple[str, ...] = ("target", "qid")) -> dict[tuple, dict]:
-    """The highest revision per key. On a tie the row written later (`at`,
+    """The highest revision per golden. On a tie the row written later (`at`,
     when both rows carry one) wins, else the row read later, so the order
     rows were loaded in does not decide between two contents
     (history_model.raw_sql reads the same way)."""
@@ -393,7 +393,7 @@ def dangling_hashes(rows: dict[str, list[dict]]) -> list[dict]:
     any reader gives them (record.py's CSVs, a DuckDB query); a table left out
     is read as empty. A `case_sha` must match the `content_sha` of a `case` row
     of the same target and qid, a `golden_sha` that of a `golden` row. An empty
-    hash names nothing and is not checked (an answer with no key).
+    hash names nothing and is not checked (an answer with no golden).
 
     Returns one dict per missing reference, sorted by target, qid and table:
     {"table", "column", "target", "qid", "sha", "by"}, where `by` is the
@@ -492,7 +492,7 @@ def write_set(target: str, rows: dict[str, list[dict]], set_dir: pathlib.Path) -
     # The halves are written only when the set has no slices.json yet.
     if not (set_dir / "slices.json").exists():
         (set_dir / "slices.json").write_text(json.dumps(halves([c["qid"] for c in out]), indent=1) + "\n")
-    # The holdout and test keys go to the sealed folder: the conductor reads
+    # The holdout and test goldens go to the sealed folder: the conductor reads
     # the working copy, and never those.
     ledger.seal_set(set_dir)
     return counts

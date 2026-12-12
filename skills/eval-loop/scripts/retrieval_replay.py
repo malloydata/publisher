@@ -249,7 +249,7 @@ def score(case: dict[str, Any], event: dict[str, Any]) -> dict[str, Any]:
     # reads score_rules.delivered); the credited `recall` is beside it.
     out["recall_exact"] = row["recall_exact"]
     out["returned"] = event["rankedSummary"]["entityIds"]
-    # Per target: what each search returned against that target's own key.
+    # Per target: what each search returned against that target's own golden.
     # Every target is sent as written, so each one is asked; a target with no
     # key of its own has no recall here and still counts in the case's labels.
     out["targets"] = target_outcomes.outcomes(case, event)

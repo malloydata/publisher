@@ -4,7 +4,7 @@
 The audit exists because `expectedEntities.required` is what "did the agent ask
 for it" and "was it retrieved" are both computed against, so an id retrieval
 cannot deliver makes both numbers fiction -- and the case then reports a
-retrieval miss forever, which reads as the model's fault rather than the key's.
+retrieval miss forever, which reads as the model's fault rather than the golden's.
 """
 from __future__ import annotations
 
@@ -286,7 +286,7 @@ class CompiledModel(unittest.TestCase):
     def test_an_implicit_column_is_NOT_a_finding(self):
         # The grep false positive: `own_type` appears zero times in the
         # .malloy and is exposed by the source. Acting on that finding deletes
-        # a good entity from the key.
+        # a good entity from the golden.
         self.assertEqual(self.find("dimension:airports:own_type"), [])
 
     def test_a_field_that_does_not_exist_is_a_finding(self):
@@ -592,7 +592,7 @@ class IndexWait(unittest.TestCase):
         msg = check_findable.index_message(
             {"status": "lexical", "reason": "credential-withheld"}, 300)
         self.assertNotIn("no embedding provider", msg)
-        self.assertIn("holds no key for now", msg)
+        self.assertIn("holds no golden for now", msg)
         self.assertIn("Re-run", msg)
 
     def test_lexical_after_a_failed_rebuild_says_to_re_run(self):
@@ -626,9 +626,9 @@ class IndexWait(unittest.TestCase):
     def test_any_other_error_shows_the_reason_and_the_server_message(self):
         msg = check_findable.index_message(
             {"status": "error", "reason": "provider-error",
-             "lastError": {"message": "401 bad key"}}, 300)
+             "lastError": {"message": "401 bad golden"}}, 300)
         self.assertIn("provider-error", msg)
-        self.assertIn("401 bad key", msg)
+        self.assertIn("401 bad golden", msg)
 
     def test_an_error_with_no_reason_or_message_still_says_something(self):
         msg = check_findable.index_message({"status": "error"}, 300)

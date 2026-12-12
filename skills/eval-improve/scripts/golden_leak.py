@@ -10,17 +10,17 @@ next reader of that doc is told a number that will be stale by next month.
 This looks at the lines an edit ADDS, and reports:
 
   value   a figure in an added line that states a number some case accepts:
-          a number in its key (or a column sum of a rows key), a figure in
+          a number in its golden (or a column sum of a rows key), a figure in
           its rubric's accepting clause or its mustState, or a value inside a
           range the rubric accepts ("accept $487,500-$490,500"). A figure
-          matches at the precision it is written, so for a key of 488970.54
+          matches at the precision it is written, so for a golden of 488970.54
           "$489,000", "489K", "$0.49M" and "0.49 million" all match. A
-          figure is compared by its magnitude, so a key of -1830000 is
+          figure is compared by its magnitude, so a golden of -1830000 is
           stated by "1,830,000". What counts as a figure is
           `verify_goldens.quoted_figures`, the rubric-figure check's own
           definition, plus a figure scaled by a word ("1.23 million") and a
           small decimal of three or more significant digits ("$48.23", and
-          "12.34%" for a key of 0.1234): years, small counts and short
+          "12.34%" for a golden of 0.1234): years, small counts and short
           rates are not figures, because they appear in honest docs. A
           trailing zero after the point is not significant ("$25.00" is a
           round 25), and a small decimal is matched only against key values
@@ -40,7 +40,7 @@ acceptance check until the edit drops the figure, or `--leak-ok <qid> --why
 `redact` is the same question asked of prose an agent wrote for a reader who
 must not see goldens (the conductor of an improve loop reading a diagnosis): every
 figure that states a case's answer, by the rules above, and every exact value
-of its key, numbers of two or more digits and texts of three or more
+of its golden, numbers of two or more digits and texts of three or more
 characters, becomes `[golden]`. A word the caller names in `keep` (diagnose
 names Publisher's tool names and its component values) is left whole.
 """
@@ -122,7 +122,7 @@ def leak_figures(text: str) -> list[Figure]:
 
 
 def targets(key: Any, text: str = "") -> tuple[list[float], list[tuple[float, float]]]:
-    """(values, ranges) one case accepts as its answer, as magnitudes: a key
+    """(values, ranges) one case accepts as its answer, as magnitudes: a golden
     of -1830000 is stated by "1,830,000" or "down 1.83 million" just the same."""
     values = key_figures(key)
     values += [f.value for s in _walk_strings(key) if isinstance(s, str)
@@ -189,7 +189,7 @@ MARK = "[golden]"
 
 
 def _leaves(v: Any):
-    """Every value in a key, never a column name."""
+    """Every value in a golden, never a column name."""
     if isinstance(v, dict):
         for x in v.values():
             yield from _leaves(x)
@@ -227,10 +227,10 @@ _ANY_NUMBER = re.compile(r"(?<![\w.])(\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?
 
 def _short_figures(text: str, values: list[float]) -> list[tuple[int, int]]:
     """Spans of the numbers `quoted_figures` leaves out on purpose (short
-    rates, small counts) that still state a key value: "a 4.2% failure rate"
-    for a key of 0.0423. A doc may say such numbers honestly; a reader who must
+    rates, small counts) that still state a golden value: "a 4.2% failure rate"
+    for a golden of 0.0423. A doc may say such numbers honestly; a reader who must
     not see goldens must not see them either. A rate is matched as written and
-    as a percent of a key value of 1 or less. A one-digit whole number is left
+    as a percent of a golden value of 1 or less. A one-digit whole number is left
     alone: it is too common in prose to say anything."""
     have = [h for h in values if h] + [h * 100 for h in values if h and abs(h) <= 1]
     out = []
@@ -265,10 +265,10 @@ def _restore(text: str, held: list[str]) -> str:
 def redact(text: str, cases: list[tuple[Any, str]], mark: str = MARK,
            keep: Iterable[str] = ()) -> str:
     """`text` with every golden value of `cases` replaced by `mark`. Each case
-    is (its key, `accepted_text(golden)`). Stricter than `check`: a short rate
-    or a small count that states a key value is replaced too. A word of
+    is (its golden, `accepted_text(golden)`). Stricter than `check`: a short rate
+    or a small count that states a golden value is replaced too. A word of
     `keep` (a tool name, a diagnosis component) is never rewritten, nor any
-    part of it, even when a key holds the same text."""
+    part of it, even when a golden holds the same text."""
     if not text or not cases:
         return text
     text, held = _hold(text, keep)

@@ -1,4 +1,4 @@
-"""Measure is handed no key, and sends none."""
+"""Measure is handed no golden, and sends none."""
 import json
 import pathlib
 import tempfile
@@ -35,7 +35,7 @@ class NoKeys(unittest.TestCase):
         with self.assertRaises(ValueError) as e:
             measure_search.measure([item], fixtures.SUBJECT, "wl-1", fixtures.send)
         self.assertEqual(str(e.exception),
-                         "Refused: Measure was handed a key. Item found carries expectedEntities, coverage, "
+                         "Refused: Measure was handed a golden. Item found carries expectedEntities, coverage, "
                          "searchTargets[1].expectedEntities. Fix: build the items with pin.workload, which "
                          "keeps only workload fields.")
 

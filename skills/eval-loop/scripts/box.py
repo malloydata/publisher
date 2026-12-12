@@ -26,7 +26,7 @@ The latency instruments (reference/boxes.md, "The replay and the simulation"):
                            --environment <env> --package <pkg> [--model-path <file>]
   python3 box.py measure   --instrument replay --record <dir> --workload <id> --subject <id>
                            [--repeats N] [--cold]
-  python3 box.py score     --record <dir> --measurement <id> --keys-from <base measurement id>
+  python3 box.py score     --record <dir> --measurement <id> --goldens-from <base measurement id>
   python3 box.py candidate --record <dir> --subject <base-subject-id> --options <options.json>
                            --option <name> [--aim <qid> ...]
   python3 box.py score     --instrument simulation --record <dir> --measurement <base measurement id>
@@ -448,12 +448,12 @@ def main(argv: list[str] | None = None) -> int:
                    help="measure only the items this unfinished measurement has no result for, and add them")
     x = p("score")
     x.add_argument("--set", type=pathlib.Path, default=None,
-                   help="the set whose keys score it; for the simulation, the set whose [performance] limits apply "
+                   help="the set whose goldens score it; for the simulation, the set whose [performance] limits apply "
                         "(default: the folder of the query set)")
     x.add_argument("--measurement", required=True)
     x.add_argument("--instrument", choices=sorted(instruments.NAMES), default=None,
                    help="default: the measurement's own; `simulation` scores a replay measurement")
-    x.add_argument("--keys-from", default=None, metavar="MEASUREMENT_ID", help="replay: the base replay")
+    x.add_argument("--goldens-from", default=None, metavar="MEASUREMENT_ID", help="replay: the base replay")
     x.add_argument("--candidate", default=None, help="simulation: the candidate whose tables are forecast")
     x.add_argument("--credits", default=",".join(score_search.CREDITS),
                    help="search: the delivery routes counted as found (exact, alias, in_docs)")

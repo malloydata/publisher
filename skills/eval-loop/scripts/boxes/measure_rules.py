@@ -10,7 +10,7 @@ runner and every reader asks here instead of keeping a copy:
 - when one item's result is void, and which kind of void it is;
 - whether a measurement finished (`run_status`).
 
-It never reads a key and never says right or wrong.
+It never reads a golden and never says right or wrong.
 """
 from __future__ import annotations
 
@@ -110,7 +110,7 @@ def typical_ms(rows: Iterable[dict[str, Any]], p: float = 0.5) -> float | None:
 # ---------------------------------------------------------------- void items
 
 # The three ways one answer's result can carry no verdict for a reason that is
-# not about the model: cut off at the turn cap, may have read the key, or the
+# not about the model: cut off at the turn cap, may have read the golden, or the
 # environment failed under it.
 VOID_KINDS = ("truncated", "contaminated", "failed")
 
@@ -129,7 +129,7 @@ _ENVIRONMENT_BREACH = ("mcp server ", "server unreachable")
 
 
 def environment_breach(breach: str) -> bool:
-    """Is this breach the environment failing rather than a way to the key?"""
+    """Is this breach the environment failing rather than a way to the golden?"""
     text = breach.split(": ", 1)[1] if breach.startswith("earlier turn ") else breach
     return text.startswith(_ENVIRONMENT_BREACH)
 

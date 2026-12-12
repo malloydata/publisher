@@ -90,7 +90,7 @@ class Mode(unittest.TestCase):
             d = self.run / "artifacts" / "clusters" / "night:c1"
             d.mkdir(parents=True, exist_ok=True)
             (d / "result.json").write_text(json.dumps(
-                {"edit": "say what net sales excludes"} if edit else {"disagreement": "the key is wrong"}))
+                {"edit": "say what net sales excludes"} if edit else {"disagreement": "the golden is wrong"}))
             (d / "edit.patch").write_text("+  #(doc) net\n")
             if edit:
                 (self.repo / "pkg" / "m.malloy").write_text("#(doc) net\nsource: orders is t\n")
@@ -259,9 +259,9 @@ class Mode(unittest.TestCase):
         self.assertNotIn(str(self.repo), body)
         self.assertIn("text is in the optimization package, in set version `prod-20261126`", body)
         self.assertIn("targets fixed: 1 of 1; regressions: 0; controls re-asked: 1", body)
-        self.assertIn("`ok`: the key is `provisional`, not verified", body)
+        self.assertIn("`ok`: the golden is `provisional`, not verified", body)
         self.assertIn("`ok`: the judge would not decide", body)
-        # The judge's reason describes the key; the body names where it is.
+        # The judge's reason describes the golden; the body names where it is.
         self.assertNotIn("two readings", body)
         self.assertIn("events.jsonl", body)
 
@@ -415,7 +415,7 @@ class Mode(unittest.TestCase):
         sh(self.repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qam", "cases")
 
     def test_a_doubted_key_that_decides_the_edit_leaves_it_undecided_unattended(self):
-        # The edit fixes fix and loses near, whose key the judge doubts only
+        # The edit fixes fix and loses near, whose golden the judge doubts only
         # with the edit: net 0 counted as a loss, +1 without it. The doubt
         # decides, so the edit is undecided (doubted_golden), never dropped.
         def answer(q, edited):
@@ -557,7 +557,7 @@ class Mode(unittest.TestCase):
     def test_no_edit_leaves_no_branch(self):
         r, R = self.go(edit=False)
         self.assertEqual((r["branch"], r["edits"][0]["outcome"]), (None, "skipped"))
-        self.assertIn("the key is wrong", r["edits"][0]["why"])
+        self.assertIn("the golden is wrong", r["edits"][0]["why"])
         self.assertEqual(sh(self.repo, "branch", "--list", "eval/night"), "")
         self.assertEqual([n.split()[0] for n, _ in R.ran], ["improve"])
         # Declining is marked, so the routine does not page anyone over it.
@@ -567,7 +567,7 @@ class Mode(unittest.TestCase):
         r, R = self.go(improve_exit=2)
         self.assertNotIn("noEdit", r["edits"][0])
         self.assertEqual(r["edits"][0]["outcome"], "skipped")
-        self.assertIn("check of the answer key failed", r["edits"][0]["why"])
+        self.assertIn("check of the golden failed", r["edits"][0]["why"])
         self.assertEqual(sh(self.repo, "status", "--porcelain"), "")
         self.assertEqual(sh(self.repo, "show", "HEAD:pkg/m.malloy"), "source: orders is t")
         self.assertNotIn("run", [n.split()[0] for n, _ in R.ran])
@@ -587,7 +587,7 @@ class Mode(unittest.TestCase):
     def test_why_an_edit_was_not_measured_names_the_most_specific_reason(self):
         f = im.stopped_because
         self.assertIsNone(f(0, {}, True))
-        self.assertIn("doubts the answer key on q1, so it made no edit",
+        self.assertIn("doubts the golden on q1, so it made no edit",
                       f(2, {"goldenSuspect": [{"qid": "q1"}], "disagreement": "both bases"}, False))
         self.assertIn("states a case's answer (q2)", f(2, {"goldenLeak": [{"qid": "q2"}]}, True))
         self.assertIn("same as one dropped on 2026-11-01",

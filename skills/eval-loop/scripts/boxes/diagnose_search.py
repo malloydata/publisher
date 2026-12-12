@@ -4,7 +4,7 @@ No model and no call: everything a Finding says is read from the Scorecard
 (each item's status, its needs and each target's outcome), from the stored
 Measurement (what each search returned, in order), and from the fields Pin
 stored for the Scorecard's Subject (the served model's fields). It reads no
-key and edits nothing.
+golden and edits nothing.
 
 For each item that is `miss` or `shaky` it names each cause, in Score's
 words, and groups the items that share a needed field and a cause into one

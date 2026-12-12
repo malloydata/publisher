@@ -22,7 +22,7 @@ local run and a nightly one write the same columns.
 THREE RULES
 
 - **A row is added once.** Each table has a key (`turn_id`, `execution_id`,
-  `build_id`, package + version). A key already stored is skipped, so a rerun,
+  `build_id`, package + version). A golden already stored is skipped, so a rerun,
   or a pull that overlaps the last one, adds nothing twice.
 - **Only the served package's traffic.** Rows for another package are left
   out. A package name is unique only within an environment, so with

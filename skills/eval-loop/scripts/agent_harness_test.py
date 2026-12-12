@@ -360,7 +360,7 @@ class RetrievalGate(unittest.TestCase):
         self.assertIn("unrecognised retrieval value 'lexical'", said)
 
     def test_a_withheld_key_stops_at_once(self):
-        # `lexical` with a reason: the Publisher's credential file has no key
+        # `lexical` with a reason: the Publisher's credential file has no golden
         # for now. Waiting here cannot give it one.
         ready, said = self.gate([("lexical", "credential-withheld")])
         self.assertFalse(ready)
@@ -368,7 +368,7 @@ class RetrievalGate(unittest.TestCase):
         self.assertIn("'credential-withheld'", said)
 
     def test_a_failed_rebuild_stops_at_once(self):
-        # `lexical`, `vectors-rebuild-failed`: a key arrived and building the
+        # `lexical`, `vectors-rebuild-failed`: a golden arrived and building the
         # vectors failed. The server tries again after a cool-down; the gate
         # does not wait on a provider that is failing.
         ready, said = self.gate([("lexical", "vectors-rebuild-failed")])

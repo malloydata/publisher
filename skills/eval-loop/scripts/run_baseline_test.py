@@ -457,7 +457,7 @@ class JudgeGate(unittest.TestCase):
         self.assertIsNone(v["verdict"])
 
     def test_that_refusal_outranks_an_unestablished_golden(self):
-        # Establishing the key would not make this attempt judgeable, so the
+        # Establishing the golden would not make this attempt judgeable, so the
         # reason names the blocker that cannot be cleared.
         v = self.judge({"answer_text": "", "submitted": True,
                         "answer_captured": False},
@@ -483,8 +483,8 @@ class JudgeGate(unittest.TestCase):
         self.assertEqual(v["reason"], "no_saved_verdict")
 
     def test_an_unstamped_golden_is_provisional_and_takes_no_verdict(self):
-        # Key's rule (golden_rules.status_of): a key with no status reads as
-        # provisional, and a provisional key is not scored.
+        # Golden's rule (golden_rules.status_of): a golden with no status reads as
+        # provisional, and a provisional golden is not scored.
         v = self.judge({"answer_text": "1830000", "submitted": True},
                        golden={"value": 1830000})
         self.assertEqual(v["reason"], "golden_provisional")
@@ -625,8 +625,8 @@ class JudgeCostAcrossARebuild(unittest.TestCase):
 
 
 class HeldOutKeysAreScored(unittest.TestCase):
-    """A holdout or test key lives in the set's sealed folder, not its working
-    copy (ledger.seal_set), and is still scored with its key."""
+    """A holdout or test golden lives in the set's sealed folder, not its working
+    copy (ledger.seal_set), and is still scored with its golden."""
 
     def setUp(self):
         self.tmp = pathlib.Path(tempfile.mkdtemp())
@@ -650,7 +650,7 @@ class HeldOutKeysAreScored(unittest.TestCase):
         cases = {c["qid"]: c for c in rb.ledger.read_cases(self.set)}  # as main() reads the set
         self.assertIn("4711931", rb.golden_for_judge(cases["q-hold"]["golden"], self.set, "q-hold"))
         self.assertIn("1830001", rb.golden_for_judge(cases["q-rows"]["golden"], self.set, "q-rows"))
-        # The saved verdict is reached, so the key passed the golden gate.
+        # The saved verdict is reached, so the golden passed the golden gate.
         art = self.tmp / "art"
         (art / "q-hold").mkdir(parents=True)
         (art / "q-hold" / "judge.md").write_text('{"why": "same", "verdict": "match", "confidence": 9}')
@@ -706,7 +706,7 @@ class TruncatedAttempt(unittest.TestCase):
 
     def test_it_is_decided_before_the_golden_gate(self):
         # Order matters the other way too: a truncated attempt against a
-        # provisional key is truncated. Both refuse, and the one that names
+        # provisional golden is truncated. Both refuse, and the one that names
         # the harness's own setting is the one a conductor can act on.
         v = self.judge({"answer_text": "frag", "submitted": True,
                         "error": "error_max_turns"},
@@ -800,7 +800,7 @@ class ContaminatedVerdict(unittest.TestCase):
 
 
 class GoldenStatusGate(unittest.TestCase):
-    """A verdict is refused against a key nobody has established.
+    """A verdict is refused against a golden nobody has established.
 
     `skill:eval-answer` has said since it was written that no verdict issues
     "when the golden is missing, provisional, invalid, or ambiguous". Only the
@@ -828,8 +828,8 @@ class GoldenStatusGate(unittest.TestCase):
         v = self.judge({"status": "provisional", "value": 4200000})
         self.assertIsNone(v["verdict"])
         self.assertEqual(v["reason"], "golden_provisional")
-        # The key's own status goes in `golden_status`, never in `judge_doubt`,
-        # which holds only the judge's word about the key.
+        # The golden's own status goes in `golden_status`, never in `judge_doubt`,
+        # which holds only the judge's word about the golden.
         self.assertEqual(v["golden_status"], "provisional")
         self.assertNotIn("judge_doubt", v)
 
@@ -881,7 +881,7 @@ class GoldenStatusGate(unittest.TestCase):
         skill = (pathlib.Path(rb.__file__).parent.parent.parent
                  / "eval-answer" / "SKILL.md").read_text()
         self.assertIn("missing, provisional, invalid, ambiguous,\nor needs review", skill)
-        # Key's one rule: every status but the scored ones is refused.
+        # Golden's one rule: every status but the scored ones is refused.
         from boxes import golden_rules
         self.assertEqual({s for s in golden_rules.STATUSES if rb.golden_refusal({"status": s})},
                          {"provisional", "invalid", "ambiguous", "needs_review", "verified_wrong"})
@@ -1110,7 +1110,7 @@ class AnUnreadableVerdictIsNotLost(unittest.TestCase):
     def test_it_is_not_folded_into_unscorable(self):
         # `unscorable` is a DATASET state no answerer can change. This is the
         # harness failing to read its own judge. Counting them together would
-        # send someone to fix answer keys that are fine.
+        # send someone to fix goldens that are fine.
         body = self.summary(unscorable=3, unparseable=["cq-02"])
         self.assertIn("unscorable    3", body)
         self.assertIn("unreadable    1", body)
@@ -1195,7 +1195,7 @@ class UnscorablePreflight(unittest.TestCase):
     """A set of bare questions is a supported set, not a set to refuse.
 
     `skill:eval-import`: "A question with no golden is a case, not a reject...
-    the answers it produces are what the keys get derived from." An earlier
+    the answers it produces are what the goldens get derived from." An earlier
     version of this guard refused to start on exactly that set, which broke the
     documented way to bootstrap keys.
     """
@@ -1211,7 +1211,7 @@ class UnscorablePreflight(unittest.TestCase):
         self.assertIsNone(self.refuse(None, None, None))
 
     def test_one_bare_question_among_underived_keys_still_runs(self):
-        # That one case gets an answer a key can be derived from, which is the
+        # That one case gets an answer a golden can be derived from, which is the
         # whole reason not to refuse.
         prov = {"status": "provisional", "value": 1}
         self.assertIsNone(self.refuse(prov, prov, None))
@@ -1261,7 +1261,7 @@ class UnscorableSetWarns(unittest.TestCase):
 
 
 class UnscorableCasesAreNotAnswered(unittest.TestCase):
-    """A case whose key cannot be scored is left out of a run, and counted.
+    """A case whose golden cannot be scored is left out of a run, and counted.
 
     No answer to it can take a verdict, so answering it only spends an
     answerer: a provisional question was answered 13 times in one night.
@@ -1286,7 +1286,7 @@ class UnscorableCasesAreNotAnswered(unittest.TestCase):
         self.assertEqual(rb.skip_unscorable(cases), (cases, {}))
 
     def test_a_set_with_no_scorable_case_is_left_whole(self):
-        # A set being bootstrapped is answered so its keys can be derived, and
+        # A set being bootstrapped is answered so its goldens can be derived, and
         # a set of wholly underived keys is refused by the preflight: neither
         # is a run with a few gaps.
         cases = self.cases(None, {"status": "provisional", "value": 1})
@@ -1296,7 +1296,7 @@ class UnscorableCasesAreNotAnswered(unittest.TestCase):
         src = pathlib.Path(rb.__file__).read_text()
         self.assertIn("--include-unscorable", src)
         self.assertIn("skippedUnscorable=skipped_unscorable", src)
-        self.assertIn("case(s) whose key cannot be scored", src)
+        self.assertIn("case(s) whose golden cannot be scored", src)
 
 
 class GoldenCheckDoesNotClaimZero(unittest.TestCase):
@@ -1885,7 +1885,7 @@ class RunSummary(unittest.TestCase):
                       lines[self.index_of(lines, "not believed")])
 
     def test_each_doubted_golden_says_who_doubted_it(self):
-        # A status the SET declared is a key somebody already settled, not an
+        # A status the SET declared is a golden somebody already settled, not an
         # opinion the judge formed this run. Attributing both to the judge
         # claimed a judgement that never happened.
         judged = self.lines(doubted=[("q7", "suspect", "judge")])
@@ -2961,7 +2961,7 @@ class McpCallToolErrors(unittest.TestCase):
         # The shape `jsonToolError` builds for get_context's retrieval
         # failure: the JSON payload as an embedded resource, then the prose.
         payload = {"error": "Semantic search is unavailable: 401",
-                   "suggestions": ["check the key"], "sources": [],
+                   "suggestions": ["check the golden"], "sources": [],
                    "retrieval": "error", "retrieval_reason": "provider-error"}
         result = {"isError": True, "content": [
             {"type": "resource",
@@ -3227,7 +3227,7 @@ class Recovery(unittest.TestCase):
         # No error, and the only breach is the MCP server not connecting.
         self.assertEqual(rb.voided_reason({"qid": "m", "breaches": ["mcp server 'publisher' failed"]}),
                          "failed")
-        # With a breach that is a way to the key as well, it is contaminated.
+        # With a breach that is a way to the golden as well, it is contaminated.
         self.assertEqual(rb.voided_reason({"qid": "x", "breaches": [
             "mcp server 'publisher' failed", "Read touched /set/cases.jsonl"]}), "contaminated")
         v = {"verdict": None, "reason": "environment_failure: server_dead"}
@@ -3423,7 +3423,7 @@ class CodeScorer(unittest.TestCase):
                           [{"revenue": 1830000.5, "orders": 4512}], None)
         self.assertEqual(v["verdict"], "match")
         self.assertEqual(v["scorer"], "code")
-        # The reason carries none of the key.
+        # The reason carries none of the golden.
         self.assertNotIn("4512", v["reason"])
         self.assertNotIn("4,512", v["reason"])
 
@@ -3601,7 +3601,7 @@ class VetoBeforeTheJudge(unittest.TestCase):
         hits = rb.settle_verdict(v, {"golden": {"status": "verified", "mustNotUse": ["gross_sales"]}},
                                  {"final_query": "run: orders -> { aggregate: gross_sales }"})
         self.assertEqual(hits, ["gross_sales"])
-        # The key's status in its own field; the judge's field untouched.
+        # The golden's status in its own field; the judge's field untouched.
         self.assertEqual(v["golden_status"], "verified")
         self.assertNotIn("judge_doubt", v)
 

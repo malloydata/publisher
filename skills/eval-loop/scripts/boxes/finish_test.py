@@ -36,7 +36,7 @@ class Search(unittest.TestCase):
             self.assertEqual((new.finished, new.finishes, new.parents()[-1]), (True, old.id, old.id))
             self.assertNotEqual(new.id, old.id)
             self.assertEqual(new.items[:3], old.items[:3])
-            self.assertEqual([i["qid"] for i in new.items], ["found", "missed", "nokey", "broken"])
+            self.assertEqual([i["qid"] for i in new.items], ["found", "missed", "nogolden", "broken"])
             st = Store(root / "record", "p")
             st.write_measurement(old, fixtures.SUBJECT, w)
             st.write_measurement(new, fixtures.SUBJECT, w)

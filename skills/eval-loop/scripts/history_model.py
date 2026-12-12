@@ -58,8 +58,8 @@ views and lays out what they return:
                                     one measurement, and its pass rate per split with a 95% range
   answers -> by_question, by_run, one
                                     a measurement's answers, a question's answers, one answer in full
-  questions -> labels, by_question, one; key_history -> revisions
-                                    every question and its key's status; each revision of a key,
+  questions -> labels, by_question, one; golden_history -> revisions
+                                    every question and its golden's status; each revision of a golden,
                                     with its value and both derivation queries, for the person
   set_events -> by_day; set_measured -> by_run
                                     the set over time, and how many questions each run measured
@@ -167,7 +167,7 @@ def raw_sql(table: str, batches: list[str], target: str | None, every_revision: 
     and only the target's rows when one is named. A typed empty first row
     names every column, so a batch written before a column existed reads it
     as null instead of failing the union. `every_revision` keeps one row per
-    key and revision instead: a key's history. `every_content` keeps one row
+    key and revision instead: a golden's history. `every_content` keeps one row
     per key and content hash (the set's tables, record.CONTENT_TABLES): every
     content ever stored, even two at one revision, for a reader that finds a
     row by the hash another row names."""
@@ -186,7 +186,7 @@ def raw_sql(table: str, batches: list[str], target: str | None, every_revision: 
         for c, t, _ in cols]
     where = f"\n    where \"target\" = '{target}'" if target else ""
     # Revision first, then the row written later, then the batch read later:
-    # two rows of one key and revision (the set's tables keep both contents,
+    # two rows of one golden and revision (the set's tables keep both contents,
     # record.CONTENT_TABLES) are decided by when they were written, never by
     # the order they were loaded in.
     order = (('try_cast("revision" as integer) desc nulls last, ' if "revision" in names else "")
@@ -744,7 +744,7 @@ MEASUREMENT_TOTALS = """select m.*,
 # is kept only when it is retired, or when its target has no set version (a
 # record written before set versions were stored reads its case rows).
 # Status, defined once for the app (set_store.effective_status is the same
-# rule for a run): a key that needs review, or one an agent repaired, is
+# rule for a run): a golden that needs review, or one an agent repaired, is
 # verified by an `accept` review of that revision, and invalid after a
 # `reject`. `effective_status` is the same status with `no_golden` for a question that
 # has no golden, and its words; `answers_right` and `answers_scored` count the
@@ -798,12 +798,12 @@ EFFECTIVE_STATUS_LABEL = {"verified": "Verified", "needs_review": "Needs review"
                     "repaired": "Repaired by an agent, scored, not reviewed yet",
                     "invalid": "Rejected in review", "no_golden": "No golden"}
 
-# Every revision of every golden, with the review of it and the key itself:
+# Every revision of every golden, with the review of it and the golden itself:
 # its value, both derivation queries and what each returned. The app shows
 # these to the person; only modelers can read this package. No script prints
 # them, and an agent that edits the model never queries this source: it holds
-# the holdout and test keys (concepts.md, "Who reads which key").
-KEY_HISTORY = """select g.target, g.qid, g.revision, g.target || '|' || g.qid || '|' || g.revision as revision_key,
+# the holdout and test goldens (concepts.md, "Who reads which golden").
+GOLDEN_HISTORY = """select g.target, g.qid, g.revision, g.target || '|' || g.qid || '|' || g.revision as revision_key,
       g.kind, g.status, g.agree, g.derived_at, g.data_as_of, g."at" as stored_at, g.workflow_run_id,
       g.value_json, g.canonical_query, g.verify_query, g.agreement_note, g.truth_package,
       g.needs_review_because, g.verified_by, g.golden_json, g.record_json,
@@ -885,7 +885,7 @@ SET_NOISE = """select c.target, c.workflow_run_id, c.check_n, c.at, c.compared, 
 
 # An answer is scored when its outcome is pass or fail (record.ANSWER_OUTCOMES):
 # the pass rate is passes over these, as score_rules.pass_rate says. A near
-# match, "judges not sure" (`unsure`) and an answer whose key the judge says is
+# match, "judges not sure" (`unsure`) and an answer whose golden the judge says is
 # wrong (`not_counted`) are none of them. Every count of scored answers here
 # uses this, and record.split_counts the same.
 SCORED = "outcome in ('pass', 'fail')"
@@ -895,7 +895,7 @@ SCORED = "outcome in ('pass', 'fail')"
 # measurement of the model in use (`in_use`: a baseline, a plain measure, or
 # a kept change's own check), and every such measurement of that same model
 # and set. Only runs that completed (`complete`). `stable_pass` passed every scored try, `stable_fail` failed every one,
-# `unstable` did both; `held` has no scored try or a key the judge doubted.
+# `unstable` did both; `held` has no scored try or a golden the judge doubted.
 # 100% means every question is a stable pass.
 QUESTION_STABILITY = """with m as (
       select m.run_id, m.target, coalesce(nullif(m.content_hash, ''), m.base_version) as model_key, m.set_sha,
@@ -941,10 +941,10 @@ ANSWER_DETAIL = """select a.* exclude (outcome), a.outcome as outcome_code, c.qu
                group by qid, run_id) f on f.qid = a.qid and f.run_id = a.run_id"""
 
 # Each answer's retrieval split (score_retrieval.SPLIT): whether search found
-# everything its key needs, and whether the answer was right. `retrieval_state`
+# everything its golden needs, and whether the answer was right. `retrieval_state`
 # is what record.py stored (`complete`, `short`, `not_checkable`), with
 # `recall`, the share of the needed entities delivered (credited), and
-# `recall_exact` (the field itself only). A key that names no entity is
+# `recall_exact` (the field itself only). A golden that names no entity is
 # `not_checkable`, never found. `retrieval_group` is one of the four, or `not_checkable`, or
 # `not_scored` (no outcome, or `none`: outside the split, as it is outside the
 # pass rate). `entities_needed` and `entities_found` count the same needs as
@@ -1648,7 +1648,7 @@ FORECAST_MEASURED = """select o.target, o.candidate_id, o.simulation_id, o."opti
     where o.candidate_id is not null"""
 
 # What the set's questions need from the model: one row per question and entity
-# its key requires (`answer.entities_required`, `kind:source:field`), with how
+# its golden requires (`answer.entities_required`, `kind:source:field`), with how
 # often retrieval delivered it to the answerer. Only questions still measured.
 ENTITY_NEEDS = """select n.*, c.split, c.question, n.target || '|' || n.qid || '|' || n.entity as need_key
     from (select target, qid, entity, split_part(entity, ':', 1) as kind,
@@ -1736,7 +1736,7 @@ ATTENTION = """with t as (select target from ({workflow}) union select target fr
 # The set over time: one row per day, workflow run and kind of change.
 # `added`: questions stored for the first time (their first revision);
 # `retired` and `selected_again`: a later revision of a question that changed
-# its state; `golden_revised`: a key stored again with a higher revision;
+# its state; `golden_revised`: a golden stored again with a higher revision;
 # `golden_accepted` and `golden_rejected`: a person's review.
 SET_EVENTS = """select e.*, e.target || '|' || e.on_day::varchar || '|' || coalesce(e.workflow_run_id, '') || '|'
       || e.what || '|' || coalesce(e.source, '') as event_key
@@ -1870,9 +1870,9 @@ SEARCH_COMPARISONS = """select c.comparison_id, c.target, c."at" as compared_at,
 
 MALLOY = """
 // The eval set. Only modelers can read this package: `goldens` holds every
-// answer key, and pull_set.py reads it to build a run's set. No column here
-// carries an index tag: a question's or a key's text never goes to a value index.
-// The app reads `questions` (no key value) and `key_history` (the keys
+// golden, and pull_set.py reads it to build a run's set. No column here
+// carries an index tag: a question's or a golden's text never goes to a value index.
+// The app reads `questions` (no golden value) and `golden_history` (the goldens
 // themselves, shown to the person on a question's and an answer's page).
 source: goldens is {db}.sql(\"\"\"{golden}\"\"\") extend {{
   primary_key: `key`
@@ -1898,7 +1898,7 @@ source: questions is {db}.sql(\"\"\"{question_status}\"\"\") extend {{
     select: qid, question
     limit: 5000
   }}
-  // Every question, with its key's status and never its value.
+  // Every question, with its golden's status and never its value.
   view: by_question is {{
     select: qid, question, split, state, `source`, golden_kind, golden_status, effective_status, effective_status_label,
       golden_revision, golden_agree, golden_derived_at, answers_right, answers_scored, asks
@@ -1920,9 +1920,9 @@ source: questions is {db}.sql(\"\"\"{question_status}\"\"\") extend {{
       golden_revision, golden_agree, golden_derived_at, answers_right, answers_scored, asks, users,
       first_seen, last_seen
   }}
-  // Keys a person must review: the two derivations disagreed on the truth
+  // Goldens a person must review: the two derivations disagreed on the truth
   // model, or no truth model checked them (not scored until reviewed); or an
-  // agent repaired the key during a run (scored, until a review rejects it).
+  // agent repaired the golden during a run (scored, until a review rejects it).
   view: review_queue is {{
     where: golden_status = 'needs_review' or golden_status = 'repaired'
     group_by: qid, question, split, golden_kind, golden_revision, golden_agree, golden_derived_at
@@ -1966,7 +1966,7 @@ source: set_noise is {db}.sql(\"\"\"{set_noise}\"\"\") extend {{
 
 // Each version of the set a quality run measured, and its questions: a
 // measurement's set_sha names the version it measured, so "did the score move
-// or did the set move" is a join. Hashes and counts, never a key.
+// or did the set move" is a join. Hashes and counts, never a golden.
 source: set_versions is {db}.sql(\"\"\"{set_versions}\"\"\") extend {{
   primary_key: `key`
   view: by_version is {{
@@ -1978,7 +1978,7 @@ source: set_versions is {db}.sql(\"\"\"{set_versions}\"\"\") extend {{
 
 // The set audit R begin ran before each quality run (set_audit.py): the
 // tier and group sizes, its label, its gaps with their fixes, and the reason
-// a person gave to run anyway. Splits and pattern names, never a key.
+// a person gave to run anyway. Splits and pattern names, never a golden.
 source: set_audits is {db}.sql(\"\"\"{set_audit}\"\"\") extend {{
   primary_key: `key`
   view: latest is {{
@@ -1998,10 +1998,10 @@ source: set_members is {db}.sql(\"\"\"{set_member}\"\"\") extend {{
   }}
 }}
 
-// Every revision of every key, the review of it, and the key itself: its
+// Every revision of every golden, the review of it, and the golden itself: its
 // value, the canonical and verify queries, and what each returned. For the
 // person who reads the app. An agent that edits the model never queries it.
-source: key_history is {db}.sql(\"\"\"{key_history}\"\"\") extend {{
+source: golden_history is {db}.sql(\"\"\"{golden_history}\"\"\") extend {{
   primary_key: revision_key
   // One question's key, newest revision first, filtered by qid.
   view: revisions is {{
@@ -2228,7 +2228,7 @@ source: timing_calls is {db}.sql(\"\"\"{timing_call}\"\"\") extend {{
 // Every MCP call the answerer made, in order.
 source: tool_calls is {db}.sql(\"\"\"{tool_call}\"\"\") extend {{
   primary_key: `key`
-  // The answer's own key (answers.key), to open one answer's rows.
+  // The answer's own golden (answers.key), to open one answer's rows.
   dimension: answer_key is concat(run_id, '|', qid, '|', attempt::string)
   measure:
     call_count is count()
@@ -2255,7 +2255,7 @@ source: tool_calls is {db}.sql(\"\"\"{tool_call}\"\"\") extend {{
 // Each search target of each get_context call, kept when it got nothing.
 source: search_targets is {db}.sql(\"\"\"{search_target}\"\"\") extend {{
   primary_key: `key`
-  // The answer's own key (answers.key), to open one answer's rows.
+  // The answer's own golden (answers.key), to open one answer's rows.
   dimension: answer_key is concat(run_id, '|', qid, '|', attempt::string)
   view: of_answer is {{
     select: seq, target_index, target_type, search_text, example_values, entities_returned,
@@ -2271,7 +2271,7 @@ source: search_targets is {db}.sql(\"\"\"{search_target}\"\"\") extend {{
 // the target's entities best first.
 source: search_hits is {db}.sql(\"\"\"{search_hit}\"\"\") extend {{
   primary_key: `key`
-  // The answer's own key (answers.key), to open one answer's rows.
+  // The answer's own golden (answers.key), to open one answer's rows.
   dimension: answer_key is concat(run_id, '|', qid, '|', attempt::string)
   view: of_answer is {{
     select: seq, target_index, matched, source_rank, `source`, entity_rank_in_target, entity_id, entity_kind,
@@ -2281,14 +2281,14 @@ source: search_hits is {db}.sql(\"\"\"{search_hit}\"\"\") extend {{
   }}
 }}
 
-// Each need the key names, delivered or not. A miss is `never_asked` (no
+// Each need the golden names, delivered or not. A miss is `never_asked` (no
 // target of its kind was sent), `no_coverage` (search measurably does not
 // cover it) or `undecided` (one was sent, and it did not come back: the docs
 // or the wording, for a person to judge). Filter by run_id,
 // qid and attempt for one answer; unfiltered, the reasons across runs.
 source: retrieval_needs is {db}.sql(\"\"\"{retrieval_need}\"\"\") extend {{
   primary_key: `key`
-  // The answer's own key (answers.key), to open one answer's rows.
+  // The answer's own golden (answers.key), to open one answer's rows.
   dimension: answer_key is concat(run_id, '|', qid, '|', attempt::string)
   measure:
     need_count is count()
@@ -2312,7 +2312,7 @@ source: retrieval_needs is {db}.sql(\"\"\"{retrieval_need}\"\"\") extend {{
 // block in order, a long one in pieces (`part` of `parts`) to join in order.
 source: messages is {db}.sql(\"\"\"{message}\"\"\") extend {{
   primary_key: `key`
-  // The answer's own key (answers.key), to open one answer's rows.
+  // The answer's own golden (answers.key), to open one answer's rows.
   dimension: answer_key is concat(run_id, '|', qid, '|', attempt::string)
   view: of_answer is {{
     select: seq, part, parts, role, kind, tool, tool_use_id, is_error, text
@@ -3481,7 +3481,7 @@ def sources(batches: dict[str, list[str]], target: str | None = None) -> dict[st
     part("question_status", QUESTION_STATUS,
          "set_version set_member case case_every golden golden_every review answer_counted case_ask",
          effective_label=label("q.effective_status", EFFECTIVE_STATUS_LABEL))
-    part("key_history", KEY_HISTORY, "golden_all review")
+    part("golden_history", GOLDEN_HISTORY, "golden_all review")
     part("set_versions", SET_VERSIONS, "set_version measurement")
     part("question_stability", QUESTION_STABILITY, "measurement answer case candidate_status",
          in_use_m=in_use("m"), complete=complete("m.status"))
@@ -3677,12 +3677,12 @@ def dropped_tables(old_model: str, batches: dict[str, list[str]], schema: str = 
 TRUTH_NOTE = """# Truth models
 
 One folder per quality target, `truth/<target>/`, holding that target's frozen
-truth model: the copy every answer key is derived on, never the package being
+truth model: the copy every golden is derived on, never the package being
 optimized. A latency target has no folder. Folder names keep the model paths
 apart, so two targets may each declare a source of the same name.
 
 The answering agent never reads these files. The conductor may: a truth
-model is how the keys were derived, not a key.
+model is how the goldens were derived, not a golden.
 """
 
 

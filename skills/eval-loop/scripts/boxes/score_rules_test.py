@@ -12,7 +12,7 @@ from boxes import score_rules as R
 HERE = pathlib.Path(__file__).resolve().parent.parent
 SKILLS = HERE.parent.parent
 
-# Two passes, a fail, a near match, judges not sure, and a pass against a key
+# Two passes, a fail, a near match, judges not sure, and a pass against a golden
 # the judge says is wrong. Before score_rules, the run summary read 2 of 3, the
 # check 3 of 6, the history model 3 of 6 and the flip table 3 of 4.
 ROWS = [("q1", "match", None), ("q2", "match", None), ("q3", "no_match", None),
@@ -186,7 +186,7 @@ class CheckFailures(unittest.TestCase):
         self.assertEqual(R.check_failures(**{**ok, "unscored": 3}), ["unscored"])  # 3 > 5% of 40
         self.assertEqual(R.check_failures(**{**ok, "doubted": 3}), ["doubted_goldens"])
         self.assertEqual(R.check_failures(**{**ok, "voided": 1, "run_failed_flips": 1}), ["run_failed", "voided"])
-        # No item with a key: one unscored answer is already over the share.
+        # No item with a golden: one unscored answer is already over the share.
         self.assertEqual(R.check_failures(items=0, unscored=1, doubted=0, voided=0), ["unscored"])
 
 

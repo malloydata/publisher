@@ -53,7 +53,7 @@ class Findings(unittest.TestCase):
             w = pin.workload(d)
             m = measure_search.measure(w.items, fixtures.SUBJECT, w.id,
                                        lambda args: fixtures.response(fixtures.SALES, OTHER_SPEND, text="spend"))
-            sc = score_search.score(m, score_search.keys(d, w.id), w)
+            sc = score_search.score(m, score_search.goldens(d, w.id), w)
         self.assertEqual([v["status"] for v in sc.items], ["shaky", "shaky"])
         found = diagnose_search.diagnose(sc, m)
         self.assertEqual([(f.cause, f.need, f.code, [i["qid"] for i in f.items]) for f in found], [

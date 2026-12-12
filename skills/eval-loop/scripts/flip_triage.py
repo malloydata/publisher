@@ -68,7 +68,7 @@ Classes (pick one):
 - model_ambiguous: the two answers took different readings the model leaves open (which
   period, population, measure, grain).
 - question_or_rubric: the question itself is open, or the rubric is too strict or vague.
-- key_wrong: the answer key is wrong.
+- key_wrong: the golden is wrong.
 - answerer_slip: the same reading, but one answer simply got it wrong.
 
 Both runs finished: the harness has already checked each run's record for a

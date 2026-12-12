@@ -70,7 +70,8 @@ target_index is 0. A simulation Scorecard that named its Candidate in key_id
 names it in candidate_id.
 
 Golden, not key. Columns keys_version, key_sha and key_id are goldens_version,
-golden_sha and golden_id; the reason codes key_read and doubted_key, the step
+golden_sha and golden_id, and a replay Scorecard's keys_from is goldens_from;
+the reason codes key_read and doubted_key, the step
 reasons key_audit_skipped and key_audit_failed and the gate leaked_key say
 golden; the codes BAD-REFERENCE and AMBIGUOUS-REFERENCE are BAD-GOLDEN and
 AMBIGUOUS-GOLDEN. In a run folder a score event's gold_status, gold_note and
@@ -115,7 +116,7 @@ RULE_ORDER = ("twice", "one_change", "both_splits", "rows_held", "targets_tried"
 DECISION_RESULT = {"rejected": "dropped", "inconclusive": "undecided", "more_runs": "undecided"}
 EVENT = {"confirmed": ("kept", None), "slower": ("dropped", "slower"),
          "answers_changed": ("dropped", "rows_changed"), "key_read": ("undecided", "golden_read")}
-# Reason codes, gates and step reasons that named the golden a key.
+# Reason codes, gates and step reasons that named the golden a golden.
 OLD_REASONS = {"key_read": "golden_read", "doubted_key": "doubted_golden", "key_audit_skipped": "golden_audit_skipped",
                "key_audit_failed": "golden_audit_failed"}
 OLD_GATES = {"leaked_key": "leaked_golden"}
@@ -252,6 +253,8 @@ def convert_row(table: str, r: dict, ctx: dict) -> dict:
         if r.get("matched") in (None, ""):
             r["matched"] = "false" if str(r.get("target_index")) == "0" else "true"
     elif table == "scorecard":
+        if '"keys_from"' in (r.get("totals_json") or ""):
+            r["totals_json"] = r["totals_json"].replace('"keys_from"', '"goldens_from"')
         if r.get("instrument") == "simulation" and not r.get("candidate_id") and r.get("golden_id"):
             r["candidate_id"], r["golden_id"] = r["golden_id"], ""
     elif table == "comparison":

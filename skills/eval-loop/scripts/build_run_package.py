@@ -91,7 +91,7 @@ def attempt_key(run_id: str, e: dict[str, Any]) -> str:
 
     attempts, scores and retrieval are one-to-one at (run, case, sample), but
     joining on the parts breaks the moment a case is sampled twice, and breaks
-    quietly -- as a fan-out that inflates every count. One key makes the grain
+    quietly -- as a fan-out that inflates every count. One golden makes the grain
     declarable as a primary key instead.
     """
     return f"{run_id}|{e.get('qid')}|{e.get('sample')}|{e.get('phase')}"
@@ -597,7 +597,7 @@ def serving_lines(cfg: config.Config, run_dirs: list[pathlib.Path],
     """The registration command and both URLs, which are in different path spaces.
 
     Registered on the truth server when the set has one. The package holds the
-    answer key, and the truth server is the one the answerer has no route to.
+    golden, and the truth server is the one the answerer has no route to.
     With no truth server the only Publisher is the answerer's, so the command
     is printed only when asked for, and with the DELETE that must follow it.
     """
@@ -608,7 +608,7 @@ def serving_lines(cfg: config.Config, run_dirs: list[pathlib.Path],
     if not base and not on_model_server:
         return [f"# not registered: {cfg.file_hint} has no [truth] section, so the",
                 "# only Publisher is the model server, and this package holds the",
-                "# answer key. Registered there, the next run's answerer can read it.",
+                "# golden. Registered there, the next run's answerer can read it.",
                 "# Fix: add [truth] and start it with `eval.py serve truth`, then",
                 "# package again. Or pass --on-model-server for the command, and",
                 "# DELETE the package before the next run."]
@@ -616,7 +616,7 @@ def serving_lines(cfg: config.Config, run_dirs: list[pathlib.Path],
     if not base:
         base = run.get("publisher") or cfg.model_publisher()
         env = run.get("environment") or cfg.get("model", "environment") or "<env>"
-        note = ["# this is the MODEL server: the package holds the answer key,",
+        note = ["# this is the MODEL server: the package holds the golden,",
                 "# so delete it before the next run answers from this server"]
         tail = [f"curl -sS -X DELETE {base}/api/v0/environments/{env}/packages/{name}"]
     body = json.dumps({"name": name, "location": str(out.resolve())})

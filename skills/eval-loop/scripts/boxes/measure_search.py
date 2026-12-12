@@ -1,8 +1,8 @@
 """Measure, search instrument: one get_context per item, as written. Stdlib only.
 
-In: the workload's items, which carry no key, and a Subject. Out: a
+In: the workload's items, which carry no golden, and a Subject. Out: a
 Measurement holding, per item, the request sent, the `tool_call` event it
-became (what came back, in order) and how long it took. It never reads a key
+became (what came back, in order) and how long it took. It never reads a golden
 and never scores.
 
 The request, the call and the event are the search-only run's own
@@ -104,7 +104,7 @@ def ask(args: dict[str, Any], send: Callable[[dict[str, Any]], Any]) -> tuple[An
 
 def key_fields_in(item: dict[str, Any]) -> list[str]:
     """Every field of an item, or of one of its targets, that is not a
-    workload field: a key that leaked in. Empty for a proper item."""
+    workload field: a golden that leaked in. Empty for a proper item."""
     out = [k for k in item if k not in values.ITEM_FIELDS and k != "searchTargets"]
     out += [f"context.{k}" for k in (item.get("context") or {}) if k not in values.CONTEXT_FIELDS]
     for i, t in enumerate(item.get("searchTargets") or [], 1):
@@ -123,7 +123,7 @@ def measure(items: list[dict[str, Any]], subject: values.Subject, workload_id: s
     leaked = {it.get("qid"): key_fields_in(it) for it in items if key_fields_in(it)}
     if leaked:
         qid, fields = next(iter(leaked.items()))
-        raise ValueError(f"Refused: Measure was handed a key. Item {qid} carries {', '.join(fields)}. "
+        raise ValueError(f"Refused: Measure was handed a golden. Item {qid} carries {', '.join(fields)}. "
                          "Fix: build the items with pin.workload, which keeps only workload fields.")
     scope = {"environment": subject.environment, "package": subject.package}
     if subject.model_path:

@@ -14,7 +14,7 @@ HOW AN ITEM MOVED, base to candidate:
              side counts as the same).
   undecided  one side is `undecided` (or the item is missing from it) and
              the other is not. Both undecided is `same`.
-  set_aside  its item or its key changed between the two sides (each
+  set_aside  its item or its golden changed between the two sides (each
              verdict's `item_sha` and `golden_sha`, values.stamp): it compares
              with nothing, as accept.py sets aside a question whose question
              or key changed since the baseline. `why` names which and the
@@ -37,7 +37,7 @@ from boxes import compare_rules, values
 
 MATCHED = (("workload_version", "workload version"), ("instrument", "instrument"),
            ("search_mode", "search mode"), ("statuses", "status order"))
-VERSIONED = ("item_sha", "item"), ("golden_sha", "key")
+VERSIONED = ("item_sha", "item"), ("golden_sha", "golden")
 
 
 class CompareRefused(ValueError):
@@ -133,7 +133,7 @@ def moves(c: values.Comparison, way: str) -> list[str]:
 #   tries     the scorecards that judged it (its status is in the order)
 #   passes    those whose status is the best one (`statuses[0]`)
 #   measured  the scorecards that hold it at all, judged or not
-#   doubted   whether any of them flagged its key as doubted
+#   doubted   whether any of them flagged its golden as doubted
 #
 # `score` is passes / tries. The item moved `gained` when that share is
 # higher on the candidate, `lost` when lower, `same` when equal or tried on
@@ -145,7 +145,7 @@ def moves(c: values.Comparison, way: str) -> list[str]:
 # The totals of a side: how many scorecards, their ids, the tries and
 # passes pooled (over every item, the working items and the held-out ones),
 # and the `settings` every scorecard of the side shares (None, with
-# `settings_differ` naming the keys, when they do not).
+# `settings_differ` naming the goldens, when they do not).
 POOLED_FIELDS = ("split", "tags", "base_tries", "base_passes", "base_measured", "base_doubted",
                  "candidate_tries", "candidate_passes", "candidate_measured", "candidate_doubted",
                  "base_fails", "candidate_fails")

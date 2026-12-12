@@ -163,8 +163,8 @@ def main(argv: list[str] | None = None) -> int:
             "owner": r["owner"], "lever": LEVER_BY_OWNER.get(r["owner"]),
             "qids": [], "evidence": [], "proposedEdit": "", "confidence": None})
         g["qids"].append(r["qid"])
-        # No rubric: it is the key's text, and this file and the --json print
-        # are read by the conductor, which must never see a key.
+        # No rubric: it is the golden's text, and this file and the --json print
+        # are read by the conductor, which must never see a golden.
         g["evidence"].append({
             "qid": r["qid"], "question": c.get("question"),
             "verdict": r["verdict"], "missing": r.get("missing") or [],

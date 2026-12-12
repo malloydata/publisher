@@ -15,7 +15,7 @@ STATUS of an item, best first (STATUSES):
              needed field, or an `absent` target returned something.
   miss       a needed field did not come back.
   undecided  Score cannot judge it: the request failed, the item has no
-             key, or its key names no needed field and no `absent` target.
+             golden, or its golden names no needed field and no `absent` target.
              Never a pass, and never left out of a total.
 
 THE SCORER (`scorer`) says which routes of delivery count as found
@@ -61,15 +61,15 @@ def scorer(credits: list[str] | tuple[str, ...] = CREDITS) -> values.Scorer:
                                                           "credits": [c for c in CREDITS if c in credits]})
 
 
-def keys(set_dir: pathlib.Path, workload_id: str) -> values.Golden:
-    """The keys of a set, sealed held-out keys read back in (`ledger.read_cases`)."""
+def goldens(set_dir: pathlib.Path, workload_id: str) -> values.Golden:
+    """The goldens of a set, sealed held-out goldens read back in (`ledger.read_cases`)."""
     out = []
     for c in ledger.read_cases(set_dir):
         problems = rr.label_problems(c.get("expectedEntities"), f"{c.get('qid')}: expectedEntities")
         for i, t in enumerate(c.get("searchTargets") or [], 1):
             problems += rr.label_problems(t.get("expectedEntities"), f"{c.get('qid')}: target {i}")
         if problems:
-            raise SystemExit("Refused: a key is malformed: " + "; ".join(problems[:3])
+            raise SystemExit("Refused: a golden is malformed: " + "; ".join(problems[:3])
                              + "\nFix: correct cases.jsonl, then score again.")
         out.append({"qid": c.get("qid"), "expectedEntities": c.get("expectedEntities"),
                     "coverage": c.get("coverage"),
@@ -78,7 +78,7 @@ def keys(set_dir: pathlib.Path, workload_id: str) -> values.Golden:
 
 
 def case_of(item: dict[str, Any], key: dict[str, Any]) -> dict[str, Any] | None:
-    """The case retrieval_replay scores: what was sent, with the key put back
+    """The case retrieval_replay scores: what was sent, with the golden put back
     on each target by position. None when the two do not line up."""
     sent = (item.get("request") or {}).get("search_targets") or []
     if len(sent) != len(key.get("targets") or []):
@@ -110,10 +110,10 @@ def verdict(item: dict[str, Any], key: dict[str, Any] | None,
     if item.get("error"):
         return undecided(qid, "the request failed", item["error"])
     if key is None:
-        return undecided(qid, "no key for this item")
+        return undecided(qid, "no golden for this item")
     case = case_of(item, key)
     if case is None:
-        return undecided(qid, "the key's targets do not line up with what was sent")
+        return undecided(qid, "the golden's targets do not line up with what was sent")
     event = item["event"]
     row = rr.score(case, event)
     labels = rr.labels_of(case)
@@ -121,7 +121,7 @@ def verdict(item: dict[str, Any], key: dict[str, Any] | None,
     targets = row["targets"]
     absent = [t for t in targets if t["absent"]]
     if not groups(labels) and not absent:
-        return undecided(qid, "the key names no needed field")
+        return undecided(qid, "the golden names no needed field")
     picks = [t for t in targets if t["best_pick_ok"] is not None]
     exact = [n["need"] for n in need_rows if n["delivery"] == "exact"]
     weaker = [n["need"] for n in need_rows if n["delivery"] in ("alias", "in_docs") and n["delivery"] in credits]
@@ -173,7 +173,7 @@ def score(m: values.Measurement, k: values.Golden, workload: values.Workload,
         raise ValueError(f"Refused: this scorer is for the {INSTRUMENT} instrument, got a {m.instrument} "
                          f"measurement ({m.id}).")
     if m.workload_id != workload.id or k.workload_id != workload.id:
-        raise ValueError(f"Refused: the measurement ({m.workload_id}), the keys ({k.workload_id}) and the "
+        raise ValueError(f"Refused: the measurement ({m.workload_id}), the goldens ({k.workload_id}) and the "
                          f"workload ({workload.id}) must be one workload.")
     by_qid = {x["qid"]: x for x in k.items}
     verdicts = [verdict(it, by_qid.get(it["qid"]), by.settings["credits"]) for it in m.items]
@@ -200,7 +200,7 @@ def workload_now(a: Any, st: Any, w: values.Workload) -> tuple[values.Workload, 
 
 def score_cli(st: Any, m: values.Measurement, w: values.Workload, by: values.Scorer,
               ctx: dict[str, Any]) -> values.Scorecard:
-    return score(m, keys(pathlib.Path(ctx["set"]), w.id), w, by)
+    return score(m, goldens(pathlib.Path(ctx["set"]), w.id), w, by)
 
 
 def line(sc: values.Scorecard) -> str:

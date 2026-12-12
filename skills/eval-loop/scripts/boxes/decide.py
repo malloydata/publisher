@@ -20,7 +20,7 @@ one of the checks below, which read only the comparison:
                 `held` (not lower).
   answer_keep   one of accept.py's rules for the answer run, read from a
                 pooled Comparison by boxes/keep_answer.py (`rule` names it),
-                or `doubt` (a doubted key decides it) or `explain` (a
+                or `doubt` (a doubted golden decides it) or `explain` (a
                 trigger needs a written reason). See answer_rule below.
 
 An item Compare set aside (`set_aside`: its item or key changed between

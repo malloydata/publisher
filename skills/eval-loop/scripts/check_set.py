@@ -109,10 +109,10 @@ def check_truth(cfg: config.Config) -> tuple[list[str], list[str]]:
                     f"init_truth_package.py in {GUIDE}"]
     problems = []
     if not cfg.has_truth and cfg.get("model", "publisher"):
-        # A run scores against the keys already in cases.jsonl; the truth
+        # A run scores against the goldens already in cases.jsonl; the truth
         # package only re-derives them, which `verify` does and a run does not.
         return [], [f"set.json names truthPackage {name!r} but {cfg.file_hint} "
-                    "has no [truth] section: runs score against the keys as "
+                    "has no [truth] section: runs score against the goldens as "
                     "stored, `verify` exits 3, and the routine records "
                     "keysVerified false"]
     if not cfg.has_truth:
@@ -123,7 +123,7 @@ def check_truth(cfg: config.Config) -> tuple[list[str], list[str]]:
     served_at = cfg.get("truth", "publisher")
     if served_at and cfg.get("truth", "package_dir") is None:
         # Served by someone else, over REST: the history package's truth/<target>/ on a
-        # host's Publisher. Keys are derived and verified there, so
+        # host's Publisher. Goldens are derived and verified there, so
         # there is no local truth package to check.
         version = cfg.get("truth", "version")
         return [], [f"truth: {name} at {served_at} ({'version ' + str(version) if version else 'latest'}), "
@@ -222,7 +222,7 @@ def report(set_dir: pathlib.Path, workload_only: bool = False) -> tuple[list[str
         top = git_toplevel(pathlib.Path(repo))
         if top and config.within(pathlib.Path(store), top):
             problems.append(f"[store] path {store} is inside the model's git repository "
-                            f"{top}. Runs hold the answer key and grow with every run, so "
+                            f"{top}. Runs hold the golden and grow with every run, so "
                             f"they never go in git. Fix: a folder outside {top}")
     old = cfg.set_dir / "runs"
     if old.is_dir() and any(old.iterdir()):

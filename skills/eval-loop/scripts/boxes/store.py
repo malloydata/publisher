@@ -26,7 +26,7 @@ from boxes.compare import POOLED_FIELDS
 import record  # noqa: E402
 import search_rows  # noqa: E402
 
-# A verdict's flags: each a field that is True on it (the answer run's doubted key).
+# A verdict's flags: each a field that is True on it (the answer run's doubted golden).
 FLAGS = ("doubted",)
 # A verdict's fields with a column of their own; the rest is its `detail_json`.
 VERDICT_COLUMNS = ("qid", "status", "score", "item_sha", "golden_sha")
@@ -102,7 +102,7 @@ class Store:
         return got[-1]
 
     def write_workload(self, w: values.Workload) -> str:
-        """One batch per items and keys version: a Workload pinned again after a key repair keeps its id
+        """One batch per items and keys version: a Workload pinned again after a golden repair keeps its id
         and adds a second batch beside the first."""
         batch = f"{w.id}_{w.goldens_version[:8]}" if w.goldens_version else w.id
         shas = {x["qid"]: x for x in w.shas}
@@ -153,8 +153,8 @@ class Store:
             "error": it["error"], "request_json": j(it["request"]), "event_json": j(it["event"])}
             for n, it in enumerate(m.items, 1)])
         # The rows an answer run writes for what each search returned, with
-        # the two columns that read a key (is_required, required_returned)
-        # left empty: Measure has no key. Score writes the needs.
+        # the two columns that read a golden (is_required, required_returned)
+        # left empty: Measure has no golden. Score writes the needs.
         events = [it["event"] for it in m.items if it["event"]]
         tables = search_rows.rows(events, {})
         for r in tables["search_target"]:

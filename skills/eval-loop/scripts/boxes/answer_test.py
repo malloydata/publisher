@@ -60,7 +60,7 @@ class MeasureAndScore(unittest.TestCase):
         self.assertIn("answered from content m1, not the subject's m2", str(e.exception))
 
     def test_score_settles_each_verdict_as_the_run_recorded_it(self):
-        sc = score_answer.score(self.measure(), score_answer.keys(self.set, self.w.id), self.w)
+        sc = score_answer.score(self.measure(), score_answer.goldens(self.set, self.w.id), self.w)
         got = {v["qid"]: (v["status"], v["verdict"], v["doubted"], v["must_not_use"]) for v in sc.items}
         self.assertEqual(got, {
             "fix": ("pass", "match", False, []),
@@ -76,7 +76,7 @@ class MeasureAndScore(unittest.TestCase):
 
     def test_a_scorer_without_the_veto_rereads_the_saved_replies(self):
         m = self.measure()
-        k = score_answer.keys(self.set, self.w.id)
+        k = score_answer.goldens(self.set, self.w.id)
         by = score_answer.scorer(m, veto=False)
         self.assertEqual({x: by.settings[x] for x in ("votes", "tally", "veto", "code_scorer")},
                          {"votes": 3, "tally": "majority", "veto": False, "code_scorer": True})
@@ -99,7 +99,7 @@ class MeasureAndScore(unittest.TestCase):
         st = Store(self.root / "rec", "p")
         s = F.subject("m1")
         m = self.measure()
-        sc = score_answer.score(m, score_answer.keys(self.set, self.w.id), self.w)
+        sc = score_answer.score(m, score_answer.goldens(self.set, self.w.id), self.w)
         st.write_measurement(m, s, self.w)
         st.write_scorecard(sc)
         self.assertEqual(st.measurement(m.id), m)

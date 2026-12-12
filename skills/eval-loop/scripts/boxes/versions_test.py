@@ -1,4 +1,4 @@
-"""A workload's items and keys are versioned apart: a key repair keeps the Measurement, and Compare sets aside
+"""A workload's items and keys are versioned apart: a golden repair keeps the Measurement, and Compare sets aside
 only the item that changed."""
 import json
 import pathlib
@@ -40,15 +40,15 @@ class KeyRepair(unittest.TestCase):
         self.assertEqual(st.workload(self.w.id, now.goldens_version), now)
 
     def test_compare_sets_aside_the_repaired_item_and_decides_on_the_rest(self):
-        before = score_search.score(self.m, score_search.keys(self.set, self.w.id), self.w)
+        before = score_search.score(self.m, score_search.goldens(self.set, self.w.id), self.w)
         repair_key(self.set, "missed", [fixtures.SALES])
         now = pin.workload(self.set)
-        after = score_search.score(self.m, score_search.keys(self.set, now.id), now)
+        after = score_search.score(self.m, score_search.goldens(self.set, now.id), now)
         c = compare.compare(before, after)
         aside = [i for i in c.items if i["moved"] == "set_aside"]
         self.assertEqual([i["qid"] for i in aside], ["missed"])
-        self.assertTrue(aside[0]["why"].startswith("its key changed ("))
-        # The repaired key made "missed" ready; set aside, it is neither a gain nor in the totals.
+        self.assertTrue(aside[0]["why"].startswith("its golden changed ("))
+        # The repaired golden made "missed" ready; set aside, it is neither a gain nor in the totals.
         self.assertEqual((c.base_totals["set_aside"], c.base_totals["totals_over"], c.base_totals["items"]),
                          (1, "the rest", 3))
         self.assertEqual(compare.moves(c, "gained"), [])
@@ -61,7 +61,7 @@ class KeyRepair(unittest.TestCase):
         self.assertEqual(st.rows("comparison", comparison_id=c.id)[0]["set_aside"], 1)
 
     def test_two_instruments_are_still_refused(self):
-        sc = score_search.score(self.m, score_search.keys(self.set, self.w.id), self.w)
+        sc = score_search.score(self.m, score_search.goldens(self.set, self.w.id), self.w)
         other = fixtures.scorecard([], instrument="answer", items_version="x")
         with self.assertRaises(compare.CompareRefused) as e:
             compare.compare(sc, other)

@@ -347,7 +347,7 @@ class Attribution(unittest.TestCase):
         `absent`-coverage case, and took its label: a wrong answer to a
         perfectly ANSWERABLE question was reported as "the model cannot answer
         this and the answerer did not decline", blaming refusal behaviour for
-        a key the author was told to leave out.
+        a golden the author was told to leave out.
         """
         c = {"qid": "q", "coverage": "covered",
              "expectedEntities": {"required": [], "acceptable": []}}
@@ -912,7 +912,7 @@ class Split(unittest.TestCase):
         self.assertEqual(code(1.0, False), "found_wrong")
         self.assertEqual(code(0.5, True), "missed_right")
         self.assertEqual(code(0.0, False), "missed_wrong")
-        # A key that names nothing is never counted as found.
+        # A golden that names nothing is never counted as found.
         self.assertEqual(code(None, True), "not_checkable")
         self.assertEqual(code(None, False), "not_checkable")
         # No verdict is outside the split, whatever search did.
@@ -953,9 +953,9 @@ class Split(unittest.TestCase):
     def test_unchecked_answers_are_said_apart(self):
         c = score_retrieval.split_counts([(1.0, True), (None, False)])
         self.assertTrue(score_retrieval.split_line(c).endswith(
-            "1 question could not be checked: the key names no entity, or a search response was not recorded."))
+            "1 question could not be checked: the golden names no entity, or a search response was not recorded."))
         self.assertEqual(score_retrieval.split_line(score_retrieval.split_counts([(None, True)])),
-                         "Search was not checked: for the 1 question scored, the key names no entity "
+                         "Search was not checked: for the 1 question scored, the golden names no entity "
                          "or no search response was recorded.")
         self.assertEqual(score_retrieval.split_line(score_retrieval.split_counts([])),
                          "Search was not checked: no answer was scored.")

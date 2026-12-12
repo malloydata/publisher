@@ -1,11 +1,11 @@
 """Measure, answer instrument: what a blind answerer did for each item. Stdlib only.
 
-In: the workload's items, which carry no key, a Subject, and a finished
+In: the workload's items, which carry no golden, a Subject, and a finished
 answer run's folder. Out: a Measurement holding, per item, the question
 sent and the answerer's settings (`request`), and what it did (`event`): its
 answer text, every query and its final one, the rows that final query
 returned when re-executed, its tool calls, how long it took, what it cost,
-and any error. It never reads a key and never scores.
+and any error. It never reads a golden and never scores.
 
 It reads a run that `run_baseline.py` already made. It does not spawn the
 answerer: that still happens only in run_baseline.py, whose answering is
@@ -69,7 +69,7 @@ def measure_run(run_dir: pathlib.Path, items: list[dict[str, Any]], subject: val
     leaked = {it.get("qid"): key_fields_in(it) for it in items if key_fields_in(it)}
     if leaked:
         qid, fields = next(iter(leaked.items()))
-        raise ValueError(f"Refused: Measure was handed a key. Item {qid} carries {', '.join(fields)}. "
+        raise ValueError(f"Refused: Measure was handed a golden. Item {qid} carries {', '.join(fields)}. "
                          "Fix: build the items with pin.workload, which keeps only workload fields.")
     run_dir = pathlib.Path(run_dir)
     run = run_json(run_dir)

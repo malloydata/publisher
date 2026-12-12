@@ -390,7 +390,7 @@ def verify_goldens(a: argparse.Namespace, d: pathlib.Path,
         cmd += ["--target-package", a.package]
     try:
         # No cwd: `--set` is absolute and the verifier resolves `--cases` and
-        # the gold artifacts under it, so nothing here is relative any more.
+        # the golden artifacts under it, so nothing here is relative any more.
         # Running in the set dir also crashed outright when the path did not
         # exist, and it crashed AFTER the model edit, losing the receipts.
         p = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
@@ -498,13 +498,13 @@ def cluster_members(issue: dict[str, Any], cases: dict[str, Any],
 
     A speed issue gets the replayed queries and their timings, read from the
     replay's results, and nothing from the case: a replay times every split,
-    so its qids include test and holdout cases whose keys the improver must
+    so its qids include test and holdout cases whose goldens the improver must
     never see, and a speed edit needs the query, not the answer.
 
-    Any other issue gets each case's question, key and rubric. The key comes
+    Any other issue gets each case's question, key and rubric. The golden comes
     through `golden_rows`, so a rows golden kept in `golden.path` reaches the
-    improver as its rows rather than as no key. A `test` case is skipped:
-    diagnose never puts one in a cluster, and this keeps its key out even if
+    improver as its rows rather than as no golden. A `test` case is skipped:
+    diagnose never puts one in a cluster, and this keeps its golden out even if
     an issue names one.
     """
     if issue.get("component") == "performance":
@@ -955,7 +955,7 @@ def run(argv: list[str] | None, started: dict[str, Any]) -> int:
 
     # A rerun against a golden this edit invalidated measures nothing, so the
     # acceptance check does not get to start until a human settles each one. Reported, not
-    # repaired: an improver editing its own answer key removes the only
+    # repaired: an improver editing its own golden removes the only
     # independent check on the edit.
     # `couldNotRun` blocks alongside a real finding. The two are different facts
     # -- one is evidence about a golden, the other is the absence of evidence --
@@ -975,7 +975,7 @@ def run(argv: list[str] | None, started: dict[str, Any]) -> int:
                 if x.get("heldOut"):
                     print(f"    {leak_said(x)}. Which case is not shown, since it would "
                           f"tell you a held-out answer. Take it out of the edit and run "
-                          f"improve again; --leak-ok cannot pass a held-out key")
+                          f"improve again; --leak-ok cannot pass a held-out golden")
                     continue
                 print(f"    {leak_said(x)}. "
                       f"Re-asking that case would pass it for nothing. Take the value out "

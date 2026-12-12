@@ -156,7 +156,7 @@ def median(xs: list[float]) -> float | None:
 
 def secondary(run: pathlib.Path, set_dir: pathlib.Path | None) -> dict[str, Any]:
     """The numbers beside the pass rate. Coverage: the share of decided cases
-    the model can answer at all (the key is not `unanswerable`). Refusals: of
+    the model can answer at all (the golden is not `unanswerable`). Refusals: of
     the decided cases it cannot answer, how many the agent correctly refused.
     Effort: what a right answer took, at the median: tool calls, failed
     queries, turns and tokens. Fewer is better."""
@@ -171,7 +171,7 @@ def secondary(run: pathlib.Path, set_dir: pathlib.Path | None) -> dict[str, Any]
     decided_unans = [q for q in scores if q in unans]
     right = {q for q, v in scores.items() if passed(v)}
     att = [e for e in events if e.get("kind") == "attempt" and e.get("qid") in right]
-    # A question with no key yet, as a set written before launch starts: no
+    # A question with no golden yet, as a set written before launch starts: no
     # verdict, but whether the agent got to an answer through a query that ran
     # is already a measurement.
     bare = [q for q, c in cases.items() if not c.get("golden")]
@@ -205,7 +205,7 @@ def improve_said(imp: dict[str, Any]) -> str:
 
 def improve_blocked(imp: dict[str, Any] | None) -> bool:
     """An edit was tried and none reached the acceptance check: something
-    stopped it (the answer key's check, a doubted key, a leaked answer) that
+    stopped it (the golden's check, a doubted golden, a leaked answer) that
     a person has to settle, so the routine exits 4, not 0. An agent that
     looked and made no edit (`noEdit`) is a correct no-op, not a block. A
     night whose every edit was undecided is blocked too: the check could
@@ -338,8 +338,8 @@ class Routine:
     def quality(self) -> tuple[int, str]:
         cap = (("--max-cost-usd", str(self.a.max_cost_usd))
                if self.a.max_cost_usd is not None else ())
-        # With no truth package, run's own key check would fall back to the
-        # server under test and refuse it as not isolated. The keys are scored
+        # With no truth package, run's own golden check would fall back to the
+        # server under test and refuse it as not isolated. The goldens are scored
         # as stored, and verify below records that they were not re-checked.
         unchecked = () if self.cfg.has_truth else ("--skip-golden-check",)
         for name, *args in (("check", "check", *self.s), ("verify", "verify", *self.s),
@@ -348,9 +348,9 @@ class Routine:
                              *cap, *unchecked)):
             code = self.do(name, *args)
             if name == "verify" and code == 3 and not self.cfg.has_truth:
-                # No truth package to re-derive the keys from, as on a machine
+                # No truth package to re-derive the goldens from, as on a machine
                 # that cannot serve one beside the model. The run still scores
-                # against the keys as stored; it says they were not re-checked.
+                # against the goldens as stored; it says they were not re-checked.
                 self.result["keysVerified"] = False
                 continue
             if code != 0 and name == "run" and read_json(
@@ -400,8 +400,8 @@ class Routine:
         said += f"Pass rate: {n['passed']} of {n['decided']} decided cases passed"
         bare = n.get("unkeyed") or {}
         if bare.get("cases"):
-            said += (f"; {bare['cases']} question(s) have no answer key yet, and the agent "
-                     f"answered {bare['answered']} of them with a query that ran. Derive their keys "
+            said += (f"; {bare['cases']} question(s) have no golden yet, and the agent "
+                     f"answered {bare['answered']} of them with a query that ran. Derive their goldens "
                      f"(skill:eval-import) to score them")
         eff = n.get("effortToRight") or {}
         if eff.get("toolCalls") is not None:
@@ -411,8 +411,8 @@ class Routine:
                          f"questions correctly refused")
             said += ")"
         if self.result.get("keysVerified") is False:
-            said += (" (the answer keys were not re-derived: eval.toml has no [truth], "
-                     "so a key that drifted with the data would not be caught)")
+            said += (" (the goldens were not re-derived: eval.toml has no [truth], "
+                     "so a golden that drifted with the data would not be caught)")
         if "test" in n["bySplit"]:
             t = n["bySplit"]["test"]
             said += f" ({t['passed']} of {t['decided']} on the test split, the number to quote)"

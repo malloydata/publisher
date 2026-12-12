@@ -799,7 +799,7 @@ class GoldenValuesAreRedacted(unittest.TestCase):
         self.assertEqual(set(got), set(diag))  # keys are kept
 
     def test_tool_names_and_components_are_not_rewritten(self):
-        # A key that holds tool names as values, as a key over agent logs can.
+        # A golden that holds tool names as values, as a golden over agent logs can.
         cases = [{"qid": "q3", "golden": {"kind": "rows", "value": [
             {"tool": "get_context", "calls": 4120}, {"tool": "model", "calls": 880}]}}]
         diag = {"component": "get_context/model",

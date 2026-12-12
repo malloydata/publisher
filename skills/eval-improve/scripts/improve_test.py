@@ -81,7 +81,7 @@ class Invocation(unittest.TestCase):
 
     def test_a_verifier_that_cannot_run_is_not_a_golden_failure(self):
         # Distinct signals: an unusable verifier says nothing about the goldens,
-        # and reporting it as a golden problem sends someone to settle a key
+        # and reporting it as a golden problem sends someone to settle a golden
         # that is fine.
         r = improve.verify_goldens(self.a, self.art, "a diff")
         if r.get("ran") is False:
@@ -332,7 +332,7 @@ class ServedVersion(unittest.TestCase):
 
 class ClusterMembers(unittest.TestCase):
     """The improver sees each case's key. A rows golden kept in
-    `golden.path` used to reach it as no key at all."""
+    `golden.path` used to reach it as no golden at all."""
 
     def test_a_path_held_golden_reaches_the_improver_as_its_rows(self):
         set_dir = pathlib.Path(tempfile.mkdtemp())
@@ -496,7 +496,7 @@ class WhatTheImproverIsToldAndWhatItsDiffIsCheckedFor(unittest.TestCase):
         line = "#(doc) Orders were about 732K last year"
         self.assertEqual(r["goldenLeak"], [{**improve.propose_rules.HELD_OUT_LEAK, "line": line}])
         stored = (self.root / "run" / "artifacts" / "clusters" / "r:c1" / "result.json").read_text()
-        # Nothing from the held-out record: not its qid, not its key's value.
+        # Nothing from the held-out record: not its qid, not its golden's value.
         for secret in ("h1", "731942", "731,942"):
             self.assertNotIn(secret, json.dumps(r["goldenLeak"]))
             self.assertNotIn(secret, stored)
@@ -574,7 +574,7 @@ class WhatTheImproverIsToldAndWhatItsDiffIsCheckedFor(unittest.TestCase):
         self.assertEqual(r["leakOk"], {"q1": why})
         stored = json.loads((art / "clusters" / "r:c1" / "result.json").read_text())
         self.assertEqual(stored["leakOk"], {"q1": why})
-        # A suspect golden still stops it: that is the answer key's honesty.
+        # A suspect golden still stops it: that is the golden's honesty.
         r["goldenSuspect"] = [{"qid": "q1"}]
         self.assertEqual(len(improve.blocking([r])), 1)
 
@@ -588,7 +588,7 @@ class WhatTheImproverIsToldAndWhatItsDiffIsCheckedFor(unittest.TestCase):
             effect={"targets": 1, "targetsFixed": 1, "regressions": ["keep in a"]}, diff=patch)
         r = self.improve("  #(doc) Net sales. Excludes returned lines.", prior=[rejected])
         self.assertEqual(len(improve.blocking([r])), 1)
-        why = "the regression was a key since repaired; the edit is the same, the key is not"
+        why = "the regression was a golden since repaired; the edit is the same, the golden is not"
         with contextlib.redirect_stdout(io.StringIO()):
             improve.record_overrides(r, argparse.Namespace(leak_ok=set(), repeat_ok={"r:c1"}, why=why),
                                      self.root / "run" / "artifacts")

@@ -49,12 +49,12 @@ into <out> and prints one JSON line per CSV, to load into storage.
                     When R can serve each
                     model ($R_SERVE, or eval.toml's [model] repo) it
                     runs the reruns itself, inside the budget, and decides;
-                    with an agent set ($R_AGENT) it repairs each doubted key
+                    with an agent set ($R_AGENT) it repairs each doubted golden
                     and says when a dropped candidate can be reopened
   R show [--json]   the run as the conductor needs it: scores for each group,
                     each working question's verdicts, the failure clusters,
                     each candidate, and what the keep rule waits for. No
-                    holdout answer and no key: read this, never a run file
+                    holdout answer and no golden: read this, never a run file
   R publish-recording [--package DIR] [--recording]
                     build the history app over this run's rows, in a
                     subprocess; refused while a step is open
@@ -103,7 +103,7 @@ into <out> and prints one JSON line per CSV, to load into storage.
                     a golden that needs review; stop or start measuring a
                     question. The only writer of a review and of a case's state
   R repair --qid Q --golden FILE [--record FILE] --reason "..."
-                    the repair agent only: a key or rubric it fixed, scored at
+                    the repair agent only: a golden or rubric it fixed, scored at
                     once as `repaired` until a person reviews it; usually at
                     most 2 a workflow run (more with --why), and never the
                     question
@@ -123,7 +123,7 @@ into <out> and prints one JSON line per CSV, to load into storage.
                     local files, or the host's append/create commands
 
 Every verb takes --out (/tmp/opt), --set (/tmp/set), --workdir (from the
-set's eval.toml), --env-file (/tmp/eval-env.sh) and --transcript (what the key
+set's eval.toml), --env-file (/tmp/eval-env.sh) and --transcript (what the golden
 audit in `end` and `decide` searches for the conductor's own, by the marks
 `begin` printed; default $R_TRANSCRIPT, else this Claude Code session's
 transcript and its sub-agents').
@@ -144,7 +144,7 @@ What is stored, and what is not:
   found, and the set's own description. Only the history package's model
   reads them (Malloy is the only way in), and only modelers can read it. A row
   is never changed: a change is a new row with a higher `revision`, and
-  readers take the highest revision per key (`set_store.py`).
+  readers take the highest revision per golden (`set_store.py`).
 - A run's rows hold ids, verdicts, timings, classes, numbers and versions,
   and the text a person needs to see why an answer got its verdict or why a
   pull request holds what it does (STORED_TEXT below names every such
@@ -219,16 +219,16 @@ KINDS_NO_COLUMN = ("report", "review_set")
 KIND_LABEL = {"measure_quality": "Measure quality", "improve_quality": "Improve quality",
               "measure_latency": "Measure latency", "improve_latency": "Improve latency",
               "report": "Report", "review_set": "Review the set"}
-# Candidate events, (candidate, event) the key. Its life, in the order a
+# Candidate events, (candidate, event) the golden. Its life, in the order a
 # candidate moves through it: open, predicted (a latency prediction), then
 # the release steps pr_opened, merged and published. Its outcome is one of
 # Decide's three results (decide_rules.OUTCOMES) with the reason code in
 # `reason` (decide_rules.REASONS): kept, dropped or undecided, written by R
-# decide, a confirm check or replay, R reject, or the key audit. A later
+# decide, a confirm check or replay, R reject, or the golden audit. A later
 # outcome replaces an earlier one: written again, it goes out as a new batch
 # (`write`, AGAIN), and the reader keeps the row written later (`at`).
 # reopened: a dropped or undecided quality candidate opened again (`R
-# candidate --reopen`) because the keep rule or a key it was decided on
+# candidate --reopen`) because the keep rule or a golden it was decided on
 # changed since. Its status is read from the events after it, so it reads as
 # open. A candidate's status (history_model.py CANDIDATE_STATUS) is its latest
 # outcome, a release step past a kept outcome, or else its furthest life event.
@@ -260,17 +260,17 @@ STEP_REASON_LABEL = {"logs_unreadable": "the logs could not be read",
                      "nothing_to_do": "there was nothing to do",
                      "blocked": "it was blocked and needs a person",
                      "needs_person": "incomplete: a question needs a person",
-                     "golden_read": "an agent of the run read a held-out answer key",
-                     "golden_audit_skipped": "no transcript to audit, so nobody checked the held-out keys"}
+                     "golden_read": "an agent of the run read a held-out golden",
+                     "golden_audit_skipped": "no transcript to audit, so nobody checked the held-out goldens"}
 STEP_REASON = re.compile(r"exit \d+|[a-z][a-z0-9_]{1,39}")
 # The reasons `R reject` takes (decide_rules.REASONS, each a drop).
 REJECT_REASONS = ("no_table_serves", "worse_than_predicted", "serving_rule", "constraint", "trade", "other")
 # Why a flip happened: Diagnose's classes (boxes/diagnose_rules.py), which also say who owns each.
 FLIP_CLASSES = diagnose_rules.FLIP_CLASSES
 FLIP_LABEL = {"model_ambiguous": "the model allows two readings", "question_or_rubric": "the question or rubric is open",
-              "key_wrong": "the key is wrong", "run_failed": "a run failed",
+              "key_wrong": "the golden is wrong", "run_failed": "a run failed",
               "answerer_slip": "the answerer ignored what the model says"}
-TEST_LABEL = {"unscored": "too many answers had no verdict", "doubted_goldens": "the judge doubted too many keys",
+TEST_LABEL = {"unscored": "too many answers had no verdict", "doubted_goldens": "the judge doubted too many goldens",
               "run_failed": "a flip came from a failed run", "unclassified_flips": "its flips were not classified",
               "quick": "it is one measurement, not two", "triage_skipped": "its flips were not classified (skipped)",
               "abandoned": "it was abandoned",
@@ -290,7 +290,7 @@ from boxes.score_rules import JUDGE_MIXED_MAX, MAX_DOUBTED  # noqa: E402
 from boxes.loop_rules import MAX_CANDIDATES as MAX_TRIES  # noqa: E402
 # The gates the conductor may go past with a written reason (`--why`), which
 # is stored on the row: R candidate's, on the candidate row; R repair's, in
-# the repair note of the key it writes. Each is advice, not an honesty guard.
+# the repair note of the golden it writes. Each is advice, not an honesty guard.
 CANDIDATE_GATES = ("no_judge_check", "judge_mixed", "max_tries", "doubted_target", "mixed_target",
                    # Propose's checks a reason may go past (boxes/propose_rules.check_candidate).
                    "not_actionable", "leaked_golden", "repeated_edit")
@@ -298,7 +298,7 @@ REPAIR_GATES = ("max_repairs", "repeat_repair")
 GATE_WORDS = {"no_judge_check": "no judge check of this set version",
               "judge_mixed": f"more than {JUDGE_MIXED_MAX:.0%} of answers got mixed verdicts in the judge check",
               "max_tries": f"more than {MAX_TRIES} candidates in one workflow run",
-              "doubted_target": "a target whose key the judge doubted in the baseline check",
+              "doubted_target": "a target whose golden the judge doubted in the baseline check",
               "mixed_target": "a target the judge check gave mixed verdicts",
               "not_actionable": "a target in no open finding owned by the model or a package skill",
               "leaked_golden": "an edit that states a working question's answer",
@@ -372,7 +372,7 @@ import domains  # noqa: E402
 SET_TABLES = ("case", "golden", "review", "case_ask", "set_meta")
 # What one answer's verdict means (answer_outcome, by score_rules): it passed,
 # it failed, a near match, the judges were not sure (`unsure`), not counted
-# because the judge says its key is wrong (`not_counted`), or no verdict.
+# because the judge says its golden is wrong (`not_counted`), or no verdict.
 # The boxes' instruments (reference/boxes.md).
 BOX_INSTRUMENTS = ("search", "answer", "simulation", "replay")
 ANSWER_OUTCOMES = ("pass", "fail", "near", "none", "unsure", "not_counted")
@@ -403,7 +403,7 @@ ISSUE_STATUSES = tuple(sorted(_ISSUE_STATUSES))
 def answer_outcome(verdict: str | None, counts: bool = True) -> str:
     """ANSWER_OUTCOMES for a verdict, by score_rules.outcome. `counts` is
     score_rules.counts for the answer's row: False when the judge says its
-    key is wrong."""
+    golden is wrong."""
     from boxes import score_rules
     if verdict in (None, ""):
         return "none"
@@ -509,7 +509,7 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         # ANSWER_OUTCOMES, the one reading of a verdict (answer_outcome, by
         # score_rules). `pass` and `fail` are scored; `near` and `unsure` are
         # neither, counted on their own and left out of the pass rate;
-        # `not_counted` (the judge says the key is wrong) and `none` are in no
+        # `not_counted` (the judge says the golden is wrong) and `none` are in no
         # total.
         ("outcome", "varchar", ANSWER_OUTCOMES), ("golden_revision", "varchar", V),
         # The judge doubted this golden in this run: what `R check` needs to
@@ -529,9 +529,9 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         # The model entities the golden depends on, and the ones of those
         # retrieval returned to the answerer: entity ids, comma-joined.
         ("entities_required", "varchar", V), ("entities_delivered", "varchar", V),
-        # Whether search found everything the key needs, as score_retrieval
+        # Whether search found everything the golden needs, as score_retrieval
         # scored it: `complete` (credited recall 1.0), `short`, or
-        # `not_checkable` (the key names no entity, or a search response was
+        # `not_checkable` (the golden names no entity, or a search response was
         # not recorded). With its recall: the share of the needed entities
         # delivered, where a group of alternatives counts once. `retrieval_recall`
         # is credited (a field found by an alias or in docs counts,
@@ -539,11 +539,11 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         # field itself.
         ("retrieval", "varchar", ("complete", "short", "not_checkable", "")),
         ("retrieval_recall", "double", V), ("retrieval_recall_exact", "double", V),
-        # The same as counts: the needs the key names (a group of
+        # The same as counts: the needs the golden names (a group of
         # alternatives is one) and how many of them search delivered. The
         # history app pools them into "k of n entities found".
         ("retrieval_needed", "integer", V), ("retrieval_found", "integer", V),
-        # The content of the key it was scored against (golden.content_sha).
+        # The content of the golden it was scored against (golden.content_sha).
         ("golden_sha", "varchar", V),
         # Terms the answer depended on that the model does not define, or
         # defines in competing versions, as the judge named them: a gap for
@@ -559,7 +559,7 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         # The content of the question it answered (case.content_sha).
         ("case_sha", "varchar", V),
         # Whether the answer counts toward the score (score_rules.counts):
-        # false when the judge says its key is wrong (outcome `not_counted`).
+        # false when the judge says its golden is wrong (outcome `not_counted`).
         ("counts", "boolean", V)]),
     # A person's correction of one answer's verdict (`R override`). The
     # judge's answer row stays as it was; the history reads this outcome
@@ -638,7 +638,7 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         # Whether it was returned for a target: false for target 0, the
         # entities that matched none. Null on a row written before it was.
         ("matched", "boolean", V)]),
-    # One row per need the key names (a group of alternatives is one):
+    # One row per need the golden names (a group of alternatives is one):
     # delivered or not, and why not.
     "retrieval_need": (("run_id", "qid", "attempt", "need"), [
         ("run_id", "varchar", V), ("workflow_run_id", "varchar", V), ("target", "varchar", V),
@@ -948,7 +948,7 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         ("checks_json", "varchar", V), ("patterns_json", "varchar", V), ("no_working_json", "varchar", V),
         ("retrieval_configured", "varchar", V), ("retrieval_previous", "varchar", V)]),
     # The eval set (set_store.py). Keyed on target and qid with a revision:
-    # readers take the highest revision per key, and nothing is updated.
+    # readers take the highest revision per golden, and nothing is updated.
     "case": (("target", "qid"), [
         ("target", "varchar", V), ("qid", "varchar", V), ("revision", "integer", V),
         ("workflow_run_id", "varchar", V), ("at", "timestamp", V),
@@ -962,7 +962,7 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         ("family", "varchar", V), ("patterns", "varchar", V), ("tags", "varchar", V),
         # Every other case field (paraphrases, weight, context, ...).
         ("extra_json", "varchar", V),
-        # A hash of the row's content (record.CONTENT_SKIP left out), in its key: a load
+        # A hash of the row's content (record.CONTENT_SKIP left out), in its golden: a load
         # never replaces different content that shares a revision.
         ("content_sha", "varchar", V)]),
     "golden": (("target", "qid"), [
@@ -975,13 +975,13 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         # As the derivation wrote it (a date or a time): text, so it comes back the same.
         ("derived_at", "varchar", V), ("data_as_of", "varchar", V), ("truth_package", "varchar", V),
         # Why a `needs_review` key needs one (golden_rules.NEEDS_REVIEW_BECAUSE),
-        # and how a key came to be verified (golden_rules.VERIFIED_BY_*).
+        # and how a golden came to be verified (golden_rules.VERIFIED_BY_*).
         ("needs_review_because", "varchar", (*golden_rules.NEEDS_REVIEW_BECAUSE, "")),
         ("verified_by", "varchar", V),
         # The rest of the golden (rubric, mustState, evidence, ...), and both
         # derivations' rows.
         ("golden_json", "varchar", V), ("record_json", "varchar", V),
-        # A hash of the row's content (record.CONTENT_SKIP left out), in its key: a load
+        # A hash of the row's content (record.CONTENT_SKIP left out), in its golden: a load
         # never replaces different content that shares a revision.
         ("content_sha", "varchar", V)]),
     # A person's decision on one revision of a golden that needs review.
@@ -1014,9 +1014,9 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
     # the values it came from. A value's id is a hash of its content and its
     # parents' ids (boxes/values.py).
     # A Workload: the set version it is (set_version.set_sha), and each item
-    # as sent to an instrument, with no key in it.
+    # as sent to an instrument, with no golden in it.
     # A Workload's id is made from its items alone, so one pinned again after
-    # a key repair is a second row of the same id with another set_sha and
+    # a golden repair is a second row of the same id with another set_sha and
     # goldens_version.
     "workload": (("workload_id", "set_sha"), [
         ("workload_id", "varchar", V), ("workflow_run_id", "varchar", V), ("target", "varchar", V), ("set_sha", "varchar", V),
@@ -1049,7 +1049,7 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         ("run_id", "varchar", V), ("workflow_run_id", "varchar", V), ("target", "varchar", V),
         ("qid", "varchar", V), ("seq", "integer", V), ("latency_s", "double", V), ("error", "varchar", V),
         ("request_json", "varchar", V), ("event_json", "varchar", V)]),
-    # A Scorecard: the Measurement and Key it read, what they measured, and
+    # A Scorecard: the Measurement and Golden it read, what they measured, and
     # its totals (`totals_json` whole; the search check's as columns too).
     "scorecard": (("scorecard_id",), [
         ("scorecard_id", "varchar", V), ("workflow_run_id", "varchar", V), ("target", "varchar", V),
@@ -1088,7 +1088,7 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         # A pooled comparison (compare.pool: several scorecards a side, the
         # answer run's tries): the item's split and tags, and on each side how
         # many judged tries it had, how many passed, how many scorecards held
-        # it, and whether any doubted its key. Empty on a pair.
+        # it, and whether any doubted its golden. Empty on a pair.
         ("split", "varchar", V), ("tags", "varchar", V),
         ("base_tries", "integer", V), ("base_passes", "integer", V), ("base_measured", "integer", V),
         ("base_doubted", "boolean", V), ("candidate_tries", "integer", V),
@@ -1119,7 +1119,7 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         ("items_json", "varchar", V), ("model_json", "varchar", V), ("at", "timestamp", V)]),
     # One verdict of a Scorecard, for every instrument (boxes/store.py): its
     # status and score (higher is better), its flags (`doubted`: the judge
-    # doubts the key, still counted), its item's two hashes, and the rest of
+    # doubts the golden, still counted), its item's two hashes, and the rest of
     # the verdict, which differs by instrument, as JSON (`detail_json`).
     "verdict": (("scorecard_id", "qid"), [
         ("scorecard_id", "varchar", V), ("measurement_id", "varchar", V), ("workflow_run_id", "varchar", V),
@@ -1264,7 +1264,7 @@ def check_row(table: str, row: dict) -> dict:
                              f"got {v!r}. Fix: use one of the allowed values.")
     for k in keys:
         if row.get(k) in (None, ""):
-            raise SystemExit(f"Missing {table}.{k}: it is part of the key.")
+            raise SystemExit(f"Missing {table}.{k}: it is part of the golden.")
     row["key"] = "|".join(str(row[k]) for k in keys)
     if table in CONTENT_TABLES:
         row["content_sha"] = content_sha(row)
@@ -1717,14 +1717,14 @@ def repo_guard(a) -> None:
 
 
 def seal_held_out(a) -> None:
-    """Move the set's holdout and test keys out of its working copy, before
+    """Move the set's holdout and test goldens out of its working copy, before
     the conductor reads it (ledger.seal_set): a set imported or built here,
     rather than pulled, still holds them. Says how many it moved, no more."""
     import ledger
     n = ledger.seal_set(a.set_dir)
     if n:
         print(f"# sealed {n} held-out key(s) and record(s) of {a.set_dir} in {a.set_dir / ledger.SEALED}: "
-              f"the conductor reads the dev keys only", file=sys.stderr)
+              f"the conductor reads the dev goldens only", file=sys.stderr)
 
 
 # ---------------------------------------------------------------- what the conductor reads
@@ -1756,7 +1756,7 @@ def check_lines(a, st: State, n: str, ck: dict, splits: dict[str, str], per_ques
 
 def show_report(a, st: State) -> dict:
     """What `R show` prints, as data: everything the conductor needs to
-    choose and judge, with no holdout answer, no key and no answer text."""
+    choose and judge, with no holdout answer, no golden and no answer text."""
     import flip_table  # noqa: F401 -- answer_outcome's reading of a verdict
     splits = case_splits(a.set_dir)
     rep: dict = {"workflow": st.get("workflow"), "target": st.get("target"),
@@ -1824,7 +1824,7 @@ def cmd_show(a) -> int:
     file. Scores for each group, each working question's verdicts, the
     failure clusters, each candidate, and what the keep rule waits for.
     Holdout and test questions are counted, never named with a result; no
-    key and no answer text is printed."""
+    golden and no answer text is printed."""
     st = State.load(a.out)
     st.wf
     rep = show_report(a, st)
@@ -2251,7 +2251,7 @@ def run_set_audit(a) -> dict | None:
 def set_behind_check(a) -> None:
     """Refuse a new quality run on a set directory that is behind the newest
     stored case or golden rows (set_store.set_behind): it would score
-    against a key a person or a repair has since replaced. The conductor
+    against a golden a person or a repair has since replaced. The conductor
     may go on with `--stale-set "<why>"`. It reads what R can read (its out
     folder and a local store); other storage is not read here, and it says so."""
     import set_store
@@ -2317,7 +2317,7 @@ def model_entities(a) -> dict[str, set[str]] | None:
     from the model server eval.toml's [model] names. R begin may run before
     that server is up, so this is best effort: no [model] section, or a server
     that does not answer, gives None, and the audit then checks only that each
-    value key lists its needs. A warning (a stale model, say) is printed."""
+    value golden lists its needs. A warning (a stale model, say) is printed."""
     try:
         import config
         cfg = config.load(a.set_dir)
@@ -2371,7 +2371,7 @@ def issue_mark(st: State) -> None:
     m = golden_audit.new_mark()
     st["audit_marks"] = [*st.get("audit_marks", []), {"mark": m, "at": now()}]
     st.save()
-    print(f"# key audit mark {m}: the key audit reads the transcript of the agent that sees this line",
+    print(f"# key audit mark {m}: the golden audit reads the transcript of the agent that sees this line",
           file=sys.stderr)
 
 
@@ -2410,7 +2410,7 @@ def name_order(f: pathlib.Path) -> list:
 
 
 def read_rows(rows_dir: pathlib.Path, table: str, **where: str) -> list[dict]:
-    """One table's rows in a folder of rows, one per key (the last read
+    """One table's rows in a folder of rows, one per golden (the last read
     wins: files are read in name order, and a later batch or store file holds
     the later row), kept where every `where` column equals its value."""
     keys = SCHEMA[table][0]
@@ -2728,7 +2728,7 @@ def cmd_end(a) -> int:
                       f"warehouse_down; put the sentence in your reply")
     held = sorted(st.get("held") or [])
     reason = a.reason or ("needs_person" if held else "")
-    # Audited before the step is written, so a key read is recorded on the
+    # Audited before the step is written, so a golden read is recorded on the
     # step itself: a run with no candidate has no candidate event to carry it,
     # and the audit file alone let `R end` exit 0 on a void run.
     try:
@@ -2748,28 +2748,28 @@ def cmd_end(a) -> int:
               f"{'it' if len(held) == 1 else 'them'}. A person decides each (the review-set workflow), or "
               f"lets an agent decide (R repair --qid <qid> --decide).", file=sys.stderr)
     if strong:
-        raise Refused("an agent of this run read a held-out answer key, so the run is void. The step is "
+        raise Refused("an agent of this run read a held-out golden, so the run is void. The step is "
                       "ended as stopped, golden_read.",
                       f"see {a.out / 'audit' / (st.wf + '.json')}; {FRESH_SESSION}")
     if unaudited:
-        raise Refused(f"the key audit could not run, so nothing shows this run left the held-out keys alone: "
+        raise Refused(f"the golden audit could not run, so nothing shows this run left the held-out goldens alone: "
                       f"{unaudited} The step is ended as stopped, golden_audit_failed.", unaudited.fix)
     return 0
 
 
-# Where a key read is in the conductor's own transcript, a new run in the same
+# Where a golden read is in the conductor's own transcript, a new run in the same
 # agent is void too: the read is still in the transcript it audits.
-FRESH_SESSION = ("start the run again from a fresh agent session that has never read a held-out key (not a new "
+FRESH_SESSION = ("start the run again from a fresh agent session that has never read a held-out golden (not a new "
                  "run in this one, which reads the same transcript), and keep every agent but the "
                  "scripts' own and the repair agent away from keys")
 
 
-# Propose's: the key-read check cannot run (boxes/propose_rules.py).
+# Propose's: the golden-read check cannot run (boxes/propose_rules.py).
 AuditUnavailable = propose_rules.AuditUnavailable
 
 
 def audit_transcripts(a) -> list[str]:
-    """The transcripts the key audit reads: --transcript, else $R_TRANSCRIPT
+    """The transcripts the golden audit reads: --transcript, else $R_TRANSCRIPT
     (paths split by the path separator), else this Claude Code session's."""
     if getattr(a, "transcript", None):
         return list(a.transcript)
@@ -2796,15 +2796,15 @@ def conductor_agent_files(a, st: State) -> list[pathlib.Path] | None:
 
 
 def golden_audit_gate(a, st: State) -> list[dict]:
-    """Audit the run's transcripts since it began for reads of a held-out answer key
-    (concepts.md, "Who reads which key"). A strong hit voids every candidate of the
+    """Audit the run's transcripts since it began for reads of a held-out golden
+    (concepts.md, "Who reads which golden"). A strong hit voids every candidate of the
     run that is not void yet: a `golden_read` event naming the agent and call.
     The report goes to <out>/audit/<workflow>.json. Returns the strong hits."""
     if not st.get("workflow"):
         return []
     if not (a.set_dir / "cases.jsonl").is_file():
-        # A latency-only set has no cases, so no key exists to read.
-        print(f"# key audit: {a.set_dir} holds no cases.jsonl, so it has no answer key to read; nothing "
+        # A latency-only set has no cases, so no golden exists to read.
+        print(f"# key audit: {a.set_dir} holds no cases.jsonl, so it has no golden to read; nothing "
               f"to audit.", file=sys.stderr)
         return []
     agents = conductor_agent_files(a, st)
@@ -2820,7 +2820,7 @@ def golden_audit_gate(a, st: State) -> list[dict]:
         d = a.out / "audit"
         d.mkdir(parents=True, exist_ok=True)
         (d / f"{st.wf}.json").write_text(json.dumps({"skipped": True, "why": why}, indent=1))
-        print(f"# key audit: SKIPPED, not audited: {why}. Nothing shows this run left the held-out keys "
+        print(f"# key audit: SKIPPED, not audited: {why}. Nothing shows this run left the held-out goldens "
               f"alone. Fix: pass --transcript (or set R_TRANSCRIPT) on a host that keeps it elsewhere.",
               file=sys.stderr)
         return []
@@ -2830,7 +2830,7 @@ def golden_audit_gate(a, st: State) -> list[dict]:
     marks = [m["mark"] for m in st.get("audit_marks") or [] if m.get("mark")]
     # Under `eval.py optimize` the conductor is called once per judgement,
     # and each call's transcript is its own file: those are audited whole.
-    # Propose's check: who read a sealed key (propose_rules.golden_reads).
+    # Propose's check: who read a sealed golden (propose_rules.golden_reads).
     hits = propose_rules.golden_reads(
         a.set_dir, since=since, transcripts=paths, agent_files=agents, marks=marks,
         on_files=lambda own: print("# key audit reads the conductor's own transcript: "
@@ -2855,7 +2855,7 @@ def golden_audit_gate(a, st: State) -> list[dict]:
             notes(a, c.get("id") or f"{st.wf}_c{n}", f"Undecided: {decide_rules.REASON_WORDS['golden_read']}: {why}.")
             c["last"], c["voided"] = "undecided", True
         st.save()
-        print(f"# key audit: an agent read a held-out answer key, so this run's candidates are void: {why}",
+        print(f"# key audit: an agent read a held-out golden, so this run's candidates are void: {why}",
               file=sys.stderr)
     return strong
 
@@ -2920,7 +2920,7 @@ def served_guards(a, st: State, role: str) -> None:
     """Before every measurement, from what the model server serves:
 
     1. no package with models but the target (the history package, or another
-       package in the chat's scope, would put the key or other answers within
+       package in the chat's scope, would put the golden or other answers within
        the answerer's reach);
     2. no model of the target names a stored table (an edit that did would
        publish the key to the target's users);
@@ -3165,7 +3165,7 @@ def split_counts(rows: list[dict]) -> dict[str, dict[str, int]]:
     """passed and scored per split, and `all` for the whole set. Scored is
     the pass rate's denominator (score_rules.pass_rate): passed plus failed,
     over the answers that count, so a near match, "judges not sure" and an
-    answer whose key the judge says is wrong are in neither. `passed` on a
+    answer whose golden the judge says is wrong are in neither. `passed` on a
     row is already None for those. A case with no split is counted under
     `none`."""
     out: dict[str, dict[str, int]] = {}
@@ -3444,7 +3444,7 @@ def record_measurement(a, st: State, run: pathlib.Path, seq: int, kind: str, rol
         sc = {c["qid"]: c for c in set_store.read_cases(a.set_dir)} \
             if (a.set_dir / "cases.jsonl").is_file() else {}
         shas = measured_set(a, st, meta.get("datasetSha"))
-        # Which key scored it: the run's own record, else the set it was run against
+        # Which golden scored it: the run's own record, else the set it was run against
         # (a case with a golden and no revision is revision 1, as set_store stores it).
         def key_rev(r: dict):
             c = sc.get(r["qid"]) or {}
@@ -3599,9 +3599,9 @@ def simulation_sizes(a, st: State) -> list[dict]:
 
 
 def priced_with(a):
-    """What a simulation priced with, one key at a time: its own objective
+    """What a simulation priced with, one golden at a time: its own objective
     (options.json, with any calibration a check measured), else the set's
-    `[performance]`. None for a key neither sets."""
+    `[performance]`. None for a golden neither sets."""
     try:
         used = json.loads((a.simulation / "options.json").read_text()).get("objective") or {}
     except (OSError, ValueError, AttributeError):
@@ -3695,9 +3695,9 @@ def measured_set(a, st: State, sha: str | None) -> dict[str, dict]:
     write(a.out, "set_member", batch, list(members.values()))
     # Every member's case and golden row goes in this run's batch, so its
     # rows alone resolve every hash its members and answers name. A row
-    # storage holds is written again as stored (same key, same revision): a
+    # storage holds is written again as stored (same golden, same revision): a
     # repeat is harmless. A pulled set's file is not that row (it carries a
-    # reviewed key's effective status), so a pulled row R cannot read here (a
+    # reviewed golden's effective status), so a pulled row R cannot read here (a
     # command loader's storage) is named, not rebuilt from the file.
     unread: list[str] = []
     elsewhere: list[list[str]] = []  # (target, qid, sha) of each: R publish-recording cannot check them
@@ -3762,7 +3762,7 @@ def wait_for_index(a, st: State) -> None:
     no results until it ends, so a run started then measures empty answers.
     The wait and what it accepts are Pin's one readiness check
     (boxes/pin_rules.ready), reading the index's status: refused on an index
-    error, on a key withheld, and when the build stops moving. A server whose
+    error, on a golden withheld, and when the build stops moving. A server whose
     index cannot be read at all is left to run_baseline's own gate."""
     from boxes import pin_rules
     try:
@@ -4683,7 +4683,7 @@ def cmd_check(a) -> int:
                  ". R check --recover answers each once more and checks again"), file=sys.stderr)
     for q, labels in matched_elsewhere.items():
         print(f"# {q}: doubted, but matched in run {', '.join(labels)}. Not counted as a doubt: "
-              f"the key was reachable, so it counts with the flip", file=sys.stderr)
+              f"the golden was reachable, so it counts with the flip", file=sys.stderr)
     if flip_range:
         print(f"# flips: {len(changed)} of {len(compared)}, {flip_range[0]:.0%} to {flip_range[1]:.0%}; "
               f"reported, not a test", file=sys.stderr)
@@ -4696,7 +4696,7 @@ def cmd_check(a) -> int:
     held_out_failures(a.set_dir, [va, vb])
     repaired = repaired_keys(a.set_dir)
     if repaired:
-        # A key an agent repaired counts, and a person has not checked it yet:
+        # A golden an agent repaired counts, and a person has not checked it yet:
         # the number without it travels with the number (concepts.md).
         # A check's run entries keep `verdicts` (qid -> verdict), not their
         # answer rows (with_summary drops those).
@@ -4718,7 +4718,7 @@ def voided_attempts(run: pathlib.Path) -> tuple[dict[str, str], dict[str, str]]:
     """(the answers of a run with no verdict for a harness reason, the answers
     the harness answered a second time), each qid -> why in words. Voided: the
     answerer ran out of turns, was contaminated, or failed (`environment_failure`
-    in run_baseline.run_judge). An answer with no verdict because its key is
+    in run_baseline.run_judge). An answer with no verdict because its golden is
     not established (`golden_*`) is the set's, not voided. Read from the run's
     own record: the events, run.json and voided/<qid>/recovered.json."""
     from ledger import read_jsonl
@@ -4860,7 +4860,7 @@ def rerecord(a, st: State, label: str, role: str, cand, cid: str, n: int, side: 
 def route_unstable(flips: list[dict], judge_mixed: set[str]) -> list[str]:
     """Sort each question whose verdict changed between the two runs of a
     check into the step that takes it next (reference/measurement.md, "A
-    question that changes result between tries"): a wrong key goes to
+    question that changes result between tries"): a wrong golden goes to
     repair, a rubric the judge grades inconsistently is fixed with evidence,
     a failed run is answered again, and every other flip is diagnosed. The
     flip's class only says where to look first; the owner of the finding is
@@ -4875,7 +4875,7 @@ def route_unstable(flips: list[dict], judge_mixed: set[str]) -> list[str]:
             out.append(f"# unstable {q}: held out, never diagnosed; R check named the working questions "
                        f"on its patterns")
         elif cls == "key_wrong":
-            out.append(f"# unstable {q}: the key is wrong ({dim or 'no dimension'}), owner {owner}. Start the "
+            out.append(f"# unstable {q}: the golden is wrong ({dim or 'no dimension'}), owner {owner}. Start the "
                        f"repair agent (reference/repair-agent.md)")
         elif q in judge_mixed:
             out.append(f"# unstable {q}: the judge check split on it, so the rubric is graded inconsistently. "
@@ -4913,7 +4913,7 @@ def held_out_failures(set_dir: pathlib.Path, runs: list[dict]) -> list[str]:
 
 
 def repaired_keys(set_dir: pathlib.Path) -> list[str]:
-    """The questions whose key an agent repaired and no person has reviewed."""
+    """The questions whose golden an agent repaired and no person has reviewed."""
     import set_store
     return sorted(c["qid"] for c in set_store.read_cases(set_dir)
                   if (c.get("golden") or {}).get("status") == "repaired")
@@ -4964,7 +4964,7 @@ def runs_check(set_dir: pathlib.Path, runs: list[pathlib.Path]) -> list[str]:
 def split_doubts(runs: list[dict]) -> tuple[list[str], dict[str, list[str]]]:
     """(counted, matched elsewhere) for the goldens the judge doubted in a
     check's runs (concepts.md). A doubt counts only when no run of the check
-    matched that golden. When another run did match it exactly, the key was
+    matched that golden. When another run did match it exactly, the golden was
     reachable and the doubt is the model's ambiguity, so it goes with the
     flip: matched elsewhere maps it to the labels of the runs that matched."""
     from boxes import score_rules
@@ -4975,14 +4975,14 @@ def split_doubts(runs: list[dict]) -> tuple[list[str], dict[str, list[str]]]:
 
 
 def unscorable_in_set(set_dir: pathlib.Path, members: list[str] | None = None) -> list[str]:
-    """The set's questions whose key cannot be scored (missing, provisional,
+    """The set's questions whose golden cannot be scored (missing, provisional,
     needs review, ...), limited to the selection when it has members.
 
     A run leaves these out by design (Pin's `pin_rules.items`), so a
     check counts them apart, with the no-golden ones, never as unscored.
     Read from the set rather than from the runs, so a check rebuilt from
     stored rows on another machine counts them the same way. Only qids leave
-    this function; no key value does."""
+    this function; no golden value does."""
     from ledger import read_cases
     from boxes import pin_rules
     cases = read_cases(set_dir)
@@ -5099,7 +5099,7 @@ def event(a, st: State, cid: str, ev: str, target: str | None = None, **cols) ->
 
 
 def doubted_in(a, labels: list[str]) -> set[str]:
-    """The questions whose key the judge doubted in any of these runs."""
+    """The questions whose golden the judge doubted in any of these runs."""
     out: set[str] = set()
     for label in labels:
         f = run_dir(a, label) / "run.json"
@@ -5110,7 +5110,7 @@ def doubted_in(a, labels: list[str]) -> set[str]:
 
 def flagged_targets(a, st: State, targets: list[str], doubted: set[str]) -> tuple[list[str], list[str]]:
     """(the targets kept, the gates gone past) for a quality candidate. A
-    target whose key the judge doubted in the baseline check (held for repair:
+    target whose golden the judge doubted in the baseline check (held for repair:
     the keep rule leaves it out of every rule) or that the judge check gave
     mixed verdicts is usually not worth targeting. Each is dropped with a
     warning, unless --target-ok names it and --why says why."""
@@ -5118,7 +5118,7 @@ def flagged_targets(a, st: State, targets: list[str], doubted: set[str]) -> tupl
     mixed = set(judge_mixed_qids(a, st))
     kept, gates = [], []
     for q in targets:
-        why = ("doubted_target", "the judge doubted its key in the baseline check, so the keep rule holds it "
+        why = ("doubted_target", "the judge doubted its golden in the baseline check, so the keep rule holds it "
                "for repair and does not count it as fixed") if q in doubted else (
               ("mixed_target", "the judge check gave it mixed verdicts, so a failure there is usually the "
                "rubric's") if q in mixed else None)
@@ -5259,7 +5259,7 @@ def cmd_candidate(a) -> int:
 def rejudge_reopened(a, st: State, c: dict, qids: list[str], n: int) -> None:
     """A reopened candidate's own runs, and any base rerun not judged again
     since, judged again on the repaired questions under today's keys (copies
-    labelled <run>-ro<n>), so both sides read the same key. R repair already
+    labelled <run>-ro<n>), so both sides read the same golden. R repair already
     did this for the base's check."""
     bck = st["checks"].get(str(c.get("baseline_check") or "")) or {}
     cck = st["checks"].get(str(c.get("check") or "")) or {}
@@ -5268,7 +5268,7 @@ def rejudge_reopened(a, st: State, c: dict, qids: list[str], n: int) -> None:
     labels = [*(cck.get("a") or []), *(cck.get("b") or []), *reruns.get("candidate", []),
               *(r for r in reruns.get("baseline", []) if r not in mapped)]
     got = rejudge_runs(a, st, labels, qids, f"ro{n}")
-    print(f"# {c['id']}: its runs judged again on {', '.join(qids)} under the repaired key: "
+    print(f"# {c['id']}: its runs judged again on {', '.join(qids)} under the repaired golden: "
           + "; ".join(f"{q} passed {b} of {k} before, {f} of {k} after" for q, (b, f, k) in got.items()),
           file=sys.stderr)
 
@@ -5289,7 +5289,7 @@ def decided_at(a, c: dict) -> datetime.datetime | None:
 
 
 def repaired_since(a, c: dict, at: datetime.datetime) -> list[str]:
-    """The questions candidate c's decision read whose key was repaired after it."""
+    """The questions candidate c's decision read whose golden was repaired after it."""
     read = {q.get("qid") for q in stored_rows(a, "decision_question") if q.get("candidate_id") == c["id"]}
     read |= set(c.get("targets") or [])
     return sorted({g["qid"] for g in stored_rows(a, "golden")
@@ -5299,7 +5299,7 @@ def repaired_since(a, c: dict, at: datetime.datetime) -> list[str]:
 
 def reopen_changes(a, st: State, c: dict) -> list[str]:
     """What changed since the keep rule dropped candidate c, in words: a new
-    keep rule, or a key its decision read repaired after it. Empty when
+    keep rule, or a golden its decision read repaired after it. Empty when
     nothing did, or when no rule decided it (R reject closed it)."""
     import accept
     if c.get("kind") != "quality" or c.get("last") not in ("dropped", "undecided"):
@@ -5320,7 +5320,7 @@ def reopen_changes(a, st: State, c: dict) -> list[str]:
 def reopen_candidate(a, st: State) -> int:
     """Open a decided quality candidate again (`R candidate --reopen <id>`),
     when something it was decided on has changed since: the keep rule's
-    version (accept.KEEP_RULE_VERSION), or the key of a question it read,
+    version (accept.KEEP_RULE_VERSION), or the golden of a question it read,
     repaired after the decision (R repair). Refused otherwise: a rerun of the
     same decision is not a reason. The candidate keeps its check and the
     reruns it has, so R decide reuses its recorded runs and asks only for the
@@ -5359,7 +5359,7 @@ def reopen_candidate(a, st: State) -> int:
     repaired = repaired_since(a, c, at)
     if not changed:
         raise Refused(f"nothing {c['id']} was decided on has changed since {at.isoformat()}: the same keep rule "
-                      f"(version {ver}) and no key it read repaired since.",
+                      f"(version {ver}) and no golden it read repaired since.",
                       "open a new candidate if the edit is different; rerunning the same decision is not a reason")
     if repaired:
         rejudge_reopened(a, st, c, repaired, len(c.get("reopened") or []) + 1)
@@ -5491,8 +5491,8 @@ def candidate_checks(a, st: State, targets: list[str], base_runs: list[str]) -> 
     whichever path made it: (the targets kept, the gates gone past). A target
     in no open finding owned by the model or a package skill is left out, as
     a doubted one is, unless --target-ok keeps it with --why. A leak of a
-    working key or a repeat of a dropped edit needs --why; a leak of a
-    held-out key, or a read of one by the candidate's author, cannot be
+    working golden or a repeat of a dropped edit needs --why; a leak of a
+    held-out golden, or a read of one by the candidate's author, cannot be
     passed. The edit is the diff of the model's files from the base as it
     stands: under `eval.py optimize` the edit is made before this runs; in
     an agent session the procedure opens the candidate first, so this sees
@@ -5512,7 +5512,7 @@ def candidate_checks(a, st: State, targets: list[str], base_runs: list[str]) -> 
         try:
             return golden_audit_gate(a, st)
         except AuditUnavailable as exc:
-            raise Refused(f"the key audit could not run, so no candidate is opened: {exc}", exc.fix) from exc
+            raise Refused(f"the golden audit could not run, so no candidate is opened: {exc}", exc.fix) from exc
     got = propose_rules.check_candidate(
         targets=targets, splits=case_splits(a.set_dir), findings=findings, diff=diff,
         leaks_of=lambda d: propose_rules.leaks(d, a.set_dir), rejected=rejected_edits(a), golden_read=read)
@@ -5538,10 +5538,10 @@ def candidate_checks(a, st: State, targets: list[str], base_runs: list[str]) -> 
 def decision_checks(a, c: dict) -> None:
     """Propose's checks on the edit as it stands when R decide runs
     (propose_rules.check_candidate), because in an agent session R candidate
-    ran before the edit was finished. A held-out key in it refuses; a
-    working key or a repeat of a dropped edit needs --why, unless R candidate
+    ran before the edit was finished. A held-out golden in it refuses; a
+    working golden or a repeat of a dropped edit needs --why, unless R candidate
     already went past that gate with a reason for this candidate. The
-    targets and their owners were checked when it was opened, and the key
+    targets and their owners were checked when it was opened, and the golden
     audit ran just before this."""
     repo = model_repo(a)
     if not repo or not c.get("base_commit"):
@@ -5569,9 +5569,9 @@ def cmd_decide(a) -> int:
     try:
         read = golden_audit_gate(a, st)
     except AuditUnavailable as exc:
-        raise Refused(f"the key audit could not run, so no candidate is decided: {exc}", exc.fix) from exc
+        raise Refused(f"the golden audit could not run, so no candidate is decided: {exc}", exc.fix) from exc
     if read:
-        raise Refused("an agent of this run read a held-out answer key, so its candidates are void.",
+        raise Refused("an agent of this run read a held-out golden, so its candidates are void.",
                       f"see <out>/audit/<workflow>.json; {FRESH_SESSION}")
     oc = st.open_candidate()
     cf = st.get("confirm") or {}
@@ -5699,7 +5699,7 @@ def cmd_decide(a) -> int:
 
 
 def after_decision(a, st: State, c: dict, r: dict) -> None:
-    """Once a candidate is decided: repair each key the keep rule held or
+    """Once a candidate is decided: repair each golden the keep rule held or
     halted on, when a repair agent is set, and say when the candidate can
     then be decided again. Under `eval.py optimize` the reopen is made too."""
     doubted = sorted(set(r.get("heldForRepair") or []) | set(r.get("doubtedGoldens") or []))
@@ -5710,7 +5710,7 @@ def after_decision(a, st: State, c: dict, r: dict) -> None:
               f"(reference/repair-agent.md).", file=sys.stderr)
         return
     for q in doubted:
-        got = auto_repair(a, State.load(a.out), q, why="the judge doubted its key in the decision of " + c["id"])
+        got = auto_repair(a, State.load(a.out), q, why="the judge doubted its golden in the decision of " + c["id"])
         if got == "repaired":
             # Kept on the candidate too: a repair in the same second as the
             # decision cannot be told apart by the rows' times.
@@ -5898,11 +5898,11 @@ def fill_reruns(a, st: State, n: int, c: dict) -> bool:
 # ---------------------------------------------------------------- agents R calls for judgement
 # `eval.py optimize`, and R decide when one is set, call an agent for the
 # judgement a script cannot make: the conductor (choose and write an edit,
-# explain a trade) and the repair agent (a doubted key). The command is
+# explain a trade) and the repair agent (a doubted golden). The command is
 # $R_AGENT. It is run as
 #   <command> --role conductor|repair --request <file> --response <file> --transcript <file>
 # and writes one JSON object to --response, and its own transcript (stream
-# JSON) to --transcript. The conductor's transcripts are what the key audit
+# JSON) to --transcript. The conductor's transcripts are what the golden audit
 # reads under optimize; the repair agent reads keys by design and is not.
 
 def agent_command(a) -> list[str] | None:
@@ -5963,7 +5963,7 @@ def r_verb(a, verb: str, *argv: str) -> int:
 
 
 def auto_repair(a, st: State, qid: str, why: str) -> str:
-    """Start the repair agent for one doubted key and store what it
+    """Start the repair agent for one doubted golden and store what it
     settled: `repaired` only when golden_rules.REPAIR_DERIVATIONS_AUTOMATIC
     derivations agree (the truth model, an agent that saw only the question
     and the raw tables, and a direct query), else `held` for a person.
@@ -5971,7 +5971,7 @@ def auto_repair(a, st: State, qid: str, why: str) -> str:
 
     It counts against the run's repair limits like any repair, and never goes
     past them: only a person or the conductor does, with a reason. A doubted
-    key past the per-run limit is held for a person without starting the
+    golden past the per-run limit is held for a person without starting the
     agent."""
     from boxes.golden_rules import MAX_REPAIRS_PER_RUN, REPAIR_DERIVATIONS_AUTOMATIC
     if qid in (st.get("repaired") or []) or qid in (st.get("held") or []):
@@ -5980,7 +5980,7 @@ def auto_repair(a, st: State, qid: str, why: str) -> str:
     done = st.get("repaired") or []
     if max(len(done), int(st.get("repair_n", 0))) >= MAX_REPAIRS_PER_RUN:
         r_verb(a, "repair", "--qid", qid, "--hold", "--reason",
-               f"The judge doubted the key of {qid} ({why}). This run already repaired {len(done)} keys, its "
+               f"The judge doubted the golden of {qid} ({why}). This run already repaired {len(done)} keys, its "
                f"limit, so a person decides this one.")
         return "held"
     resp = agent_call(a, st, "repair", {"qid": qid, "why": why, "procedure": "reference/repair-agent.md",
@@ -5991,7 +5991,7 @@ def auto_repair(a, st: State, qid: str, why: str) -> str:
     outcome = resp.get("outcome")
     reason = " ".join(str(resp.get("reason") or "").split())
     if len(reason) < 40:
-        reason = (reason + " " if reason else "") + f"The judge doubted the key of {qid}; the repair agent ran on its own."
+        reason = (reason + " " if reason else "") + f"The judge doubted the golden of {qid}; the repair agent ran on its own."
     if outcome == "repaired" and isinstance(resp.get("golden"), dict):
         rec = resp.get("record") or {}
         rows = [rec.get("truthRows"), (rec.get("independent") or {}).get("rows"), (rec.get("direct") or {}).get("rows")]
@@ -6528,7 +6528,7 @@ def cmd_sample_logs(a) -> int:
     words = ["SCRIPT", "derive_keys.py", "--candidates", str(a.logs / "candidates.jsonl"),
              "--set", str(a.set_dir), "--source", f"logs {sm.get('window_start')}..{sm.get('window_end')}",
              "--minutes", str(a.minutes)] + truth_flags(a.set_dir)
-    rc, _, _ = command_step(a, st, words, label="Derive answer keys for the picked questions")
+    rc, _, _ = command_step(a, st, words, label="Derive goldens for the picked questions")
     if rc != 0:
         return rc
     import set_store
@@ -6542,7 +6542,7 @@ def cmd_sample_logs(a) -> int:
         st.save()
     new = st["keys_to_store"]
     added = append_cases(a.logs / "new_cases.jsonl", a.set_dir / "cases.jsonl")
-    set_store.ledger.seal_set(a.set_dir)  # a new holdout or test key goes to the sealed folder
+    set_store.ledger.seal_set(a.set_dir)  # a new holdout or test golden goes to the sealed folder
     rc2, _ = call([sys.executable, str(HERE.parent.parent / "eval-import" / "scripts" / "import_cases.py"),
                    "--set", str(a.set_dir), "--stamp"], a.env_file)
     print(f"# {added} new case(s) appended to the set and sealed (exit {rc2}).", file=sys.stderr)
@@ -6550,9 +6550,9 @@ def cmd_sample_logs(a) -> int:
         return rc2
     # The only writer of golden.status. It re-runs both derivations on the
     # truth model the set's eval.toml [truth] names (the history package's truth/<target>/,
-    # often over REST) and marks a key verified where they agree. A refusal key has
+    # often over REST) and marks a golden verified where they agree. A refusal key has
     # no value to re-derive and is verified here. Exit 3 means no truth model:
-    # expected, and every key with a value then needs a person's review.
+    # expected, and every golden with a value then needs a person's review.
     call([sys.executable, str(HERE.parent.parent / "eval-answer" / "scripts" / "verify_goldens.py"),
           "--set", str(a.set_dir), "--promote"], a.env_file)
     store_new_cases(a, st, new)
@@ -6588,7 +6588,7 @@ def truth_flags(set_dir: pathlib.Path) -> list[str]:
     """derive_keys.py's flags for the truth model, from the set: the [truth]
     server in eval.toml, and set.json's truthPackage and truthModel. None when
     the set names no truth server: the deriver then works on the model server,
-    and its keys need a person's review."""
+    and its goldens need a person's review."""
     try:
         import config
         cfg = config.load(set_dir)
@@ -6606,8 +6606,8 @@ def truth_flags(set_dir: pathlib.Path) -> list[str]:
 
 
 def golden_status_to_store(case: dict) -> str | None:
-    """A new key is stored verified only when verify_goldens promoted it (both
-    derivations agreed on the truth model); any other key needs a person's
+    """A new golden is stored verified only when verify_goldens promoted it (both
+    derivations agreed on the truth model); any other golden needs a person's
     review and is not scored until one accepts it."""
     g = case.get("golden")
     if not isinstance(g, dict):
@@ -6616,7 +6616,7 @@ def golden_status_to_store(case: dict) -> str | None:
 
 
 def needs_review_because(set_dir: pathlib.Path, qid: str) -> str:
-    """Why a new key needs a review (golden_rules.NEEDS_REVIEW_BECAUSE):
+    """Why a new golden needs a review (golden_rules.NEEDS_REVIEW_BECAUSE):
     `disagreed` when its derivation record shows the two derivations
     disagreeing, else `unchecked` (no truth model checked it)."""
     import ledger
@@ -6652,7 +6652,7 @@ def store_new_cases(a, st: State, qids: list[str]) -> None:
         "last_seen": asks[q].get("last_seen")} for q in qids if q in asks])
     told = {}
     for q in qids:
-        k = statuses.get(q, "no key")
+        k = statuses.get(q, "no golden")
         told[k] = told.get(k, 0) + 1
     print("# stored: " + ", ".join(f"{v} {k}" for k, v in sorted(told.items())), file=sys.stderr)
 
@@ -6748,7 +6748,7 @@ def new_revisions(table: str, rows: list[dict], stored: list[dict],
     its goldenRevision). A row the same as the latest stored one is left out,
     unless `keep_stored`: a run stores every row of the set it measured, and
     a row whose content is stored at any revision keeps that revision, so a
-    keyed load (the content is in the key) never renumbers the stored row.
+    keyed load (the content is in the golden) never renumbers the stored row.
     Returns (rows, the qids bumped)."""
     import set_store
     latest = set_store.latest(stored)
@@ -6818,7 +6818,7 @@ def cmd_review(a) -> int:
     wrong += [f"{q} is not a retired question of {a.set_dir}" for q in select if q not in held]
     for q in accept + reject:
         status = ((measured.get(q) or {}).get("golden") or {}).get("status")
-        # A review settles a key that waits for one, or one a review rejected.
+        # A review settles a golden that waits for one, or one a review rejected.
         if q in measured and status not in (*set_store.REVIEWABLE, "invalid"):
             wrong.append(f"{q} is not waiting for a review (its golden is {status or 'missing'})")
     if wrong:
@@ -6864,7 +6864,7 @@ def cmd_target(a) -> int:
         raise Refused(f"Invalid target {name!r}: expected a package name (letters, digits, - _ .).",
                       "R target --add feederwatch --environment demo")
     if name == HISTORY_PACKAGE:
-        raise Refused(f"{HISTORY_PACKAGE} holds every target's answer keys: it is never a target.",
+        raise Refused(f"{HISTORY_PACKAGE} holds every target's goldens: it is never a target.",
                       "name the package to optimize")
     loops = [x.strip() for x in (a.loops or ",".join(LOOPS)).split(",") if x.strip()]
     bad = [x for x in loops if x not in LOOPS]
@@ -7006,7 +7006,7 @@ REDACTED = (("answer", ("final_query", "answer_text", "judge_reason", "model_gap
 
 
 def cmd_redact(a) -> int:
-    """Store a target's answers again with their text blank: the same keys,
+    """Store a target's answers again with their text blank: the same goldens,
     so a keyed load replaces each row, and a later file wins locally. By
     question (--qid) or by measurement (--run). Verdicts and numbers stay."""
     if not (a.qid or a.run):
@@ -7041,7 +7041,7 @@ def cmd_redact(a) -> int:
 
 def cmd_backfill(a) -> int:
     """Store a target's runs again from their run folders, for the columns
-    and tables added since they were recorded. A replay: `timing` (same keys,
+    and tables added since they were recorded. A replay: `timing` (same goldens,
     so a keyed load replaces each row, and a later file wins locally) and
     `timing_call`, and its host builds when its folder has host_builds.json. A quality run: its search tables (tool_call,
     search_target, search_hit, retrieval_need), scored against the set's
@@ -7260,7 +7260,7 @@ def past_gate(a, gate: str, said: str, fix: str) -> None:
           file=sys.stderr)
 
 
-# The repair limits and derivation counts are Key's rules (boxes/golden_rules.py).
+# The repair limits and derivation counts are Golden's rules (boxes/golden_rules.py).
 from boxes.golden_rules import MAX_REPAIRS_PER_QUESTION, MAX_REPAIRS_PER_RUN as MAX_REPAIRS  # noqa: E402
 
 
@@ -7268,17 +7268,17 @@ def cmd_repair(a) -> int:
     """What a repair settles for one question, stored as rows. The conductor
     or the repair agent runs it (reference/repair-agent.md). Exactly one of:
 
-    --golden FILE [--record FILE]: the key or its rubric was wrong. A new golden
+    --golden FILE [--record FILE]: the golden or its rubric was wrong. A new golden
       revision with status `repaired`: scored at once, and listed in the
       run's pull request, which a person approves. A changed value or query
       needs the derivation record with an independent derivation (an agent
       that saw only the question and the raw tables) whose rows agree with
-      the key's. A changed rubric names the labelled reading it now accepts
+      the golden's. A changed rubric names the labelled reading it now accepts
       (--reading) and the stored answers that were wrong for other reasons
       (--still-wrong), which it must still fail.
     --question TEXT [--golden FILE]: the question read two fair ways. A new
       case revision with the new wording, and a new golden revision marked
-      `repaired` (the same key unless --golden changes it), so the question is
+      `repaired` (the same golden unless --golden changes it), so the question is
       set aside in every comparison with a run scored before.
     --hold: it cannot be settled here. A new golden revision with status
       `needs_review`: not scored, and the workflow run ends "Incomplete: needs
@@ -7297,9 +7297,9 @@ def cmd_repair(a) -> int:
     fixing it. It writes the new case into <set> too, so the rest of this
     workflow run uses it, and prints no value.
 
-    A key or rubric repair never shares a candidate with a model edit: it is
+    A golden or rubric repair never shares a candidate with a model edit: it is
     refused while a quality candidate is open. Once stored, the base's runs
-    are judged again on that question under the new key (copies labelled
+    are judged again on that question under the new golden (copies labelled
     <run>-rp<n>), and later candidates compare with those, so the repair's
     gain is counted apart from any edit's."""
     import set_store
@@ -7307,13 +7307,13 @@ def cmd_repair(a) -> int:
     wf = st.wf
     reason = " ".join((a.reason or "").split())
     if len(reason) < 40:
-        raise Refused("a repair says what was wrong and how the new key settles it.",
+        raise Refused("a repair says what was wrong and how the new golden settles it.",
                       '--reason "<one paragraph: the judge\'s doubt, what you found, what changed>"')
     modes = [m for m, on in (("--hold", a.hold), ("--retire", a.retire), ("--question", a.question is not None))
              if on]
     if len(modes) > 1 or (a.golden and (a.hold or a.retire)):
         raise Refused(f"{' and '.join(modes + (['--golden'] if a.golden else []))} together.",
-                      "one of: --golden, --question (with --golden if the key changes too), --hold, "
+                      "one of: --golden, --question (with --golden if the golden changes too), --hold, "
                       "--retire --decide")
     if not modes and not a.golden:
         raise Refused("nothing to store.", "--golden FILE, --question TEXT, --hold, or --retire --decide")
@@ -7355,7 +7355,7 @@ def cmd_repair(a) -> int:
         if not isinstance(new, dict) or "question" in new or "qid" in new:
             raise Refused("--golden is the golden object alone (kind, value, rubric, canonicalQuery, ...), "
                           "with no question: the wording changes with --question.",
-                          "R repair --question TEXT, with --golden FILE when the key changes too")
+                          "R repair --question TEXT, with --golden FILE when the golden changes too")
     question = " ".join((a.question or "").split())
     if a.question is not None and (len(question) < 10 or question == " ".join(str(old.get("question") or "").split())):
         raise Refused("--question is the new wording, and it differs from the old.", '--question "<the new wording>"')
@@ -7363,7 +7363,7 @@ def cmd_repair(a) -> int:
     if moved:
         indep = (record or {}).get("independent") or {}
         if not record or "rows" not in indep or "truthRows" not in record:
-            raise Refused("a repair that changes the key's value or query needs the derivation record: your "
+            raise Refused("a repair that changes the golden's value or query needs the derivation record: your "
                           "derivation's rows (truthRows) and an independent one's (independent.rows), from an "
                           "agent that saw only the question and the raw tables.",
                           "start that agent (reference/repair-agent.md, step 4), write the record, then "
@@ -7377,8 +7377,8 @@ def cmd_repair(a) -> int:
                           "raw data) that agrees with the other two.", "hold it: R repair --hold, with all three")
         if not rows_agree(record["truthRows"], indep["rows"], cols):
             from boxes.golden_rules import rows_disagreement
-            raise Refused(f"the independent derivation's rows differ from the new key's "
-                          f"({rows_disagreement(record['truthRows'], indep['rows'], cols)}), so the key is not "
+            raise Refused(f"the independent derivation's rows differ from the new golden's "
+                          f"({rows_disagreement(record['truthRows'], indep['rows'], cols)}), so the golden is not "
                           f"changed.", "hold it for the end-of-run report: R repair --hold, with both "
                           "derivations in --reason")
     rubric_moved = bool(a.golden) and new.get("rubric") != g0.get("rubric")
@@ -7392,7 +7392,7 @@ def cmd_repair(a) -> int:
                       "wrong for another reason), or --still-wrong none")
     oc = st.open_candidate()
     if (moved or rubric_moved) and oc and oc[1].get("kind") == "quality":
-        raise Refused(f"candidate {oc[1]['id']} is open, and a key or rubric change never shares a candidate "
+        raise Refused(f"candidate {oc[1]['id']} is open, and a golden or rubric change never shares a candidate "
                       f"with a model edit.", "R decide or R reject it, then repair; the repair is measured "
                       "on its own")
     changed = ("held" if a.hold else "retired" if a.retire else "question" if question
@@ -7468,7 +7468,7 @@ def cmd_repair(a) -> int:
     if record is not None:
         (a.set_dir / "gold").mkdir(exist_ok=True)
         (a.set_dir / "gold" / f"{a.qid}.json").write_text(json.dumps(record, indent=1, ensure_ascii=False) + "\n")
-    # The cases were written back whole, with every key in place: a held-out
+    # The cases were written back whole, with every golden in place: a held-out
     # key goes back to the sealed folder.
     set_store.ledger.seal_set(a.set_dir)
     if changed in ("key", "rubric"):
@@ -7478,7 +7478,7 @@ def cmd_repair(a) -> int:
     said = {"held": "held for a person: not scored until a person decides it, or lets an agent decide "
                     "(R repair --decide). The workflow run ends incomplete",
             "retired": "retired, as the agent decided at a person's request. Not measured from now on",
-            "question": "reworded, and its key marked repaired. Scored from now on; a person reviews it "
+            "question": "reworded, and its golden marked repaired. Scored from now on; a person reviews it "
                         "(R review --accept or --reject)",
             "key": "repaired (key). Scored from now on; a person reviews it (R review --accept or --reject)",
             "rubric": "repaired (rubric). Scored from now on; a person reviews it (R review --accept or --reject)"}
@@ -7498,10 +7498,10 @@ def needs_words(exp: dict | None) -> str:
 
 
 def repair_needs(a, old: dict, changed: str) -> dict | None:
-    """The case's expectedEntities after a repair that changes its key,
+    """The case's expectedEntities after a repair that changes its golden,
     rubric or wording, or None when they stay as they are. Such a repair
     names them (`--needs`) or says they did not change (`--needs-unchanged`):
-    a key repaired without its needs left one question needing the old field
+    a golden repaired without its needs left one question needing the old field
     and another needing none, so its search was never scored."""
     given = getattr(a, "needs", None)
     same = bool(getattr(a, "needs_unchanged", False))
@@ -7534,13 +7534,13 @@ def repair_needs(a, old: dict, changed: str) -> dict | None:
     return {**exp, **({"required": singles} if singles else {}), **({"requiredAnyOf": anyof} if anyof else {})}
 
 
-# Whether two derivations returned the same rows: Key's one row comparison.
+# Whether two derivations returned the same rows: Golden's one row comparison.
 from boxes.golden_rules import rows_agree, value_columns  # noqa: E402
 
 
 def repair_value_columns(golden: dict, truth_rows) -> list[str]:
-    """The columns of a repaired key every derivation must name the same: the
-    key's value columns (golden_rules.value_columns)."""
+    """The columns of a repaired golden every derivation must name the same: the
+    golden's value columns (golden_rules.value_columns)."""
     rows = truth_rows if isinstance(truth_rows, list) and all(isinstance(r, dict) for r in truth_rows) else []
     return value_columns((golden or {}).get("value"), rows)
 
@@ -7643,7 +7643,7 @@ def rejudge_runs(a, st: State, labels: list[str], qids: list[str], suffix: str) 
 
 
 def rejudge_base(a, st: State, qid: str, k: int, changed: str, reason: str) -> None:
-    """After a key or rubric repair, judge the base's answers to that question
+    """After a golden or rubric repair, judge the base's answers to that question
     again under it: each base run is copied to <run>-rp<k> and judged on that
     question alone. The base side then reads those copies, and the repair's
     gain (how often the base passed it before and after) is stored apart
@@ -7656,7 +7656,7 @@ def rejudge_base(a, st: State, qid: str, k: int, changed: str, reason: str) -> N
     st.setdefault("repairs", []).append({"qid": qid, "changed": changed, "reason": reason, "at": now(),
                                          "base_before": before, "base_after": after, "base_runs": n})
     st.save()
-    print(f"# {qid}: the base's answers judged again under the new key: passed {before} of {n} before the "
+    print(f"# {qid}: the base's answers judged again under the new golden: passed {before} of {n} before the "
           f"repair, {after} of {n} after. That is the repair's gain, counted apart from any edit.", file=sys.stderr)
 
 
@@ -7857,7 +7857,7 @@ def cmd_options(a) -> int:
 
 # Two ways a batch reaches storage. Merged by key into one keyed table per
 # record type, `opt.<table>`, keyed by LOAD_KEYS (a revisioned table keeps every
-# revision, so its revision is part of the key), with the host's `append`
+# revision, so its revision is part of the golden), with the host's `append`
 # loader; or loaded as a table of its own, `opt_<table>__<batch>`, with its
 # `create` loader, where the host has no append. history_model.py reads both.
 KEYED_SCHEMA = "opt"
@@ -8008,7 +8008,7 @@ def cmd_flush(a) -> int:
 
 def cmd_parquet(a) -> int:
     """Each CSV as Parquet, for a keyed load: one JSON line per file, with
-    the keyed table, its key and the digests a load asks for."""
+    the keyed table, its golden and the digests a load asks for."""
     for f in a.files:
         keyed = keyed_table(f.name)
         if not keyed:
@@ -8111,7 +8111,7 @@ def init_local_store(store: pathlib.Path) -> None:
 def local_load(store: pathlib.Path, src: pathlib.Path) -> str:
     """Copy one batch into the local store, ordered after every file there:
     the model reads a later file's row over an earlier one's with the same
-    key and revision. Returns the stored path, relative to the store."""
+    golden and revision. Returns the stored path, relative to the store."""
     import shutil
     import time
     stem = src.stem
@@ -8251,7 +8251,7 @@ def parser() -> argparse.ArgumentParser:
                         help="where eval runs go; default: the set's eval.toml, else /tmp/eval-work")
     common.add_argument("--env-file", type=pathlib.Path, default=pathlib.Path("/tmp/eval-env.sh"))
     common.add_argument("--transcript", action="append", default=[],
-                        help="a transcript the key audit searches for the conductor's own (repeatable); "
+                        help="a transcript the golden audit searches for the conductor's own (repeatable); "
                              "default: $R_TRANSCRIPT, else this Claude Code session's and its sub-agents'")
     P = lambda name, h: sub.add_parser(name, parents=[common], help=h)  # noqa: E731
 
@@ -8334,7 +8334,7 @@ def parser() -> argparse.ArgumentParser:
     cd.add_argument("--max-tries", type=int, default=MAX_TRIES,
                     help=f"past {MAX_TRIES} needs --why")
     cd.add_argument("--target-ok", default="", metavar="QIDS",
-                    help="quality: keep these flagged targets (a doubted key, mixed verdicts); needs --why")
+                    help="quality: keep these flagged targets (a doubted golden, mixed verdicts); needs --why")
     cd.add_argument("--why", default="",
                     help="the reason to go past a gate R candidate would otherwise refuse (no judge check, "
                          "too many mixed verdicts, more than 3 candidates, a flagged target); stored on the "
@@ -8455,7 +8455,7 @@ def parser() -> argparse.ArgumentParser:
     ov.add_argument("--reviewer", default=None, help="who decided")
     ov.add_argument("--why", default=None, help="one line: why the verdict was wrong")
 
-    rp = P("repair", "what a repair settled for one question: a key, a rubric or a wording repaired, "
+    rp = P("repair", "what a repair settled for one question: a golden, a rubric or a wording repaired, "
                      "or the question held for a person")
     rp.add_argument("--qid", required=True)
     rp.add_argument("--golden", default=None, type=pathlib.Path,

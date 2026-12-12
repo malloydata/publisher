@@ -96,7 +96,7 @@ class PullTest(unittest.TestCase):
     def test_through_the_model_with_this_runs_rows_on_top(self):
         model = FakeModel(self.stored)
         local = self.tmp / "opt"
-        # This run stored a new case and a new revision of a key, not yet in
+        # This run stored a new case and a new revision of a golden, not yet in
         # the published model.
         new = {"case": [{"target": "t", "qid": "t-new", "revision": 1, "question": "New?", "split": "test",
                          "state": "selected"}],

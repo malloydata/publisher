@@ -240,7 +240,7 @@ class AnswerWords(unittest.TestCase):
                          ["judges disagreed", "near match", "judges not sure", "left for a person"])
 
     def test_the_outcomes_written_since_read_the_same(self):
-        """`unsure` is stored for needs_human now, and `not_counted` for a key the judge says is wrong."""
+        """`unsure` is stored for needs_human now, and `not_counted` for a golden the judge says is wrong."""
         if not shutil.which("duckdb"):
             self.skipTest("no DuckDB CLI")
         d = pathlib.Path(tempfile.mkdtemp())
@@ -543,7 +543,7 @@ def other_instrument_rows(d: pathlib.Path) -> None:
     st.write_workload(rw)
     st.write_subject(rs)
     st.write_measurement(rm, rs, rw)
-    replay = score_replay.score(rm, score_replay.keys(rm, rw.id), rw)
+    replay = score_replay.score(rm, score_replay.goldens(rm, rw.id), rw)
     cand = score_simulation.candidate_of({"option": "rollup", "tables": [{"kind": "rollup", "source": "order_items",
                                           "grain": ["category"], "measures": ["total_sales"]}]}, rs.id, ["by_category"])
     before, after = score_simulation.score(rm, rw, OBJ), score_simulation.score(rm, rw, OBJ, cand)

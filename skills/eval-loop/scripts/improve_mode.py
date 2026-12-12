@@ -111,11 +111,11 @@ NO_EDIT = "the agent made no edit"
 def stopped_because(code: int, result: dict[str, Any], edited: bool) -> str | None:
     """Why an improve step's result is not put to the acceptance check, or None
     when it is. The most specific reason first: a reader acts differently on a
-    doubted answer key than on an edit that repeats a dropped one."""
+    doubted golden than on an edit that repeats a dropped one."""
     doubted = [g.get("qid") for g in result.get("goldenSuspect") or [] if g.get("qid")]
     said = (result.get("disagreement") or "")[:300]
     if doubted:
-        return (f"the agent doubts the answer key on {', '.join(doubted)}, so "
+        return (f"the agent doubts the golden on {', '.join(doubted)}, so "
                 + ("its edit was not measured" if edited else "it made no edit")
                 + ". Settle each through the golden side door first"
                 + (f". It said: {said}" if said else ""))
@@ -128,7 +128,7 @@ def stopped_because(code: int, result: dict[str, Any], edited: bool) -> str | No
         return (f"the edit is the same as one dropped on {result['duplicateOf'].get('at')}, "
                 f"so it was not measured again")
     if code == 2:
-        return ("the improve step stopped it: its check of the answer key failed or could "
+        return ("the improve step stopped it: its check of the golden failed or could "
                 "not run. Read the improve step's output")
     if code != 0:
         return f"the improve step failed (exit {code})"
@@ -230,8 +230,8 @@ def propose_check(R: Any, repo: pathlib.Path, targets: list[str], issue: dict[st
                   cluster: pathlib.Path) -> str | None:
     """Propose's checks on a quality finding's finished edit
     (propose_rules.check_candidate), as R candidate and R decide run them: its targets are working questions,
-    it states no key, it repeats no dropped edit, and the agent that wrote it
-    read no sealed key. Unattended, nobody can write the reason a passable
+    it states no golden, it repeats no dropped edit, and the agent that wrote it
+    read no sealed golden. Unattended, nobody can write the reason a passable
     check asks for, so any refusal stops the edit before it is measured.
     None when it passes."""
     import attempts
@@ -440,7 +440,7 @@ def one_edit(R: Any, repo: pathlib.Path, issue: dict[str, Any], k: int,
                                                 "unstable", "doubtedGoldens", "result", "reason")}
     out["acceptance"]["rules"] = {k: v.get("ok") for k, v in (r.get("rules") or {}).items()}
     # The one quality decision, as R decide makes it (decide_rules.decide_quality):
-    # every run finished, the rule, and the triggers (a read of a held-out key
+    # every run finished, the rule, and the triggers (a read of a held-out golden
     # by the agent that wrote the edit stopped it before it was measured:
     # propose_check). Nobody is here to write the reason a trigger asks for,
     # so a trigger leaves the edit undecided, never kept.
@@ -822,24 +822,24 @@ def for_a_person(run: pathlib.Path, set_dir: pathlib.Path,
     for q, c in cases.items():
         st = (c.get("golden") or {}).get("status")
         if st and st != "verified":
-            out.append(f"`{q}`: the key is `{st}`, not verified"
+            out.append(f"`{q}`: the golden is `{st}`, not verified"
                        + ("" if from_production(c) else f". \"{c['question']}\""))
     for e in events:
         # Codes and qids only. The judge's reason and note, and a diagnosis,
-        # describe the key, and this body is published with the branch and
+        # describe the golden, and this body is published with the branch and
         # named to the conductor. The text stays in events.jsonl and findings.jsonl.
         if e.get("kind") == "score" and e.get("verdict") == "needs_human":
             out.append(f"`{e['qid']}`: the judge would not decide")
         elif e.get("kind") == "score" and e.get("judge_doubt") in ("suspect", "verified_wrong"):
-            out.append(f"`{e['qid']}`: the judge doubts the key ({e['judge_doubt']})")
+            out.append(f"`{e['qid']}`: the judge doubts the golden ({e['judge_doubt']})")
         elif e.get("kind") == "issue" and e.get("owner") == "dataset" or (
                 e.get("kind") == "issue" and e.get("component") == "dataset"):
             out.append(f"`{', '.join(e.get('qids') or [])}`: diagnosed as the eval's own problem "
                        f"({e.get('primary_code')})")
     for e in imp.get("edits") or []:
         for g in (e.get("acceptance") or {}).get("doubtedGoldens") or []:
-            out.append(f"`{g}`: the acceptance check set this key aside as doubted")
-        if e.get("outcome") == "skipped" and "answer key" in (e.get("why") or ""):
+            out.append(f"`{g}`: the acceptance check set this golden aside as doubted")
+        if e.get("outcome") == "skipped" and "golden" in (e.get("why") or ""):
             out.append(f"{e['issue']}: {e['why'][:200]}")
     return list(dict.fromkeys(out))
 
@@ -922,7 +922,7 @@ def pr_body(R: Any, imp: dict[str, Any]) -> str:
     if people:
         lines += ["", f"Why, for each: the score events in run `{R.label}`'s `events.jsonl` and the "
                       f"issue events in its `findings.jsonl`. "
-                      f"They quote the answer keys, so an agent must not read them."]
+                      f"They quote the goldens, so an agent must not read them."]
     lines += ["", "Every edit tried, accepted or not, is in the set's attempts file "
               f"(`{__import__('attempts').FILE}`)."]
     return "\n".join(lines) + "\n"

@@ -8,7 +8,7 @@ scorecards without reading a row.
 The per-query check (`answer`) is the query replay's own comparison
 (`query_replay.compare`), moved here so both use one definition; that
 script now calls it. It says how a query's answer on a measurement stands
-against its key row:
+against its golden row:
 
   same                    the rows hash the same (`same_sha`)
   within_float_tolerance  different hashes, the same rows (score_rules.rows_close)
@@ -21,28 +21,28 @@ against its key row:
   rows_capped             the server's default row limit cut a result off
   rows_capped_untouched   cut off, on a source the edit did not touch (only with `touched`)
   broke                   it errors here and did not in the base replay
-  fixed, both_failed      the base replay's query errored: there is no key
-  query_changed           its text or givens differ from the key's
+  fixed, both_failed      the base replay's query errored: there is no golden
+  query_changed           its text or givens differ from the golden's
 
 STATUS of an item, best first (STATUSES), and its `score`:
 
-  same          the answer is the key's (same, within_float_tolerance)
+  same          the answer is the golden's (same, within_float_tolerance)
   unstable      not shown either way, and today's rule lets it pass
   data_moved    set aside: its source's data moved between the replays, so
                 its rows and its time are not compared, whatever its rows did
-                (a failure or a query with no key keeps its own status)
+                (a failure or a query with no golden keeps its own status)
   unverifiable  rows_capped, rows_unverifiable
   changed       rows_changed: a wrong answer
   failed        broke
-  missing       the key has it and the measurement does not
+  missing       the golden has it and the measurement does not
   undecided     no key to judge it by: the base query errored, the query
-                is not the key's, or the base replay did not run it.
+                is not the golden's, or the base replay did not run it.
 
 `score` is minus the typical (median) time in ms, so higher is better, for
 an item whose answer held and whose time is the query's own (`timed`); None
 otherwise. Totals: `items`, each status's count, `compared` (the items an
 answer was compared on, as `query_replay.compare` counts them; None when
-the keys hold nothing, so no comparison could be read), and the replay's
+the goldens hold nothing, so no comparison could be read), and the replay's
 own summary of the measurement (`query_replay.summarize`: `weighted_ms`,
 the workload's time weighted by how often each query runs, and p50, p95,
 total, errors).
@@ -79,7 +79,7 @@ ANSWER_HELD = ("data_moved", "within_float_tolerance", "same")
 # The kinds a query keeps even when its source's data moved: a failure, or a
 # query with no key to compare with (query_replay.compare keeps the same).
 NOT_SET_ASIDE = ("broke", "fixed", "both_failed", "query_changed")
-# What a key row keeps of the base replay's row: what `answer` reads.
+# What a golden row keeps of the base replay's row: what `answer` reads.
 KEY_FIELDS = ("qid", "query", "givens", "error", "rows_capped", "served_by", "source", "rows_sha",
               "rows_sha_digits", "rows", "n_rows", "unstable_rows", "source_rows")
 
@@ -168,8 +168,8 @@ def timed(r: dict[str, Any]) -> bool:
 
 # --------------------------------------------------------------------------- the box
 
-def keys(base: values.Measurement | None, workload_id: str) -> values.Golden:
-    """The key of each query: the row the base replay recorded for it
+def goldens(base: values.Measurement | None, workload_id: str) -> values.Golden:
+    """The golden of each query: the row the base replay recorded for it
     (KEY_FIELDS), named with the measurement it came from. None, a base that
     could not be read, gives a Key with no items: nothing can be judged."""
     if base is None:
@@ -194,12 +194,12 @@ def verdict(row: dict[str, Any] | None, key: dict[str, Any] | None, moved: dict[
     qid = (row or key or {}).get("qid")
     if row is None:
         return {"qid": qid, "status": "missing", "score": None, "answer": None, "median_ms": None,
-                "finished": False, "error": None, "why": "the key has this query and the measurement does not"}
+                "finished": False, "error": None, "why": "the golden has this query and the measurement does not"}
     base = {"qid": qid, "median_ms": row.get("median_ms"), "finished": not row.get("error"),
             "error": row.get("error"), "served_by": (row.get("served_by") or {}).get("kind")}
     if key is None:
         return {**base, "status": UNDECIDED, "score": None, "answer": None,
-                "why": "no key: the base replay did not run this query"}
+                "why": "no golden: the base replay did not run this query"}
     kind, _ = answer(key, row, moved, touched)
     if kind not in NOT_SET_ASIDE and compare_rules.set_aside({qid: row.get("source") or key.get("source")}, moved):
         # Its source's data moved between the replays: set aside, its rows
@@ -212,16 +212,16 @@ def verdict(row: dict[str, Any] | None, key: dict[str, Any] | None, moved: dict[
     status = STATUS_OF[kind]
     score = -row["median_ms"] if kind in ANSWER_HELD and timed(row) and row.get("median_ms") is not None \
         else None
-    why = {"same": "the same rows as the key", "within_float_tolerance": "the key's rows, to float noise",
+    why = {"same": "the same rows as the golden", "within_float_tolerance": "the golden's rows, to float noise",
            "data_moved": f"other rows, and {row.get('source')} held {key.get('source_rows')} rows then and "
                          f"{row.get('source_rows')} now", "unstable": "other rows, and its rows move between calls",
-           "rows_unverifiable": "hashed at another precision than the key, and too few rows kept to check",
+           "rows_unverifiable": "hashed at another precision than the golden, and too few rows kept to check",
            "rows_capped": "the server's default row limit cut a result off",
            "rows_capped_untouched": "cut off, on a source the edit did not touch",
-           "rows_changed": "other rows than the key, on data that did not move", "broke": "it failed",
-           "query_changed": "its text or givens are not the key's",
-           "both_failed": "the base query failed too, so there is no key",
-           "fixed": "the base query failed, so there is no key"}[kind]
+           "rows_changed": "other rows than the golden, on data that did not move", "broke": "it failed",
+           "query_changed": "its text or givens are not the golden's",
+           "both_failed": "the base query failed too, so there is no golden",
+           "fixed": "the base query failed, so there is no golden"}[kind]
     return {**base, "status": status, "score": score, "answer": kind, "why": why}
 
 
@@ -235,11 +235,11 @@ def totals(verdicts: list[dict[str, Any]], rows: list[dict[str, Any]], k: values
             "compared": sum(1 for v in verdicts if v.get("answer") in COMPARED) if k.items else None,
             "finished": sum(1 for v in verdicts if v["finished"]),
             **{f: summary[f] for f in ("weighted_ms", "total_ms", "p50_ms", "p95_ms", "max_ms", "errors")},
-            "keys_from": froms[0] if len(froms) == 1 else froms}
+            "goldens_from": froms[0] if len(froms) == 1 else froms}
 
 
 def scorer(touched: set[str] | None = None) -> values.Scorer:
-    """The replay's Scorer: what an answer is checked against its key with."""
+    """The replay's Scorer: what an answer is checked against its golden with."""
     return values.Scorer(instrument=INSTRUMENT, settings={
         "float_rel_tol": FLOAT_REL_TOL, "touched": sorted(touched) if touched is not None else None})
 
@@ -256,7 +256,7 @@ def score(m: values.Measurement, k: values.Golden, workload: values.Workload,
         raise ValueError(f"Refused: this scorer is for the {INSTRUMENT} instrument, got a {m.instrument} "
                          f"measurement ({m.id}).")
     if m.workload_id != workload.id or k.workload_id != workload.id:
-        raise ValueError(f"Refused: the measurement ({m.workload_id}), the keys ({k.workload_id}) and the "
+        raise ValueError(f"Refused: the measurement ({m.workload_id}), the goldens ({k.workload_id}) and the "
                          f"workload ({workload.id}) must be one workload.")
     rows = [it["event"] for it in m.items]
     moved = data_moved(counts(k.items), counts(rows))
@@ -287,15 +287,15 @@ def workload_now(a: Any, st: Any, w: values.Workload) -> tuple[values.Workload, 
 
 
 def context(a: Any) -> dict[str, Any]:
-    if not a.keys_from:
-        raise SystemExit("Refused: a replay is scored against the rows of a base replay: pass --keys-from "
+    if not a.goldens_from:
+        raise SystemExit("Refused: a replay is scored against the rows of a base replay: pass --goldens-from "
                          "<base measurement id> (the base's own id to score the base).")
-    return {"keys_from": a.keys_from}
+    return {"goldens_from": a.goldens_from}
 
 
 def score_cli(st: Any, m: values.Measurement, w: values.Workload, by: values.Scorer,
               ctx: dict[str, Any]) -> values.Scorecard:
-    return score(m, keys(st.measurement(ctx["keys_from"]), w.id), w, by=by)
+    return score(m, goldens(st.measurement(ctx["goldens_from"]), w.id), w, by=by)
 
 
 def line(sc: values.Scorecard) -> str:
@@ -327,7 +327,7 @@ def _spec():
     return Instrument(
         name=INSTRUMENT, loop="latency", statuses=tuple(STATUSES), measure=measure_cli, live=True,
         workload_now=workload_now, scorer=lambda a, st, m, w: scorer(), context=context,
-        context_of=lambda sc, w: {"keys_from": sc.totals.get("keys_from")}, score=score_cli, line=line,
+        context_of=lambda sc, w: {"goldens_from": sc.totals.get("goldens_from")}, score=score_cli, line=line,
         headline=("weighted ms", "weighted_ms"), keep_rule=keep_rule,
         readings={"answer_held": by_status(("same",), ("changed", "failed", "missing")), "stored": stored})
 

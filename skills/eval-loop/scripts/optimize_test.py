@@ -3,7 +3,7 @@
   cd skills/eval-loop/scripts && python3 -m unittest optimize_test
 
 The whole improve-quality flow runs: R's verbs, the real keep rule
-(accept.py), the key audit and the lock. `record.call` is FakeEval (it writes
+(accept.py), the golden audit and the lock. `record.call` is FakeEval (it writes
 the run folders an eval run would), `record.run_agent` is a fake conductor
 and repair agent, and `record.serve_model` records which model is served.
 Every stop the paid runs hit (RUNLOG, 2026-12-10) is planted, and the run
@@ -32,8 +32,8 @@ GOLD = {"kind": "scalar", "status": "verified", "value": {"n": 1}, "canonicalQue
 
 class World(FakeEval):
     """FakeEval whose answers depend on the model served: the base fails q1;
-    the edit fixes q1 and fails q7, where the judge doubts the key. Under the
-    repaired key q7 passes. Run a of the baseline voids q4 once."""
+    the edit fixes q1 and fails q7, where the judge doubts the golden. Under the
+    repaired golden q7 passes. Run a of the baseline voids q4 once."""
 
     def __init__(self, work):
         super().__init__(work)
@@ -43,7 +43,7 @@ class World(FakeEval):
         self.attempt = {"cost_usd": 0.1}
         self.real_accept = True
         # A planted stop: what the base and the edit answer instead of the
-        # default (base fails q1; the edit fixes it and fails q7, whose key
+        # default (base fails q1; the edit fixes it and fails q7, whose golden
         # the judge doubts).
         self.base_verdicts: dict[str, str] = {}
         self.edit_verdicts: dict[str, str] | None = None
@@ -146,7 +146,7 @@ class OptimizeBase(record_test.Base):
             resp = {"outcome": "repaired", "golden": {**GOLD, "value": {"n": 2}, "canonicalQuery": "run: t -> n2"},
                     "record": {"truthRows": rows, "independent": {"saw": ["question", "tables"], "rows": rows},
                                "direct": {"rows": [{"n": 2}]}},
-                    "reason": "The key summed the wrong grain; three derivations agree on the full total.",
+                    "reason": "The golden summed the wrong grain; three derivations agree on the full total.",
                     "cost_usd": 0.4}
         else:
             resp = {"explain": "the edit fixes the targets and loses nothing that passed before", "cost_usd": 0.1}
@@ -186,10 +186,10 @@ class OptimizeTest(OptimizeBase):
         c = st["candidates"]["1"]
         self.assertEqual(len(c["reruns"]["candidate"]), 3)
         self.assertEqual(len(c["reruns"]["baseline"]), 3)
-        # The key doubted only on the candidate left the first decision
+        # The golden doubted only on the candidate left the first decision
         # undecided (reason doubted_golden), not dropped;
         # the repair agent repaired it with three derivations, and the
-        # candidate was reopened on the repaired key and kept.
+        # candidate was reopened on the repaired golden and kept.
         rounds = [(r["round"], r["result"], r["reason"]) for r in self.rows("opt_decision__")]
         self.assertEqual(rounds[-1][1], "kept")
         self.assertEqual(c["last"], "kept")
@@ -269,7 +269,7 @@ class OptimizeTest(OptimizeBase):
         # The read is caught when the conductor's edit is put forward
         # (propose_rules.check_candidate, in R candidate): no candidate opens.
         self.assertEqual(st.get("candidates") or {}, {})
-        self.assertIn("the candidate's author read a sealed key", self.err)
+        self.assertIn("the candidate's author read a sealed golden", self.err)
         [ended] = [r for r in self.rows("opt_step__") if r["event"] == "ended" and r["command"] != "True" and r["seq"] == "1"]
         self.assertEqual((ended["status"], ended["reason"]), ("stopped", "golden_read"))
         self.assertNotIn("kept", [r["result"] for r in self.rows("opt_decision__")])
@@ -300,7 +300,7 @@ class OptimizeTest(OptimizeBase):
         self.assertFalse((self.out / record.LOCK_NAME).exists())
 
     def test_a_key_read_found_when_the_run_ends_exits_as_a_safety_breach(self):
-        # The conductor reads a held-out key and stops: no candidate, so only R end audits it.
+        # The conductor reads a held-out golden and stops: no candidate, so only R end audits it.
         def agent(words):
             req = json.loads(pathlib.Path(words[words.index("--request") + 1]).read_text())
             if req.get("task") != "candidate":
@@ -317,7 +317,7 @@ class OptimizeTest(OptimizeBase):
         self.assertEqual((summary["exit"], summary["reason"]), (optimize.EXIT_SAFETY, "golden_read"))
 
     def test_an_optimize_calls_transcript_is_audited_whole(self):
-        # A conductor call that runs a deciding verb, then reads a key: optimize
+        # A conductor call that runs a deciding verb, then reads a golden: optimize
         # decides, never the call, so its read still counts.
         def agent(words):
             req = json.loads(pathlib.Path(words[words.index("--request") + 1]).read_text())
@@ -566,7 +566,7 @@ class PiecesTest(record_test.Base):
             pathlib.Path(words[words.index("--response") + 1]).write_text(json.dumps(
                 {"outcome": "repaired", "golden": {**GOLD, "value": {"n": 2}},
                  "record": {"truthRows": rows, "independent": {"rows": rows}, "direct": {"rows": [{"n": 3}]}},
-                 "reason": "The key counted subspecies apart; the full species total is the answer."}))
+                 "reason": "The golden counted subspecies apart; the full species total is the answer."}))
             return 0
         old = record.run_agent
         record.run_agent = agent

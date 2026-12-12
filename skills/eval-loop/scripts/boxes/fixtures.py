@@ -21,7 +21,7 @@ CASES = [
     {"qid": "missed", "question": "Who spent most?", "split": "dev",
      "searchTargets": [{"target_type": "measure", "search_text": "spend",
                         "expectedEntities": {"required": [SPEND]}}]},
-    {"qid": "nokey", "question": "Anything?", "split": "dev",
+    {"qid": "nogolden", "question": "Anything?", "split": "dev",
      "searchTargets": [{"target_type": "measure", "search_text": "anything"}]},
     {"qid": "broken", "question": "Fails?", "split": "dev",
      "searchTargets": [{"target_type": "measure", "search_text": "fails",
@@ -71,7 +71,7 @@ def chain(root: pathlib.Path) -> tuple[values.Workload, values.Measurement, valu
     set_dir = write_set(root)
     w = pin.workload(set_dir)
     m = measure_search.measure(w.items, SUBJECT, w.id, send)
-    k = score_search.keys(set_dir, w.id)
+    k = score_search.goldens(set_dir, w.id)
     return w, m, k, score_search.score(m, k, w)
 
 

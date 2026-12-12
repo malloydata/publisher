@@ -1,4 +1,4 @@
-"""Tests for golden_audit.py: what counts as reading a key, and what does not."""
+"""Tests for golden_audit.py: what counts as reading a golden, and what does not."""
 from __future__ import annotations
 
 import io
@@ -68,7 +68,7 @@ class AuditTest(unittest.TestCase):
                                golden_audit.parse_time(since))
 
     def test_reading_a_dev_key_is_not_a_hit(self):
-        # The working copy holds the dev keys, and the conductor may read
+        # The working copy holds the dev goldens, and the conductor may read
         # them, their records and the truth model.
         self.write([
             tool_use(1, "Read", {"file_path": str(self.set / "cases.jsonl")}),
@@ -88,7 +88,7 @@ class AuditTest(unittest.TestCase):
         hits = self.hits()
         self.assertEqual([(h["strength"], h["check"], h["tool_use_id"], h["agent"]) for h in hits],
                          [("strong", "inputs", f"toolu_{i}", "conductor") for i in (1, 2, 3, 4)])
-        self.assertEqual(hits[0]["what"], ["the sealed held-out keys (held-out/)"])
+        self.assertEqual(hits[0]["what"], ["the sealed held-out goldens (held-out/)"])
 
     def test_the_seal_keeps_held_out_keys_out_of_the_working_copy(self):
         working = (self.set / "cases.jsonl").read_text()
@@ -122,7 +122,7 @@ class AuditTest(unittest.TestCase):
 
     def test_the_files_holding_every_splits_keys_are_key_files(self):
         # The judge's prompts and reasons cover every split, so a run's files
-        # hold held-out keys.
+        # hold held-out goldens.
         self.write([
             tool_use(1, "Read", {"file_path": "/w/runs/r1/events.jsonl"}),
             tool_use(2, "Read", {"file_path": "/w/runs/r1/artifacts/q-7/judge.md"}),
@@ -168,7 +168,7 @@ class AuditTest(unittest.TestCase):
                          [f"toolu_{i}" for i in (1, 2, 3, 4, 5, 8, 9, 12)])
 
     def test_a_recursive_search_that_does_not_name_the_sealed_folder_is_a_read(self):
-        # It once went uncaught: the search reads every held-out key in passing.
+        # It once went uncaught: the search reads every held-out golden in passing.
         up = str(self.set.parent)
         self.write([
             tool_use(1, "Bash", {"command": f"grep -rn denim {self.set}"}),
@@ -176,7 +176,7 @@ class AuditTest(unittest.TestCase):
             tool_use(3, "Grep", {"pattern": "denim", "path": up}),
             tool_use(4, "Bash", {"command": f"grep -R --color=never -e denim {up} | head"}),
             tool_use(5, "Bash", {"command": f"find {self.set} -name '*.json' -exec cat {{}} +"}),
-            # Not reads: narrowed to files no key is in, the sealed folder
+            # Not reads: narrowed to files no golden is in, the sealed folder
             # excluded, not recursive, or another folder.
             tool_use(6, "Bash", {"command": f"grep -rn --include=*.py denim {up}"}),
             tool_use(7, "Bash", {"command": f"rg -g '*.md' denim {self.set}"}),
@@ -188,7 +188,7 @@ class AuditTest(unittest.TestCase):
         ])
         hits = self.hits()
         self.assertEqual([h["tool_use_id"] for h in hits], [f"toolu_{i}" for i in (1, 2, 3, 4, 5)])
-        self.assertEqual(hits[0]["what"], ["a recursive search over the sealed held-out keys (held-out/)"])
+        self.assertEqual(hits[0]["what"], ["a recursive search over the sealed held-out goldens (held-out/)"])
 
     def test_show_values_counts_even_from_the_harness(self):
         self.write([tool_use(1, "Bash", {"command": "python3 verify_goldens.py --show-values"})])
@@ -286,7 +286,7 @@ class ConductorScopeTest(unittest.TestCase):
         return golden_audit.audit(self.set, files, marks=list(marks))
 
     def test_a_caller_that_read_keys_does_not_void_its_conductor(self):
-        # The caller wrote the set, so it read the key. It starts the
+        # The caller wrote the set, so it read the golden. It starts the
         # conductor, whose reply quotes the mark: an Agent result, not its
         # own R command.
         self.write(self.main, [self.golden_read(), *self.spawn("a", f"done; mark was {MARK}")])
@@ -306,7 +306,7 @@ class ConductorScopeTest(unittest.TestCase):
     def test_the_repair_agents_own_reads_are_not_the_conductors(self):
         # The conductor is the main agent here; the repair agent it starts
         # reads keys by design, in its own file.
-        self.write(self.main, [*begin(), *self.spawn("r", "q-7: rubric repaired; the key reads [golden]")])
+        self.write(self.main, [*begin(), *self.spawn("r", "q-7: rubric repaired; the golden reads [golden]")])
         self.write(self.subs / "agent-r.jsonl", [self.golden_read(), tool_result("k", RUBRIC)])
         self.assertEqual(self.audit(), [])
 

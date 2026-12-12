@@ -27,15 +27,15 @@ With `--final` nothing is pending: what is still short of tries leaves the
 edit UNDECIDED (exit 5), which is not a drop.
 
 A case whose question or key changed since the baseline is SET ASIDE: it is
-in no rule, and as a target it is dropped and listed, so a key correction
+in no rule, and as a target it is dropped and listed, so a golden correction
 alone never reads as a fix. A case on the `test` split is left out of every
 rule: it is the number that is reported.
 
-A key the judge doubted is cleared when a candidate run matched it, and held
+A golden the judge doubted is cleared when a candidate run matched it, and held
 for repair when the judge doubted it on a baseline run too (it then blocks
 only itself). One doubted only on the candidate counts as the edit's loss
 where it was lost; when the decision hinges on it, the edit is
-UNDECIDED (exit 5) until a person repairs the key.
+UNDECIDED (exit 5) until a person repairs the golden.
 
 Every check that decides is appended to <set>/attempts.jsonl (attempts.py),
 its outcome kept, dropped or undecided: what was tried, on which cases, and how it
@@ -239,7 +239,7 @@ def check(cfg: config.Config, baseline: pathlib.Path | list[pathlib.Path], candi
     for v in list(Bs.values())[1:]:
         unstable |= set(unstable_cases(B, v))
     # A case whose question or key changed since the baseline compares with
-    # nothing. As a target, a key correction alone would read as a fix.
+    # nothing. As a target, a golden correction alone would read as a fix.
     moved = {name: incomparable(B, C) for name, C in runs.items()}
     set_aside = set().union(*[set(m) for m in moved.values()])
 
@@ -395,21 +395,21 @@ def main(argv: list[str] | None = None) -> int:
         if r["setAsideTargets"]:
             print(f"    not counted as targets (set aside): {', '.join(r['setAsideTargets'])}")
     if r["doubtedGoldens"]:
-        print(f"  UNDECIDED: the judge doubts the key on {', '.join(r['doubtedGoldens'])}, and the decision "
+        print(f"  UNDECIDED: the judge doubts the golden on {', '.join(r['doubtedGoldens'])}, and the decision "
               f"hinges on it: {r['haltWhy']}. Settle each through the golden side door first "
               f"(golden-side-door.md).")
     before = [q for q in r["heldForRepair"] if q not in r["doubtedWithEdit"]]
     if before:
-        print(f"  held for repair (the judge doubted the key before this edit too, so it blocks only "
+        print(f"  held for repair (the judge doubted the golden before this edit too, so it blocks only "
               f"itself): {', '.join(before)}")
     if r["doubtedWithEdit"]:
         print(f"  held for repair (doubted only with the edit; counted as the edit's loss where it was "
               f"lost, and the decision does not hinge on it): {', '.join(r['doubtedWithEdit'])}. "
-              f"Repair its key; a person reviews it")
+              f"Repair its golden; a person reviews it")
         if r["heldTargets"]:
             print(f"    not counted as targets (held): {', '.join(r['heldTargets'])}")
     for q, m in r["doubtedButMatched"].items():
-        print(f"  {q}: doubted, but matched in run {', '.join(m)}. Not undecided: the key was "
+        print(f"  {q}: doubted, but matched in run {', '.join(m)}. Not undecided: the golden was "
               f"reachable, so the case counts by its results")
     out = cfg.workdir() / "acceptances"
     out.mkdir(parents=True, exist_ok=True)
@@ -456,7 +456,7 @@ def main(argv: list[str] | None = None) -> int:
     elif r["result"] == "undecided":
         unread = [f"{k} ({v['detail']})" for k, v in r["rules"].items() if v["ok"] is None]
         print("\nundecided, not dropped: "
-              + ("a doubted key decides it" if r["doubtedGoldens"] else "; ".join(unread) or "a rule could not be read")
+              + ("a doubted golden decides it" if r["doubtedGoldens"] else "; ".join(unread) or "a rule could not be read")
               + ".")
     else:
         print("\ndropped: fix the failing rule, or revert the edit.")

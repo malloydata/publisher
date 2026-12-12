@@ -2562,7 +2562,7 @@ def choose(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
             # limit (max_build_ms_per_day), checked by score().
             after = latency_key(o)
             spend = (len(ts), unknown_last(o["build_ms_per_day"])) if goal == "fastest" else (spend, len(ts))
-        # `cheapest` is the same search with the two keys swapped.
+        # `cheapest` is the same search with the two goldens swapped.
         key = (after, spend) if goal == "fastest" else (spend, after)
         seen[ids] = (o, key, list(ts))
         return o, key
@@ -2623,7 +2623,7 @@ def choose(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
     improved = True
     while improved:
         improved = False
-        # Add the table that improves the key most, among those that earn
+        # Add the table that improves the golden most, among those that earn
         # their place in the set they join...
         while True:
             now_o, now = rank(chosen)

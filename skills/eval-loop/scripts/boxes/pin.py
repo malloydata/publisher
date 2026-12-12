@@ -1,7 +1,7 @@
 """Pin: fix what is measured and what it is measured on. Stdlib only.
 
 In: a set folder and the server its eval.toml names. Out: a Workload (the
-items with no key, and the set's version, `ledger.dataset_sha`) and a
+items with no golden, and the set's version, `ledger.dataset_sha`) and a
 Subject (the served package's `sourceContentSha`, the server, and the search
 mode the readiness gate finds). Pin writes nothing into the set and changes
 nothing on the server. It fails closed: no version or no content hash, no
@@ -71,12 +71,12 @@ def shas_of(items: list[dict[str, Any]], keys: list[dict[str, Any]]) -> list[dic
 def workload(set_dir: pathlib.Path) -> values.Workload:
     """The set's items and version. Its targets are checked by the one
     validator for `searchTargets` (import_cases.search_target_findings), on
-    the items with their keys already left out."""
+    the items with their goldens already left out."""
     path = set_dir / "cases.jsonl"
     if not path.is_file():
         raise PinRefused(f"{path} does not exist, so there is no workload to pin.",
                          "--set must be a set folder holding cases.jsonl.")
-    # The rows as written: a held-out key stays sealed, so its hash is the seal's.
+    # The rows as written: a held-out golden stays sealed, so its hash is the seal's.
     cases = ledger.read_jsonl(path)
     items = [item_of(c) for c in cases]
     problems = [p for it in items if it.get("searchTargets")
@@ -100,7 +100,7 @@ def rehash(w: values.Workload, set_dir: pathlib.Path) -> tuple[bool, str]:
 
 
 def moved(w: values.Workload, now: values.Workload) -> dict[str, list[str]]:
-    """The items and the keys that changed between a pinned workload and the
+    """The items and the goldens that changed between a pinned workload and the
     set now: {"items": [qid, ...], "keys": [qid, ...]}, an item added or gone
     counted as an item change. Empty lists when nothing moved, or when the
     pinned workload has no hashes (then only `rehash` can tell)."""
@@ -165,12 +165,12 @@ def subject(server: argparse.Namespace, stall_window: float = pin_rules.STALL_WI
 
 def workload_now(a: argparse.Namespace, st: Any, w: values.Workload) -> tuple[values.Workload, str]:
     """The Workload to score a Measurement of `w` with: the set as it is now
-    (`a.set`). A Measurement reads the items only, so a key repair since it was
-    measured is scored with the keys as they are now (that Workload is
-    stored, and the note names the keys). Refuses when an item changed: that
+    (`a.set`). A Measurement reads the items only, so a golden repair since it was
+    measured is scored with the goldens as they are now (that Workload is
+    stored, and the note names the goldens). Refuses when an item changed: that
     needs measuring again."""
     if not a.set:
-        raise SystemExit("Refused: Score reads the keys from the set: pass --set.")
+        raise SystemExit("Refused: Score reads the goldens from the set: pass --set.")
     set_dir = pathlib.Path(a.set)
     same, now = rehash(w, set_dir)
     w_now = workload(set_dir)

@@ -5,8 +5,8 @@
 
 `reference/sizing-a-set.md` is the guide; this is its check. It reads each
 case's `qid`, `split`, `state`, `patterns`, `family`, question text and its
-key's query text, from the working copy only (a sealed key is not there). It
-prints question ids and pattern names, never a key.
+golden's query text, from the working copy only (a sealed golden is not there). It
+prints question ids and pattern names, never a golden.
 
 The checks, each `ok`, `gap` or `not_run`:
 
@@ -27,7 +27,7 @@ The checks, each `ok`, `gap` or `not_run`:
   in a holdout or test question also appear together in at least one
   working question. A held-out failure on a combination the loop never saw
   is one it could not learn from, even when each pattern alone is covered.
-- duplicates: no two questions share a key query, and no two ask one
+- duplicates: no two questions share a golden query, and no two ask one
   question (collect_rules.near_duplicate, the rule sample_logs.py merges
   wordings by: a question that changes a number, such as the season, is a
   new instance, not a duplicate). A duplicate counts one question twice.
@@ -40,7 +40,7 @@ The checks, each `ok`, `gap` or `not_run`:
   and an optional `weight`, for real questions tagged the same way), every
   pattern of 1% or more of traffic is in the set, and the set's mix is near
   traffic's.
-- needs: every question with a value answer key lists the fields its answer
+- needs: every question with a value golden lists the fields its answer
   needs (`expectedEntities`, `kind:source:field`), or its search is never
   scored. With `--publisher`, `--environment` and `--package`, each need
   must also name a field the compiled model has (check_findable's rule).
@@ -149,7 +149,7 @@ def measured(cases: list[dict]) -> list[dict]:
 
 def read_cases(set_dir: pathlib.Path) -> list[dict]:
     """The cases' tags and splits. Reads the working copy only, so a sealed
-    key is never opened; the fields read are not keys. A line that does not
+    golden is never opened; the fields read are not keys. A line that does not
     parse, or is not an object, raises ValueError: the audit is refused, never
     run on part of the set."""
     f = set_dir / "cases.jsonl"
@@ -171,7 +171,7 @@ def read_cases(set_dir: pathlib.Path) -> list[dict]:
 def value_key(c: dict) -> bool:
     """Whether the case's key holds a value an answer is scored against: a
     golden that is not `criteria` or `unanswerable` (verify_goldens'
-    rule). Its kind, not its value, so a sealed key is never read."""
+    rule). Its kind, not its value, so a sealed golden is never read."""
     import verify_goldens
     return isinstance(c.get("golden"), dict) and verify_goldens.needs_value_check(c)
 
@@ -186,7 +186,7 @@ def skipped(f: pathlib.Path, n: int, c) -> None:
 
 def read_tags(set_dir: pathlib.Path) -> list[dict]:
     """Each case's id, group, state, family and patterns, and nothing else:
-    no question text, no key, no answer. What the after-run report reads."""
+    no question text, no golden, no answer. What the after-run report reads."""
     out = []
     f = set_dir / "cases.jsonl"
     for n, line in enumerate(f.read_text().splitlines(), 1):
@@ -400,7 +400,7 @@ QUOTED = r"""('(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*")"""
 
 
 def same_query_text(q: str) -> str:
-    """A key query with its layout ignored: whitespace runs collapse, except
+    """A golden query with its layout ignored: whitespace runs collapse, except
     inside a quoted literal, where 'A  B' and 'A B' are different values."""
     import re
     parts = re.split(QUOTED, q)
@@ -416,7 +416,7 @@ def check_duplicates(cases: list[dict]) -> list[dict]:
             by_query.setdefault(q, []).append(c["qid"])
     for qids in by_query.values():
         if len(qids) > 1:
-            out.append(_gap("duplicates", f"{' and '.join(qids)} have the same key query",
+            out.append(_gap("duplicates", f"{' and '.join(qids)} have the same golden query",
                             "keep one, or change the others so each asks something the rest do not"))
     texts = [(c["qid"], str(c.get("question") or "")) for c in cases]
     for i, (qa, ta) in enumerate(texts):
@@ -439,7 +439,7 @@ def check_families(cases: list[dict]) -> list[dict]:
 
 def check_needs(cases: list[dict], declared: dict[str, set[str]] | None) -> list[dict]:
     """The fields each answer needs (`expectedEntities`). A question with a
-    value key and none has a search nobody scores. With the compiled model's
+    value golden and none has a search nobody scores. With the compiled model's
     entities (check_findable.compiled_entities), each need that names
     nothing it has is listed, by check_findable's own rule, so the audit and
     the run's lint never disagree."""
@@ -447,10 +447,10 @@ def check_needs(cases: list[dict], declared: dict[str, set[str]] | None) -> list
     out = []
     bare = [c["qid"] for c in cases if c.get("value_key") and not check_findable.required_ids([c])]
     if bare:
-        out.append(_gap("needs", f"{len(bare)} question(s) with a value answer key list no fields the answer "
+        out.append(_gap("needs", f"{len(bare)} question(s) with a value golden list no fields the answer "
                         f"needs (`expectedEntities`), so their search is never scored: {', '.join(bare[:5])}"
                         + (" and more" if len(bare) > 5 else ""),
-                        "list the fields each key's query reads, as kind:source:field, in "
+                        "list the fields each golden's query reads, as kind:source:field, in "
                         "`expectedEntities.required`"))
     for f in check_findable.declared_findings(cases, declared) if declared else []:
         out.append(_gap("needs", f"a need names something the model does not have: {f}",

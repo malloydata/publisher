@@ -200,7 +200,7 @@ def evidence_for(qid: str, case: dict[str, Any],
 
 
 def golden_case(case: dict[str, Any], set_dir: pathlib.Path | None) -> tuple[Any, str]:
-    """A case's golden as `golden_leak.redact` takes it: (its key, the text
+    """A case's golden as `golden_leak.redact` takes it: (its golden, the text
     its rubric accepts)."""
     g = case.get("golden") or {}
     try:
@@ -215,8 +215,8 @@ def redacted(obj: Any, cases: list[dict[str, Any]], set_dir: pathlib.Path | None
     conductor of an improve loop): every golden value of `cases` replaced. The
     transcripts under artifacts/ keep everything, and are not for that reader.
     Publisher's tool names and the component values are never rewritten: a
-    key may hold a tool name as a value, and `get_context/model` read as
-    `[golden]/model`. A key whose value is a tool name is the cost: that
+    golden may hold a tool name as a value, and `get_context/model` read as
+    `[golden]/model`. A golden whose value is a tool name is the cost: that
     name stays visible."""
     from run_baseline import PUBLISHER_MCP_TOOLS
     return golden_leak.redact_obj(obj, [golden_case(c, set_dir) for c in cases],
@@ -1065,7 +1065,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"{len(gaps) // 2} term(s) the model does not define, from the judge's model_gap "
               f"(one UNDEFINED-TERM issue each, owner model):")
         # The issue id and its questions only. The diagnosis quotes the term
-        # as the judge named it, and the judge holds the key: this console is
+        # as the judge named it, and the judge holds the golden: this console is
         # the conductor's, so the text stays in the issue event.
         for g in gaps:
             if g["kind"] == "issue":
@@ -1187,7 +1187,7 @@ def main(argv: list[str] | None = None) -> int:
         for line in grouping:
             print(f"  ! grouping: {line}")
         # Count, id and owner only. A root cause is written by an agent that
-        # held the keys, and a figure-only redaction let one through (a key's
+        # held the goldens, and a figure-only redaction let one through (a golden's
         # date window) on this line. The conductor reads this console.
         for c in clusters.get("clusters", []):
             print(f"  {len(c.get('qids', [])):>2} cases  {c.get('cluster_id')} "

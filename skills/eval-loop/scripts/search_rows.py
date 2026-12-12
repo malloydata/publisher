@@ -17,9 +17,9 @@ Four tables, one answer (run, qid, attempt) at a time:
                    what matched no target, such as a source card when no
                    source target was sent, so every returned source has a row.
                    `matched` says the same in a column readers can test: 1
-                   under a target, 0 for target 0 (the index is in the key,
+                   under a target, 0 for target 0 (the index is in the golden,
                    so it cannot be null).
-  retrieval_need   each entity the key needs (a group of alternatives is one
+  retrieval_need   each entity the golden needs (a group of alternatives is one
                    need): whether search delivered it and, when not, why.
 
 Which target a hit belongs to is `score_retrieval.target_hits`, and whether a
@@ -157,7 +157,7 @@ def hit_row(index: int, h: dict[str, Any], source_rank: dict[str, int], rank: in
 
 
 def needs(case: dict[str, Any], events: list[dict[str, Any]], key: tuple) -> list[dict[str, Any]]:
-    """One row per need the key names, scored by score_retrieval."""
+    """One row per need the golden names, scored by score_retrieval."""
     exp = case.get("expectedEntities") or {}
     req_groups = sr.groups(exp)
     if not req_groups or case.get("coverage") == "absent":

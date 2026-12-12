@@ -14,12 +14,12 @@ import json
 from typing import Any, ClassVar
 
 # The fields of a workload item that a box other than Score may read. Anything
-# else on a case (expectedEntities, coverage, a golden) is a key.
+# else on a case (expectedEntities, coverage, a golden) is a golden.
 ITEM_FIELDS = ("qid", "question", "split", "tags", "scope", "scopes", "givens", "filter_params", "context")
 TARGET_FIELDS = ("target_type", "search_text", "example_values", "tags")
 # The part of an item's `context` Measure may see: the earlier questions a
 # follow-up depends on, which the answer run puts to the answerer first
-# (run_baseline.replay_prior). Its other keys (`nextMessage`, the judge's
+# (run_baseline.replay_prior). Its other goldens (`nextMessage`, the judge's
 # evidence; `earlierMessages`, a judging set's answers) are not workload.
 CONTEXT_FIELDS = ("priorQuestions",)
 
@@ -52,16 +52,16 @@ class Value:
 
 @dataclasses.dataclass(frozen=True)
 class Workload(Value):
-    """What is measured: the set's items with no key in them, and their versions.
+    """What is measured: the set's items with no golden in them, and their versions.
 
     `items` hold only ITEM_FIELDS, and each search target only TARGET_FIELDS.
     `shas` gives each item two hashes: `item_sha`, over what Measure reads
     (the item as it is in `items`), and `golden_sha`, over everything else on
     the case, which only Score reads. `items_version` is a hash of every
     item_sha and `goldens_version` of every golden_sha (`versions`). `version` is
-    the set's content hash (ledger.dataset_sha), keys included.
+    the set's content hash (ledger.dataset_sha), goldens included.
 
-    The id is made from the items alone: a key repair keeps the Workload, and
+    The id is made from the items alone: a golden repair keeps the Workload, and
     so every Measurement of it, and changes only `goldens_version`."""
     PREFIX: ClassVar[str] = "wl"
     NOT_CONTENT: ClassVar[tuple[str, ...]] = ("set_dir", "version", "goldens_version", "shas")
@@ -99,7 +99,7 @@ def stamp(verdicts: list[dict[str, Any]], w: "Workload") -> list[dict[str, Any]]
 
 @dataclasses.dataclass(frozen=True)
 class Golden(Value):
-    """The answer key for a workload's items. Read only by Score. Per item:
+    """The golden for a workload's items. Read only by Score. Per item:
     `qid`, the case's `expectedEntities` and `coverage`, and one
     `expectedEntities` per search target, in the item's order."""
     PREFIX: ClassVar[str] = "ky"
@@ -144,7 +144,7 @@ class Subject(Value):
 class Measurement(Value):
     """What came back when one instrument ran a workload on a subject. Per
     item: what was sent, what came back, how long it took, any error. No
-    verdict and no key.
+    verdict and no golden.
 
     `settings` say how it was run (the search check's timeout and scope; the
     answer run's answerer, turns and effort; the replay's repeats, cold and

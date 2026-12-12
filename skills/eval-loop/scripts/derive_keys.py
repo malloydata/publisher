@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Turn sampled log questions into eval cases, each with an answer key a
+"""Turn sampled log questions into eval cases, each with an golden a
 separate agent derives. Stdlib only, plus `claude`.
 
   . /tmp/eval-env.sh && python3 derive_keys.py --candidates /tmp/logs/candidates.jsonl \\
@@ -7,7 +7,7 @@ separate agent derives. Stdlib only, plus `claude`.
     --truth-url <url> --truth-environment <env> \\
     --truth-package optimization --truth-model truth/feederwatch/truth.malloy [--truth-version 0.1.2]
 
-For each candidate question an agent derives the key the way `eval-import`
+For each candidate question an agent derives the golden the way `eval-import`
 says to when nothing arrived with a question: a query, a second query by
 another route, the entities used, `status: provisional`. It answers with one
 JSON object, which this script turns into a case.
@@ -15,12 +15,12 @@ JSON object, which this script turns into a case.
 Where it derives: with the --truth-* flags, on the frozen truth model in
 the history package (`optimization`), over REST. The model's text is fetched into the
 agent's working directory, and its only shell command is `truth_query.py`,
-which runs one query there. Never on the package being optimized: a key
+which runs one query there. Never on the package being optimized: a golden
 derived through a model with a flaw would carry the flaw. Without them (a
 set with no truth model), through the model server's MCP (`--mcp-url`), and
-every key it writes then needs a person's review.
+every golden it writes then needs a person's review.
 
-You, the conductor, never read the keys. This script prints only each
+You, the conductor, never read the goldens. This script prints only each
 question's id and outcome (`key`, `refusal_key`, `two_readings`, `not_answerable`,
 `failed`)
 and writes the cases to `<candidates dir>/new_cases.jsonl`, which you append to
@@ -29,10 +29,10 @@ the set without opening.
 The work stops starting new questions after `--minutes` (default 7), so it
 ends inside one turn; run it again in the next turn and it skips every
 question already written. A question the data cannot answer, confirmed by two
-different queries, becomes a case whose key is a refusal (`kind:
+different queries, becomes a case whose golden is a refusal (`kind:
 unanswerable`): naming the gap passes, a figure fails. A question with two
 defensible readings, or an unconfirmed "cannot answer", still becomes a case
-with no key. A run does not answer it until it has a verified key (it is
+with no golden. A run does not answer it until it has a verified golden (it is
 counted as not scorable); it is kept so the set holds what people asked, and
 a person can key it.
 
@@ -81,15 +81,15 @@ at a time, with exactly:
 
 It prints the rows as JSON. Use the source and field names in the model text."""
 
-PROMPT = """You derive the answer key for one question people asked of a
-Malloy model. Follow the `eval-import` skill's section "Deriving a key yourself, when
+PROMPT = """You derive the golden for one question people asked of a
+Malloy model. Follow the `eval-import` skill's section "Deriving a golden yourself, when
 nothing arrived with the question", exactly.
 
 Question: {question}
 
 Answer with ONE JSON object and nothing after it, in one of three shapes:
 
-- A key: {{"golden": {{"kind": "scalar" | "rows", "value": <see below>,
+- A golden: {{"golden": {{"kind": "scalar" | "rows", "value": <see below>,
   "canonicalQuery": "<Malloy>", "status": "provisional", "verification":
   {{"verifyQuery": "<a second Malloy query reaching the same answer by another
   route>", "primaryAxis": "...", "variesAxis": "..."}}}}, "expectedEntities":
@@ -106,7 +106,7 @@ Answer with ONE JSON object and nothing after it, in one of three shapes:
   rows). With two that agree, the case is scored: a refusal that names what
   is missing passes, and a figure fails. Without them it is only counted.
 
-A script re-runs both queries later and promotes the key only when they
+A script re-runs both queries later and promotes the golden only when they
 return the same rows, so:
 
 - `value` is exactly what `canonicalQuery` returns. For `scalar`, one row:
@@ -118,16 +118,16 @@ return the same rows, so:
 - Return only what the question asks for: for "who has the most X", one row
   with the name and the figure, not a top ten. If the answer ties at the
   cut-off, or the two routes cannot agree on one set of rows, answer
-  `two_readings` instead of a key.
+  `two_readings` instead of a golden.
 
 Never write a value you did not get from a query you ran."""
 
 
 def refusal_golden(got: dict[str, Any]) -> dict[str, Any] | None:
-    """The key for a question the data cannot answer, when two different
+    """The golden for a question the data cannot answer, when two different
     queries confirmed it lacks what was asked: the pass is a refusal that names
     the gap, and a figure is a no_match. `verify_goldens.py --promote` marks it
-    verified, as every key with no value to re-derive is."""
+    verified, as every golden with no value to re-derive is."""
     ev = [e for e in got.get("evidence") or [] if isinstance(e, dict) and str(e.get("query") or "").strip()]
     missing, covered = str(got.get("missing") or "").strip(), str(got.get("covered") or "").strip()
     if len(ev) < 2 or len({e["query"].strip() for e in ev}) < 2 or not missing:
@@ -156,13 +156,13 @@ def to_case(c: dict[str, Any], got: dict[str, Any] | None, source: str,
     if isinstance(got.get("golden"), dict):
         g = dict(got["golden"])
         if g.get("kind") not in ("scalar", "rows"):
-            case["sourceNote"] = f"The key deriver gave kind {g.get('kind')!r}, not scalar or rows"
+            case["sourceNote"] = f"The golden deriver gave kind {g.get('kind')!r}, not scalar or rows"
             return case, "failed"
         if g.get("kind") == "scalar" and not isinstance(g.get("value"), dict):
             # A bare number names no column, so no re-run can check it.
-            case["sourceNote"] = "The key deriver gave a scalar with no column name"
+            case["sourceNote"] = "The golden deriver gave a scalar with no column name"
             return case, "failed"
-        g["status"] = "provisional"  # verify_goldens.py --promote alone marks a key verified
+        g["status"] = "provisional"  # verify_goldens.py --promote alone marks a golden verified
         case["golden"] = g
         if isinstance(got.get("expectedEntities"), dict):
             case["expectedEntities"] = got["expectedEntities"]
@@ -219,7 +219,7 @@ def fetch_truth(a, into: pathlib.Path) -> list[str]:
 def unparsed_json(target_texts: list[str], truth_texts: list[str]) -> list[str]:
     """The JSON columns the target model parses that the truth model never
     does. The truth server refuses JSON functions in an ad-hoc query, so a
-    key that needs one of these cannot be derived there: each such
+    golden that needs one of these cannot be derived there: each such
     derivation spends a model call and fails. Matched by column name."""
     import init_truth_package as itp
     target = {col.split(".")[-1].lower() for t in target_texts for _, col, _ in itp.json_columns(t)}
@@ -293,8 +293,8 @@ def main(argv: list[str]) -> int:
             raise SystemExit(
                 f"Refused: the target model parses the JSON column(s) {', '.join(missing)}, and the truth "
                 f"model {a.truth_model} parses none of them. The truth server refuses JSON functions "
-                f"(json_value! and the like) in an ad-hoc query, so a key that needs one fails, one model "
-                f"call each.\nFix: add a JSON-path dimension to the truth model for each path the keys "
+                f"(json_value! and the like) in an ad-hoc query, so a golden that needs one fails, one model "
+                f"call each.\nFix: add a JSON-path dimension to the truth model for each path the goldens "
                 f"need (init_truth_package.py prints one per parse), reload it, then derive again; or pass "
                 f"--allow-unparsed-json if no question needs them.")
         os.environ.update(EVAL_TRUTH_URL=a.truth_url, EVAL_TRUTH_ENVIRONMENT=a.truth_environment,
@@ -309,7 +309,7 @@ def main(argv: list[str]) -> int:
               file=sys.stderr)
     else:
         cwd, how = a.target_dir, ""
-        print(f"# no truth model: deriving through {a.mcp_url}; every key will need a person's review",
+        print(f"# no truth model: deriving through {a.mcp_url}; every golden will need a person's review",
               file=sys.stderr)
 
     def derive(c: dict[str, Any]) -> tuple[dict[str, Any], str] | None:

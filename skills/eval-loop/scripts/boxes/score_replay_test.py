@@ -30,7 +30,7 @@ def boxes_outcome(old, new, before=None, after=None, readable=True):
     w = values.Workload(set_name="t", version="v1", items=items_of(old))
     base = measure_replay.measurement_of(w.items, old, before or {}, "sb-base", w.id, "t0", "t1")
     cand = measure_replay.measurement_of(items_of(new), new, after or {}, "sb-cand", w.id, "t2", "t3")
-    k = score_replay.keys(base if readable else None, w.id)
+    k = score_replay.goldens(base if readable else None, w.id)
     c = compare.compare(score_replay.score(base, k, w), score_replay.score(cand, k, w))
     d = decide.decide(c, decide.replay_rule(BAND, FLOOR), [], "cd-1")
     detail = d.conditions[0]["detail"]
@@ -106,19 +106,19 @@ class Verdicts(unittest.TestCase):
         base = measure_replay.measurement_of(w.items, BASE, {}, "sb", w.id, "t0", "t1")
         new = [row("a", 50, "s2"), row("b", 200, result_cache="every call")]
         cand = measure_replay.measurement_of(items_of(new), new, {}, "sb2", w.id, "t2", "t3")
-        sc = score_replay.score(cand, score_replay.keys(base, w.id), w)
+        sc = score_replay.score(cand, score_replay.goldens(base, w.id), w)
         self.assertEqual([(v["qid"], v["status"], v["score"]) for v in sc.items],
                          [("a", "changed", None), ("b", "same", None), ("c", "missing", None)])
         self.assertEqual({k: sc.totals[k] for k in ("items", "same", "changed", "missing", "compared",
-                                                    "weighted_ms", "keys_from")},
+                                                    "weighted_ms", "goldens_from")},
                          {"items": 3, "same": 1, "changed": 1, "missing": 1, "compared": 2, "weighted_ms": 250.0,
-                          "keys_from": base.id})
+                          "goldens_from": base.id})
 
     def test_a_scorecard_and_its_measurement_read_back_equal(self):
         w = values.Workload(set_name="t", version="v1", items=items_of(BASE))
         m = measure_replay.measurement_of(w.items, [{**r, "rows": [{"n": 1}]} for r in BASE], {"orders": 5}, "sb",
                                           w.id, "t0", "t1")
-        sc = score_replay.score(m, score_replay.keys(m, w.id), w)
+        sc = score_replay.score(m, score_replay.goldens(m, w.id), w)
         with tempfile.TemporaryDirectory() as t:
             st = Store(pathlib.Path(t), "p")
             s = values.Subject(content_hash="c", environment="e", package="p", model_path="m.malloy", mcp_url="",

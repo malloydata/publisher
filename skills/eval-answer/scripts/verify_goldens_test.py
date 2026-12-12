@@ -843,7 +843,7 @@ class Promotion(unittest.TestCase):
         self.assertEqual(r["promoted"], [])
 
     def test_invalid_and_ambiguous_never_promote(self):
-        # Judgements about the key that a re-derivation cannot make. They go
+        # Judgements about the golden that a re-derivation cannot make. They go
         # through the golden side door and a person settles them.
         for status in ("invalid", "ambiguous"):
             with self.subTest(status):
@@ -923,7 +923,7 @@ class Promotion(unittest.TestCase):
             truth, truth, [{"month": 1, "sales": 1005.0}, {"month": 2, "sales": 2002.5}])
         self.assertEqual(r["promoted"], [])
         self.assertEqual(stored["golden"]["status"], "provisional")
-        self.assertIn("does not return the key's value column(s) net_sales",
+        self.assertIn("does not return the golden's value column(s) net_sales",
                       r["promotionNotes"][0])
         gold = json.loads((self.tmp / "gold" / "q1.json").read_text())
         self.assertFalse(gold["agreement"]["agree"])
@@ -1127,7 +1127,7 @@ class RubricFigures(unittest.TestCase):
         # correct answer failed against prose one re-derivation out of date --
         # is NOT closed here. It is closed in the judge prompt, which is told
         # that where the rubric and the golden disagree about a figure, the
-        # golden is the key. That rule holds at any precision and needs no
+        # golden is the golden. That rule holds at any precision and needs no
         # regex. This test exists so nobody re-opens the floor without
         # re-measuring.
         f = verify_goldens.rubric_number_findings(self.case(
@@ -1321,7 +1321,7 @@ class NumericRendering(unittest.TestCase):
         self.assertFalse(close_enough("0.005", 0.016, None))
 
     def test_a_key_matches_to_half_its_last_stated_place(self):
-        # The floor's one real case: a key written to fewer places than the
+        # The floor's one real case: a golden written to fewer places than the
         # query returns.
         self.assertTrue(close_enough(75.7, 75.74, None))
         self.assertFalse(close_enough(75.7, 75.76, None))
@@ -1334,7 +1334,7 @@ class NumericRendering(unittest.TestCase):
         self.assertTrue(close_enough(1830000, 1830000.5, None))   # within 1e-6 of the larger
 
 class VerifyQuotedFigures(unittest.TestCase):
-    """Query the numbers a prose answer key quotes, and keep the query.
+    """Query the numbers a prose golden quotes, and keep the query.
 
     The case this exists for: a criteria golden's note said "by order count it
     is Amelia Cohen (80 orders)". 80 was three customers who share a name,

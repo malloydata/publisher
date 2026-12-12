@@ -185,7 +185,7 @@ class Main(unittest.TestCase):
             js.main(["pick", "--set", str(root / "set"), "--label", "prod-01"])
         judging = root / "w" / "judging" / "prod-01"
         cases = [json.loads(l) for l in (judging / "cases.jsonl").read_text().splitlines()]
-        # Same question twice: one group, both turns judged, the key derived on one.
+        # Same question twice: one group, both turns judged, the golden derived on one.
         self.assertEqual(len(cases), 2)
         self.assertEqual({c["sourceFields"]["group"] for c in cases}, {cases[0]["sourceFields"]["group"]})
         self.assertEqual(sorted(c["sourceFields"]["keyHere"] for c in cases), [False, True])

@@ -16,7 +16,7 @@ candidate_event.event and reason), and nothing else.
 THE QUALITY KEEP RULE (the answer run) is boxes/keep_answer.py's `keep`, over
 Compare's tallies (boxes/compare_rules.py). `decide_quality` applies it the
 same way for every caller, attended or not: both measurements valid, no
-held-out key read, the rule, the triggers that ask for a written reason, and
+held-out golden read, the rule, the triggers that ask for a written reason, and
 the flip trigger. With nobody there to write the reason, a trigger makes the
 result undecided, never kept.
 
@@ -118,11 +118,11 @@ REASONS: dict[str, tuple[str, str]] = {
     "more_runs": ("undecided", "more tries are needed before the keep rule can say"),
     "targets_tried": ("undecided", "its targets had too few tries"),
     "regressions": ("undecided", "a question that passed every try before was not measured enough to tell"),
-    "doubted_golden": ("undecided", "the judge doubted the answer key of a question the decision hinges on: a person must check that key before the candidate can be decided"),
+    "doubted_golden": ("undecided", "the judge doubted the golden of a question the decision hinges on: a person must check that golden before the candidate can be decided"),
     "needs_reason": ("undecided", "a trigger asked for a written reason and nobody was there to write it"),
     "check_invalid": ("undecided", "a measurement it was decided on was not valid"),
     "cannot_check": ("undecided", "the acceptance check could not read its runs"),
-    "golden_read": ("undecided", "not measured: an agent of the run read a held-out answer key"),
+    "golden_read": ("undecided", "not measured: an agent of the run read a held-out golden"),
     "reruns_not_served": ("undecided", "nobody could serve each model for its reruns: set [optimize] serve or [model] repo in eval.toml"),
     # latency, dropped
     "rows_changed": ("dropped", "a call returned other rows with its tables"),
@@ -173,7 +173,7 @@ def decide_quality(r: dict[str, Any], *, checks: Iterable[tuple[str, str | None]
 
     `r` is the keep rule's result (accept.check / keep_answer.keep). `checks`
     names each measurement and its check verdict ("VALID", or why not);
-    `golden_read` the refusals of the key-read check (Propose's); `flips` the
+    `golden_read` the refusals of the golden-read check (Propose's); `flips` the
     questions on which it undoes an earlier kept edit (keep_answer.flips);
     `explanation` the written reason, None when nobody is there to write it.
 
@@ -284,7 +284,7 @@ def _other_numbers() -> dict[str, Any]:
 
 
 def _key_rules() -> dict[str, Any]:
-    """Key's rules the app shows: the statuses a run scores, and why a key
+    """Golden's rules the app shows: the statuses a run scores, and why a golden
     needs a review, in words (boxes/golden_rules.py)."""
     from boxes import golden_rules
     return {"scored": list(golden_rules.SCORED), "needs_review_because": dict(golden_rules.NEEDS_REVIEW_BECAUSE)}

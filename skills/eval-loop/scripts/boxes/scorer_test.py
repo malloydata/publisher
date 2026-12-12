@@ -24,7 +24,7 @@ class TwoScorers(unittest.TestCase):
             set_dir = fixtures.write_set(root)
             w = pin.workload(set_dir)
             m = measure_search.measure(w.items, fixtures.SUBJECT, w.id, send, settings={"timeout": 5})
-            k = score_search.keys(set_dir, w.id)
+            k = score_search.goldens(set_dir, w.id)
             every, exact = score_search.scorer(), score_search.scorer(["exact"])
             a, b = score_search.score(m, k, w, every), score_search.score(m, k, w, exact)
             self.assertEqual(every.settings["credits"], ["exact", "alias", "in_docs"])

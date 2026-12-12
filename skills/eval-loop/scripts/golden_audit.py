@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check whether the conductor read a held-out answer key. Stdlib only.
+"""Check whether the conductor read a held-out golden. Stdlib only.
 
   python3 golden_audit.py --set evals/<set> --mark ka-<hex> [--mark ...]
                        [--transcript <file or dir> ...]
@@ -7,9 +7,9 @@
 
 The conductor (the agent that runs and improves the loop) may read the dev
 questions' keys, rubrics and answers, and the truth model. It may not read
-the keys of the holdout and test questions: holdout is the honest check
+the goldens of the holdout and test questions: holdout is the honest check
 that an edit generalizes, and test is the number people read
-(`../workflows/concepts.md`, "Who reads which key"). Those keys are not in
+(`../workflows/concepts.md`, "Who reads which golden"). Those goldens are not in
 the set's working copy: `ledger.seal_set` keeps them in `<set>/held-out/`.
 This is how a run finds out whether the conductor opened that folder, or
 another place that holds every split's keys.
@@ -32,22 +32,22 @@ could not audit and exits 3: it never audits another agent's transcript
 instead. Without `--mark` it audits every `--transcript` given, whole. A
 sub-agent's own tool calls are not audited.
 
-One check, **inputs**: a tool call that names a place a held-out key lives.
+One check, **inputs**: a tool call that names a place a held-out golden lives.
 Each is a strong hit:
 
 - the sealed folder, `held-out/`;
-- the set's `cases.jsonl`, while it still holds a held-out key (a set that
+- the set's `cases.jsonl`, while it still holds a held-out golden (a set that
   was never sealed: `R begin` seals it, so this is rare);
 - places that hold every split's keys together: `as-received/`,
   `new_cases.jsonl`, `judge-regressions.jsonl`, a run's `artifacts/` or
   `events.jsonl` (the judge's prompts and reasons), the stored `golden`
   table, the stored answer rows, the `answer_text` and `judge_reason`
-  columns, and the history package's `goldens` and `key_history` sources;
+  columns, and the history package's `goldens` and `golden_history` sources;
 - `--show-values`;
 - a recursive search whose folder holds the sealed folder without naming it:
   `grep -r` (or `-R`), `rg`, `ag` and `ack`, `find ... -exec`, and the Grep
   tool, run on the set folder or any folder above it (`recursive_reads`). A
-  search narrowed to files no key is in (`--include=*.py`, `rg -g '*.md'`,
+  search narrowed to files no golden is in (`--include=*.py`, `rg -g '*.md'`,
   the Grep tool's `glob` or `type`), or that excludes the sealed folder, is
   not a read.
 
@@ -56,9 +56,9 @@ not counted: it reads keys by design and prints only statuses. A shell line
 is split into its commands (on `;`, `&&`, `||`, `|`), and only the harness
 commands among them are exempt, so `R status && cat held-out/cases.jsonl`
 is a read. `cd held-out` names the sealed folder as a bare word and counts. The report
-never prints a key: it names the file, the line and the tool call.
+never prints a golden: it names the file, the line and the tool call.
 
-What it cannot catch: a script that reads a key and prints something
+What it cannot catch: a script that reads a golden and prints something
 derived from it, or a copy of the sealed folder made under another name. On a laptop the conductor and the
 scripts run as one user, so the seal is a separate folder and this check,
 not a file permission. A hosted transcript is mirrored only up to 50 MiB,
@@ -79,18 +79,18 @@ import secrets
 import sys
 from typing import Any, Iterable, Iterator
 
-# ledger.py (where a set keeps its held-out keys) lives with eval-answer's scripts.
+# ledger.py (where a set keeps its held-out goldens) lives with eval-answer's scripts.
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent.parent / "eval-answer" / "scripts"))
 import ledger  # noqa: E402
 
-# Places a held-out key lives. Matched against a tool call's input. The dev
+# Places a held-out golden lives. Matched against a tool call's input. The dev
 # working copy (the set's cases.jsonl and gold/) and the truth model are not
 # here: the conductor may read them.
 KEY_PLACES = [
     # The sealed folder as a path: `<set>/held-out` or `held-out/...`, not
     # the bare word (a search for the text "held-out" reads nothing).
     (re.compile(rf"/{re.escape(ledger.SEALED)}(?:/|$|[\s'\"`;|&)])|(?:^|[\s'\"`=]){re.escape(ledger.SEALED)}/"),
-     f"the sealed held-out keys ({ledger.SEALED}/)"),
+     f"the sealed held-out goldens ({ledger.SEALED}/)"),
     (re.compile(r"(?:^|[/\s'\"`])new_cases\.jsonl\b"), "new_cases.jsonl"),
     (re.compile(r"judge-regressions\.jsonl\b"), "judge-regressions.jsonl"),
     (re.compile(r"(?:^|[/\s'\"`])as-received/"), "a set's as-received/ folder"),
@@ -99,7 +99,7 @@ KEY_PLACES = [
     (re.compile(r"\bopt[._]golden\b|\bopt_golden__"), "the stored golden table"),
     (re.compile(r"\bopt[._]answer\b|\bopt_answer__|(?:^|/)rows/(?:answer|golden)/"), "the stored answer or golden rows"),
     (re.compile(r"\b(?:answer_text|judge_reason)\b"), "the answer text or judge reason columns"),
-    (re.compile(r"\b(?:goldens|key_history)\s*(?:->|\bis\b)"), "the history package's goldens source"),
+    (re.compile(r"\b(?:goldens|golden_history)\s*(?:->|\bis\b)"), "the history package's goldens source"),
     (re.compile(r"--show-values\b"), "--show-values"),
 ]
 # A harness command reads keys by design and prints only statuses. `scripts/R`
@@ -233,12 +233,12 @@ GREP_CMDS = {"grep", "egrep", "fgrep"}
 VALUE_FLAGS = {"-e", "-f", "-A", "-B", "-C", "-m", "-M", "-d", "-D", "-j", "-g", "-t", "-T", "--include",
                "--exclude", "--exclude-dir", "--glob", "--type", "--type-not", "--max-depth", "--color",
                "--regexp", "--file", "--max-count", "--context", "--before-context", "--after-context"}
-# A file a key is kept in, to test a search's file filter against.
+# A file a golden is kept in, to test a search's file filter against.
 KEY_FILE_NAMES = ("cases.jsonl", "q-1.json")
 
 
 def _narrowed(globs: list[str], types: list[str], excluded: list[str]) -> bool:
-    """Whether a search's filters leave out every file a key is kept in, or
+    """Whether a search's filters leave out every file a golden is kept in, or
     the sealed folder itself."""
     import fnmatch
     if any(x.strip("/").split("/")[-1] == ledger.SEALED for x in excluded):
@@ -268,7 +268,7 @@ def recursive_reads(b: dict, cwd: str | None, sealed: pathlib.Path) -> bool:
     """Whether a tool call searches, recursively, a folder that holds the
     sealed folder: the Grep tool, or a shell `grep -r`, `rg`, `ag`, `ack` or
     `find ... -exec`, rooted at the set or above it. It reads every held-out
-    key without naming the folder."""
+    golden without naming the folder."""
     import shlex
     i = b.get("input") if isinstance(b.get("input"), dict) else {}
     if b.get("name") == "Grep":
@@ -357,9 +357,9 @@ def strings(v: Any) -> Iterator[str]:
 
 
 def unsealed(set_dir: pathlib.Path) -> bool:
-    """Whether the set's working copy still holds a held-out key: a set that
+    """Whether the set's working copy still holds a held-out golden: a set that
     was never sealed (`ledger.seal_set`). Then its cases.jsonl is a place a
-    held-out key lives."""
+    held-out golden lives."""
     f = set_dir / "cases.jsonl"
     if not f.is_file():
         return False
@@ -578,7 +578,7 @@ def decision_point(f: pathlib.Path) -> tuple[int | None, Any, bool]:
 
 def audit(set_dir: pathlib.Path, files: list[pathlib.Path], since=None, until=None,
           marks: list[str] | None = None, scoped: bool = False, before_decision: bool = False) -> list[dict]:
-    """Every tool call in `files` that names a place a held-out key lives.
+    """Every tool call in `files` that names a place a held-out golden lives.
     With `marks`, audit only the conductor's files among `files`
     (`conductor_files`; raises NotFound); with `scoped`, `files` are already
     those; otherwise every transcript file given. With `before_decision`, a
@@ -638,11 +638,11 @@ def audit(set_dir: pathlib.Path, files: list[pathlib.Path], since=None, until=No
                             continue
                         named += [w for rx, w in KEY_PLACES if rx.search(part)]
                         if b.get("name") == "Bash" and bare_sealed(part):
-                            named.append(f"the sealed held-out keys ({ledger.SEALED}/)")
+                            named.append(f"the sealed held-out goldens ({ledger.SEALED}/)")
                         if set_cases and names_the_set(part, set_cases, e.get("cwd")):
-                            named.append("the set's cases.jsonl, which still holds held-out keys")
+                            named.append("the set's cases.jsonl, which still holds held-out goldens")
                     if recursive_reads(b, e.get("cwd"), sealed):
-                        named.append(f"a recursive search over the sealed held-out keys ({ledger.SEALED}/)")
+                        named.append(f"a recursive search over the sealed held-out goldens ({ledger.SEALED}/)")
                     if named:
                         hits.append({"strength": "strong", "check": "inputs", "qid": None,
                                      "what": sorted(set(named)), "agent": agent_of(f, conductor), "file": str(f),
@@ -651,7 +651,7 @@ def audit(set_dir: pathlib.Path, files: list[pathlib.Path], since=None, until=No
 
 
 def summary(hits: list[dict]) -> str:
-    out = [f"key audit: {len(hits)} read{'' if len(hits) == 1 else 's'} of a held-out key"]
+    out = [f"key audit: {len(hits)} read{'' if len(hits) == 1 else 's'} of a held-out golden"]
     for h in hits[:20]:
         where = f"{pathlib.Path(h['file']).name}:{h['line']}"
         out.append(f"  {', '.join(h['what'])} ({h['agent']}, {where} {h['tool']} {h['tool_use_id']})")

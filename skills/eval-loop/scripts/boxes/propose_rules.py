@@ -10,11 +10,11 @@ or a conductor in an agent session running `R candidate`):
                   package skill
   leaked_golden      the edit states no question's key
   repeated_edit   the edit is not one already dropped
-  golden_read        the candidate's author read no sealed key
+  golden_read        the candidate's author read no sealed golden
 
-`check_candidate` runs them and returns each refusal. The key-read check is
+`check_candidate` runs them and returns each refusal. The golden-read check is
 also asked again just before a decision (`R decide`, through record.py's
-golden_audit_gate), because a key can be read after a candidate is recorded: one
+golden_audit_gate), because a golden can be read after a candidate is recorded: one
 function, `golden_reads`, asked from both places.
 """
 from __future__ import annotations
@@ -88,7 +88,7 @@ def open_findings(events: list[dict[str, Any]], *, kind: str | None = None,
 def golden_keys(cases: dict[str, Any], set_dir: pathlib.Path | None
                 ) -> tuple[dict[str, Any], dict[str, list[str]], dict[str, str]]:
     """Every case's key, its golden queries and the answers its rubric and
-    mustState accept, for the leak check. A key whose rows cannot be read is
+    mustState accept, for the leak check. A golden whose rows cannot be read is
     left out: there is nothing to look for."""
     keys: dict[str, Any] = {}
     queries: dict[str, list[str]] = {}
@@ -112,10 +112,10 @@ HELD_OUT_LEAK = {"qid": None, "heldOut": True, "kind": "value", "found": None, "
 
 def sealed_leaks(leak: list[dict[str, Any]], held_out: set[str]) -> list[dict[str, Any]]:
     """The leaks as the conductor may see them. A hit on a holdout or test
-    case names neither the case nor anything from its record: not its key, not
+    case names neither the case nor anything from its record: not its golden, not
     its value, not its golden query. It quotes the EDIT's line, not which
     figure in it matched: naming the figure would let one call test several
-    candidate numbers against the held-out keys at once. One entry per line,
+    candidate numbers against the held-out goldens at once. One entry per line,
     `heldOut`, which no reason can pass: the edit drops the line's figures or
     rewrites it."""
     out = [x for x in leak if x.get("qid") not in held_out]
@@ -146,7 +146,7 @@ def leak_said(x: dict[str, Any]) -> str:
 
 
 def leaks(diff: str, set_dir: pathlib.Path) -> list[dict[str, Any]]:
-    """The leaks in `diff` of every key the set holds, sealed ones included,
+    """The leaks in `diff` of every golden the set holds, sealed ones included,
     as the conductor may see them (sealed_leaks)."""
     if not (diff or "").strip():
         return []
@@ -156,7 +156,7 @@ def leaks(diff: str, set_dir: pathlib.Path) -> list[dict[str, Any]]:
                         {q for q, c in cases.items() if ledger.is_held_out(c)})
 
 
-# ------------------------------------------------------------------ the key-read check
+# ------------------------------------------------------------------ the golden-read check
 
 class AuditUnavailable(Exception):
     """The conductor's transcript could not be found among those searched."""
@@ -169,7 +169,7 @@ class AuditUnavailable(Exception):
 def golden_reads(set_dir: pathlib.Path, *, since: Any, transcripts: list[str] | None = None,
               agent_files: list[pathlib.Path] | None = None, marks: list[str] = (),
               on_files: Callable[[list[pathlib.Path]], None] | None = None) -> list[dict[str, Any]]:
-    """Every read of a sealed key by the candidate's author since `since`
+    """Every read of a sealed golden by the candidate's author since `since`
     (golden_audit.audit's hits; a strong hit is a read). The author's
     transcripts are `agent_files` when `eval.py optimize` conducts (one file
     per call, read whole), else the ones among `transcripts` that carry one
@@ -228,7 +228,7 @@ def check_candidate(*, targets: list[str], splits: dict[str, Any], findings: lis
     from the base, as it stands; `leaks_of(diff)` the leaks in it
     (`leaks`). `rejected` are earlier attempts (attempts.read's rows, and any
     other rejected edit with its `patchSha`). `golden_read()` returns the strong
-    reads of a sealed key by the candidate's author."""
+    reads of a sealed golden by the candidate's author."""
     out = []
     outside = not_working(targets, splits)
     for t in outside:
@@ -260,8 +260,8 @@ def check_candidate(*, targets: list[str], splits: dict[str, Any], findings: lis
         hits = golden_read()
         if hits:
             h = hits[0]
-            out.append(refusal("golden_read", f"the candidate's author read a sealed key "
+            out.append(refusal("golden_read", f"the candidate's author read a sealed golden "
                                f"({h.get('agent')}, {pathlib.Path(str(h.get('file'))).name} line {h.get('line')}), "
                                f"so the candidate is void.", "start again from a fresh agent session that has "
-                               "never read a held-out key", passable=False))
+                               "never read a held-out golden", passable=False))
     return out

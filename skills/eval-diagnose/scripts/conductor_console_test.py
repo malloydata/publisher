@@ -2,9 +2,9 @@
 """No key-derived text reaches the conductor's console or run.json.
 
 A live run printed the judge's `judge_doubt_note` in the run summary, and diagnose
-printed a cluster root cause, both describing the answer key's date window.
-The conductor reads both and must never see a key. Here every piece of text an
-agent that holds the keys writes (the judge's note, reason and model_gap, the
+printed a cluster root cause, both describing the golden's date window.
+The conductor reads both and must never see a golden. Here every piece of text an
+agent that holds the goldens writes (the judge's note, reason and model_gap, the
 diagnoser's diagnosis, the clusterer's root cause) carries a sentinel, and the
 summary and diagnose run over it with their stdout captured.
 """
@@ -59,7 +59,7 @@ def transcript(i: str, answer: str) -> str:
 def verdict(v: str, judge_doubt: str = "verified") -> str:
     return json.dumps({"why": f"why {SENTINEL}", "verdict": v, "confidence": 9,
                        "column_pairing": None, "judge_doubt": judge_doubt,
-                       "judge_doubt_note": None if judge_doubt == "verified" else f"the key uses {SENTINEL}",
+                       "judge_doubt_note": None if judge_doubt == "verified" else f"the golden uses {SENTINEL}",
                        "depends_on": [], "model_gap": [f"summer {SENTINEL}"]})
 
 

@@ -1,12 +1,12 @@
-"""Key's rules: the list of key statuses, what "verified" takes, whether a
-key can be scored, when two derivations agree, repair limits. Stdlib only.
+"""Golden's rules: the list of key statuses, what "verified" takes, whether a
+golden can be scored, when two derivations agree, repair limits. Stdlib only.
 
 Each rule is defined here once. verify_goldens.py, import_cases.py,
 set_store.py, record.py and run_baseline.py ask these functions; none keeps a
 copy. Key never reads an agent's answer.
 
-A key's STATUS is a different thing from the judge's word on a key
-(JUDGE_GOLDEN_DOUBTS). A status is stored on the key and says where it stands;
+A golden's STATUS is a different thing from the judge's word on a golden
+(JUDGE_GOLDEN_DOUBTS). A status is stored on the golden and says where it stands;
 the judge's word is a doubt raised while scoring one answer, and it never
 changes a status by itself.
 """
@@ -17,22 +17,22 @@ from typing import Any
 
 # ---------------------------------------------------------------- statuses
 
-# Every status a key may carry, in a set's files and in storage alike, with
+# Every status a golden may carry, in a set's files and in storage alike, with
 # what it means. The importer, storage and the scorer read this one list.
 STATUS_MEANING = {
     "provisional": "derived or imported, and not yet checked by a second derivation",
-    "verified": "two derivations agreed (or a person attested it, or its rubric is the key)",
+    "verified": "two derivations agreed (or a person attested it, or its rubric is the golden)",
     "repaired": "an agent re-derived it during a run; scored, and a person reviews it",
     "needs_review": "a person decides it (needsReviewBecause says why)",
-    "invalid": "a person found the key or the question wrong",
+    "invalid": "a person found the golden or the question wrong",
     "ambiguous": "the question reads two ways and nobody has settled which",
-    "verified_wrong": "a person established that the key is wrong",
+    "verified_wrong": "a person established that the golden is wrong",
 }
 STATUSES = tuple(STATUS_MEANING)
-# The statuses a run scores. A key with no status reads as provisional, so it
+# The statuses a run scores. A golden with no status reads as provisional, so it
 # is not scored either.
 SCORED = ("verified", "repaired")
-# Why a key needs a review, stored with it as `needsReviewBecause`.
+# Why a golden needs a review, stored with it as `needsReviewBecause`.
 NEEDS_REVIEW_BECAUSE = {
     "disagreed": "the two derivations disagreed on the truth model",
     "unchecked": "no truth model checked it",
@@ -42,45 +42,45 @@ NEEDS_REVIEW_BECAUSE = {
 FIX = {
     "provisional": "python3 skills/eval-answer/scripts/verify_goldens.py --set <set> --promote",
     "needs_review": "R review --accept <qid> (or --reject), in the review-set workflow",
-    "invalid": "R repair --qid <qid> --golden <file> with a new key, or R review --retire <qid>",
+    "invalid": "R repair --qid <qid> --golden <file> with a new golden, or R review --retire <qid>",
     "ambiguous": "settle the reading through the golden side door (reference/golden-side-door.md)",
-    "verified_wrong": "R repair --qid <qid> --golden <file> with the right key",
+    "verified_wrong": "R repair --qid <qid> --golden <file> with the right golden",
 }
 
-# The judge's word on a key while scoring one answer (`judge_doubt` in the
-# ledger). Not a key status: it raises a doubt, and only Key's own routes
+# The judge's word on a golden while scoring one answer (`judge_doubt` in the
+# ledger). Not a golden status: it raises a doubt, and only Golden's own routes
 # (repair, review) change a status.
 JUDGE_GOLDEN_DOUBTS = ("verified", "verified_benign", "suspect", "verified_wrong")
 
 
 def status_of(golden: dict | None) -> str:
-    """A key's status, with no status read as provisional."""
+    """A golden's status, with no status read as provisional."""
     return str((golden or {}).get("status") or "provisional")
 
 
 def scorable(status: str | None) -> bool:
-    """Whether a run scores a key of this status. `status` is the key's
+    """Whether a run scores a golden of this status. `status` is the golden's
     effective status (set_store.effective_status for a stored one); None is a
-    key with no status, which reads as provisional."""
+    golden with no status, which reads as provisional."""
     return (status or "provisional") in SCORED
 
 
 def unscorable_message(qid: str, status: str | None) -> str | None:
-    """Why a key is not scored and the command that fixes it, or None when it
+    """Why a golden is not scored and the command that fixes it, or None when it
     is scored."""
     st = status or "provisional"
     if scorable(st):
         return None
     shown = f"{st!r}" if status else "no status (read as 'provisional')"
     fix = FIX.get(st, f"give it one of the statuses {', '.join(STATUSES)}")
-    return f"{qid}: its key has {shown}, so it is not scored. Fix: {fix.replace('<qid>', qid)}"
+    return f"{qid}: its golden has {shown}, so it is not scored. Fix: {fix.replace('<qid>', qid)}"
 
 
 # ---------------------------------------------------------------- verified
 
-# How a key came to be verified, kept in `verifiedBy`.
+# How a golden came to be verified, kept in `verifiedBy`.
 VERIFIED_BY_PROMOTE = "verify_goldens.py --promote"
-VERIFIED_BY_CRITERIA = "authored_criteria"   # its rubric is the key: nothing to re-derive
+VERIFIED_BY_CRITERIA = "authored_criteria"   # its rubric is the golden: nothing to re-derive
 VERIFIED_BY_ATTESTED = "attested: "          # followed by who vouched, when and how
 
 
@@ -109,7 +109,7 @@ def as_number(v: Any) -> float | None:
 
 
 def stated_places(v: Any) -> int | None:
-    """How many decimal places a key states: the digits after the point as
+    """How many decimal places a golden states: the digits after the point as
     written ("75.70" states 2, 75.7 states 1). None when it states no decimal
     place (an integer, "1,234", 75.0): that number is exact."""
     if isinstance(v, bool) or not isinstance(v, (int, float, str)):
@@ -125,14 +125,14 @@ def stated_places(v: Any) -> int | None:
 
 
 def close_enough(want: Any, got: Any, places: int | None = None, written: bool = True) -> bool:
-    """Whether `got` matches the key's `want`: the one number comparison.
+    """Whether `got` matches the golden's `want`: the one number comparison.
 
     Numbers agree within REL_TOLERANCE of the larger, plus half of the last
-    decimal place the key states (`places`, a key's `round`, else read from
-    how `want` is written): a key of 75.7 matches 75.74, and a key of 0.005
+    decimal place the golden states (`places`, a golden's `round`, else read from
+    how `want` is written): a golden of 75.7 matches 75.74, and a golden of 0.005
     (0.5%) does not match 0.016 (1.6%). There is no absolute floor: the
     floor of 0.011 it replaces let a 0.5% key match 1.6%, and its one real
-    case, a key written to fewer places than the query returns, is the half
+    case, a golden written to fewer places than the query returns, is the half
     place. With `written=False` both sides are query results, which state
     every digit they have, so only the relative tolerance applies. A boolean
     matches its own spelling as text ('True' and True); anything else must be
@@ -155,15 +155,15 @@ def _is_num(x: Any) -> bool:
 
 
 def value_columns(key: Any, truth: list[dict[str, Any]]) -> list[str]:
-    """The columns that hold the key's ANSWER, which a second derivation must
+    """The columns that hold the golden's ANSWER, which a second derivation must
     return under the same names for the two to count as agreeing.
 
     A scalar key names them: every column of its value but `currency` and
     `round`. A rows key holds group-by columns beside the measures, and a
     group-by column agreeing proves nothing about the measure. So for rows
-    the answer is the numeric columns holding a fraction in some row; a key
+    the answer is the numeric columns holding a fraction in some row; a golden
     whose numbers are all whole has no way to tell a count from an integer
-    group-by, and all its numeric columns are required. A key that is neither
+    group-by, and all its numeric columns are required. A golden that is neither
     is read through the truth rows the same way."""
     if isinstance(key, dict):
         return [k for k in key if k not in ("currency", "round")]
@@ -186,7 +186,7 @@ def _pairing(a: list, b: list, required: list[str] | None) -> tuple[list, str | 
     if isinstance(ra, dict) and isinstance(rb, dict):
         missing = [k for k in (required or []) if k not in rb]
         if missing:
-            return [], (f"the second derivation does not return the key's value column(s) "
+            return [], (f"the second derivation does not return the golden's value column(s) "
                         f"{', '.join(missing)}, so it never checked the answer (it returns "
                         f"{', '.join(sorted(rb)) or 'nothing'}). Fix: name {', '.join(missing)} the same "
                         f"in both queries")
@@ -256,7 +256,7 @@ def rows_agree(a: list, b: list, required: list[str] | None = None) -> bool:
 # reason (`--why`); an automatic repair never does.
 MAX_REPAIRS_PER_RUN = 2
 MAX_REPAIRS_PER_QUESTION = 1
-# Derivations that must agree before a repair changes a key's value. A manual
+# Derivations that must agree before a repair changes a golden's value. A manual
 # repair has the conductor read the evidence before it is stored, so two
 # routes do. An automatic one stores with nobody reading first, so it needs a
 # third: a direct query of the raw data.

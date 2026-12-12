@@ -7,13 +7,13 @@
 It runs, in order, every step of workflows/improve-quality.md that a script
 can run:
 
-1. `R begin`, which takes the run's lock and seals the held-out keys;
+1. `R begin`, which takes the run's lock and seals the held-out goldens;
 2. the baseline check (R measure answers voided answers again itself), the
-   repair of every key the judge doubted, and the judge check;
+   repair of every golden the judge doubted, and the judge check;
 3. diagnose;
 4. each candidate: the conductor agent chooses and writes the edit, R
    measures it, and `R decide` decides, running the reruns it needs and
-   repairing doubted keys itself; a candidate rejected on a key repaired
+   repairing doubted goldens itself; a candidate rejected on a golden repaired
    since is reopened and decided again;
 5. the confirm check when one is due, `R end` and `R push`;
 6. `R publish-recording`, when a history package is named.
@@ -21,8 +21,8 @@ can run:
 It calls the conductor agent only for judgement: which targets and what
 edit, and the written explanation the keep rule sometimes asks for. The
 agent is $R_AGENT, else `optimize.py agent`
-(one Claude Code session per call). Each call's transcript is kept in <out>/agents/, and the key audit
-reads every conductor call's transcript: a read of a held-out key before a
+(one Claude Code session per call). Each call's transcript is kept in <out>/agents/, and the golden audit
+reads every conductor call's transcript: a read of a held-out golden before a
 decision voids the run.
 
 It stops trying candidates when the first of these holds (the loop's stop
@@ -30,7 +30,7 @@ rules, boxes/loop_rules.py): `--max-candidates` were tried; every working
 question passes; no open failure cluster is owned by the model or a package
 skill; or the conductor says nothing is worth trying. It stops the whole run
 early for two reasons: the budget (`--budget-usd`, checked before every
-step that spends), or a safety breach (a held-out key read, another
+step that spends), or a safety breach (a held-out golden read, another
 conductor holding the lock). Either way the run is ended and its rows are
 pushed, so the history shows why it stopped.
 
@@ -59,7 +59,7 @@ sys.path.insert(0, str(HERE.parent.parent / "eval-answer" / "scripts"))
 import record  # noqa: E402
 from boxes import loop_rules  # noqa: E402
 
-SAFETY = ("read a held-out answer key", "another conductor holds", "key audit could not run")
+SAFETY = ("read a held-out golden", "another conductor holds", "key audit could not run")
 JUDGEMENT = "asks for your judgement"
 EXIT_DONE, EXIT_SAFETY, EXIT_BUDGET, EXIT_CANNOT, EXIT_REFUSED = 0, 1, 2, 3, 4
 
@@ -315,12 +315,12 @@ def confirm(run: Run) -> None:
 def finish(run: Run, status: str, reason: str) -> Stop | None:
     """End the step, push the rows, build the recording. Each is tried; a
     refusal or a failed exit is said, never hidden. Returns the safety stop
-    R end raised (a held-out key read), which the run's exit then reports."""
+    R end raised (a held-out golden read), which the run's exit then reports."""
     breach = None
     if run.st().get("step"):
         try:
             refused = run.try_R("end", *(["--status", status, "--reason", reason] if reason else []))
-        except Stop as stop:  # a key read: R end records it on the step and refuses, as it should
+        except Stop as stop:  # a golden read: R end records it on the step and refuses, as it should
             refused, breach = str(stop), stop
         if refused:
             run.say(f"R end: {refused.splitlines()[0][:200]}")
@@ -356,7 +356,7 @@ def optimize(a) -> int:
     status, reason, code = "done", "", EXIT_DONE
     try:
         ck = check(run)
-        repair_doubted(run, ck["a"] + ck["b"], "the judge doubted its key in the baseline check")
+        repair_doubted(run, ck["a"] + ck["b"], "the judge doubted its golden in the baseline check")
         why_gate = judge_check(run)
         st = run.st()
         ck = st["checks"][str(st["baseline_check"])]
@@ -410,7 +410,7 @@ def main(argv: list[str] | None = None) -> int:
 # `python3 optimize.py agent --role conductor|repair --request R --response P --transcript T`:
 # what `eval.py optimize` and `R decide` call for judgement when no other agent
 # is set. It runs one Claude Code session (`claude -p`) with a prompt built
-# from the request, saves the session's stream as the transcript (the key
+# from the request, saves the session's stream as the transcript (the golden
 # audit reads a conductor's), and writes the last JSON object of its reply to
 # the response, with the session's cost as `cost_usd`. $OPTIMIZE_CLAUDE_FLAGS
 # adds flags (the model, a permission mode) to `claude`. The conductor never
@@ -421,7 +421,7 @@ import subprocess  # noqa: E402
 SKILL = pathlib.Path(__file__).resolve().parent.parent
 
 RULES = ("Never open a run's folder (events.jsonl, artifacts/), the set's held-out/ folder, or the stored "
-         "golden or answer rows: the key audit voids the run if you do. Everything you need is in the request.")
+         "golden or answer rows: the golden audit voids the run if you do. Everything you need is in the request.")
 
 PROMPTS = {
     ("conductor", "candidate"): (
@@ -442,12 +442,12 @@ PROMPTS = {
         'outweigh the losses>"}}, or {{"reject": true, "why": "..."}} when it only reshuffles which questions pass.'),
     ("repair", ""): (
         "You are the repair agent of an eval-loop run: follow {skill}/reference/repair-agent.md for question "
-        "{qid} of the set {set}; the judge doubted its key ({why}). A changed key needs three derivations that "
+        "{qid} of the set {set}; the judge doubted its golden ({why}). A changed key needs three derivations that "
         "return the same rows: yours on the truth model, an independent agent's that saw only the question "
         "and the raw tables, and a direct query of the raw data. Do not run R repair yourself. Reply with one "
         'JSON object, last: {{"outcome": "repaired", "golden": {{...}}, "record": {{"truthQuery": "...", '
         '"truthRows": [...], "independent": {{"saw": ["question", "tables"], "query": "...", "rows": [...]}}, '
-        '"direct": {{"query": "...", "rows": [...]}}}}, "needs": "<the entity ids the new key needs, joined by '
+        '"direct": {{"query": "...", "rows": [...]}}}}, "needs": "<the entity ids the new golden needs, joined by '
         'a comma; none when it needs no field; leave it out only when the needs are still right>", '
         '"reason": "<one paragraph>"}}, or {{"outcome": "hold", '
         '"reason": "..."}}, or {{"outcome": "nothing", "reason": "..."}}.'),

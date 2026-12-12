@@ -5,7 +5,7 @@
 
 Step O1 of the optimization loop (reference/optimization-loop.md). Stage 1
 (`eval.py ingest`, `eval.py judge-sample`) judged a sample of production and
-kept each verdict, its key and its reason. This turns that record into the set
+kept each verdict, its golden and its reason. This turns that record into the set
 the improve step climbs on.
 
 Each run builds a NEW version, never an edit of the last:
@@ -13,7 +13,7 @@ Each run builds a NEW version, never an edit of the last:
 `workloads/<label>.jsonl`, `set.json` (with `version: <label>`) and an
 `eval.json` that points at the same servers, work directory and optimization
 package as `<set-dir>`. Run every later step with `--set` on that directory.
-The model's repository holds no eval files: the set holds the answer key, and
+The model's repository holds no eval files: the set holds the golden, and
 the pull request names the version it was checked against.
 
 WHICH QUESTIONS
@@ -33,7 +33,7 @@ question group (judge-sample's grouping of identical questions):
 A follow-up (judging recorded `depends_on`) carries its earlier questions as
 `context.priorQuestions`, and the run answers them first in the same session.
 A chain longer than three, or one through a build request, is left out and
-counted. Groups with no verified key are left out and counted: stage 1 keys
+counted. Groups with no verified golden are left out and counted: stage 1 keys
 them.
 
 Also writes the version's **workload**: every production query of the served
@@ -91,7 +91,7 @@ def judged_keys(workdir: pathlib.Path) -> tuple[dict[str, Key], set[str]]:
 def groups(turns: list[dict[str, str]], judgments: list[dict[str, str]],
            keys: dict[str, Key], sources: dict[str, str]) -> dict[str, dict[str, Any]]:
     """Every judged question group: its verdicts, failure codes, the turn whose
-    key it uses, and the source that turn's answer queried."""
+    golden it uses, and the source that turn's answer queried."""
     by_turn = {t["turn_id"]: t for t in turns}
     out: dict[str, dict[str, Any]] = {}
     for j in judgments:
@@ -149,7 +149,7 @@ def choose(found: dict[str, dict[str, Any]], keys: dict[str, Key], n: int,
     usable = []
     for g in found.values():
         if not g["key"]:
-            left["no verified key"] = left.get("no verified key", 0) + 1
+            left["no verified golden"] = left.get("no verified golden", 0) + 1
             continue
         prior, why = chain(g, keys)
         if why:

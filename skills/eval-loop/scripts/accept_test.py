@@ -277,7 +277,7 @@ class Rules(unittest.TestCase):
 
     def test_a_doubt_no_candidate_run_matched_halts_it_when_the_holdout_hinges_on_it(self):
         # The holdout question `held` passed every base try and missed its
-        # only candidate try, where the judge doubted its key. Counted as the
+        # only candidate try, where the judge doubted its golden. Counted as the
         # worst case it is a holdout loss, the only one, so the decision
         # hinges on the doubt and the check halts. The baseline matched
         # `held`, which does not clear the doubt: an edit can change what a
@@ -290,7 +290,7 @@ class Rules(unittest.TestCase):
         self.assertIsNone(r["rules"]["holdout held"]["ok"])
         self.assertEqual((r["doubtedGoldens"], r["doubtedButMatched"], r["heldForRepair"]), (["held"], {}, []))
         self.assertEqual(r["haltWhy"], "the holdout drops only on the doubted question(s)")
-        # Undecided, not dropped: a person repairs the key first.
+        # Undecided, not dropped: a person repairs the golden first.
         self.assertEqual(r["result"], "undecided")
 
     def with_fix2(self):
@@ -302,7 +302,7 @@ class Rules(unittest.TestCase):
 
     def test_an_edit_that_wins_without_a_doubted_lost_question_is_kept_and_holds_it(self):
         # `keep` passed every base try and fails every candidate try, where
-        # the judge doubted its key. Counted as a loss, the edit still nets
+        # the judge doubted its golden. Counted as a loss, the edit still nets
         # +1 (gained fix and fix2), so it is kept and `keep` is held for repair.
         bases = self.with_fix2()
         cand = {**self.GOOD, "fix2": "match", "keep": "no_match"}
@@ -327,8 +327,8 @@ class Rules(unittest.TestCase):
         self.assertIn("net would be above 0 without the doubted question", r["haltWhy"])
 
     def test_a_doubt_matched_in_another_candidate_run_does_not_halt(self):
-        # Run a missed `held` and doubted its key; runs b and c matched it
-        # exactly, so the key is reachable and the miss counts as a miss.
+        # Run a missed `held` and doubted its golden; runs b and c matched it
+        # exactly, so the golden is reachable and the miss counts as a miss.
         r = self.check(run(self.runs / "a", {**self.GOOD, "held": "no_match"},
                            doubtedGoldens=[{"qid": "held"}]),
                        *[run(self.runs / n, self.GOOD) for n in "bcde"], bases=self.more_bases(4), final=True)

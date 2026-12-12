@@ -1,4 +1,4 @@
-"""Score's rules, each in one place. Stdlib and Key's rules only.
+"""Score's rules, each in one place. Stdlib and Golden's rules only.
 
 Score is the box that turns what was measured into verdicts and totals
 (reference/boxes.md). Every rule below is defined here and nowhere else;
@@ -10,12 +10,12 @@ What is here:
   outcome, passed       a verdict as pass, fail or neither.
   counts                whether a scored answer belongs in the totals.
   tally, pass_rate      the totals and the one pass rate.
-  delivered             whether search delivered a field the key needs.
+  delivered             whether search delivered a field the golden needs.
   rows_close, same_sha  whether two replays of one query gave the same rows.
   the judging numbers   votes, the confidence floors, the code scorer's limit.
-  the check's limits    unscored share, doubted keys, mixed judge verdicts.
+  the check's limits    unscored share, doubted goldens, mixed judge verdicts.
 
-This module imports nothing from the skill but Key's rules (boxes/golden_rules.py,
+This module imports nothing from the skill but Golden's rules (boxes/golden_rules.py,
 stdlib only), so any script, in any of the eval skills, can import it.
 """
 from __future__ import annotations
@@ -24,7 +24,7 @@ import json
 import math
 from typing import Any, Iterable
 
-from boxes import golden_rules  # Key's: whether a key can be scored, the one number comparison
+from boxes import golden_rules  # Golden's: whether a golden can be scored, the one number comparison
 
 # ------------------------------------------------------------ the verdicts
 # The four verdicts the judge's prompt allows (run_baseline.JUDGE_PROMPT).
@@ -64,23 +64,23 @@ def passed(verdict: str | None) -> bool | None:
 
 
 # ------------------------------------------------------------ what counts
-# What the judge says about the key, in its own four words (the `judge_doubt`
-# of a score event): Key's list (golden_rules.JUDGE_GOLDEN_DOUBTS). Any other word is
+# What the judge says about the golden, in its own four words (the `judge_doubt`
+# of a score event): Golden's list (golden_rules.JUDGE_GOLDEN_DOUBTS). Any other word is
 # dropped and reported, never stored.
 JUDGE_DOUBTS = golden_rules.JUDGE_GOLDEN_DOUBTS
-# The two that say the judge does not believe the key. A doubted key is
+# The two that say the judge does not believe the golden. A doubted golden is
 # flagged and still counted, except as below.
 DOUBTED = ("suspect", "verified_wrong")
-# The judge says the key is wrong: the answer was scored against a key that
+# The judge says the golden is wrong: the answer was scored against a golden that
 # does not hold, so its verdict says nothing about the model and it leaves
 # every total.
 WRONG_KEY = "verified_wrong"
 
 def judge_doubt(row: dict[str, Any]) -> str | None:
-    """The judge's word about the key, from a score event or a verdict.
+    """The judge's word about the golden, from a score event or a verdict.
 
     `judge_doubt` holds it. A row written before `golden_status` existed may
-    hold the key's own status there instead (the old fallback copied it in
+    hold the golden's own status there instead (the old fallback copied it in
     when the judge gave none); both vocabularies share `verified` and
     `verified_wrong`, so it reads the same either way."""
     v = row.get("judge_doubt")
@@ -90,8 +90,8 @@ def judge_doubt(row: dict[str, Any]) -> str | None:
 def counts(row: dict[str, Any]) -> bool:
     """Does this scored answer belong in the totals?
 
-    No when the judge says the key is verified wrong, or when the key's own
-    status (`golden_status`, the Key box's word) says it cannot be scored.
+    No when the judge says the golden is verified wrong, or when the golden's own
+    status (`golden_status`, the Golden box's word) says it cannot be scored.
     Everywhere a total or a rate is computed, this decides."""
     if judge_doubt(row) == WRONG_KEY:
         return False
@@ -101,7 +101,7 @@ def counts(row: dict[str, Any]) -> bool:
 
 def row_outcome(row: dict[str, Any]) -> str | None:
     """pass, fail or neither for a row that counts; None for one that does
-    not (its key is wrong) or that has no verdict."""
+    not (its golden is wrong) or that has no verdict."""
     if row.get("verdict") in (None, "") or not counts(row):
         return None
     return outcome(row["verdict"])
@@ -117,8 +117,8 @@ def tally(rows: Iterable[dict[str, Any]]) -> dict[str, int]:
     """The counts every report shows beside its pass rate.
 
     `passed` and `failed` are the rate's two parts. `near` and `unsure` are
-    neither, each shown on its own. `not_counted` is a verdict against a key
-    the judge says is wrong. `no_verdict` has none (voided, unscorable key,
+    neither, each shown on its own. `not_counted` is a verdict against a golden
+    the judge says is wrong. `no_verdict` has none (voided, unscorable golden,
     unreadable judge)."""
     t = {"passed": 0, "failed": 0, "near": 0, "unsure": 0, "other": 0,
          "not_counted": 0, "no_verdict": 0}
@@ -160,14 +160,14 @@ LOW_CONFIDENCE = 7
 # so is a majority whose every vote is. The judge skill's rule 6 says the same
 # number to the judge.
 UNSURE_CONFIDENCE = 5
-# The code scorer leaves a key with more numbers than this to the judge.
+# The code scorer leaves a golden with more numbers than this to the judge.
 # Chosen by judgement, not measured: past it, matching each number to a cell
 # by value alone starts to pair the wrong columns.
 CODE_SCORE_MAX_VALUES = 12
 
 def states_value(key_value: Any, got: Any) -> bool:
-    """Does a re-executed cell hold this key value? The one number
-    comparison (the Key box's `close_enough`), so the code scorer and the
+    """Does a re-executed cell hold this golden value? The one number
+    comparison (the Golden box's `close_enough`), so the code scorer and the
     judge's rule 5 use the same tolerance."""
     return golden_rules.close_enough(key_value, got)
 
@@ -177,7 +177,7 @@ def rejudge_reason(first: dict[str, Any], previous: str | None) -> str | None:
 
     `low_confidence` when its confidence is at or under LOW_CONFIDENCE.
     `verdict_changed` when its outcome (pass, fail or neither) differs from
-    the outcome the last judged run gave the same question on the same key
+    the outcome the last judged run gave the same question on the same golden
     revision (`previous`, None when there is none). An unreadable vote gets
     none: nothing to vote on."""
     conf = first.get("confidence")
@@ -191,10 +191,10 @@ def rejudge_reason(first: dict[str, Any], previous: str | None) -> str | None:
 
 
 # ------------------------------------------------------------ the check
-# A check is INVALID when more than this share of the questions with a key
+# A check is INVALID when more than this share of the questions with a golden
 # have no verdict. Chosen by judgement, not measured.
 MAX_UNSCORED_SHARE = 0.05
-# A check is INVALID when the judge doubted more than this many keys that no
+# A check is INVALID when the judge doubted more than this many goldens that no
 # run of the check matched. Chosen by judgement, not measured.
 MAX_DOUBTED = 2
 # `R candidate` refuses while more than this share of the answers the judge
@@ -206,8 +206,8 @@ def check_failures(*, items: int, unscored: int, doubted: int, voided: int,
                    run_failed_flips: int = 0) -> list[str]:
     """The tests a measurement of one model fails (R check's INVALID), in
     record.py CHECK_TESTS order; empty when it is valid. `items` are the
-    questions with a key it answered, `unscored` those with no verdict,
-    `doubted` the keys the judge doubted that no run matched, `voided` the
+    questions with a golden it answered, `unscored` those with no verdict,
+    `doubted` the goldens the judge doubted that no run matched, `voided` the
     answers with no verdict for a harness reason, and `run_failed_flips` the
     flips flip triage traced to a failed run (0 where triage did not run)."""
     return [t for t, bad in (("unscored", unscored > MAX_UNSCORED_SHARE * max(items, 1)),

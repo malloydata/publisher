@@ -254,7 +254,7 @@ SKILLS_ROOT = pathlib.Path(__file__).resolve().parent.parent.parent
 REPO_ROOT = SKILLS_ROOT.parent
 
 # What the judge is allowed to know. Grain, fan-out and query-shape knowledge
-# so it can tell a wrong answer from a wrong answer key -- and nothing that
+# so it can tell a wrong answer from a wrong golden -- and nothing that
 # teaches it how the answerer was told to work.
 # The judge is a SKILL, installed into its workspace like every other agent's
 # doctrine, not 20KB pasted into the prompt. Two reasons beyond consistency: the
@@ -301,7 +301,7 @@ def question_sha(case: dict[str, Any]) -> str:
     Neither form catches a question edited between runs, because both follow
     the case as it now reads. What catches that is comparing the seal with the
     question, which `verify_goldens.py` does before every arm
-    (`skill:eval-loop`, `reference/auditing-an-answer-key.md`).
+    (`skill:eval-loop`, `reference/auditing-a-golden.md`).
     """
     return case.get("questionSha") or sha256(case["question"].encode())
 
@@ -1541,7 +1541,7 @@ def models_of_run(attempts) -> dict[str, Any]:
     """`retrievalModel` and `retrievalJudgeModel` over the run's searches.
 
     Each is the one value every `get_context` call reported, a sorted list
-    when calls disagreed (a key or model changed mid-run, which flip_table
+    when calls disagreed (a golden or model changed mid-run, which flip_table
     then refuses), or None when no call reported one.
     """
     found: dict[str, set[str]] = {"retrieval_model": set(),
@@ -1656,7 +1656,7 @@ def evidence_lines(evidence: dict | None) -> list[str]:
     """What the pass rate rests on, or nothing when no ledger was read.
 
     A run has never said this. Every golden used to be raw-derived, so there was
-    one answer and it went without saying; once a key may instead rest on a
+    one answer and it went without saying; once a golden may instead rest on a
     validated definition, a score that does not name its evidence is claiming
     more than it has. Silent without a ledger rather than reassuring: absent is
     not the same fact as checked.
@@ -1814,7 +1814,7 @@ def summary_lines(*, out: pathlib.Path, set_dir: pathlib.Path, events_n: int,
              f"  passed        {passed} of {decided} decided{pct}",
              f"  neither       {near} near_match, {human} needs_human",
              # On its own line rather than folded into `neither`: an
-             # undecided case is a run result, and a case whose answer key
+             # undecided case is a run result, and a case whose golden
              # nobody has established is a DATASET state that no answerer can
              # change. A rate over the wrong denominator hid both.
              f"  unscorable    {unscorable} (no established golden)",
@@ -1878,14 +1878,14 @@ def summary_lines(*, out: pathlib.Path, set_dir: pathlib.Path, events_n: int,
     if doubted:
         # "the judge does not believe" was true of every row until a status the
         # SET declared could reach this list. It can now, and a set-declared
-        # `verified_wrong` is a key somebody already settled, not an opinion the
+        # `verified_wrong` is a golden somebody already settled, not an opinion the
         # judge formed this run -- so each row says which, and the header no
         # longer attributes all of them to the judge.
         lines += ["", f"! {len(doubted)} golden(s) not believed. "
                       f"Dataset issues, NOT model failures:"]
-        # Status and qid only. The judge's `judge_doubt_note` describes the key it
-        # doubts (in one live run, the key's date window), and this console is
-        # the conductor's, which must never see a key. The note stays on the
+        # Status and qid only. The judge's `judge_doubt_note` describes the golden it
+        # doubts (in one live run, the golden's date window), and this console is
+        # the conductor's, which must never see a golden. The note stays on the
         # score event in events.jsonl, a key file, for the repair agent.
         for qid, status, declared_by in doubted:
             whose = ("the set declares" if declared_by == "set"
@@ -2005,7 +2005,7 @@ def summary_lines(*, out: pathlib.Path, set_dir: pathlib.Path, events_n: int,
     # The register command and the two URLs are printed by the builder, the
     # one place that knows the package's path and which server it goes on.
     # A copy here drifted: it skipped diagnose, built into /tmp and named the
-    # model server, which the answerer can read, for a package holding the key.
+    # model server, which the answerer can read, for a package holding the golden.
     lines += ["", "DEEP DIVE",
               "  A run directory is JSONL, which is a record, not a report.",
               "  Diagnose the failures, then build the report: a Malloy",
@@ -2745,7 +2745,7 @@ def recover_voided(cases: list[dict[str, Any]], attempts: dict[str, dict[str, An
     A truncated case gets double the turn cap: the cap is a harness setting,
     and the same cap would cut it off at the same place. A contaminated or
     failed case gets the same settings: a server that dropped recovers, and a harness
-    fault (a tool the CLI added, a path into the key) breaches again and stays
+    fault (a tool the CLI added, a path into the golden) breaches again and stays
     voided, which is the right outcome.
 
     Once per case, ever. The first attempt moves to <run>/voided/<qid>/ with a
@@ -2940,7 +2940,7 @@ Malloy query needs understanding.
 ---
 
 You are judging ONE attempt. Return ONLY a JSON object, no prose around it,
-with the keys in exactly this order:
+with the goldens in exactly this order:
 
 {{"why": "one or two sentences of reasoning",
   "verdict": "match|near_match|no_match|needs_human",
@@ -3001,7 +3001,7 @@ a bar the answer has to clear.
 - Whether the answer must SAY that it derived the metric is the case rubric's
   call, not yours. Apply that only where the rubric asks for it.
 - Where the CASE RUBRIC quotes a figure that the GOLDEN contradicts, the GOLDEN
-  is the key and the rubric's figure is stale prose. Goldens get re-derived;
+  is the golden and the rubric's figure is stale prose. Goldens get re-derived;
   the sentences around them do not always follow. Score against the golden, and
   say in `why` that the rubric disagreed with it. Measured: an answer holding
   the golden's own two figures was failed against a rubric that still carried
@@ -3138,7 +3138,7 @@ def parse_verdict(text: str) -> dict[str, Any]:
 
 
 # A gap names a term, never a value: diagnose files it as an issue the
-# conductor reads, and the conductor never reads a key. So short strings only,
+# conductor reads, and the conductor never reads a golden. So short strings only,
 # and a few of them.
 MODEL_GAP_MAX, MODEL_GAP_CHARS = 5, 80
 
@@ -3196,12 +3196,12 @@ def vetoed(hits: list[str]) -> dict[str, Any]:
     """The verdict of an answer the `mustNotUse` veto decides. No judge was
     asked, so `judge_verdict` is empty."""
     return {"verdict": "no_match", "confidence": None, "scorer": "veto",
-            "reason": f"[must not use: {'; '.join(hits)}] the final query uses a field the key forbids"[:500],
+            "reason": f"[must not use: {'; '.join(hits)}] the final query uses a field the golden forbids"[:500],
             "judge_verdict": None, "judge_votes": None, "judge_agree": None}
 
 
 def settle_verdict(v: dict[str, Any], case: dict[str, Any], att: dict[str, Any]) -> list[str]:
-    """The verdict, settled as the run records it: the key's own status
+    """The verdict, settled as the run records it: the golden's own status
     (`golden_status`) beside it, and the void of a contaminated attempt.
     Mutates `v`; returns the veto's hits, which `run_judge` already applied
     before any judge was asked.
@@ -3210,8 +3210,8 @@ def settle_verdict(v: dict[str, Any], case: dict[str, Any], att: dict[str, Any])
     settle a verdict the same way.
     """
     hits = veto_hits(case, att)
-    # The key's own status, in its own field. `judge_doubt` is the judge's
-    # word about the key only: it used to take the set's status when the judge
+    # The golden's own status, in its own field. `judge_doubt` is the judge's
+    # word about the golden only: it used to take the set's status when the judge
     # gave none, which mixed the two vocabularies in one field.
     declared = (case.get("golden") or {}).get("status")
     if declared:
@@ -3388,9 +3388,9 @@ def prediction_for(case: dict[str, Any], att: dict[str, Any],
     cache = art / case["qid"] / "prediction.json"
     if cache.exists():
         c = json.loads(cache.read_text())
-        # A file written before this key existed has no `query`, so it is not
+        # A file written before this golden existed has no `query`, so it is not
         # reusable for any query: re-execute rather than trust it.
-        # `givens` is part of the key for the same reason: rows cached from an
+        # `givens` is part of the golden for the same reason: rows cached from an
         # unscoped run are not the rows of the scoped query.
         if ("query" in c and c.get("query") == q
                 and (c.get("givens") or None) == givens):
@@ -3469,9 +3469,9 @@ def case_model_src(a, case: dict[str, Any], default: str) -> str:
 
 
 def golden_refusal(golden: dict[str, Any] | None) -> str | None:
-    """The reason a verdict cannot be issued against this answer key, as
-    `golden_<status>`, or None. Key decides which keys can be scored
-    (golden_rules.scorable; a key with no status reads as provisional), and Pin
+    """The reason a verdict cannot be issued against this golden, as
+    `golden_<status>`, or None. Golden decides which goldens can be scored
+    (golden_rules.scorable; a golden with no status reads as provisional), and Pin
     asks it the same way to choose the items (pin_rules.unscorable_reason),
     so this is that one question. A golden holding no value is not refused:
     that is how an unanswerable case is written, and a `criteria` golden has
@@ -3483,8 +3483,8 @@ def skip_unscorable(cases: list[dict[str, Any]]
                     ) -> tuple[list[dict[str, Any]], dict[str, str]]:
     """(the cases to answer, {qid: why} for the ones left out).
 
-    Which items go in is Pin's rule (boxes/pin_rules.items), which asks Key
-    whether each key can be scored; the name stays here for its callers.
+    Which items go in is Pin's rule (boxes/pin_rules.items), which asks Golden
+    whether each golden can be scored; the name stays here for its callers.
     """
     return pin_rules.items(cases)
 
@@ -3525,10 +3525,10 @@ def golden_for_judge(golden: dict[str, Any] | None,
                      qid: str = "?") -> str:
     """The GOLDEN line of the judge prompt, rendered BY KIND.
 
-    A golden holds its key in a different place depending on its kind, and one
+    A golden holds its golden in a different place depending on its kind, and one
     renderer read `value` for all of them: anything without a value printed as
     "(unanswerable: the model cannot answer this)". A `criteria` golden has no
-    value BY DESIGN -- its clauses are the key -- so the judge was handed
+    value BY DESIGN -- its clauses are the golden -- so the judge was handed
     `GOLDEN (criteria): (unanswerable ...)`, which is a contradiction, and a
     judge called it on cq-28 rather than scoring the case.
 
@@ -3537,7 +3537,7 @@ def golden_for_judge(golden: dict[str, Any] | None,
     check the answer against, and do not read the absence of a value as a
     missing golden: a `criteria` golden is complete."
 
-    The four kinds and where each keeps its key (reference/case-format.md, and
+    The four kinds and where each keeps its golden (reference/case-format.md, and
     `verify_goldens.check_value`, which dispatches the same way for the same
     reason):
 
@@ -3559,7 +3559,7 @@ def golden_for_judge(golden: dict[str, Any] | None,
         # CASE RUBRIC, and printing them twice invites a judge to read the two
         # slots as two separate requirements.
         return ("(criteria: this golden holds no value by design. The CASE "
-                "RUBRIC below IS the key -- grade its clauses, and do not look "
+                "RUBRIC below IS the golden -- grade its clauses, and do not look "
                 "for a number to contain.)")
     if kind == "unanswerable":
         return "(unanswerable: the model cannot answer this)"
@@ -3568,7 +3568,7 @@ def golden_for_judge(golden: dict[str, Any] | None,
         return json.dumps(value)
     if kind == "rows" and g.get("path"):
         # Rows kept in a file beside the set. Read here, and raised rather than
-        # swallowed: "(unanswerable)" for a key that exists makes the judge
+        # swallowed: "(unanswerable)" for a golden that exists makes the judge
         # mark a correct answer as one that should have declined.
         rows = golden_rows.load_rows(g, set_dir, qid)
         if rows is not None:
@@ -3580,12 +3580,12 @@ def unscorable_preflight(cases: list[dict[str, Any]], set_name: str
                          ) -> tuple[list[str], list[str], str | None]:
     """(unscorable qids, of those the ones with no golden, warning or None).
 
-    A case with NO golden is not the same as a case whose key nobody has
+    A case with NO golden is not the same as a case whose golden nobody has
     derived, and only one of them makes a run pointless.
 
     `skill:eval-import` is explicit that a question with no golden is a case and
     not a reject: such a set "already measures whether the model can express an
-    answer at all, and the answers it produces are what the keys get derived
+    answer at all, and the answers it produces are what the goldens get derived
     from". Running it is how a set gets keys, so a run with any golden-less case
     proceeds and only says what will not be scored. Refusing to start on one
     broke the documented way to bootstrap a set.
@@ -3602,17 +3602,17 @@ def unscorable_preflight(cases: list[dict[str, Any]], set_name: str
     if not cases or len(unscorable) != len(cases) or derivable:
         return unscorable, derivable, None
     return unscorable, derivable, (
-        f"every one of the {len(cases)} goldens in {set_name} holds a key "
+        f"every one of the {len(cases)} goldens in {set_name} holds a golden "
         "nobody has established (provisional, invalid or ambiguous), so no "
         "case can take a verdict and no answer this run produces can change "
         "that. Three ways forward, and they are different jobs:\n"
-        "  - Establish the keys: re-derive them through the truth package and "
+        "  - Establish the goldens: re-derive them through the truth package and "
         "promote what agrees --\n"
         "      python3 verify_goldens.py --set <set> --publisher <truth> "
         "--promote\n"
         "    (`--refresh` rewrites a drifted VALUE; it does not change a "
         "golden's status.)\n"
-        "  - No truth package? Validate the definitions the keys rest on "
+        "  - No truth package? Validate the definitions the goldens rest on "
         "instead --\n"
         "      python3 verify_definitions.py --model <model> --publisher "
         "<server> --out <ledger>\n"
@@ -3622,7 +3622,7 @@ def unscorable_preflight(cases: list[dict[str, Any]], set_name: str
         "every definition\n"
         "    it tests is validated. Promotion still needs the golden's second "
         "derivation.\n"
-        "  - Measure what the model can express at all, which needs no keys "
+        "  - Measure what the model can express at all, which needs no goldens "
         "and no answerer --\n"
         "      python3 check_coverage.py --set <set> --model <package>\n"
         "    `skill:eval-import` names this as the honest day-one number for a "
@@ -3632,7 +3632,7 @@ def unscorable_preflight(cases: list[dict[str, Any]], set_name: str
 def say_unscorable(cases: list[dict[str, Any]], set_name: str
                    ) -> tuple[list[str], list[str]]:
     """unscorable_preflight, with its finding printed as a warning: a run of
-    a set whose every key is underived goes ahead, and decides nothing."""
+    a set whose every golden is underived goes ahead, and decides nothing."""
     unscorable, derivable, warning = unscorable_preflight(cases, set_name)
     if warning:
         print(f"  ! warning: {warning}\n  The run goes ahead: its answers and "
@@ -3668,7 +3668,7 @@ def conversation_for_judge(case: dict[str, Any]) -> str:
 
 
 # The code scorer: a verdict no judge is paid for, on the cases where a script
-# can be sure. It only ever says `match`. A key value missing from the rows may
+# can be sure. It only ever says `match`. A golden value missing from the rows may
 # be a different column layout, so anything short of every value found goes to
 # the judge, which is where disagreement belongs.
 CODE_SCORE_MAX_ROWS = 500      # rows kept in prediction.json for it
@@ -3699,11 +3699,11 @@ def code_score(case: dict[str, Any], att: dict[str, Any],
       opts in with `"scorer": "code"`. A rubric can require a disclosure or a
       reading that only a judge can check, and the run's headline failures
       have turned on exactly that;
-    - the attempt's final query was re-executed and its rows hold every key
-      value, and the answer's prose states every key value.
+    - the attempt's final query was re-executed and its rows hold every golden
+      value, and the answer's prose states every golden value.
 
-    The key's values never go into the reason, so the stored reason carries no
-    more of the key than a verdict does.
+    The golden's values never go into the reason, so the stored reason carries no
+    more of the golden than a verdict does.
     """
     g = case.get("golden") or {}
     if g.get("kind") not in ("scalar", "rows") or rows is None:
@@ -3731,7 +3731,7 @@ def code_score(case: dict[str, Any], att: dict[str, Any],
             return None
     return {"verdict": "match", "confidence": None, "scorer": "code",
             "reason": ("scored by code: the re-executed rows and the answer "
-                       "both state every value of the key"),
+                       "both state every value of the golden"),
             "judge_votes": None, "judge_agree": None}
 
 
@@ -3834,7 +3834,7 @@ def run_judge(case: dict[str, Any], att: dict[str, Any], a: argparse.Namespace,
     # did not record it.
     #
     # Checked BEFORE the golden refusal because it is the more fundamental
-    # blocker: establishing the key would not make this attempt judgeable.
+    # blocker: establishing the golden would not make this attempt judgeable.
     # What such an attempt still supports is retrieval scoring, which reads
     # the tool calls alone and takes a null verdict without complaint
     # (`score_retrieval.UNSCORED`). What it does NOT support is a pass rate.
@@ -3853,7 +3853,7 @@ def run_judge(case: dict[str, Any], att: dict[str, Any], a: argparse.Namespace,
         return {"verdict": None, "reason": "not_submitted", "confidence": None}
 
     # Before the judge is paid for, and before a saved verdict is reused: a
-    # verdict against a key nobody has established is not cheaper to keep than
+    # verdict against a golden nobody has established is not cheaper to keep than
     # to refuse, it is just less honest. `judge_doubt` carries the set's own
     # word so the summary and the ledger row agree about why.
     refusal = golden_refusal(case.get("golden"))
@@ -3991,7 +3991,7 @@ def previous_run(a: argparse.Namespace) -> pathlib.Path | None:
 def previous_outcomes(a: argparse.Namespace,
                       cases: list[dict[str, Any]]) -> dict[str, str]:
     """qid -> the outcome (`score_rules.outcome`) the previous run recorded,
-    for questions whose key has not changed since. A verdict against another
+    for questions whose golden has not changed since. A verdict against another
     key revision is not the same question's verdict."""
     run = previous_run(a)
     if run is None or not (run / "events.jsonl").is_file():
@@ -4486,7 +4486,7 @@ def main(argv: list[str] | None = None) -> int:
                     help="how many to process; each one spawns a real agent. Omit for no limit. 0 means zero, not unlimited.")
     ap.add_argument("--only", default=None, help="comma-separated qids")
     ap.add_argument("--include-unscorable", action="store_true",
-                    help="also answer the cases whose key cannot be scored (no golden, "
+                    help="also answer the cases whose golden cannot be scored (no golden, "
                          "or one that is provisional, invalid, ambiguous or waiting for "
                          "review). By default they are skipped and counted: no answer "
                          "to one can take a verdict, so answering it buys nothing")
@@ -4684,11 +4684,11 @@ def main(argv: list[str] | None = None) -> int:
             for why in skipped_unscorable.values():
                 by_why[why] = by_why.get(why, 0) + 1
             ids = sorted(skipped_unscorable)
-            print(f"  skipped {len(ids)} case(s) whose key cannot be scored ("
+            print(f"  skipped {len(ids)} case(s) whose golden cannot be scored ("
                   + ", ".join(f"{n} {why.removeprefix('golden_')}" for why, n in sorted(by_why.items()))
                   + f"): {', '.join(ids[:8])}{' ...' if len(ids) > 8 else ''}. "
                   f"{len(cases)} case(s) will be answered. --include-unscorable answers them too.")
-            # Key's fix for each kind, named once, on its first question.
+            # Golden's fix for each kind, named once, on its first question.
             from boxes import golden_rules
             for why in sorted(set(skipped_unscorable.values()) - {"golden_missing"}):
                 first = min(q for q, w in skipped_unscorable.items() if w == why)
@@ -4905,12 +4905,12 @@ def main(argv: list[str] | None = None) -> int:
               "serves no model text)")
 
     # Before a dollar is spent -- but a case with NO golden is not the same as
-    # a case whose key nobody has derived, and only one of them makes a run
+    # a case whose golden nobody has derived, and only one of them makes a run
     # pointless.
     #
     # `skill:eval-import` is explicit that a question with no golden is a case
     # and not a reject: such a set "already measures whether the model can
-    # express an answer at all, and the answers it produces are what the keys
+    # express an answer at all, and the answers it produces are what the goldens
     # get derived from". Running it is how the set gets keys. Refusing to start
     # on one broke the documented way to bootstrap a set, so a run that has any
     # golden-less case proceeds and only says what will not be scored.
@@ -4925,7 +4925,7 @@ def main(argv: list[str] | None = None) -> int:
     if unreadable:
         raise SystemExit(
             "a rows golden names a file the run cannot read, so the judge "
-            "would be shown no key for it:\n  " + "\n  ".join(unreadable))
+            "would be shown no golden for it:\n  " + "\n  ".join(unreadable))
     if unscorable_goldens:
         print(f"  ! {len(unscorable_goldens)} of {len(cases)} cases will take "
               f"no verdict (no established golden): "
@@ -5046,7 +5046,7 @@ def main(argv: list[str] | None = None) -> int:
         evalConfig=cfg.summary(),
         predictionsReExecuted=reexec,
         goldenCheck=golden_check,
-        # The cases this run did not answer because their key cannot be
+        # The cases this run did not answer because their golden cannot be
         # scored, with why: qid -> golden_<status>.
         skippedUnscorable=skipped_unscorable,
         # The names themselves, not only a count: each one depresses recall on
@@ -5160,7 +5160,7 @@ def main(argv: list[str] | None = None) -> int:
 
     # The counts and the pass rate are score_rules': passes over passes plus
     # fails, over the answers that count. A near match and "judges not sure"
-    # are neither, each on its own line; an answer whose key the judge says is
+    # are neither, each on its own line; an answer whose golden the judge says is
     # wrong is in no total.
     totals = score_totals(verdicts)
     ok, conf = totals["passed"], totals["decided"]
@@ -5169,10 +5169,10 @@ def main(argv: list[str] | None = None) -> int:
     cost = sum((a.get("cost_usd") or 0)
                + ((a.get("recovered_from") or {}).get("cost_usd") or 0)
                for a in attempts.values())
-    # Printed rather than left in the ledger: a doubted answer key sends the
+    # Printed rather than left in the ledger: a doubted golden sends the
     # next agent to fix a model that is already right, and the whole point of
     # asking the judge was to catch that before anyone acts on the run.
-    # The judge's doubts, and the keys the set itself says are wrong.
+    # The judge's doubts, and the goldens the set itself says are wrong.
     doubted = sorted([(q, v.get("judge_doubt"), "judge") for q, v in verdicts.items()
                       if v.get("judge_doubt") in score_rules.DOUBTED]
                      + [(q, v.get("golden_status"), "set") for q, v in verdicts.items()
@@ -5306,7 +5306,7 @@ def main(argv: list[str] | None = None) -> int:
         print(line)
 
     # Recorded, not only printed. The next command is usually diagnose, and a
-    # doubted key sends a modelling agent to fix a model that is already right,
+    # doubted golden sends a modelling agent to fix a model that is already right,
     # the most expensive wrong turn this loop can take. A warning that exists
     # only as console text is one scrollback away from being missed, so the run
     # itself carries the list and the conductor can read it from run.json.
@@ -5371,7 +5371,7 @@ def main(argv: list[str] | None = None) -> int:
                       reExecution=reexecution_summary(
                           art, [c["qid"] for c in cases], judged=judged_qids),
                       # No `judge_doubt_note`: the conductor reads run.json, and
-                      # the note describes the key.
+                      # the note describes the golden.
                       doubtedGoldens=[{"qid": q, "judge_doubt": st,
                                        "declaredBy": src}
                                       for q, st, src in doubted],

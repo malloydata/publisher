@@ -1,4 +1,4 @@
-"""Key's rules: the statuses, what can be scored, one number comparison and
+"""Golden's rules: the statuses, what can be scored, one number comparison and
 one row comparison. And no second copy of any of them where one was."""
 import pathlib
 import unittest
@@ -13,7 +13,7 @@ class Statuses(unittest.TestCase):
     def test_one_list_with_a_meaning_for_each(self):
         self.assertEqual(k.STATUSES, ("provisional", "verified", "repaired", "needs_review", "invalid",
                                       "ambiguous", "verified_wrong"))
-        # The judge's doubts are not statuses: a key is never stored `suspect`.
+        # The judge's doubts are not statuses: a golden is never stored `suspect`.
         self.assertEqual({"suspect", "verified_benign"} & set(k.STATUSES), set())
 
     def test_only_verified_and_repaired_are_scored_and_no_status_reads_as_provisional(self):
@@ -24,10 +24,10 @@ class Statuses(unittest.TestCase):
     def test_the_unscorable_message_names_the_status_and_the_fix(self):
         self.assertIsNone(k.unscorable_message("q1", "verified"))
         self.assertEqual(k.unscorable_message("q1", None),
-                         "q1: its key has no status (read as 'provisional'), so it is not scored. Fix: "
+                         "q1: its golden has no status (read as 'provisional'), so it is not scored. Fix: "
                          "python3 skills/eval-answer/scripts/verify_goldens.py --set <set> --promote")
         self.assertEqual(k.unscorable_message("q1", "needs_review"),
-                         "q1: its key has 'needs_review', so it is not scored. Fix: R review --accept q1 (or "
+                         "q1: its golden has 'needs_review', so it is not scored. Fix: R review --accept q1 (or "
                          "--reject), in the review-set workflow")
 
 
@@ -80,7 +80,7 @@ class NoSecondCopy(unittest.TestCase):
                 self.assertNotIn(n, text, f"{f} keeps its own {n}")
 
     def test_the_judge_is_told_keys_tolerance(self):
-        # The judge's rule 5 has to state the number in words; it states Key's.
+        # The judge's rule 5 has to state the number in words; it states Golden's.
         rule5 = (SCRIPTS.parent.parent / "eval-judge" / "SKILL.md").read_text().split("5. **Tolerances.**")[1]
         rule5 = " ".join(rule5.split("6. **")[0].split())
         self.assertIn(f"relative {k.REL_TOLERANCE:.0e}".replace("e-0", "e-"), rule5)

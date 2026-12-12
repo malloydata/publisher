@@ -3,7 +3,7 @@
 The only box that reads keys. The judging is the answer run's own, called
 in place: `run_baseline.run_judge` (its gates, the rule-based scorer and the
 saved judge replies) and `run_baseline.settle_verdict` (the `mustNotUse`
-veto, the key status the case declares, the void of a contaminated
+veto, the golden status the case declares, the void of a contaminated
 attempt). This module only turns the settled verdict into a status.
 
 It scores from the judge replies saved beside each item's transcript, as
@@ -17,17 +17,17 @@ STATUS of an item, best first (STATUSES), by `score_rules.outcome`:
   near       neither (`near_match` or `needs_human`): not a pass, and not a fail.
   fail       `no_match` (and the older fail words score_rules knows).
   undecided  no verdict: the attempt was voided (out of turns, an
-             environment failure, contaminated), the key is not
+             environment failure, contaminated), the golden is not
              established, the judge's reply could not be read, or there is
-             none; or the judge says the key is wrong (score_rules.counts).
+             none; or the judge says the golden is wrong (score_rules.counts).
              Never a pass, and never left out of `items`.
 
 `score` is 1.0 for a pass, 0.0 for any other judged verdict, None when
 undecided: what accept.py counts, where an attempt is any verdict and a
 failure any verdict that is not a pass.
 
-A key the judge doubts (`judge_doubt` suspect) is flagged on the verdict
-(`doubted`) and still counted in every total. A key the judge says is
+A golden the judge doubts (`judge_doubt` suspect) is flagged on the verdict
+(`doubted`) and still counted in every total. A golden the judge says is
 verified wrong is flagged too, and is in no total (score_rules.counts).
 
 THE SCORER (`scorer`) records how the verdicts were made: the judge's
@@ -68,8 +68,8 @@ TALLIES = ("majority", "first")
 FREE_SETTINGS = ("tally", "veto")
 
 
-def keys(set_dir: pathlib.Path, workload_id: str) -> values.Golden:
-    """Each case's golden and its revision, sealed held-out keys read back in."""
+def goldens(set_dir: pathlib.Path, workload_id: str) -> values.Golden:
+    """Each case's golden and its revision, sealed held-out goldens read back in."""
     return values.Golden(workload_id=workload_id, items=[
         {"qid": c.get("qid"), "golden": c.get("golden"), "goldenRevision": c.get("goldenRevision")}
         for c in ledger.read_cases(set_dir)])
@@ -108,7 +108,7 @@ def verdict(m_item: dict[str, Any], key: dict[str, Any] | None, w_item: dict[str
     if att is None:
         return undecided(qid, m_item.get("error") or "nothing was measured", w_item)
     if key is None:
-        return undecided(qid, "no key for this item", w_item)
+        return undecided(qid, "no golden for this item", w_item)
     s = settings or {"tally": "majority", "veto": True}
     golden = key.get("golden")
     if not s.get("veto", True) and isinstance(golden, dict):
@@ -171,7 +171,7 @@ def score(m: values.Measurement, k: values.Golden, workload: values.Workload,
         raise ValueError(f"Refused: this scorer is for the {INSTRUMENT} instrument, got a {m.instrument} "
                          f"measurement ({m.id}).")
     if m.workload_id != workload.id or k.workload_id != workload.id:
-        raise ValueError(f"Refused: the measurement ({m.workload_id}), the keys ({k.workload_id}) and the "
+        raise ValueError(f"Refused: the measurement ({m.workload_id}), the goldens ({k.workload_id}) and the "
                          f"workload ({workload.id}) must be one workload.")
     by_key = {x["qid"]: x for x in k.items}
     by_item = {x["qid"]: x for x in workload.items}
@@ -193,7 +193,7 @@ def line(sc: values.Scorecard) -> str:
     return (f"scored {sc.id}: working passed {t['working_passes']} of {t['working_tries']} "
             f"({pct(t['working_pass_rate'])}), held-out {t['held_out_passes']} of {t['held_out_tries']} "
             f"({pct(t['held_out_pass_rate'])}); pass {t['pass']}, near {t['near']}, fail {t['fail']}, "
-            f"undecided {t['undecided']} of {t['items']}; doubted keys {t['doubted']}")
+            f"undecided {t['undecided']} of {t['items']}; doubted goldens {t['doubted']}")
 
 
 # ------------------------------------------------------------ the instrument
@@ -217,7 +217,7 @@ def workload_now(a: Any, st: Any, w: values.Workload) -> tuple[values.Workload, 
 
 def score_cli(st: Any, m: values.Measurement, w: values.Workload, by: values.Scorer,
               ctx: dict[str, Any]) -> values.Scorecard:
-    return score(m, keys(pathlib.Path(ctx["set"]), w.id), w, by)
+    return score(m, goldens(pathlib.Path(ctx["set"]), w.id), w, by)
 
 
 def keep_rule(a: Any) -> dict[str, Any]:

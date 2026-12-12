@@ -97,7 +97,7 @@ class RoundTrip(unittest.TestCase):
         b = self.tmp / "b"
         set_store.write_set("t", rows, b)
         working = {json.loads(l)["qid"]: json.loads(l) for l in (b / "cases.jsonl").read_text().splitlines()}
-        # The working copy holds every question, and the dev keys only.
+        # The working copy holds every question, and the dev goldens only.
         self.assertEqual(sorted(working), sorted(c["qid"] for c in CASES))
         self.assertIn("golden", working["t-scalar"])
         for q in ("t-rows", "t-gap"):
@@ -172,8 +172,8 @@ class RoundTrip(unittest.TestCase):
         make_set(self.tmp / "a")
         b = self.tmp / "b"
         set_store.write_set("t", set_store.rows_from_set(self.tmp / "a", "t", "w", "x"), b)
-        # A dev line that still says keySealed and also carries a key of its
-        # own: the sealed key it named stays where it is.
+        # A dev line that still says keySealed and also carries a golden of its
+        # own: the sealed golden it named stays where it is.
         lines = [json.loads(l) for l in (b / "cases.jsonl").read_text().splitlines()]
         for c in lines:
             if c["qid"] == "t-gap":
@@ -191,7 +191,7 @@ class RoundTrip(unittest.TestCase):
         self.assertEqual((self.tmp / "b" / "eval.toml").read_text(), "[model]\n")
 
     def test_an_unknown_golden_status_is_refused(self):
-        # `suspect` is the judge's doubt about a key, not a key status.
+        # `suspect` is the judge's doubt about a golden, not a golden status.
         with self.assertRaises(ValueError):
             set_store.golden_row({"qid": "x", "golden": {"status": "suspect"}}, None, "t", "w", "x")
 

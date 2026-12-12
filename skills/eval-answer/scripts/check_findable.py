@@ -7,7 +7,7 @@
 
 WHY THIS EXISTS, AND WHAT IT CATCHES THAT NOTHING ELSE DOES
 
-`expectedEntities.required` is the answer key's claim about which entities an
+`expectedEntities.required` is the golden's claim about which entities an
 answer depends on, and two separate measurements are computed against it:
 
   did the agent ASK for it      -- was a target of a type that can return this
@@ -16,7 +16,7 @@ answer depends on, and two separate measurements are computed against it:
 
 Both are fiction if the list names an entity retrieval cannot deliver. The case
 then scores a retrieval miss on every run forever, and the miss reads as a
-defect in the model or the agent rather than in the key. Five such ids, copied
+defect in the model or the agent rather than in the golden. Five such ids, copied
 from a sibling package, cost one set two days.
 
 `verify_goldens.py` check 5 already reads the model TEXT and reports an id that
@@ -38,7 +38,7 @@ its exact id comes back, or the same kind and name on a sibling source; and a
 `requiredAnyOf` member that is not found is a note, not a failure, when another
 member of each of its groups is found.
 
-So: a failure here is a hard defect in the key or the index. A pass is a floor,
+So: a failure here is a hard defect in the golden or the index. A pass is a floor,
 not a verdict on the docs.
 
 It is also how an author learns what a question's entities are searchable AS,
@@ -48,14 +48,14 @@ GOLDEN SEARCH TARGETS
 
 A case's `searchTargets` add their own `expectedEntities` to the ids above, so
 each is checked the same two ways. Then each golden target is sent once AS
-WRITTEN, its own type and text, and its key must come back. That search is the
+WRITTEN, its own type and text, and its golden must come back. That search is the
 one the set says a good agent makes, so a miss there caps every agent's recall
 on that target, however well it decomposes the question.
 
 EXIT CODES
 
   0  every required entity is retrievable, and every golden search target
-     returns its own key
+     returns its own golden
   1  at least one is not
   2  usage error
   3  the check could not run (no server, no scope); says nothing either way
@@ -294,7 +294,7 @@ def embedding_index(rest_url: str, environment: str, package: str,
     `too-many-entities`, `provider-error`, `unavailable`) and `lastError`
     (`message`, `retryAt`). With a provider configured, get_context answers
     semantically only at `ready`; a checker that ignores the status reports a
-    server-side state as a broken answer key. None also covers a server too old
+    server-side state as a broken golden. None also covers a server too old
     to send the field.
     """
     package_url = (f"{rest_url.rstrip('/')}/api/v0/environments/"
@@ -343,18 +343,18 @@ def index_message(index: dict[str, Any] | None, wait: int) -> str | None:
     if index is None:
         return ("! the embedding index status could not be read (the server "
                 "may be too old to report it); a miss below may be the "
-                "lexical matcher rather than the key")
+                "lexical matcher rather than the golden")
     status = index.get("status")
     if status == "ready":
         return None
     if status == "lexical":
         # Only a `lexical` with no reason means there is no provider. With a
-        # reason the provider is there and its key is the problem.
+        # reason the provider is there and its golden is the problem.
         reason = index.get("reason")
         last = index.get("lastError")
         detail = last.get("message") if isinstance(last, dict) else None
         if reason == "credential-withheld":
-            return ("! the embedding credential file holds no key for now, so "
+            return ("! the embedding credential file holds no golden for now, so "
                     "get_context ranks lexically until it is back. Re-run "
                     "then rather than acting on a miss below")
         if reason == "cooldown":
@@ -385,7 +385,7 @@ def index_message(index: dict[str, Any] | None, wait: int) -> str | None:
         return (f"! the embedding index is in error (reason: "
                 f"{reason or 'unknown'}): {detail or 'no message given'}")
     return (f"! the embedding index reported an unknown status {status!r}; "
-            f"a miss below may be the index, not the key")
+            f"a miss below may be the index, not the golden")
 
 
 def wait_for_index(rest_url: str, environment: str, package: str, wait: int,
@@ -535,7 +535,7 @@ def required_ids(cases: list[dict[str, Any]]) -> dict[str, list[str]]:
 
 def check_targets(cases: list[dict[str, Any]], mcp_url: str, environment: str,
                   package: str) -> tuple[list[str], list[dict[str, Any]]]:
-    """Replay each golden search target as written, and check its key comes back.
+    """Replay each golden search target as written, and check its golden comes back.
 
     `check` searches for each entity by its own name, the easiest query there
     is. This sends the golden target's own `target_type` and `search_text`,
@@ -562,7 +562,7 @@ def check_targets(cases: list[dict[str, Any]], mcp_url: str, environment: str,
             except (urllib.error.URLError, RuntimeError, OSError) as e:
                 raise SystemExit(f"get_context failed for {c.get('qid')} "
                                  f"searchTargets[{i}]: {e}\nThe check did not "
-                                 f"run; this says nothing about the key.") from e
+                                 f"run; this says nothing about the golden.") from e
             state = unavailable_state(payload)
             if state:
                 raise Inconclusive(
@@ -617,7 +617,7 @@ def uncovered(cases: list[dict[str, Any]], found: set[str]) -> dict[str, list[st
 
 
 class Inconclusive(Exception):
-    """The search could not run, so the check says nothing about the key."""
+    """The search could not run, so the check says nothing about the golden."""
 
 
 def check(cases: list[dict[str, Any]], mcp_url: str, environment: str,
@@ -645,7 +645,7 @@ def check(cases: list[dict[str, Any]], mcp_url: str, environment: str,
         except (urllib.error.URLError, RuntimeError, OSError) as e:
             raise SystemExit(f"get_context failed for {eid}: {e}\n"
                              f"The check did not run; this says nothing about "
-                             f"the key.") from e
+                             f"the golden.") from e
         state = unavailable_state(payload)
         if state:
             # An `indexing` or `error` answer carries no entities. Reading it
@@ -654,7 +654,7 @@ def check(cases: list[dict[str, Any]], mcp_url: str, environment: str,
             raise Inconclusive(
                 f"get_context answered `{state}` for {eid}, so the server did "
                 f"not search. The check is inconclusive: it says nothing "
-                f"about the key.")
+                f"about the golden.")
         hits = entity_hits(payload)
         route = delivery(eid, {h["entity_id"] for h in hits}, set())
         hit = next((h for h in hits if h["entity_id"] == eid), None)
@@ -719,7 +719,7 @@ def main(argv: list[str] | None = None) -> int:
 
     # With an embedding provider configured, get_context does not fall back to
     # the lexical matcher while the index builds: it answers "indexing" or an
-    # error, and this check would read that empty answer as "the key names
+    # error, and this check would read that empty answer as "the golden names
     # entities that cannot be retrieved". So wait for a terminal status first,
     # and say so when the wait ends on anything but `ready`.
     if a.publisher and a.index_wait:
@@ -809,7 +809,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"\n{len(findings)} NOT retrievable:")
         for x in findings:
             print(f"  {x}")
-        print("\nFix the key or the model before running an arm. Until then "
+        print("\nFix the golden or the model before running an arm. Until then "
               "those cases measure nothing: they report a retrieval miss on "
               "every run and it reads as the model's fault.")
     if target_findings:

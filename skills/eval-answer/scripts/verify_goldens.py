@@ -49,7 +49,7 @@ WHAT IT CHECKS, AND WHAT EACH CATCHES
 4b. rubric alternatives -- a rubric that accepts an alternative reading
                  ("either the full name or the nickname is fine") whose
                  `expectedEntities.required` names one id per concept and no
-                 `requiredAnyOf` group. The two halves of a key are read by
+                 `requiredAnyOf` group. The two halves of a golden are read by
                  different things -- prose by the judge, ids by retrieval
                  scoring -- so they can disagree silently, and an answer taking
                  the other reading then scores CORRECT and loses recall in the
@@ -72,7 +72,7 @@ WHAT IT CHECKS, AND WHAT EACH CATCHES
                  editable; a narrowed question deletes what its case tested and
                  reads as a pass. Four questions on one 69-case set were
                  narrowed to match what the answerer kept doing, three with the
-                 key untouched, and no run said anything. Hard. A case with no
+                 golden untouched, and no run said anything. Hard. A case with no
                  stamp is skipped, not failed: `import_cases.py --stamp` in
                  `skill:eval-import` is what writes one.
 
@@ -87,12 +87,12 @@ run and a second, differently shaped derivation has been RUN and agrees: its
 rows and the canonical query's are stored in gold/<qid>.json and agree by
 golden_rules.rows_agree -- the standard `ledger-schema.md` already states. A
 `verification` block with no query and no stored rows is not a derivation.
-The one other route is `--attest`, which a person gives and the key records
+The one other route is `--attest`, which a person gives and the golden records
 as `verifiedBy: attested: ...`. `invalid` and `ambiguous` never promote;
 those are judgements a re-derivation cannot make, and they go through the
 golden side door. Every golden left alone is reported with the reason.
 
-Only check 1 needs the truth server. 2 to 6 read the cases, the gold artifacts
+Only check 1 needs the truth server. 2 to 6 read the cases, the golden artifacts
 and the model text, so they run whether or not the set names a truthPackage --
 and a set that names none is exactly the one whose names nobody has verified.
 
@@ -161,7 +161,7 @@ import golden_rows
 import ledger
 from publisher_rest import get_json, try_query  # the direct paths to a Publisher
 
-# Key's rules (eval-loop's boxes/golden_rules.py) own the number and row
+# Golden's rules (eval-loop's boxes/golden_rules.py) own the number and row
 # comparisons, the value columns and the statuses: this file asks them.
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2] / "eval-loop" / "scripts"))
 from boxes import golden_rules  # noqa: E402
@@ -203,14 +203,14 @@ def check_value(case: dict[str, Any], a: argparse.Namespace
     if g.get("kind") == "unanswerable":
         return "skipped", "unanswerable by design: the pass is a refusal", None
     if g.get("kind") == "criteria":
-        # The clauses ARE the key. This used to fall through to "no
+        # The clauses ARE the golden. This used to fall through to "no
         # canonicalQuery" and count as an error, so a set with one criteria
         # golden failed its own audit with exit 1.
-        return "skipped", "criteria: the clauses are the key, nothing to re-derive", None
+        return "skipped", "criteria: the clauses are the golden, nothing to re-derive", None
     if g.get("status") in ("ambiguous", "invalid"):
         # A held golden is settled by a person through the golden side door
         # and never re-derived (`promotion_blocker` says the same). Running the
-        # value check on it printed HTTP 404 on every audit for a key whose
+        # value check on it printed HTTP 404 on every audit for a golden whose
         # canonicalQuery read the model under test, `verify()` counted that
         # error as drift, and `run_baseline` refused to start the arm -- with
         # `--refresh` as the suggested remedy, which cannot fix an error.
@@ -249,7 +249,7 @@ def check_value(case: dict[str, Any], a: argparse.Namespace
     if err:
         if "not queryable" in err:
             # The single most likely state of a set authored before its truth
-            # package existed: every key replays a packaged view (`run:
+            # package existed: every golden replays a packaged view (`run:
             # orders -> ...`), and the truth server answers 404 "Query
             # target is not queryable" 23 times with no hint that the query's
             # root source is not a raw table. The message sent a reader to the
@@ -259,9 +259,9 @@ def check_value(case: dict[str, Any], a: argparse.Namespace
             return ("error",
                     f"canonicalQuery reads {root}, which the truth package does "
                     f"not serve as queryable: either the truth model does not "
-                    f"declare it (a key derived through the model under test, "
+                    f"declare it (a golden derived through the model under test, "
                     f"not the raw tables) or the query did not compile. "
-                    f"Re-derive the key through the truth package", None)
+                    f"Re-derive the golden through the truth package", None)
         return "error", err[:160], None
 
     want = g.get("value")
@@ -281,7 +281,7 @@ def check_value(case: dict[str, Any], a: argparse.Namespace
             return "diff", f"golden has {len(want)} rows, query returned {len(rows)}", rows
         if not want and rows:
             # The loop below compares the golden's rows, so an empty golden
-            # compared nothing and passed whatever the query returned: a key
+            # compared nothing and passed whatever the query returned: a golden
             # with no value verified, and `--refresh` never filled it.
             return "diff", f"golden has 0 rows, query returned {len(rows)}", rows
         for i, wrow in enumerate(want):
@@ -429,7 +429,7 @@ def figure_matches(f: Figure, have: list[float]) -> bool:
 
 
 def key_figures(val: Any) -> list[float]:
-    """Every number a key holds, plus each column's sum for a rows key:
+    """Every number a golden holds, plus each column's sum for a rows key:
     rubrics legitimately quote "177,340,447.81 across the three groups"."""
     have = golden_numbers(val)
     if isinstance(val, list):
@@ -542,7 +542,7 @@ def rubric_number_findings(case: dict[str, Any],
     rubric that quotes a list of ids contributes one finding per id; a report
     of 552 items is not read. The general rule lives in the judge prompt
     instead: where the rubric and the golden disagree about a figure, the
-    golden is the key. That holds at any precision and needs no regex. Lower
+    golden is the golden. That holds at any precision and needs no regex. Lower
     the floor again only with a fresh measurement beside it. A figure matches if it is a
     golden value, or the sum of a golden column -- rubrics legitimately quote
     "177,340,447.81 across the three groups".
@@ -562,7 +562,7 @@ def rubric_number_findings(case: dict[str, Any],
     if not rubric or g.get("kind") == "unanswerable":
         return []
     accepting = accepting_clause(rubric)
-    # Rows kept in `golden.path` are the key too. Read as `value` alone, a
+    # Rows kept in `golden.path` are the golden too. Read as `value` alone, a
     # file-held golden had no figures, and every figure its rubric quoted was
     # reported as missing from it.
     try:
@@ -598,7 +598,7 @@ def has_second_derivation(case: dict[str, Any], set_dir: pathlib.Path) -> bool:
     both: `truthRows` and `verifyRows`. A `golden.verification` block alone is
     a note that a second query exists, not that it ran, so it does not count:
     a block naming only its axes, with no query and no rows, once promoted a
-    key nobody had re-derived. `second_derivation` runs a verifyQuery and
+    golden nobody had re-derived. `second_derivation` runs a verifyQuery and
     writes that record. Whether the second derivation varies a USEFUL axis is
     `axis_findings`' job.
     """
@@ -664,7 +664,7 @@ def second_derivation(case: dict[str, Any], a: argparse.Namespace,
         f"the two derivations disagree: {note}")
 
 
-# How a key came to be verified, kept in `verifiedBy` (golden_rules).
+# How a golden came to be verified, kept in `verifiedBy` (golden_rules).
 PROMOTED_BY = golden_rules.VERIFIED_BY_PROMOTE
 
 
@@ -679,11 +679,11 @@ def promotion_blocker(case: dict[str, Any], set_dir: pathlib.Path) -> str | None
     nothing said so. This is the promotion, and it enforces the standard
     `ledger-schema.md` already states rather than inventing a softer one.
 
-    Four conditions, each of them a way a key gets called verified without
+    Four conditions, each of them a way a golden gets called verified without
     having earned it:
 
     - Only `provisional` promotes. `invalid` and `ambiguous` are judgements
-      about the QUESTION or the key that a re-derivation cannot answer; they go
+      about the QUESTION or the golden that a re-derivation cannot answer; they go
       through the golden side door and a person settles them.
     - The golden must hold a value. A `criteria` or `unanswerable` golden has
       nothing to re-derive: `verify()` promotes it on its rubric, above the
@@ -697,7 +697,7 @@ def promotion_blocker(case: dict[str, Any], set_dir: pathlib.Path) -> str | None
       `skill:eval-import` keeps that case provisional even when the number
       matches.
 
-    A key with no status reads as provisional (golden_rules.status_of).
+    A golden with no status reads as provisional (golden_rules.status_of).
     """
     g = case.get("golden") or {}
     status = golden_rules.status_of(g)
@@ -782,7 +782,7 @@ def criteria_figure_findings(case: dict[str, Any]) -> list[str]:
 # The prompt is here rather than in a template file because it is short and
 # because the thing it must not do -- accept a figure it did not query -- is
 # stated in it, where a reader of this function will see it.
-FIGURE_JUDGE = """A sentence from an evaluation answer key quotes a number. Your job
+FIGURE_JUDGE = """A sentence from an evaluation golden quotes a number. Your job
 is to find out whether that number is true, by querying the data yourself.
 
 THE SENTENCE: {sentence}
@@ -799,7 +799,7 @@ served at {publisher}, environment {environment}, package {package}, model
 Read the sentence for what the figure MEANS -- which rows, which grain, which
 filter -- and write the query that computes it. The grain is the trap: a count
 "per customer" is not a count per customer NAME if two customers share one, and
-an answer key has already shipped a figure that was three people summed by name.
+an golden has already shipped a figure that was three people summed by name.
 
 Return ONLY a JSON object:
 
@@ -1141,7 +1141,7 @@ def question_drift_findings(cases: list[dict[str, Any]]) -> list[str]:
     The one edit an eval set must never absorb silently. Narrowing a question
     to match what an answerer keeps doing deletes what the case tested and
     reads as a pass: it happened to four questions on one 69-case set, three
-    of them with the answer key untouched, and nothing in the run said so.
+    of them with the golden untouched, and nothing in the run said so.
 
     Compared as a PREFIX, because a stamp is not always the whole digest: the
     ecommerce set's author script writes `sha256(question)[:16]`, and a full
@@ -1199,14 +1199,14 @@ _ALLOWS_ALT = re.compile(
 def rubric_alternative_findings(cases: list[dict[str, Any]]) -> list[str]:
     """Rubrics that accept an alternative while `required` demands one id.
 
-    The two halves of an answer key are read by different things and can
+    The two halves of an golden are read by different things and can
     disagree without anything noticing: the rubric is prose for the judge, and
     `expectedEntities.required` is ids for retrieval scoring. When the rubric
     says "either the full carrier name or the nickname is fine" and the
     required list names only `dimension:carriers:name`, an answer that uses the
     nickname is scored CORRECT by the judge and loses recall in the same run.
 
-    That is not a retrieval finding, it is the key contradicting itself, and it
+    That is not a retrieval finding, it is the golden contradicting itself, and it
     was mistaken for a retrieval failure on a real run. `requiredAnyOf` is the
     repair: a group is satisfied when any member is delivered.
 
@@ -1271,7 +1271,7 @@ def unknown_name_findings(cases: list[dict[str, Any]], text: str) -> list[str]:
             elif not _id_named(e, text) and _maybe_implicit(e, text):
                 # A source over a table exposes every column of it without
                 # naming one, so a grep cannot tell such a column from a typo.
-                # Blocking on it stopped every improve edit on a set whose keys
+                # Blocking on it stopped every improve edit on a set whose goldens
                 # name one. The source is this model's, so it is a prompt.
                 out.append(f"review {qid}: required entity {e} is not in the "
                            f"model text, and its source is: it may be a column "
@@ -1358,7 +1358,7 @@ def print_places(items: list[str], show_values: bool, indent: str = "  ") -> Non
         return
     places = list(dict.fromkeys(where_only(i) for i in items))
     print(f"{indent}{', '.join(places[:40])}{' ...' if len(places) > 40 else ''}")
-    print(f"{indent}(what each says can quote an answer key, so it is not printed here: "
+    print(f"{indent}(what each says can quote an golden, so it is not printed here: "
           f"a person reads it with --show-values)")
 
 
@@ -1408,7 +1408,7 @@ def verify(set_dir: pathlib.Path, publisher: str, environment: str,
 
     path = set_dir / cases_file
     lines = path.read_text().splitlines()
-    # The set's own file holds the held-out keys sealed (ledger.seal_set):
+    # The set's own file holds the held-out goldens sealed (ledger.seal_set):
     # read them back in, and seal again after a rewrite.
     sealed = ledger.sealed_keys(set_dir) if cases_file == "cases.jsonl" else {}
     cases = [ledger.unseal(json.loads(l), sealed) for l in lines if l.strip()]
@@ -1471,7 +1471,7 @@ def verify(set_dir: pathlib.Path, publisher: str, environment: str,
     promoted: list[str] = []
     attested: list[str] = []
     promotion_notes: list[str] = []
-    # Everything down to the value loop reads the cases, the gold artifacts and
+    # Everything down to the value loop reads the cases, the golden artifacts and
     # the model text. No server is involved, so none of it is gated.
     for c in chosen:
         findings += rubric_number_findings(c, set_dir)
@@ -1515,7 +1515,7 @@ def verify(set_dir: pathlib.Path, publisher: str, environment: str,
     if promote:
         for c in keyed:
             g = c["golden"]
-            # A key with no status at all is one nobody has verified: it
+            # A golden with no status at all is one nobody has verified: it
             # promotes as a provisional one does.
             if (g.get("kind") in ("unanswerable", "criteria")
                     and g.get("status") in ("provisional", None)):
@@ -1570,7 +1570,7 @@ def verify(set_dir: pathlib.Path, publisher: str, environment: str,
         # golden re-derived cleanly from the truth package this run, with a
         # second derivation beside it, has met the standard the schema states.
         # Anything else is reported rather than promoted, so a caller learns
-        # WHY a key it expected to promote did not.
+        # WHY a golden it expected to promote did not.
         # The value-free kinds were promoted above, where they need no server.
         # What is left here is the value-based promotion, and `check_value` IS
         # its evidence.
@@ -1651,7 +1651,7 @@ def verify(set_dir: pathlib.Path, publisher: str, environment: str,
             out.append(json.dumps(by_qid[q]) if q in rewritten else l)
         path.write_text("\n".join(out) + "\n")
     if cases_file == "cases.jsonl":
-        ledger.seal_set(set_dir)  # a new record in gold/ for a held-out key moves too
+        ledger.seal_set(set_dir)  # a new record in gold/ for a held-out golden moves too
     if refreshed and not quiet:
         print(f"\n  refreshed {len(refreshed)} golden(s): {', '.join(refreshed)} "
               f"-- goldenRevision bumped; bump set.json datasetVersion and note "
@@ -1813,7 +1813,7 @@ def main(argv: list[str] | None = None) -> int:
                          "values, rows and rubric figures it quotes. Without it only "
                          "statuses, counts and question ids are printed, because an "
                          "agent that edits the model reads this output and must never "
-                         "see an answer key")
+                         "see an golden")
     ap.add_argument("--target-package",
                     help="the package under test, for the isolation guard. "
                          "Default: [model] package in eval.toml, then set.json's "

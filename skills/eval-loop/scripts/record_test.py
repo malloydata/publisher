@@ -32,7 +32,7 @@ import history_model  # noqa: E402
 import record  # noqa: E402
 
 # R end and R decide audit this Claude Code session's transcript for reads of
-# a key; a test run inside one must not read the developer's own session.
+# a golden; a test run inside one must not read the developer's own session.
 os.environ.pop("CLAUDE_CODE_SESSION_ID", None)
 os.environ.pop("R_TRANSCRIPT", None)
 # Every row R writes in these tests names only its table's columns: a
@@ -230,8 +230,8 @@ class FakeEval:
             return 0, ""
         if len(words) > 1 and str(words[1]).endswith("verify_goldens.py"):
             # The promoter: a refusal key has nothing to re-derive and is
-            # verified; a key with a value stays provisional (no truth here).
-            # Like the real one, it reads the sealed held-out keys back in and
+            # verified; a golden with a value stays provisional (no truth here).
+            # Like the real one, it reads the sealed held-out goldens back in and
             # seals them again after writing.
             import ledger
             set_dir = pathlib.Path(flag("--set"))
@@ -479,7 +479,7 @@ class ImproveQualityTest(Base):
         self.assertNotIn("flips", record.CHECK_TESTS)
 
     def doubted_check(self, doubts: list[str], matched_in_a: bool) -> dict:
-        """A check where run b missed each of `doubts` and doubted its key;
+        """A check where run b missed each of `doubts` and doubted its golden;
         run a matched them, or missed them too."""
         self.R("begin", "--task", "measure-quality", "--target", TARGET)
         wf = self.state()["workflow"]
@@ -493,7 +493,7 @@ class ImproveQualityTest(Base):
         return ck
 
     def test_a_doubt_matched_in_the_other_run_does_not_count(self):
-        # Three doubts, each matched exactly in run a: the key was reachable,
+        # Three doubts, each matched exactly in run a: the golden was reachable,
         # so each is the flip's (model_ambiguous), not the harness's.
         ck = self.doubted_check(["q1", "q2", "q3"], matched_in_a=True)
         self.assertEqual((ck["verdict"], ck["failed_test"], ck["doubted"], ck["flips"]),
@@ -642,7 +642,7 @@ class ImproveQualityTest(Base):
         self.assertEqual(got[("a", "holdout")]["high"], "1.0")
 
     def test_check_counts_questions_with_no_usable_key_apart(self):
-        # Two keys are provisional: the runs leave them out (no verdict), and the
+        # Two goldens are provisional: the runs leave them out (no verdict), and the
         # check counts them with the no-golden ones, not as unscored. 2 of 10 is
         # over the 5% limit, so counting them as unscored would make it INVALID.
         gaps = set(QIDS[-2:])
@@ -795,7 +795,7 @@ class ModelChangeTest(ModelRepoBase):
 
 class CandidateChecksTest(ModelRepoBase):
     """Propose's checks run on every candidate R opens, on its diff from the
-    base (propose_rules.check_candidate): a target owned elsewhere, a key in
+    base (propose_rules.check_candidate): a target owned elsewhere, a golden in
     the edit, an edit already rejected."""
 
     def keyed(self, **splits):
@@ -867,7 +867,7 @@ class CandidateChecksTest(ModelRepoBase):
         self.assertIn("going past a gate (an edit that states a working question's answer)", self.err)
         self.assertIn("48213 is a fixed business constant",
                       (self.out / "notes" / f"{self.state()['workflow']}_c1.md").read_text())
-        # A held-out key in the finished edit cannot be passed, with or without a reason.
+        # A held-out golden in the finished edit cannot be passed, with or without a reason.
         self.R("candidate", "--targets", "q1", "--title", "t2", "--why", "48213 is a fixed business constant")
         self.edit("77391")
         self.R("measure"), self.R("measure"), self.R("check")
@@ -884,7 +884,7 @@ class CandidateChecksTest(ModelRepoBase):
 
 
 class GoldenAuditTest(Base):
-    """R end and R decide read the run's transcript for reads of a key."""
+    """R end and R decide read the run's transcript for reads of a golden."""
 
     def transcript(self, *entries, mark=True):
         """A transcript of the conductor: it ran R begin and got the newest
@@ -912,12 +912,12 @@ class GoldenAuditTest(Base):
         later = (record.utcnow() + datetime.timedelta(minutes=1)).isoformat()
         t = self.transcript(self.read_of(str(self.set / "held-out" / "cases.jsonl"), later))
         self.R("measure"), self.R("measure"), self.R("check")
-        self.assertIn("read a held-out answer key", self.refused("decide", "--transcript", t))
+        self.assertIn("read a held-out golden", self.refused("decide", "--transcript", t))
         self.assertEqual(self.state()["candidates"]["1"]["last"], "undecided")
         [ev] = [r for r in self.rows("opt_candidate_event__") if r["reason"] == "golden_read"]
         self.assertEqual((ev["candidate_id"], ev["event"]), (f"{wf}_c1", "undecided"))
         notes = (self.out / "notes" / f"{wf}_c1.md").read_text()
-        self.assertIn("conductor read the sealed held-out keys (held-out/)", notes)
+        self.assertIn("conductor read the sealed held-out goldens (held-out/)", notes)
         self.assertIn("toolu_9", notes)
         self.assertTrue((self.out / "audit" / f"{wf}.json").is_file())
         # R end audits again, refuses too, and writes no second event.
@@ -931,7 +931,7 @@ class GoldenAuditTest(Base):
         wf = self.state()["workflow"]
         later = (record.utcnow() + datetime.timedelta(minutes=1)).isoformat()
         t = self.transcript(self.read_of(str(self.set / "held-out" / "cases.jsonl"), later))
-        self.assertIn("read a held-out answer key", self.refused("end", "--transcript", t))
+        self.assertIn("read a held-out golden", self.refused("end", "--transcript", t))
         [ended] = [r for r in self.rows("opt_step__") if r["event"] == "ended" and r["command"] != "True"
                    and r["seq"] == "1"]
         self.assertEqual((ended["status"], ended["reason"]), ("stopped", "golden_read"))
@@ -939,7 +939,7 @@ class GoldenAuditTest(Base):
         self.assertIsNone(self.state().get("step"))
 
     def test_a_read_of_the_dev_working_copy_voids_nothing(self):
-        """The conductor may read the dev keys: the set's working copy."""
+        """The conductor may read the dev goldens: the set's working copy."""
         self.baseline()
         self.R("candidate", "--targets", "q1", "--title", "t")
         later = (record.utcnow() + datetime.timedelta(minutes=1)).isoformat()
@@ -985,7 +985,7 @@ class GoldenAuditTest(Base):
 
     def test_no_transcript_at_all_is_recorded_as_not_audited(self):
         # Another agent CLI or a hosted conductor keeps no transcript here:
-        # R end is not refused, and the step and the audit file say the keys
+        # R end is not refused, and the step and the audit file say the goldens
         # were not audited.
         self.baseline(task="measure-quality")
         wf = self.state()["workflow"]
@@ -1011,7 +1011,7 @@ class GoldenAuditTest(Base):
         self.baseline(task="measure-quality")
         later = (record.utcnow() + datetime.timedelta(minutes=1)).isoformat()
         t = self.transcript(self.read_of(str(self.set / "held-out" / "cases.jsonl"), later))
-        self.assertIn("fresh agent session that has never read a held-out key", self.refused("end", "--transcript", t))
+        self.assertIn("fresh agent session that has never read a held-out golden", self.refused("end", "--transcript", t))
 
 
 class RerunTest(Base):
@@ -1701,7 +1701,7 @@ class StepsTest(Base):
     def test_sample_logs_keys_go_on_when_the_set_holds_a_reviewed_or_repaired_key(self):
         """The importer's check runs for real here. It once knew only the file
         statuses, so a set pulled from storage holding a needs_review or
-        repaired key stopped `sample-logs keys` with exit 1."""
+        repaired golden stopped `sample-logs keys` with exit 1."""
         import subprocess
         fake = self.fake
 
@@ -1725,7 +1725,7 @@ class StepsTest(Base):
         self.assertEqual(rc, 0, self.import_out)
 
     def test_new_keys_are_stored_verified_only_when_promoted(self):
-        """A key both derivations agreed on is stored verified; any other
+        """A golden both derivations agreed on is stored verified; any other
         needs review. The new cases, their goldens and their asks are stored."""
         import derive_keys
         self.R("begin", "--task", "sample-logs", "--target", TARGET)
@@ -1801,7 +1801,7 @@ class StepsTest(Base):
         self.assertTrue(after["tag"])  # the next set batch is named apart from the stored ones
 
     def test_sample_logs_keys_use_the_sets_mcp_url(self):
-        # On a laptop the model's MCP is not the box's 4040: a key deriver
+        # On a laptop the model's MCP is not the box's 4040: a golden deriver
         # pointed at the wrong port derives nothing.
         (self.set / "eval.toml").write_text('[model]\nenvironment = "e"\npackage = "p"\n'
                                             'mcp_url = "http://127.0.0.1:5740/mcp"\n')
@@ -2548,7 +2548,7 @@ class BatchedLoadTest(Base):
         self.assertEqual(len(set(per_batch)), len(per_batch))
         # Each new table adds one load to every turn that writes it, so the share grows with the schema.
         self.assertLessEqual(len(batched), len(per_batch) * 0.65)
-        # Every row reached a loaded table, with its key, once.
+        # Every row reached a loaded table, with its golden, once.
         def keys(names, where):
             got = set()
             for n in names:
@@ -3078,7 +3078,7 @@ class SetRowsTest(Base):
         self.assertEqual(len({n.rsplit("_", 1)[1] for n in names}), 1)  # one batch, named by its content
         (g,) = self.rows("opt_golden__")
         self.assertEqual((g["key"].rsplit("|", 1)[0], g["revision"], g["status"]), (f"{TARGET}|a", "1", "verified"))
-        self.assertEqual(g["key"].rsplit("|", 1)[1], g["content_sha"][:16])  # the content is in the key
+        self.assertEqual(g["key"].rsplit("|", 1)[1], g["content_sha"][:16])  # the content is in the golden
 
     def a_set(self, status="provisional", value=1):
         d = self.tmp / "s"
@@ -3090,7 +3090,7 @@ class SetRowsTest(Base):
         return d
 
     def test_storing_a_changed_set_again_is_a_new_batch_and_a_new_revision(self):
-        # Seen on a run: a key's status changed by hand (provisional to
+        # Seen on a run: a golden's status changed by hand (provisional to
         # verified) kept its revision, and a second set-rows wrote the same
         # batch name, so push loaded nothing new.
         d = self.a_set()
@@ -3127,7 +3127,7 @@ class SetRowsTest(Base):
 
 
 class RepairTest(Base):
-    """A key an agent repaired during a run: scored at once, a new golden
+    """A golden an agent repaired during a run: scored at once, a new golden
     revision, the question untouched, and at most MAX_REPAIRS a run."""
 
     def setUp(self):
@@ -3138,7 +3138,7 @@ class RepairTest(Base):
         (self.set / "cases.jsonl").write_text("".join(json.dumps(c) + "\n" for c in cases))
         self.R("begin", "--task", "improve-quality", "--target", TARGET)
 
-    REASON = "The judge doubted the key; the rubric contradicted it, so the rubric now matches the key."
+    REASON = "The judge doubted the golden; the rubric contradicted it, so the rubric now matches the golden."
 
     def repair(self, qid, golden, record=None, reason=REASON, still_wrong="none"):
         g = self.tmp / f"g_{qid}.json"
@@ -3169,11 +3169,11 @@ class RepairTest(Base):
         self.assertIn("needs the derivation record", self.refused(*self.repair("a", new)))
         mine = {"truthRows": [{"n": 2}]}
         self.assertIn("needs the derivation record", self.refused(*self.repair("a", new, mine)))
-        self.assertIn("differ from the new key's", self.refused(*self.repair(
+        self.assertIn("differ from the new golden's", self.refused(*self.repair(
             "a", new, {**mine, "independent": {"saw": ["question", "tables"], "rows": [{"count": 3}]}})))
         self.assertEqual(self.cases()["a"]["goldenRevision"], 1)   # not applied
-        # The key's value column must carry its name in both (golden_rules.rows_agree).
-        self.assertIn("does not return the key's value column(s) n", self.refused(*self.repair(
+        # The golden's value column must carry its name in both (golden_rules.rows_agree).
+        self.assertIn("does not return the golden's value column(s) n", self.refused(*self.repair(
             "a", new, {**mine, "independent": {"saw": ["question", "tables"], "rows": [{"count": 2.0}]}})))
         # 2 is 2.0: the same rows.
         self.assertEqual(self.R(*self.repair(
@@ -3245,7 +3245,7 @@ class RepairTest(Base):
 
     def test_after_a_resume_a_hold_still_is_not_a_repair(self):
         """Resume read repairs from batch names, where a hold and a repair
-        looked alike, so a hold counted toward the limit. It reads the key
+        looked alike, so a hold counted toward the limit. It reads the golden
         rows' status now."""
         self.R("repair", "--qid", "a", "--hold", "--reason", self.REASON)
         g2 = {"kind": "scalar", "value": {"n": 1}, "rubric": "new"}
@@ -3305,7 +3305,7 @@ class RepairTest(Base):
 
 
 class RepairBaseTest(Base):
-    """A key or rubric repair is measured on its own: never beside an open
+    """A golden or rubric repair is measured on its own: never beside an open
     candidate, and the base is judged again under it."""
 
     def repair_argv(self, qid="q1"):
@@ -3346,9 +3346,9 @@ class RepairBaseTest(Base):
 
 class ReopenTest(Base):
     """R candidate --reopen: a rejected candidate opened again only when the
-    keep rule or a key it was decided on changed since, and decided again on
+    keep rule or a golden it was decided on changed since, and decided again on
     the runs it has plus the missing tries."""
-    WHY = "the keep rule changed, and a key it read was repaired"
+    WHY = "the keep rule changed, and a golden it read was repaired"
     repair_argv = RepairBaseTest.repair_argv
 
     def setUp(self):
@@ -3448,7 +3448,7 @@ class ReopenTest(Base):
         # End to end on fixture runs, no model call: rejected by the old rule
         # (the fake), reopened, then the real accept.py asks only for the
         # missing tries of the target, the reruns run, and it keeps the edit.
-        # q3 failed with the edit where the judge doubted its key: it counts
+        # q3 failed with the edit where the judge doubted its golden: it counts
         # as a loss, is never rerun, and is held for repair.
         self.R("begin", "--task", "improve-quality", "--target", TARGET)
         wf = self.state()["workflow"]
@@ -4526,7 +4526,7 @@ class OutcomeTest(Base):
     def test_each_verdict_has_one_outcome(self):
         self.assertEqual([record.answer_outcome(v) for v in ("match", "no_match", "near_match", "needs_human", None, "")],
                          ["pass", "fail", "near", "unsure", "none", "none"])
-        # A verdict against a key the judge says is wrong is in no total.
+        # A verdict against a golden the judge says is wrong is in no total.
         self.assertEqual(record.answer_outcome("match", counts=False), "not_counted")
 
     def test_every_view_leaves_a_near_match_out_of_the_rate(self):
@@ -4674,7 +4674,7 @@ class OverrideTest(Base):
         self.assertIn("--outcome", self.refused("override", "--run", run, "--qid", "q1", "--outcome", "near",
                                                 "--reviewer", "p", "--why", "w"))
         self.R("override", "--run", run, "--qid", "q1", "--outcome", "pass", "--reviewer", "a person",
-               "--why", "the key rounds; the answer is right")
+               "--why", "the golden rounds; the answer is right")
         (q1,) = [a for a in self.rows("opt_answer__") if a["qid"] == "q1"]
         self.assertEqual(q1["outcome"], "fail")
         (wf,) = self.rows("opt_workflow__")
@@ -4793,7 +4793,7 @@ class HistoryModelTest(unittest.TestCase):
         self.assertIn('partition by "run_id", "qid", "attempt" order by "__part" desc', sql)
 
     def test_two_contents_at_one_revision_are_decided_by_when_written_not_load_order(self):
-        """The demo held one key twice at revision 1, in two batches: the later write must win whichever
+        """The demo held one golden twice at revision 1, in two batches: the later write must win whichever
         batch is read last."""
         import shutil as sh
         import subprocess
@@ -5246,11 +5246,11 @@ class SchemaTest(unittest.TestCase):
         self.assertTrue(self.app_views(filtered=True))
 
     def test_the_app_shows_a_key_in_one_place(self):
-        """The app shows answer keys to the person: `-opt` is readable by
-        modelers only. One view returns a key's value and its derivation
-        queries, `key_history -> revisions`, which a question's page and an
+        """The app shows goldens to the person: `-opt` is readable by
+        modelers only. One view returns a golden's value and its derivation
+        queries, `golden_history -> revisions`, which a question's page and an
         answer's page run filtered to one question. No list the app loads
-        whole carries one, so a key is never fetched for a page that does
+        whole carries one, so a golden is never fetched for a page that does
         not show it."""
         model = history_model.build({t: [] for t in record.SCHEMA}, "duckdb", TARGET)
         key_cols = ("value_json", "canonical_query", "verify_query", "golden_json", "record_json", "agreement_note")
@@ -5259,9 +5259,9 @@ class SchemaTest(unittest.TestCase):
             body = self.view_body(model, source, view)
             if any(col in body for col in key_cols):
                 shows.add((source, view))
-        self.assertEqual(shows, {("key_history", "revisions")})
-        self.assertNotIn(("key_history", "revisions"), self.app_views())  # only ever filtered to one question
-        body = self.view_body(model, "key_history", "revisions")
+        self.assertEqual(shows, {("golden_history", "revisions")})
+        self.assertNotIn(("golden_history", "revisions"), self.app_views())  # only ever filtered to one question
+        body = self.view_body(model, "golden_history", "revisions")
         for col in ("value_json", "canonical_query", "verify_query", "record_json"):
             self.assertIn(col, body)
 
@@ -6454,8 +6454,8 @@ class SetIntegrityTest(Base):
         self.assertIn("--stale-set", msg)
         self.assertEqual(self.rows("opt_workflow__"), [])     # no run was opened
         self.assertEqual(self.R("begin", "--task", "measure-quality", "--target", TARGET,
-                                "--stale-set", "measuring the old key on purpose, to compare")[0], 0)
-        self.assertIn("the reason given: measuring the old key on purpose", self.err)
+                                "--stale-set", "measuring the old golden on purpose, to compare")[0], 0)
+        self.assertIn("the reason given: measuring the old golden on purpose", self.err)
 
     def test_a_key_repair_names_the_fields_its_answer_needs_now(self):
         (self.set / "cases.jsonl").write_text(json.dumps(

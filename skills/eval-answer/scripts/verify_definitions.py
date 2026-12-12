@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""Validate a model's DEFINITIONS once, so answer keys need not be re-derived per case.
+"""Validate a model's DEFINITIONS once, so goldens need not be re-derived per case.
 
 WHY
 
 The loop's standing rule is that a golden must never be derived through the
 model under test, because a model bug would certify its own golden. That rule
 is sound and it does not scale: on a model with real transformation, deriving
-every key independently means reimplementing the model, and you end up with two
+every golden independently means reimplementing the model, and you end up with two
 implementations and no reason to trust either.
 
 This is the other half. A definition is checked ONCE, against the layer directly

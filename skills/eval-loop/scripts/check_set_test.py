@@ -103,7 +103,7 @@ class Report(unittest.TestCase):
         self.assertEqual(problems, [])
         text = "\n".join(notes)
         self.assertIn("no [model] repo: runs record no model git sha", text)
-        self.assertIn("runs score against the keys as stored", text)
+        self.assertIn("runs score against the goldens as stored", text)
 
     def test_a_truth_model_served_over_rest_needs_no_local_package(self):
         # A hosted run: keys are derived and verified on `<target>-opt`'s

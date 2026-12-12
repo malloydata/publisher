@@ -211,7 +211,7 @@ class OneGroup(unittest.TestCase):
         cs[2]["question"] = cs[3]["question"] = "Which five species were reported at the most sites in 2023?"
         cs[3]["question"] = "which five species were reported at the most sites in 2023"
         whats = [g["what"] for g in A.audit(cs)["gaps"] if g["check"] == "duplicates"]
-        self.assertEqual(whats, ["q0 and q1 have the same key query", "q2 and q3 ask nearly the same question"])
+        self.assertEqual(whats, ["q0 and q1 have the same golden query", "q2 and q3 ask nearly the same question"])
 
     def test_one_changed_slot_is_a_new_instance_not_a_duplicate(self):
         cs = self.one(2)
@@ -253,9 +253,9 @@ class Needs(unittest.TestCase):
         self.assertEqual((r["checks"]["needs"]["status"], r["checks"]["needs"]["detail"]),
                          ("note", {"names_checked": False}))
         self.assertEqual([(n["what"], n["fix"]) for n in r["notes"]], [
-            ("1 question(s) with a value answer key list no fields the answer needs (`expectedEntities`), "
+            ("1 question(s) with a value golden list no fields the answer needs (`expectedEntities`), "
              "so their search is never scored: d0",
-             "list the fields each key's query reads, as kind:source:field, in `expectedEntities.required`")])
+             "list the fields each golden's query reads, as kind:source:field, in `expectedEntities.required`")])
         r = A.audit(cs, declared={"orders": {"source:orders", "measure:order_count", "measure:region"}})
         self.assertEqual([n["what"] for n in r["notes"]][1:], [
             "a need names something the model does not have: dimension:orders:region: orders.region is "
@@ -287,7 +287,7 @@ class Cli(unittest.TestCase):
         rows[0]["golden"] = {"value": {"n": 1}}
         (d / "cases.jsonl").write_text("".join(json.dumps(c) + "\n" for c in rows))
         self.assertEqual(A.main(["--set", str(d)]), 0)
-        self.assertNotIn("golden", A.read_cases(d)[0])  # the key's value is never read
+        self.assertNotIn("golden", A.read_cases(d)[0])  # the golden's value is never read
         self.assertNotIn("1", str(A.read_cases(d)[0].get("key_query")))
         rows.append(case("h-x", "holdout", "fx", "rare"))
         (d / "cases.jsonl").write_text("".join(json.dumps(c) + "\n" for c in rows))
@@ -301,7 +301,7 @@ class Cli(unittest.TestCase):
             c["golden"] = {"canonicalQuery": "run: t -> { aggregate: n is count() }"}
         (d / "cases.jsonl").write_text("".join(json.dumps(c) + "\n" for c in rows))
         whats = [g["what"] for g in A.audit(A.read_cases(d))["gaps"] if g["check"] == "duplicates"]
-        self.assertEqual(whats, ["d0 and d1 have the same key query"])
+        self.assertEqual(whats, ["d0 and d1 have the same golden query"])
 
     def test_a_line_that_is_not_a_case_refuses_the_audit(self):
         import contextlib

@@ -1,6 +1,6 @@
 {
  "gates": {
-  "doubted_target": "a target whose key the judge doubted in the baseline check",
+  "doubted_target": "a target whose golden the judge doubted in the baseline check",
   "judge_mixed": "more than 10% of answers got mixed verdicts in the judge check",
   "leaked_golden": "an edit that states a working question's answer",
   "max_repairs": "more than 2 repairs in one workflow run",
@@ -46,7 +46,7 @@
  },
  "owners": {
   "agent-skill": "The agent\u2019s guidance (a skill)",
-  "dataset": "A person: the question, its key or its rubric",
+  "dataset": "A person: the question, its golden or its rubric",
   "model": "The model",
   "package-skill": "The package\u2019s guide, in the model\u2019s repository",
   "publisher": "Publisher itself",
@@ -91,11 +91,11 @@
   },
   "doubted_golden": {
    "result": "undecided",
-   "words": "the judge doubted the answer key of a question the decision hinges on: a person must check that key before the candidate can be decided"
+   "words": "the judge doubted the golden of a question the decision hinges on: a person must check that golden before the candidate can be decided"
   },
   "golden_read": {
    "result": "undecided",
-   "words": "not measured: an agent of the run read a held-out answer key"
+   "words": "not measured: an agent of the run read a held-out golden"
   },
   "holdout_held": {
    "result": "dropped",

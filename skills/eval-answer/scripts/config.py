@@ -415,7 +415,7 @@ class Config:
 
     def optimization_dir(self) -> pathlib.Path:
         """The optimization package: production history, eval runs, both models
-        and both apps. Never inside the served package: it holds the answer key."""
+        and both apps. Never inside the served package: it holds the golden."""
         return (self.get("optimization", "package_dir")
                 or self.workdir() / "packages" / f"optimization-{self.set_name}")
 

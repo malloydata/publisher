@@ -22,7 +22,7 @@ class Redo(unittest.TestCase):
         self.rec = root / "record"
         st = self.st = Store(self.rec, "p")
         w = pin.workload(self.set)
-        k = score_search.keys(self.set, w.id)
+        k = score_search.goldens(self.set, w.id)
         # The base misses customers.total_spend; the candidate returns it under a sibling source.
         m1 = measure_search.measure(w.items, fixtures.SUBJECT, w.id, fixtures.send)
         m2 = measure_search.measure(w.items, fixtures.SUBJECT, w.id, alias_send)

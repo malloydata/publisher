@@ -32,9 +32,9 @@ given:
     python3 check_judge.py --set <set-dir> --repeat 3
 
 Two things it reports besides pass and fail. A fixture with no `goldenRevision`
-is not pinned to an answer key, so a golden repair changes what it asserts
+is not pinned to an golden, so a golden repair changes what it asserts
 without anyone noticing; one pinned to a revision the case has moved past is
-skipped rather than failed, because the judge did not regress, the key moved.
+skipped rather than failed, because the judge did not regress, the golden moved.
 And it counts fixtures by what they `protects`, against REQUIRED_CLASSES below:
 a file covering none of the classes a run's verdicts turn on is not yet a check
 on the judge, however many fixtures it holds.
@@ -170,7 +170,7 @@ def judge_sample(a: argparse.Namespace) -> int:
     near match is a change; a near match against "judges not sure" is not.
 
     The report holds verdicts and counts only, never the judge's reasons, which
-    quote the key.
+    quote the golden.
 
     The judge is the run's own (its `judgeModel`) unless --judge-model names
     another: a check of a different judge says nothing about this run's
@@ -375,7 +375,7 @@ def main(argv: list[str] | None = None) -> int:
             unresolved.append((f, "qid is no longer in cases.jsonl"))
             continue
         # A fixture is a human verdict about a prediction judged against ONE
-        # answer key. Repair the key and the verdict may be right about a
+        # golden. Repair the golden and the verdict may be right about a
         # question nobody is asking any more, so the fixture has to say which
         # revision it was settled against. Unpinned is reported and still run;
         # pinned-and-stale is skipped, because failing it would report the

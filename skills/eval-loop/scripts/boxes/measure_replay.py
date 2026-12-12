@@ -5,7 +5,7 @@ runs; no rows), and a Subject. Out: a Measurement holding, per query, the
 row the replay records for it: its times, the typical (median) time, a hash
 of its rows and the rows themselves (the first ROWS_KEPT), what answered it
 (`served_by`), how many rows its source held, and any error. It never reads
-a key and never scores.
+a golden and never scores.
 
 The timing of one query (`time_one`) and what it reads off each response
 are the query replay's own (`query_replay.py`): they were moved here, and

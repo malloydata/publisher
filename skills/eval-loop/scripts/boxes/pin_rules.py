@@ -6,7 +6,7 @@ instead of keeping a copy:
 
 - whether the server is ready to measure (`ready`): search answers the way it
   will for the whole run, and the model it serves is not stale;
-- which items go in (`items`): a question whose key cannot be scored is left
+- which items go in (`items`): a question whose golden cannot be scored is left
   out, by asking Key;
 - what identifies a run (`write_pins`): one writer for every runner's run.json.
 """
@@ -56,7 +56,7 @@ ERROR_ADVICE = {
                     "Publisher log for the cause, fix it and re-run"),
     "no-credential": ("the Publisher has no embedding key: the file named by "
                       "retrieval.embedding.credentialFile is missing, cannot "
-                      "be read, or holds no key. Write the key to it and "
+                      "be read, or holds no golden. Write the key to it and "
                       "re-run; no restart is needed"),
 }
 
@@ -78,8 +78,8 @@ class AuthRequired(Exception):
 def withheld_key_message(reason: str | None) -> str:
     """The stop message for a lexical result that says why it is lexical.
 
-    `credential-withheld`: the credential file says there is no key for now.
-    `vectors-rebuild-failed`: a key arrived, building the vectors with it
+    `credential-withheld`: the credential file says there is no golden for now.
+    `vectors-rebuild-failed`: a golden arrived, building the vectors with it
     failed, and the build waits to be tried again. Either way every search would
     be lexical until the operator acts, so the wait stops.
     """
@@ -90,7 +90,7 @@ def withheld_key_message(reason: str | None) -> str:
                 "Read the Publisher log, fix the provider, and re-run")
     return (f"the Publisher has no embedding key for now (retrieval_reason "
             f"{reason!r}), so every search would be lexical. Re-run once its "
-            f"credential file holds a key")
+            f"credential file holds a golden")
 
 
 def retrieval_error_message(reason: str | None) -> str:
@@ -121,7 +121,7 @@ def retrieval_of(payload: Any) -> tuple[str | None, str | None]:
     embedding model to name. A bare "lexical" from a server that names
     neither model stays "lexical": that is an old server that could answer
     so while a configured provider was still warming, and `ready` refuses it.
-    A "lexical" answer whose reason is "vectors-rebuilding" (a key arrived
+    A "lexical" answer whose reason is "vectors-rebuilding" (a golden arrived
     and the vectors are being built behind the index that answered) reads as
     "indexing", so `ready` waits for it.
     """
@@ -154,7 +154,7 @@ def index_reading(index: Any) -> tuple[str | None, str | None]:
     `ready` is semantic; `indexing` is indexing, with "embedded/total"; `error`
     carries its reason; `lexical` with no reason, and
     no index object at all, is a server with no embedding provider (mode None);
-    `lexical` with a reason is a provider that has no usable key now."""
+    `lexical` with a reason is a provider that has no usable golden now."""
     if not isinstance(index, dict) or index.get("status") is None:
         return None, None
     status, reason = index["status"], index.get("reason")
@@ -301,8 +301,8 @@ def ready(probe: Callable[[], tuple[str | None, str | None]] | None = None, *,
 def unscorable_reason(case: dict[str, Any]) -> str | None:
     """Why this question's key cannot be scored, as `golden_<status>`, or None.
 
-    No golden is `golden_missing`. Whether a key can be scored is Key's rule
-    (golden_rules.scorable); a key with no status reads as provisional."""
+    No golden is `golden_missing`. Whether a golden can be scored is Golden's rule
+    (golden_rules.scorable); a golden with no status reads as provisional."""
     from boxes import golden_rules
     golden = case.get("golden")
     if not golden:
@@ -314,7 +314,7 @@ def unscorable_reason(case: dict[str, Any]) -> str | None:
 def items(cases: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], dict[str, str]]:
     """(the questions to measure, {qid: why} for the ones left out).
 
-    A question whose key cannot be scored takes no verdict whatever the answer
+    A question whose golden cannot be scored takes no verdict whatever the answer
     says, so measuring it spends an answer for nothing: one was answered 13
     times in a night. When EVERY question is unscorable none is left out: that
     is a set being bootstrapped, whose answers are what keys get derived from.
@@ -330,8 +330,8 @@ def items(cases: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], dict[str, 
 
 # The pins every runner writes into run.json, whatever it measures, so any two
 # runs can be told apart by the same fields. A value may be null where the
-# runner cannot know it (a hosted server serves no model file), but the key is
-# always written: a missing key and an unknown value are different facts.
+# runner cannot know it (a hosted server serves no model file), but the golden is
+# always written: a missing golden and an unknown value are different facts.
 PIN_KEYS = ("runId", "started", "environment", "package", "modelPath",
             "datasetSha", "packageVersion", "packageSha", "servedRevision", "modelSha",
             "harnessVersion")

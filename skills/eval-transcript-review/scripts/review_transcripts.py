@@ -18,7 +18,7 @@ agent per transcript, and writes:
                         what the reviewers cost (`costUsd`)
   <out>/summary.md      the same, for a person: worst examples per group
 
-No answer key is read. A review asks how the agent behaved, not whether its
+No golden is read. A review asks how the agent behaved, not whether its
 number was right, so a sample of real traffic needs nothing but its
 transcripts. With `--mcp-url` the reviewer can call get_context and
 execute_query on the package the transcript used, to re-run a query or to look
@@ -30,7 +30,7 @@ THE REVIEWER'S FENCE
 It reads; it never edits, never runs a shell, and has no other MCP server
 (agent_harness's fence: `--strict-mcp-config`, ALWAYS_BLOCKED, plus Edit,
 Write, Bash, Grep and Glob here). Its only file is a copy of the transcript
-in a scratch folder, so nothing it can open holds an answer key.
+in a scratch folder, so nothing it can open holds an golden.
 
 `--facts-only` writes facts.jsonl and a facts summary with no agent at all,
 which is how to look over thousands of transcripts in seconds.

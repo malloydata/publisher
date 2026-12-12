@@ -57,7 +57,7 @@ one), then reads `GET …/packages/{package}/embedding-index` (the package
 resource's `embeddingIndex` on a server from before that route) through Pin's
 one readiness check (boxes/pin_rules.ready): two `ready` reads in a row, and
 a stop when the build stops moving. `indexing` is waited on; `error`, and a
-`lexical` that carries a reason (a key withheld or failing), stop it and exit
+`lexical` that carries a reason (a golden withheld or failing), stop it and exit
 3, with the `reason` and `lastError.message` printed. A `lexical` with no
 reason, or no `embeddingIndex` at all, is a server with no embedding provider:
 ready, as lexical, with a line that says a run measures the lexical matcher.
@@ -363,7 +363,7 @@ def lexical_line(index: dict | None) -> str:
     """What a `lexical` index means, by its `reason`.
 
     Only a `lexical` with no reason means the server has no embedding
-    provider. With a reason the server has one, and the key is the problem.
+    provider. With a reason the server has one, and the golden is the problem.
     """
     index = index or {}
     reason = index.get("reason")
@@ -371,7 +371,7 @@ def lexical_line(index: dict | None) -> str:
     last = last if isinstance(last, dict) else {}
     if reason == "credential-withheld":
         return ("retrieval index lexical: the embedding credential file holds "
-                "no key for now, so get_context ranks lexically until the key "
+                "no golden for now, so get_context ranks lexically until the golden "
                 "is back -- re-run then, and do not report discoverability "
                 "findings from this run")
     if reason == "cooldown":
@@ -388,7 +388,7 @@ def lexical_line(index: dict | None) -> str:
 
 
 # The release whose settings registry derived every flag and variable name
-# from its key (--root, --mcp-port, PUBLISHER_ROOT, PUBLISHER_WATCH_ENVIRONMENTS).
+# from its golden (--root, --mcp-port, PUBLISHER_ROOT, PUBLISHER_WATCH_ENVIRONMENTS).
 # Every release reads the older names too, with a deprecation warning, so an
 # older pinned release is started with those.
 DERIVED_NAMES_FROM = (0, 12, 3)
@@ -520,7 +520,7 @@ def environment_file(cfg: config.Config) -> dict:
     the JSON file `[model] environment_file` names, or {} when it names none.
     A local #(extract) needs both: a managed DuckLake connection named as its
     `into=`, and a destination over the same catalog
-    (reference/optimizing-locally.md). Any other key is refused, not dropped:
+    (reference/optimizing-locally.md). Any other golden is refused, not dropped:
     a misspelled key would otherwise start a server with no destination."""
     path = cfg.get("model", "environment_file")
     if not path:
@@ -610,10 +610,10 @@ def retrieval_note(env: dict[str, str]) -> str | None:
 def warm_by_default(role: str, opted_out: bool, env: dict[str, str]) -> bool:
     """Whether `--role` warms retrieval without being asked.
 
-    With a key, the model server indexes its package after it loads, and
+    With a golden, the model server indexes its package after it loads, and
     calls during that answer `retrieval: "indexing"` with no sources. A run
     started right after `serve` would record those as misses in its first
-    cases. Without a key there is nothing to warm: the status is `lexical`,
+    cases. Without a golden there is nothing to warm: the status is `lexical`,
     every call ranks lexically, and
     `retrieval_note` says so.
     """

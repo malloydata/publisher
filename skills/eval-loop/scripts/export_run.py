@@ -269,7 +269,7 @@ def rows_cases(run_id: str, dataset_sha: str | None, cases: list[dict]) -> list[
 
 
 # What the summary leaves out of the eval_runs row, and why: run.json carries
-# the judge's notes on doubted keys, and a slice's qids name cases.
+# the judge's notes on doubted goldens, and a slice's qids name cases.
 NOT_IN_SUMMARY = ("run_json", "slice_qids")
 SUMMARY_EXTRA = ("dev_passed", "dev_decided", "holdout_passed", "holdout_decided",
                  "test_passed", "test_decided", "diagnose_cost_usd", "weighted_ms")
@@ -518,7 +518,7 @@ def main(argv: list[str] | None = None) -> int:
     for t, info in m["tables"].items():
         print(f"{info['rows']:>6} rows  {info['bytes']:>9} bytes  {out / info['file']}  -> {info['name']}")
     print(f"manifest: {out / 'manifest.json'}")
-    print("These files hold the answer key and the transcripts. Load them only where the "
+    print("These files hold the golden and the transcripts. Load them only where the "
           "agent under test cannot read them (reference/sharing-runs.md).")
     return 0
 

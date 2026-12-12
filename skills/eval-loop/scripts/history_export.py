@@ -21,7 +21,7 @@ column cast to the type the local model reads it as. The tables and the app
 are then the same locally and hosted.
 
 Load the tables, then publish that package into an environment of its own: the
-tables hold verdicts, production answers and the answer key.
+tables hold verdicts, production answers and the golden.
 """
 from __future__ import annotations
 import sys as _sys; _sys.dont_write_bytecode = True  # a host may mount this package read-only
@@ -90,7 +90,7 @@ def write_hosted(opt: pathlib.Path, database: str) -> pathlib.Path:
     meta["name"] = f"{opt.name}-hosted"
     meta["description"] = ("How the served package does in production and what the optimization loop "
                            f"tried, read from database `{database}`. Holds verdicts, production "
-                           "answers and the answer key, so it lives in an environment of its own.")
+                           "answers and the golden, so it lives in an environment of its own.")
     (pkg / "publisher.json").write_text(json.dumps(meta, indent=1) + "\n")
     for m in MODELS:
         # Rendered first: the template's reads are placeholders until then.

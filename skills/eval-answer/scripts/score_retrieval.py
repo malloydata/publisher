@@ -647,8 +647,8 @@ def cascade(rows: list[dict[str, Any]]) -> dict[str, int]:
 # was right. It leads every quality report, before the pass rate, because the
 # groups have different owners. `missed_wrong` is a retrieval or documentation
 # gap the model owner can fix. `found_wrong` is the answerer's construction or
-# reading of what it had. `missed_right` was right without something the key
-# names: by luck, or because the key names more than the answer needs. The
+# reading of what it had. `missed_right` was right without something the golden
+# names: by luck, or because the golden names more than the answer needs. The
 # history model (eval-loop/scripts/history_model.py) groups an answer by the
 # same codes in SQL. Unlike `cascade`, coverage does not gate it.
 SPLIT = {
@@ -657,7 +657,7 @@ SPLIT = {
     "missed_right": "search missed something, answer right anyway",
     "missed_wrong": "search missed something, answer wrong",
 }
-# Not one of the four: the key names no entity, or a get_context response was
+# Not one of the four: the golden names no entity, or a get_context response was
 # not recorded (recall None), so whether search found everything is unknown.
 # Never counted as found.
 NOT_CHECKABLE = "not_checkable"
@@ -681,7 +681,7 @@ def split_counts(rows) -> dict[str, Any]:
     four together), `found` (the first two) and `mean_recall`: over the
     checked answers, the share of the needed entities search delivered. A
     row may carry two more items, the needs search found and the needs the
-    key names (score_case's n_found, n_required); then `entities_found` and
+    golden names (score_case's n_found, n_required); then `entities_found` and
     `entities_needed` pool them over the checked answers. A fifth item, the
     needs found under their exact id (n_found_exact), pools as
     `entities_found_exact`: the headline share, with the credited one beside it."""
@@ -731,7 +731,7 @@ def split_line(c: dict[str, Any], noun: str = "question") -> str:
     unknown = c.get(NOT_CHECKABLE) or 0
     if not c.get("checked"):
         return ("Search was not checked: " + (
-            f"for the {n(unknown)} scored, the key names no entity or no search response was recorded."
+            f"for the {n(unknown)} scored, the golden names no entity or no search response was recorded."
             if unknown else "no answer was scored."))
     missed = c["missed_right"] + c["missed_wrong"]
     if c.get("entities_needed") and c.get("entities_found_exact") is not None:
@@ -756,7 +756,7 @@ def split_line(c: dict[str, Any], noun: str = "question") -> str:
         line += (f" For the other {missed} it missed something; "
                  f"{c['missed_right']} of those {were(c['missed_right'])} right anyway.")
     if unknown:
-        line += (f" {n(unknown)} could not be checked: the key names no entity, "
+        line += (f" {n(unknown)} could not be checked: the golden names no entity, "
                  f"or a search response was not recorded.")
     return line
 

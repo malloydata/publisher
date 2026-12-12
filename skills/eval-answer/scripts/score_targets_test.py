@@ -308,7 +308,7 @@ class EndToEnd(unittest.TestCase):
                     ["--events", ev, "--cases", cs]), 0)
         text = out.getvalue()
         self.assertIn("1. asked?     1 of 1 golden targets asked for", text)
-        self.assertIn("2. returned?  over the 1 asked targets with a key: "
+        self.assertIn("2. returned?  over the 1 asked targets with a golden: "
                       "recall 100% exact (100% credited), precision 100%", text)
         self.assertIn("3. correct?   1 of 1 decided", text)
 

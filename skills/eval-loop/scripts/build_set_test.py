@@ -52,12 +52,12 @@ class Choose(unittest.TestCase):
         self.assertEqual(left, {})
 
     def test_at_least_five_controls_and_unkeyed_or_undecided_groups_are_counted_not_used(self):
-        turns = [t("w", "wrong")] + [t(f"r{i}", f"right {i}") for i in range(7)] + [t("u", "open"), t("n", "nokey")]
+        turns = [t("w", "wrong")] + [t(f"r{i}", f"right {i}") for i in range(7)] + [t("u", "open"), t("n", "nogolden")]
         judged = [j("w", "False", "X")] + [j(f"r{i}", "True") for i in range(7)] + [j("u", ""), j("n", "True")]
         k = keys("w", "u", *(f"r{i}" for i in range(7)))
         got, left = bs.choose(bs.groups(turns, judged, k, {}), k, 100)
         self.assertEqual(sum(g["role"] == "control" for g in got), 5)
-        self.assertEqual(left, {"no verified key": 1, "judged, undecided": 1})
+        self.assertEqual(left, {"no verified golden": 1, "judged, undecided": 1})
 
     def test_a_group_right_one_day_and_wrong_another_is_a_failure_tagged_mixed(self):
         turns = [t("a", "brand revenue"), t("b", "Brand  revenue")]

@@ -11,7 +11,7 @@ production quality number. Each night, N turns not yet judged are drawn from
 to `prod_judgments`. The history model's quality rate is computed from those
 rows, so it measures production, not the eval set.
 
-A production turn comes with no answer key. This script does not make one and
+A production turn comes with no golden. This script does not make one and
 does not judge; both are existing steps an agent runs between the two verbs:
 
 1. `pick` draws the sample and writes it as an eval set of its own at
@@ -25,7 +25,7 @@ does not judge; both are existing steps an agent runs between the two verbs:
    to the judging run's `artifacts/<qid>/answerer.jsonl`; otherwise
    `fetch_transcripts.py` fetches it. Build a production transcript at tier
    T2 (the answer was logged, the agent's isolation was not): the production
-   agent was never isolated from an answer key, and T3 voids every turn for
+   agent was never isolated from an golden, and T3 voids every turn for
    want of the start-up event a local answerer writes.
 2. The agent derives each case's golden from the data (skill:eval-import),
    then runs `eval.py run --set <judging set> --label <label> --rejudge` to
@@ -44,12 +44,12 @@ WHAT IS DRAWN
 
 - **Groups, not turns.** Turns asking the same question are one group
   (case and spacing ignored; a follow-up groups only with turns that asked it
-  after the same earlier question). The key is derived once per group, and up
+  after the same earlier question). The golden is derived once per group, and up
   to `--per-group` of its turns (default 3) are judged against it, because
   the same question can be answered right on one day and wrong on another.
   The group's other turns are shared out among the judged ones in turn and
   carry their verdict (`sampled_because: carried`, `judged_turn` naming the
-  one judged). A demo prompt asked 45 times costs one key and three judge
+  one judged). A demo prompt asked 45 times costs one golden and three judge
   calls, and weighs 45 in the quality rate.
 - **Signals first.** A group where the person's next message corrected the
   answer, or asked the same question again, is drawn before the rest. The
@@ -233,7 +233,7 @@ def judging_config(cfg: Any, dir_: pathlib.Path) -> dict[str, Any]:
     return out
 
 
-# What a judging set takes from the set it samples for: where its keys
+# What a judging set takes from the set it samples for: where its goldens
 # re-derive, which model they describe, and the conventions the judge reads.
 INHERITED = ("truthPackage", "truthModel", "targetPackage", "targetModelPath", "conventions")
 
@@ -241,7 +241,7 @@ INHERITED = ("truthPackage", "truthModel", "targetPackage", "targetModelPath", "
 def held_keys(parent: pathlib.Path) -> dict[str, dict[str, Any]]:
     """The parent set's verified goldens, by question (case and spacing
     ignored). A production turn asking a question the set already keys is
-    judged against that key, so an agent derives keys only for new ones."""
+    judged against that golden, so an agent derives keys only for new ones."""
     path = parent / "cases.jsonl"
     if not path.is_file():
         return {}
@@ -256,13 +256,13 @@ def held_keys(parent: pathlib.Path) -> dict[str, dict[str, Any]]:
 def write_set(dir_: pathlib.Path, label: str, chosen: list[dict[str, Any]],
               cfg_data: dict[str, Any], parent: pathlib.Path | None = None,
               notes: dict[str, dict[str, Any]] | None = None) -> int:
-    """Write the judging set. Returns how many cases took a key from `parent`."""
+    """Write the judging set. Returns how many cases took a golden from `parent`."""
     dir_.mkdir(parents=True, exist_ok=True)
     (dir_ / "eval.json").write_text(json.dumps(cfg_data, indent=1) + "\n")
     meta = {"name": f"production-{label}", "datasetVersion": 1,
             "description": "Production turns drawn for judging by judge_sample.py. "
                            "Each case's source is the turn id. A question the sampled set "
-                           "already keys takes that verified key; the rest are derived."}
+                           "already keys takes that verified golden; the rest are derived."}
     keys: dict[str, dict[str, Any]] = {}
     if parent is not None:
         if (parent / "set.json").is_file():
@@ -298,7 +298,7 @@ def write_set(dir_: pathlib.Path, label: str, chosen: list[dict[str, Any]],
 def share_keys(set_dir: pathlib.Path) -> tuple[int, int]:
     """Give every case of a group the verified key derived on its first case
     (`sourceFields.keyHere`), with its expected entities and derivation
-    record. Returns (cases given a key, groups whose first case has none)."""
+    record. Returns (cases given a golden, groups whose first case has none)."""
     cases = ledger.read_cases(set_dir)
     keyed = {(c.get("sourceFields") or {}).get("group"): c for c in cases
              if (c.get("sourceFields") or {}).get("keyHere")
@@ -323,7 +323,7 @@ def share_keys(set_dir: pathlib.Path) -> tuple[int, int]:
             (set_dir / "gold" / f"{c['qid']}.json").write_text(json.dumps(rec, indent=1) + "\n")
         given += 1
     (set_dir / "cases.jsonl").write_text("".join(json.dumps(c) + "\n" for c in cases))
-    ledger.seal_set(set_dir)  # written whole: the held-out keys go back to the sealed folder
+    ledger.seal_set(set_dir)  # written whole: the held-out goldens go back to the sealed folder
     return given, len(missing)
 
 
@@ -363,7 +363,7 @@ def judgments(run: pathlib.Path, cases: list[dict[str, Any]], now: str) -> list[
     judge, metric = meta.get("judgeVersion"), metric_version(meta)
     scores = {e.get("qid"): e for e in events if e.get("kind") == "score"}
     attempts = {e.get("qid"): e for e in events if e.get("kind") == "attempt"}
-    # Did get_context deliver what the key's query used: recall over the
+    # Did get_context deliver what the golden's query used: recall over the
     # case's expectedEntities, scored from the transcript's tool calls.
     recall: dict[str, float] = {}
     for c in cases:
@@ -408,7 +408,7 @@ def judgments(run: pathlib.Path, cases: list[dict[str, Any]], now: str) -> list[
                "key_kind": (c.get("golden") or {}).get("kind"),
                "retrieval_recall": round(r, 4) if r is not None else None}
         out.append(row)
-        # The rest of the group: same question, same key, same verdict.
+        # The rest of the group: same question, same golden, same verdict.
         for m in sf.get("members") or []:
             if m != c["source"]:
                 out.append({**row, "turn_id": m, "sampled_because": "carried",
@@ -424,7 +424,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--n", type=int, default=None,
                     help="question groups to draw ([optimization] judge_sample)")
     ap.add_argument("--per-group", type=int, default=3,
-                    help="turns of one group judged against its one key")
+                    help="turns of one group judged against its one golden")
     ap.add_argument("--without-diagnosis", action="store_true",
                     help="collect: keep wrong answers the run has not diagnosed, with no reason")
     a = ap.parse_args(argv)
@@ -456,7 +456,7 @@ def main(argv: list[str] | None = None) -> int:
         if have < len(chosen):
             print(f"  {len(chosen) - have} need fetch_transcripts.py --set {set_dir} --out {run}")
         print(f"{keyed} of {len(chosen)} ask a question the set already keys and took its "
-              f"verified key")
+              f"verified golden")
         print(f"next: derive a golden for each case with sourceFields.keyHere and no golden "
               f"(skill:eval-import), then\n"
               f"  python3 eval.py judge-sample share-keys --set {a.set_dir} --label {a.label}\n"
@@ -468,7 +468,7 @@ def main(argv: list[str] | None = None) -> int:
     if a.verb == "share-keys":
         given, missing = share_keys(set_dir)
         print(f"{given} case(s) took their group's key"
-              + (f"; {missing} group(s) have no verified key on their first case yet" if missing else ""))
+              + (f"; {missing} group(s) have no verified golden on their first case yet" if missing else ""))
         return 0
     if not (run / "run.json").is_file():
         raise SystemExit(f"No judging run at {run}. Fix: eval.py run --set {set_dir} "
