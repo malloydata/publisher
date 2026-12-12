@@ -53,6 +53,7 @@ import {
 import {
    BadRequestError,
    BuildPlanRefreshingError,
+   ConflictError,
    ConnectionNotFoundError,
    DatabaseBusyError,
    DestinationNotFoundError,
@@ -3793,6 +3794,20 @@ export class Environment {
                : fn(),
          );
       return locked(async () => {
+         // Re-read under the locks: a version deleted and published again
+         // under the same id while this request waited is other content,
+         // and a location named for the content resolved before is not its.
+         if (versions) {
+            const now = await versions.getVersion(
+               packageName,
+               version.versionId,
+            );
+            if (now.contentHash !== version.contentHash) {
+               throw new ConflictError(
+                  `Version ${version.versionId} of package ${packageName} was published again while this reload waited; send it again.`,
+               );
+            }
+         }
          const restoreLocation = inputs.contractLocation
             ? await this.recordVersionContractLocation(
                  packageName,
