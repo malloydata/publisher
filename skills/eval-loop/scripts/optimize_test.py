@@ -122,6 +122,13 @@ class OptimizeBase(record_test.Base):
         st.save()
         return True
 
+    def seal_a_holdout(self):
+        """One sealed holdout golden for the conductor to read: a set of working
+        questions only has no held-out golden (golden_audit.holds_held_out)."""
+        (self.set / "held-out").mkdir(exist_ok=True)
+        (self.set / "held-out" / "cases.jsonl").write_text(
+            json.dumps({"qid": "h1", "split": "holdout", "golden": GOLD}) + "\n")
+
     def agent(self, words):
         def flag(f):
             return words[words.index(f) + 1]
@@ -131,6 +138,7 @@ class OptimizeBase(record_test.Base):
         calls = []
         if role == "conductor" and req.get("task") == "candidate":
             if self.read_held_out:
+                self.seal_a_holdout()
                 calls.append({"type": "tool_use", "id": "toolu_h", "name": "Read",
                               "input": {"file_path": str(self.set / "held-out" / "cases.jsonl")}})
             n = sum(1 for r in self.agent_calls if r.get("task") == "candidate")
@@ -305,6 +313,7 @@ class OptimizeTest(OptimizeBase):
             req = json.loads(pathlib.Path(words[words.index("--request") + 1]).read_text())
             if req.get("task") != "candidate":
                 return self.agent(words)
+            self.seal_a_holdout()
             read = {"type": "tool_use", "id": "toolu_h", "name": "Read",
                     "input": {"file_path": str(self.set / "held-out" / "cases.jsonl")}}
             pathlib.Path(words[words.index("--transcript") + 1]).write_text(
@@ -323,6 +332,7 @@ class OptimizeTest(OptimizeBase):
             req = json.loads(pathlib.Path(words[words.index("--request") + 1]).read_text())
             if req.get("task") != "candidate":
                 return self.agent(words)
+            self.seal_a_holdout()
             calls = [{"type": "tool_use", "id": "toolu_d", "name": "Bash", "input": {"command": "R decide"}},
                      {"type": "tool_use", "id": "toolu_h", "name": "Read",
                       "input": {"file_path": str(self.set / "held-out" / "cases.jsonl")}}]
