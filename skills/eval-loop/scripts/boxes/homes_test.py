@@ -33,7 +33,7 @@ HOMES = {
                     "delivered", "best_route", "SEARCH_SPLIT", "SEARCH_OUTCOME", "search_group",
                     "search_group_sql", "MEASURED_GAPS", "miss_cause", "ROWS_SHA_DIGITS",
                     "FLOAT_REL_TOL", "rows_close", "canon_coarse", "SCORE_LINE", "NONE_DECIDED", "SCORE_TRIES", "TRIES_WORDS", "score_parts",
-                    "score_line", "ANSWER_OUTCOMES", "answer_outcome"],
+                    "score_line", "ANSWER_OUTCOMES", "answer_outcome", "SEARCH_STATUS_WORDS"],
     "diagnose_rules": ["OWNERS", "OWNER_WORDS", "OWNERS_BY_KIND", "REVIEW_OWNERS", "REPORTED_ONLY", "ANSWER_OWNER",
                        "answer_owner", "NEVER_ASKED_OWNER", "never_asked_owner", "COMPONENTS", "STORED_CODES", "owner_for",
                        "finding_key", "FLIP_CLASSES", "FLIP_OWNER", "FLIP_DIMENSIONS", "flip_owner", "flip_class",

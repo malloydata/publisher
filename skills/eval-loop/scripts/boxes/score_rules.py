@@ -336,6 +336,19 @@ NOT_CHECKABLE = "not_checkable"
 # No verdict, or one whose golden the judge says is wrong: outside the split
 # and outside the search totals.
 NOT_SCORED = "not_scored"
+# A question's status at the search check (boxes/score_search.py STATUSES and
+# undecided), as the history app names and explains it. Found is ready or
+# shaky (boxes/search_loop.FOUND).
+SEARCH_STATUS_WORDS = {
+    "ready": {"label": "found", "words": "every field the question needs came back under its own name, and each "
+                                        "search's first result was a field it needs"},
+    "shaky": {"label": "shaky", "words": "every field it needs came back, but some only under another source or "
+                                        "named in a description, or a search's first result was a field it does "
+                                        "not need. It counts as found"},
+    "miss": {"label": "missed", "words": "a field it needs did not come back"},
+    "undecided": {"label": "not judged", "words": "the search failed, or its golden names no field, so search "
+                                                  "could not be judged"},
+}
 SEARCH_OUTCOME = {"pass": "right", "fail": "wrong", "neither": "neither"}
 
 
