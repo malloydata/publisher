@@ -17,8 +17,9 @@ class Outcomes(unittest.TestCase):
                        0.75, 1.0)
         d = decide.decide(c, decide.SEARCH_RULE, ["a"], "cd-1")
         self.assertEqual(d.result, "kept")
-        self.assertEqual(d.reason, "kept: every aimed item improved (1); no item went from ready or shaky "
-                                   "to miss; recall exact held (0.750 -> 1.000)")
+        self.assertEqual(d.reason, "kept: every item judged on both sides or neither; every aimed item "
+                                   "improved (1); no item went from ready or shaky to miss; recall exact held "
+                                   "(0.750 -> 1.000)")
         self.assertEqual(d.lost, [])
 
     def test_dropped_names_each_failed_condition_and_every_item_lost(self):
@@ -31,11 +32,17 @@ class Outcomes(unittest.TestCase):
         self.assertEqual(d.lost, ["b", "c"])
 
     def test_undecided_says_what_is_missing(self):
-        c = comparison([("a", "undecided", None)], [("a", "ready", 1.0)], 1.0, None)
+        c = comparison([("a", "miss", 0.0)], [("a", "ready", 1.0)], 0.0, None)
         d = decide.decide(c, decide.SEARCH_RULE, ["a"], "cd-1")
         self.assertEqual(d.result, "undecided")
-        self.assertEqual(d.reason, "undecided: aimed items not judged on both sides: a; "
-                                   "recall exact is missing on the candidate")
+        self.assertEqual(d.reason, "undecided: recall exact is missing on the candidate")
+
+    def test_an_item_judged_on_one_side_only_is_undecided_whatever_else_failed(self):
+        c = comparison([("a", "undecided", None), ("b", "ready", 1.0)], [("a", "ready", 1.0), ("b", "miss", 0.0)],
+                       1.0, 0.0)
+        d = decide.decide(c, decide.SEARCH_RULE, [], "cd-1")
+        self.assertEqual(d.result, "undecided")
+        self.assertEqual(d.reason, "undecided: 1 item(s) judged on one side only: a; measure that side again")
 
 
 if __name__ == "__main__":

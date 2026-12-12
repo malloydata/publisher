@@ -73,7 +73,8 @@ back), or `undecided` (the request failed, or there is no key). An
 undecided item still counts in `items`. The total `recall_exact` is the
 search-only run's own number.
 
-The keep rule is `decide.SEARCH_RULE`, written as data: the aimed items
+The keep rule is `decide.SEARCH_RULE`, written as data: every item is judged on
+both sides or neither (else the decision is undecided), the aimed items
 improve (with none named, exact recall rises), no `ready` or `shaky` item
 becomes a `miss`, and exact recall does not fall.
 
@@ -95,7 +96,7 @@ python3 box.py pin       --set <set> --record <dir> --check <workload id>
    `STATUSES`, best first. Every verdict has a `status` and a `score` (higher
    is better, or None).
 3. Add its keep rule to `decide.RULES`, using the checks Decide has
-   (`aimed_gained`, `no_move`, `total`). Add a check only when no rule can be
+   (`all_judged`, `aimed_gained`, `no_move`, `total`). Add a check only when no rule can be
    written without one.
 4. Register it in `box.py` (`MEASURES`, `SCORERS`), and add to
    `record.BOX_INSTRUMENTS`.

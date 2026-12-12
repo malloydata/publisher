@@ -1,7 +1,11 @@
 """Decide: a Comparison and a keep rule in, a Decision out. Pure.
 
 A keep rule is data: a name and a list of conditions. Each condition names
-one of three checks, which read only the comparison:
+one of four checks, which read only the comparison:
+
+  all_judged    no item is judged on one side only (moved `undecided`). The
+                totals of two sides are over the items each could judge, so
+                they compare only when those are the same items.
 
   aimed_gained  every item the candidate aimed at moved `gained`. With no
                 aimed items, the `otherwise` total check applies instead.
@@ -10,11 +14,13 @@ one of three checks, which read only the comparison:
                 `held` (not lower).
 
 Each condition holds, fails, or cannot be read (a total is missing, or an
-aimed item is undecided or not in the comparison). The result:
+aimed item is undecided or not in the comparison). A condition marked
+`required` must be read before any other counts. The result:
+  undecided  a required condition could not be read, or none failed and
+             one could not be read; the reason says what is missing.
+             Decide never measures to fill it.
   dropped    a condition failed. The reason names each failed condition
              and every item that moved `lost`.
-  undecided  none failed and one could not be read; the reason says what
-             is missing. Decide never measures to fill it.
   kept       every condition held.
 
 RULES holds one rule per instrument. This slice has the search check's.
@@ -30,6 +36,7 @@ SEARCH_RULE: dict[str, Any] = {
     "name": "search_check_keep",
     "instrument": "search",
     "conditions": [
+        {"name": "every_item_judged", "check": "all_judged", "required": True},
         {"name": "aimed_items_improve", "check": "aimed_gained",
          "otherwise": {"total": "recall_exact", "op": "rose"}},
         {"name": "no_found_item_lost", "check": "no_move", "from": ["ready", "shaky"], "to": ["miss"]},
@@ -72,6 +79,11 @@ def evaluate(cond: dict[str, Any], c: values.Comparison, aims: list[str]) -> tup
         if unread:
             return None, f"aimed items not judged on both sides: {', '.join(unread)}"
         return True, f"every aimed item improved ({len(aims)})"
+    if check == "all_judged":
+        one = [i["qid"] for i in c.items if i["moved"] == "undecided"]
+        if one:
+            return None, f"{len(one)} item(s) judged on one side only: {', '.join(one)}; measure that side again"
+        return True, "every item judged on both sides or neither"
     if check == "no_move":
         hit = [i["qid"] for i in c.items
                if i["base_status"] in cond["from"] and i["candidate_status"] in cond["to"]]
@@ -80,7 +92,7 @@ def evaluate(cond: dict[str, Any], c: values.Comparison, aims: list[str]) -> tup
             return False, f"{len(hit)} item(s) went from {frm} to {to}"
         return True, f"no item went from {frm} to {to}"
     raise ValueError(f"Invalid keep rule condition {cond.get('name')!r}: unknown check {check!r}. "
-                     f"Fix: use aimed_gained, no_move or total.")
+                     f"Fix: use all_judged, aimed_gained, no_move or total.")
 
 
 def decide(c: values.Comparison, rule: dict[str, Any], aims: list[str] | None = None,
@@ -94,7 +106,11 @@ def decide(c: values.Comparison, rule: dict[str, Any], aims: list[str] | None = 
         held, detail = evaluate(cond, c, aims)
         conds.append({"name": cond["name"], "held": held, "detail": detail})
     lost = moves(c, "lost")
-    if any(x["held"] is False for x in conds):
+    unread = [x for x, cond in zip(conds, rule["conditions"]) if cond.get("required") and x["held"] is None]
+    if unread:
+        result = "undecided"
+        reason = "undecided: " + "; ".join(x["detail"] for x in unread)
+    elif any(x["held"] is False for x in conds):
         result = "dropped"
         reason = "dropped: " + "; ".join(x["detail"] for x in conds if x["held"] is False)
         if lost:
