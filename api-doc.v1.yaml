@@ -6719,9 +6719,20 @@ components:
               instead (`ExtractFindingCode`). With a generation bound at its
               current address in the manifest bound at (re)load, an extract
               carrying a finding from the origin's state stays `bound` and keeps serving that generation, with
-              `finding` set and a package warning naming it, and the next
-              build fails without changing what serves. Such an extract is
-              not a `refusedSources` entry.
+              `finding` set and a package warning naming it. Its next build
+              is not attempted when the finding is its load's column
+              prediction's (the build plan marks it refused), and fails when
+              its origin still cannot be reached or described. Under a host's
+              run, whose manifest keeps naming that generation, neither
+              changes what serves; a standalone run of every source that
+              does not build it (it skips it, or its build fails) writes no
+              entry for it, so once that manifest binds it is `refused` while
+              a load still finds the finding, while a standalone run of named
+              sources carries its entry forward unless the run attempts to
+              build it (a build of it that fails drops the entry too). Such an
+              extract is a
+              `refusedSources` entry only when its column prediction refused
+              it, since the build plan then never builds it.
             * `expired`: the bound generation's `dataAsOf` is older than
               `freshnessMaxSeconds`. Readers fail 409 `EXTRACT_EXPIRED` until
               a newer generation binds.
@@ -11124,7 +11135,10 @@ components:
       description: "A loaded version's materialized items (each `#(materialize)` or `#@ persist` source, `#@ persist` view
         or named query, and `#(rollup)`) as counts by `state`, and the items queries are not answered from a table for
         right now (any not `bound`, or bound and answered live), each with its reason code. The same shape and values as
-        v0's `PackageStatusEntry.materializationDigest`, without v0's `tier`, which is always `database` there. Absent when the version materializes nothing."
+        v0's `PackageStatusEntry.materializationDigest`, except that a `reason` is spelled UPPER_SNAKE (v0's
+        `build_failed` and `extract_reader_stored` are `BUILD_FAILED` (name pending: Kyle) and `EXTRACT_READER_STORED`
+        here), and without v0's
+        `tier`, which is always `database` there. Absent when the version materializes nothing."
       required:
         - mode
         - counts
@@ -11207,12 +11221,12 @@ components:
                 description: "How queries on it are answered right now: `serves`, from its table; `after_build`, live
                   until a build binds one; `live`, live for `reason`; `extract`, a refused item with no table of its
                   own whose queries are answered from the extract it reads, never live (`reason`
-                  `extract_reader_stored`); `not_judged`, no serve verdict was computed. v0's
+                  `EXTRACT_READER_STORED`); `not_judged`, no serve verdict was computed. v0's
                   `MaterializationItem.serves`."
               reason:
                 type: string
-                description: A refusal's reason, `build_failed`, or the serve verdict's reason; absent for an item simply
-                  awaiting its build.
+                description: "A refusal's reason, `BUILD_FAILED` (name pending: Kyle), or the serve verdict's reason; absent
+                  for an item simply awaiting its build."
 
     VersionStatus:
       type: object

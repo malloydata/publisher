@@ -10,7 +10,7 @@ materialization values change, and a few package shapes build, refuse or fail th
 This guide lists every change by who has to act:
 
 1. [Package authors](#1-package-authors-models): what a model now builds, refuses or warns.
-2. [API clients and hosts](#2-api-clients-and-hosts): materialization values in responses.
+2. [API clients and hosts](#2-api-clients-and-hosts): materialization values and response fields.
 3. [Operators](#3-operators): materialization metrics and rebuilds.
 4. [Check before you upgrade](#4-check-before-you-upgrade): find what changes first.
 
@@ -19,8 +19,10 @@ Each row cites the pull request that made the change. The release notes on the
 
 ## What 0.25.0 includes
 
-Every change below has merged to `main` and ships in 0.25.0. Each row cites the pull request that
-made it: #2395.
+Every change below has merged to `main` and ships in 0.25.0. This guide is filled in as changes
+merge, so a section with no rows is not yet a statement that nothing changed there: until the
+release, the [Next release](https://github.com/malloydata/publisher/issues/2227) issue's notes are
+the full list. Each row cites the pull request that made it: #2395, #2485.
 
 ## 1. Package authors (models)
 
@@ -65,6 +67,12 @@ has the detail.
 | `storedColumns` of a `#@ persist` source's build plan entry | Listed every field of the source, the dimensions its `extend` computes at read included | Lists only the columns its build writes (the same set as its planned columns); a dimension the `extend` computes is no longer listed, since the table never held it | #2395 |
 | `OmittedSource.reason` for a `#@ persist` source's failed planning | `persist_companion_failed` | `materialize_companion_failed`; `persist_companion_failed` is removed from the spec, the docs and the `publisher_materialization_plan_omitted_total` metric's `reason` values | #2395 |
 
+### Response fields
+
+| Field | 0.24.x | 0.25.0 | What to do | PR |
+| --- | --- | --- | --- | --- |
+| `cause` on a 503 `QUERY_RESOURCES_EXHAUSTED` body (REST), and in an MCP tool error's `details` | Absent: the one reason covered both a query that ran out of memory and one whose spill to disk a package sandbox refused | `memory` (DuckDB ran out of the memory available to the query, which the queries on one instance share, so a query that fits alone can get it; also when a spill outgrew the space it may use) or `spill_refused` (the query needed to spill to disk, and a package's sandboxed DuckDB may not), a stable set | Nothing required. A client that advises its user can branch on it. For either cause, retrying unchanged succeeds only if other queries were holding the memory (for a `memory` from a spill that outgrew its temp space, the spill space); otherwise narrow the query or ask the operator to raise the limit the message names | #2485 |
+
 ## 3. Operators
 
 ### Materialization metrics and rebuilds
@@ -95,3 +103,5 @@ has the detail.
    `SourceMaterialization.origin` / `kind`**, or match `persist-not-built`, `persist-invalid`,
    `persist-not-materializable` or `persist_companion_failed`, and move them to the values in
    section 2.
+4. **Clients that advise users on a 503 `QUERY_RESOURCES_EXHAUSTED`** can branch on its new `cause`
+   field (section 2); no client change is required.
