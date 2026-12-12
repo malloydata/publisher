@@ -143,7 +143,7 @@ step changes the model's code, an agent makes the change and a script checks it.
 | Diagnose | Why an answer flipped between two runs | Script for "the run failed" (`diagnose_rules.failed_run`); agent for the rest (`flip_triage.py`) | Which reading an answer took is judgement; a failed run is a fact. |
 | Propose | Edit the model or a package skill for quality | Agent (the conductor, or `eval.py improve`); script checks the candidate (`propose_rules.check_candidate`) | An edit is judgement. |
 | Propose | Choose which stored tables to try | Script (`simulate.py`) | A forecast from timings and sizes. |
-| Propose | Write the stored-table annotation into the model | Agent, which then loads the package without building (`eval.py simulate --candidate`) and fixes what it names; `R candidate --option` checks only that the option exists | An edit to model code. |
+| Propose | Write the stored-table annotation into the model | Agent, which then loads the package without building (`eval.py simulate --candidate`) and fixes what it names; `R candidate --option` checks only that the option exists. `propose_rules.option_mismatch` compares the tables the edit declares with the option's kind, source and grain; R does not call it yet | An edit to model code. |
 | Compare | Pair, pool, set aside, stable pass, regression | Script (`compare.py`, `compare_rules`) | Rules. |
 | Decide | Keep, drop or undecided | Script (`keep_answer.py`, `decide_rules`) | Rules. |
 | Decide | The written reason the keep rule sometimes asks for | Agent or person (`R decide --explain`); script checks only its length | A judgement on a trade. |

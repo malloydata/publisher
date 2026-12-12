@@ -95,3 +95,43 @@ class CheckCandidate(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class OptionMatch(unittest.TestCase):
+    """A latency candidate's edit declares the tables the option it names was
+    costed on (simulate.declared_tables before and after the edit)."""
+
+    NONE = {"materialized": {}, "rollups": [], "extracts": [], "results": []}
+
+    def after(self, **kw):
+        return {**self.NONE, **kw}
+
+    def test_the_tables_the_option_costed_pass(self):
+        opt = {"option": "fastest", "kind": "rollup", "source": "orders", "grain": "month,region"}
+        self.assertEqual(pr.option_mismatch(opt, self.NONE, self.after(rollups=[("orders", ("month", "region"))])), [])
+        opt = {"option": "o2", "kind": "materialized", "source": "orders", "grain": ""}
+        self.assertEqual(pr.option_mismatch(opt, self.NONE, self.after(materialized={"orders": ""})), [])
+
+    def test_another_grain_source_or_kind_is_named(self):
+        opt = {"option": "fastest", "kind": "rollup", "source": "orders", "grain": "month,region"}
+        self.assertEqual(pr.option_mismatch(opt, self.NONE, self.after(rollups=[("orders", ("month",))])),
+                         ["the option fastest costs a rollup of orders at grain month,region, which the edit "
+                          "does not declare",
+                          "the edit declares a rollup of orders at grain month, which the option fastest did not cost"])
+        self.assertEqual(pr.option_mismatch(opt, self.NONE, self.after(materialized={"orders": ""},
+                                                                         rollups=[("orders", ("month", "region"))])),
+                         ["the edit declares a stored copy of orders, which the option fastest did not cost"])
+
+    def test_a_table_the_model_already_had_is_not_the_edit(self):
+        opt = {"option": "fastest", "kind": "rollup", "source": "orders", "grain": "month"}
+        before = self.after(rollups=[("items", ("day",))])
+        after = self.after(rollups=[("items", ("day",)), ("orders", ("month",))])
+        self.assertEqual(pr.option_mismatch(opt, before, after), [])
+
+    def test_a_mixed_option_is_checked_by_what_its_row_can_pair(self):
+        opt = {"option": "mix", "kind": "materialized,rollup", "source": "items,orders", "grain": "month"}
+        after = self.after(materialized={"items": ""}, rollups=[("orders", ("month",))])
+        self.assertEqual(pr.option_mismatch(opt, self.NONE, after), [])
+        self.assertEqual(pr.option_mismatch(opt, self.NONE, self.after(materialized={"users": ""},
+                                                                         rollups=[("orders", ("month",))])),
+                         ["the edit declares a stored copy of users, which the option mix did not cost"])
