@@ -159,6 +159,39 @@ class Referee(unittest.TestCase):
                          "undecided: its comparison with the baseline (summary.json) could not be read")
 
 
+def comparison(old, new, before=None, after=None, rewritten=None, expected=None, touched=None):
+    w = values.Workload(set_name="t", version="v1", items=items_of(old))
+    base = measure_replay.measurement_of(w.items, old, before or {}, "sb-base", w.id, "t0", "t1")
+    cand = measure_replay.measurement_of(items_of(new), new, after or {}, "sb-cand", w.id, "t2", "t3")
+    k = score_replay.goldens(base, w.id)
+    return compare.compare(score_replay.score(base, k, w),
+                           score_replay.score(cand, k, w, rewritten=rewritten, expected=expected, touched=touched))
+
+
+# More shapes for the lists: faster, float noise, rows that move between calls, an untimed query, cut results.
+LISTS = {
+    "faster, and float noise": ([row("a", 100, rows=[{"x": 0.1 + 0.2}], n_rows=1), *BASE[1:]],
+                                [row("a", 20, "s2", by=T, rows=[{"x": 0.3}], n_rows=1), row("b", 200),
+                                 row("c", 900, source="users")], None, None, None, None, None),
+    "rows that move between calls, an untimed query, a new query": (
+        BASE, [row("a", 100, "s2", unstable_rows=True), row("b", 30, result_cache="every call"),
+               row("c", 300, source="users"), row("d", 5)], None, None, None, None, None),
+    "cut results, one on a source the edit did not touch": (
+        BASE, [row("a", 100, rows_capped=1000), row("b", 200), row("c", 300, source="users", rows_capped=1000)],
+        None, None, None, None, {"orders"}),
+}
+
+
+class Lists(unittest.TestCase):
+    def test_the_comparison_gives_the_replay_s_own_lists(self):
+        cases = {**{n: (*c, None, None, None) for n, c in CASES.items()},
+                 **{n: (o, nw, b, af, rw, ex, None) for n, (o, nw, b, af, _, rw, ex) in MORE.items()}, **LISTS}
+        for name, (old, new, before, after, rewritten, expected, touched) in cases.items():
+            want = qr.compare(old, new, BAND, FLOOR, qr.data_moved(before, after), expected, touched, rewritten)
+            got = decide.replay_lists(comparison(old, new, before, after, rewritten, expected, touched), BAND, FLOOR)
+            self.assertEqual(got, want, name)
+
+
 class Verdicts(unittest.TestCase):
     def test_each_query_is_judged_against_its_key_row_and_timed(self):
         w = values.Workload(set_name="t", version="v1", items=items_of(BASE))

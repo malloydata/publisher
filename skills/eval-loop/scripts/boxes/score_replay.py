@@ -42,7 +42,9 @@ STATUS of an item, best first (STATUSES), and its `score`:
 an item whose answer held and whose time is the query's own (`timed`); None
 otherwise. Each verdict also says what answered the query (`answered`,
 `answered_from`: a stored table, live, or None when the server did not say).
-Totals: `items`, each status's count, `compared` (the items an answer was
+A set-aside verdict also keeps the kind its rows had (`kind`).
+Totals: `items`, each status's count, `answers` (qid -> the kind, as
+above, or added, missing, not_run), `compared` (the items an answer was
 compared on, as `query_replay.compare` counts them; None when the goldens
 hold nothing, so no comparison could be read), `answered` (each query that
 ran without error, and what answered it: what the keep rule reads to see a
@@ -234,7 +236,7 @@ def verdict(row: dict[str, Any] | None, key: dict[str, Any] | None, moved: dict[
         # and its time read on different data (query_replay.compare does the
         # same), whatever its rows did.
         src = row.get("source") or key.get("source")
-        return {**base, "status": "data_moved", "score": None, "answer": "data_moved",
+        return {**base, "status": "data_moved", "score": None, "answer": "data_moved", "kind": kind,
                 "why": f"set aside: {src} held {key.get('source_rows')} rows then and {row.get('source_rows')} "
                        f"now, so its rows and time are not compared"}
     status = STATUS_OF[kind]
@@ -259,7 +261,14 @@ def totals(verdicts: list[dict[str, Any]], rows: list[dict[str, Any]], k: values
     count = {s: sum(1 for v in verdicts if v["status"] == s) for s in (*STATUSES, UNDECIDED)}
     summary = query_replay.summarize(rows, None)
     froms = sorted({x.get("measurement_id") for x in k.items})
+    measured = {r.get("qid") for r in rows}
     return {"items": n, **count,
+            # How each query's answer stood against its golden (`answer`'s kinds; a set-aside one keeps the
+            # kind its rows had), or added (no golden), missing, or not_run (a narrowed replay left it out):
+            # what decide.replay_lists reads off a Comparison.
+            "answers": {v["qid"]: v.get("kind") or v.get("answer") or (
+                "missing" if v["status"] == "missing" else "added" if v["qid"] in measured else "not_run")
+                for v in verdicts},
             "compared": sum(1 for v in verdicts if v.get("answer") in COMPARED) if k.items else None,
             "finished": sum(1 for v in verdicts if v["finished"]),
             **{f: summary[f] for f in ("weighted_ms", "total_ms", "p50_ms", "p95_ms", "max_ms", "errors")},

@@ -104,7 +104,11 @@ def replay_run(st: box_store.Store, run_dir: pathlib.Path, base: str | None = No
     s = pin_replay.subject_of_run(meta)
     m = measure_replay.measure_run(run_dir, w, s)
     keys = replay_keys(replay_base(st, run_dir, base) if base else m, w)
-    by = score_replay.scorer(rewritten=rewritten)
+    # Scored as the replay compared itself: the sources the edit touched, and, for a replay narrowed with
+    # --only or --slice, the queries it set out to run (every one it ran).
+    by = score_replay.scorer(touched=set(meta["touched"]) if meta.get("touched") is not None else None,
+                             rewritten=rewritten,
+                             expected={it["qid"] for it in m.items} if meta.get("slice") else None)
     sc = score_replay.score(m, keys, w, by=by)
     if not any(r.get("goldens_version") == w.goldens_version for r in st.rows("workload", workload_id=w.id)):
         st.write_workload(w)

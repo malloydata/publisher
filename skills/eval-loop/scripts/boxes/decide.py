@@ -248,22 +248,67 @@ def replay_rule(band: float = decide_rules.LATENCY_BAND,
         {"name": "latency_keep", "check": "latency_keep", "band": band, "min_delta_ms": min_delta_ms}]}
 
 
+def replay_lists(c: values.Comparison, band: float, min_delta_ms: float) -> dict[str, Any] | None:
+    """A replay Comparison as the lists the latency keep rule and the replay's
+    printed lines read: each query by how its answer stood against the base's
+    (the candidate Scorecard's `answers`), the ones set aside because their
+    source's data moved, and, over the queries whose answer held and whose
+    time is their own, which got faster or slower by more than `band` and
+    `min_delta_ms`, with the totals and the largest move (`swing`). None when
+    the base held no rows to compare with (`compared` is None). `blocked`:
+    a changed or failed answer, a missing or unchecked one, or none compared."""
+    t = c.candidate_totals
+    if t.get("compared") is None:
+        return None
+    from boxes.score_replay import ANSWER_HELD, COMPARED
+    kinds, items = t.get("answers") or {}, {i["qid"]: i for i in c.items}
+    aside = sorted(q for q, i in items.items() if i["candidate_status"] == "data_moved")
+
+    def of(*ks: str) -> list[str]:
+        return sorted(q for q, k in kinds.items() if k in ks and q not in aside)
+    out: dict[str, Any] = {
+        "compared": sum(1 for q, k in kinds.items() if k in COMPARED and q not in aside),
+        "rows_changed": of("rows_changed"), "broke": of("broke"), "fixed": of("fixed"), "missing": of("missing"),
+        "added": of("added"), "rows_unverifiable": of("rows_unverifiable", "rows_capped"),
+        "query_changed": of("query_changed"), "rewritten": sorted(t.get("rewritten") or []),
+        "unstable": of("unstable"), "not_timed": [], "data_moved": [q for q in aside if kinds.get(q) == "data_moved"],
+        "moved_sources": t.get("moved_sources") or {}, "set_aside": aside,
+        "within_float_tolerance": of("within_float_tolerance"), "faster": [], "slower": [], "within_band": 0,
+        "band": band, "min_delta_ms": min_delta_ms}
+    for k in ("rows_capped", "rows_capped_untouched"):
+        if of(k):
+            out[k] = of(k)
+    tot_a = tot_b = 0.0
+    for q in of(*ANSWER_HELD):
+        i = items[q]
+        if i["base_score"] is None or i["candidate_score"] is None:
+            out["not_timed"].append(q)
+            continue
+        a, b = -i["base_score"], -i["candidate_score"]
+        tot_a, tot_b = tot_a + a, tot_b + b
+        ratio = b / a if a else None
+        if abs(b - a) > min_delta_ms and ratio is not None and abs(ratio - 1) > out.get("swing", 0):
+            out["swing"], out["swing_qid"] = round(abs(ratio - 1), 3), q
+        way = speed(a, b, band, min_delta_ms)
+        if way == "within":
+            out["within_band"] += 1
+        else:
+            out[way].append({"qid": q, "before_ms": a, "after_ms": b,
+                             "ratio": round(ratio, 3) if ratio is not None else None})
+    out.update(total_before_ms=round(tot_a, 1), total_after_ms=round(tot_b, 1),
+               total_ratio=round(tot_b / tot_a, 3) if tot_a else None)
+    out["blocked"] = bool(out["rows_changed"] or out["broke"] or out["missing"] or out["rows_unverifiable"]
+                          or not out["compared"])
+    return out
+
+
 def latency_condition(cond: dict[str, Any], c: values.Comparison, aims: list[str]) -> tuple[bool | None, str]:
-    """decide_rules.latency_keep over a replay Comparison: each item's
-    candidate status says what query_replay.compare lists it under. An item
-    whose data moved is set aside, and is not timed. What answered each query
-    is the candidate Scorecard's `answered` total, which Compare carries."""
-    def by(*statuses: str) -> list[str]:
-        return [i["qid"] for i in c.items if i["candidate_status"] in statuses]
-    aside = by("data_moved")
-    slow = [f"{i['qid']} {fmt(-i['base_score'])} -> {fmt(-i['candidate_score'])} ms" for i in c.items
-            if i["qid"] not in aside and i["base_score"] is not None and i["candidate_score"] is not None
-            and speed(-i["base_score"], -i["candidate_score"], cond["band"], cond["min_delta_ms"]) == "slower"]
-    compared = c.candidate_totals.get("compared")
-    cmp_ = None if compared is None else {
-        "rows_changed": by("changed"), "broke": by("failed"), "missing": by("missing"),
-        "rows_unverifiable": by("unverifiable"), "set_aside": aside, "slower": slow,
-        "compared": compared - len(aside)}
+    """decide_rules.latency_keep over a replay Comparison, read as its lists
+    (replay_lists). What answered each query is the candidate Scorecard's
+    `answered` total, which Compare carries."""
+    cmp_ = replay_lists(c, cond["band"], cond["min_delta_ms"])
+    aside = (cmp_ or {}).get("set_aside") or []
+    slow = [f"{s['qid']} {fmt(s['before_ms'])} -> {fmt(s['after_ms'])} ms" for s in (cmp_ or {}).get("slower") or []]
     result, reason = decide_rules.latency_keep(cmp_, answered=c.candidate_totals.get("answered"), aimed=aims)
     named = {"rows_changed": cmp_ and cmp_["rows_changed"], "query_failed": cmp_ and cmp_["broke"],
              "slower": slow, "answers_unchecked": cmp_ and cmp_["missing"] + cmp_["rows_unverifiable"],
