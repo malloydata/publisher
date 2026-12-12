@@ -25,7 +25,6 @@
  */
 
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
-import { installSettings } from "../../../src/test_helpers/settings_env";
 import {
    PackageMaterialization,
    type PackageMaterializationOwner,
@@ -57,28 +56,28 @@ const model = `##! experimental { access_modifiers }
 
 source: events is duckdb.table('events')
 
-#(materialize) storage="lake"
+#(materialize)
 source: w_internal is events extend {
   internal dimension: t2 is ts
   where: t2 >= now - 60 days
   measure: n is count(), total is amount.sum()
 }
 
-#(materialize) storage="lake"
+#(materialize)
 source: w_private is events extend {
   private dimension: t2 is ts
   where: t2 >= now - 60 days
   measure: n is count(), total is amount.sum()
 }
 
-#(materialize) storage="lake"
+#(materialize)
 source: w_upper is events extend {
   internal dimension: t2 is ts
   where: t2 < now - 30 days
   measure: n is count(), total is amount.sum()
 }
 
-#(materialize) storage="lake"
+#(materialize)
 source: w_between is events extend {
   private dimension: t2 is ts
   where: t2 >= now - 60 days and t2 < now - 30 days
@@ -90,22 +89,22 @@ source: hidden_base is events extend {
   where: t2 >= now - 60 days
 }
 
-#(materialize) storage="lake"
+#(materialize)
 source: w_inherited is hidden_base extend {
   measure: n is count(), total is amount.sum()
 }
 
-#(materialize) storage="lake"
+#(materialize)
 source: w_extension is w_internal extend {
   measure: top is amount.max()
 }
 
-#(materialize) storage="lake"
+#(materialize)
 source: plain is events extend {
   measure: n is count(), total is amount.sum()
 }
 
-#(materialize) storage="lake"
+#(materialize)
 source: broken is events extend {
   measure: n is count(), total is amount.sum()
 }
@@ -136,7 +135,7 @@ async function failure(run: () => Promise<unknown>): Promise<unknown> {
 
 /**
  * Live and the served copy alike: both refuse, the served copy's own
- * compile included, or both answer with the same rows, served from storage.
+ * compile included, or both answer with the same rows, served from its table.
  */
 async function expectParity(
    fixture: R4Fixture,
@@ -167,25 +166,22 @@ async function expectParity(
    }
    expect(liveError).toBeUndefined();
    expect(servedError).toBeUndefined();
-   expect(served?.servedFrom).toBe("storage");
+   expect(served?.servedFrom).toBe("database");
    expect(rowDifference(live ?? [], served?.rows ?? [])).toBeUndefined();
 }
 
 describe("R4: a rolling window over a hidden dimension, served at a pinned clock", () => {
-   let restore: () => void;
    let fixture: R4Fixture;
    beforeAll(async () => {
-      restore = installSettings({
-         env: { PERSIST_STORAGE_MODE: "on", PUBLISHER_MATERIALIZE: "true" },
-      }).restore;
       fixture = await buildScenario({
          files: { "m.malloy": model },
          seedSql,
          materialize: true,
          clock: B,
       });
-      // A stand-in for a re-root bug: `broken`'s stored `amount` read back
-      // as a string, which its own `amount.sum()` cannot compile over.
+      // `broken`'s stored `amount` retyped to text: no cast reads it as
+      // live's number, so it is left out, and its own `amount.sum()` then
+      // cannot compile, which leaves the source to its fallback.
       // (`amount` is a 32-bit INTEGER in the seed: a BIGINT one would be a
       // big integer, which a text column is left out for per query instead,
       // known limitation 12.)
@@ -200,21 +196,17 @@ describe("R4: a rolling window over a hidden dimension, served at a pinned clock
          );
    });
    afterAll(async () => {
-      restore();
       await disposeScenarios();
    });
 
    it("compiles the served copy with every source but the broken one re-rooted", async () => {
       const problems = await fixture.servedCopyProblems();
-      // `joiner` joins `w_private` from the origin connection, which a
-      // stored `w_private` takes across connections: left out, as always.
       expect(problems.map((p) => [p.sourceName, p.reason])).toEqual([
-         ["broken", "reroot_not_compiled"],
-         ["joiner", "cross_connection_join"],
+         ["broken", "column_types"],
       ]);
    });
 
-   it("answers the source whose re-root does not compile live, equal to live", async () => {
+   it("answers the source whose re-root is left out live, equal to live", async () => {
       const run = await fixture.run({
          name: "broken",
          malloy: "run: broken -> { group_by: org; aggregate: n, total }",
@@ -231,7 +223,7 @@ describe("R4: a rolling window over a hidden dimension, served at a pinned clock
          malloy: "run: plain -> { group_by: org; aggregate: n, total }",
       });
       expect(run.servedVia).toBe("served_copy");
-      expect(run.servedFrom).toBe("storage");
+      expect(run.servedFrom).toBe("database");
       expect(rowDifference(run.live, run.served)).toBeUndefined();
    });
 
@@ -248,7 +240,7 @@ describe("R4: a rolling window over a hidden dimension, served at a pinned clock
                fixture.setClock(at);
                const run = await fixture.run({ name: source, malloy });
                expect(run.servedVia).toBe("served_copy");
-               expect(run.servedFrom).toBe("storage");
+               expect(run.servedFrom).toBe("database");
                expect(run.live.length).toBeGreaterThan(0);
                expect(rowDifference(run.live, run.served)).toBeUndefined();
             });
@@ -360,16 +352,11 @@ describe("R4: a rolling window over a hidden dimension, served at a pinned clock
  * join as written, and reports it (`inline_join_kept`) once the copy
  * compiles. A later pass that keeps every other source's inlined joins as
  * written (a failure outside every re-root) must not drop that report: the
- * source still reads its join as written, and the cross-connection warning
- * on that join sends the reader to it.
+ * source still reads its join as written.
  */
 describe("R4: containment's kept inlined join is reported beside a model-wide one", () => {
-   let restore: () => void;
    let fixture: R4Fixture;
    beforeAll(async () => {
-      restore = installSettings({
-         env: { PERSIST_STORAGE_MODE: "on", PUBLISHER_MATERIALIZE: "true" },
-      }).restore;
       fixture = await buildScenario({
          files: {
             "m.malloy": `##! experimental { access_modifiers }
@@ -380,14 +367,14 @@ source: carriers is duckdb.table('carriers') extend {
 
 // Its own text reads the joined source's measure, which the record does not
 // carry: traced to this re-root, which keeps its join as written.
-#(materialize) storage="lake" inline=["carriers"]
+#(materialize) inline=["carriers"]
 source: xsrc is duckdb.table('flights') extend {
   primary_key: id
   join_one: carriers with carrier
   measure: n is count(), cm is carriers.cc
 }
 
-#(materialize) storage="lake" inline=["carriers"]
+#(materialize) inline=["carriers"]
 source: ysrc is duckdb.table('flights') extend {
   primary_key: id
   join_one: carriers with carrier
@@ -410,7 +397,6 @@ source: yext is ysrc extend { measure: q is carriers.cc }
       });
    });
    afterAll(async () => {
-      restore();
       await disposeScenarios();
    });
 
@@ -425,19 +411,14 @@ source: yext is ysrc extend { measure: q is carriers.cc }
       ]);
    });
 
-   it("never names the served copy's storage alias in a package warning", async () => {
+   it("words each kept join's package warning with the compiler's reason", async () => {
       await fixture.servedCopyProblems();
       const warnings = new PackageMaterialization({
          models: () => new Map([["m.malloy", fixture.model]]),
       } as unknown as PackageMaterializationOwner).servedCopyWarnings();
-      // The kept joins' warnings quote the compiler's reasons; the one that
-      // refused a join across connections names the alias it is reached by.
       expect(
          warnings.filter((w) => w.message?.includes("inlines its join")),
       ).toHaveLength(2);
-      for (const w of warnings) {
-         expect(w.message ?? "").not.toMatch(/__publisher_storage_/);
-      }
    });
 
    it("answers both, equal to live", async () => {
@@ -448,5 +429,68 @@ source: yext is ysrc extend { measure: q is carriers.cc }
          const run = await fixture.run({ name: malloy, malloy });
          expect(rowDifference(run.live, run.served)).toBeUndefined();
       }
+   });
+});
+
+/**
+ * The bind guard's confirmation of a term kept as written
+ * (`keepsTermsAsWritten`): a current-time term the re-root leaves to the kept
+ * text must be found in the served source's compiled filters, or the source
+ * is left as written (`read_terms_not_kept`) and answered live. Forced here
+ * by making the plan expect a term the kept text does not apply, as if the
+ * re-root had dropped the author's.
+ */
+describe("R4: a term kept as written that the served compile does not apply", () => {
+   let fixture: R4Fixture;
+   beforeAll(async () => {
+      fixture = await buildScenario({
+         files: { "m.malloy": model },
+         seedSql,
+         materialize: true,
+         clock: B,
+      });
+      const plans = (
+         fixture.model as unknown as {
+            servedCopy: {
+               materializePlans: Record<
+                  string,
+                  {
+                     sourceName?: string;
+                     readTimeTerms?: { kind: string; code: string }[];
+                  }
+               >;
+            };
+         }
+      ).servedCopy.materializePlans;
+      let tampered = 0;
+      for (const plan of Object.values(plans)) {
+         if (plan.sourceName !== "w_internal") continue;
+         for (const term of plan.readTimeTerms ?? []) {
+            if (term.kind !== "current_time") continue;
+            term.code = "t2 >= now - 61 days";
+            tampered++;
+         }
+      }
+      expect(tampered).toBe(1);
+   });
+   afterAll(async () => {
+      await disposeScenarios();
+   });
+
+   it("leaves the source as written, reported, and answers it live", async () => {
+      const problems = await fixture.servedCopyProblems();
+      expect(
+         problems
+            .filter((p) => p.sourceName === "w_internal")
+            .map((p) => p.reason),
+      ).toEqual(["read_terms_not_kept"]);
+      fixture.setClock(READS[1]);
+      const run = await fixture.run({
+         name: "w_internal",
+         malloy: "run: w_internal -> { aggregate: n, total }",
+         expectLive: true,
+      });
+      expect(run.servedVia).toBeUndefined();
+      expect(rowDifference(run.live, run.served)).toBeUndefined();
    });
 });

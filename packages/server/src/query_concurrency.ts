@@ -8,6 +8,12 @@ import {
    resetInstrumentsForTesting,
 } from "./telemetry";
 import type { NextFunction, Request, RequestHandler, Response } from "express";
+import {
+   E_TIMEOUT,
+   Semaphore,
+   type SemaphoreInterface,
+   withTimeout,
+} from "async-mutex";
 
 import { getMaxConcurrentQueries } from "./config";
 import { ServiceUnavailableError } from "./errors";
@@ -33,8 +39,26 @@ export function meterQuerySlots(pool: QuerySlots): void {
 
 const queryConcurrencyRejections = lazyCounter(
    "publisher_query_concurrency_rejections_total",
-   "Queries rejected with 503 because the per-pod PUBLISHER_MAX_CONCURRENT_QUERIES cap was reached",
+   "Queries rejected with 503 because the per-pod PUBLISHER_QUERY_MAX_CONCURRENT cap was reached",
 );
+
+const loadRejections = lazyCounter(
+   "publisher_load_rejections_total",
+   "Admin table writes refused with 503 LOAD_BUSY or 409 LOAD_IN_PROGRESS, by what was busy",
+);
+
+/**
+ * Counts a write refused with 503 `LOAD_BUSY` or 409 `LOAD_IN_PROGRESS`, by
+ * what was busy: this pod's load slot (`slot`), the table's lock held by
+ * another replica (`lock`), the lock's connection gone (`lost`), an earlier
+ * write's catalog connection that would not end (`predecessor`), or a send of
+ * the same `Idempotency-Key` still running past the wait (`in_progress`).
+ */
+export function countLoadRejection(
+   cause: "slot" | "lock" | "lost" | "predecessor" | "in_progress",
+): void {
+   loadRejections().add(1, { cause });
+}
 
 const queryConcurrencyGauges = lazyInstrument(() => {
    const meter = publisherMeter();
@@ -52,7 +76,7 @@ const queryConcurrencyGauges = lazyInstrument(() => {
    // scrape so an env-var change shows immediately.
    const maxSlots = meter.createObservableGauge("publisher_query_max_slots", {
       description:
-         "Current effective PUBLISHER_MAX_CONCURRENT_QUERIES (0 = disabled)",
+         "Current effective PUBLISHER_QUERY_MAX_CONCURRENT (0 = disabled)",
    });
    maxSlots.addCallback((observation) => {
       try {
@@ -123,11 +147,11 @@ export class QuerySlots {
             limit,
          });
          logger.warn(
-            `Rejecting query: ${this.#active}/${limit} slots in use (PUBLISHER_MAX_CONCURRENT_QUERIES).`,
+            `Rejecting query: ${this.#active}/${limit} slots in use (PUBLISHER_QUERY_MAX_CONCURRENT).`,
             { route: routeLabel },
          );
          throw new ServiceUnavailableError(
-            `Publisher pod is at its maximum concurrent query cap (${limit}). Retry after in-flight queries complete, or raise PUBLISHER_MAX_CONCURRENT_QUERIES.`,
+            `Publisher pod is at its maximum concurrent query cap (${limit}). Retry after in-flight queries complete, or raise PUBLISHER_QUERY_MAX_CONCURRENT.`,
          );
       }
 
@@ -193,6 +217,52 @@ export class QuerySlots {
       },
       { [QUERY_SLOT_MIDDLEWARE]: true },
    );
+}
+
+/** How long a heavy admin write waits for a slot before it is refused. */
+const LOAD_SLOT_WAIT_MILLIS = 60_000;
+
+/**
+ * A fixed-capacity pool for the heavy admin writes (a DuckDB session each, sized
+ * to the pod's memory and spill budget), independent of the query cap. A write
+ * waits up to `waitMillis` for a slot, in arrival order, then is refused:
+ * its caller answers 503 `LOAD_BUSY`, so a retry can land on another replica.
+ */
+export class LoadSlots {
+   readonly #semaphore: Semaphore;
+   readonly #bounded: SemaphoreInterface;
+
+   constructor(
+      readonly capacity: number,
+      readonly waitMillis = LOAD_SLOT_WAIT_MILLIS,
+   ) {
+      this.#semaphore = new Semaphore(capacity);
+      this.#bounded = withTimeout(this.#semaphore, waitMillis);
+   }
+
+   /** Slots currently held. */
+   get active(): number {
+      return this.capacity - this.#semaphore.getValue();
+   }
+
+   /** A handle to release when the write is done, or undefined when no slot freed within the wait. */
+   async acquire(): Promise<QuerySlotHandle | undefined> {
+      let release: () => void;
+      try {
+         [, release] = await this.#bounded.acquire();
+      } catch (error) {
+         if (error === E_TIMEOUT) return undefined;
+         throw error;
+      }
+      let released = false;
+      return {
+         release: () => {
+            if (released) return;
+            released = true;
+            release();
+         },
+      };
+   }
 }
 
 /** Whether `handle` is a QuerySlots middleware, i.e. the route is admission-controlled. */

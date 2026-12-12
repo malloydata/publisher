@@ -22,24 +22,29 @@ import { components } from "../api";
 import {
    attachDuckLakeReadOnlyIfPresent,
    attachDuckLakeReadWrite,
-   buildCloudStorageSecretSQL,
-   storageSecretScope,
    buildEnvironmentMalloyConfig,
-   buildPgConnectionString,
    buildProxiedSslQuery,
    createEnvironmentConnections,
    EnvironmentPooledPostgresConnection,
+   isExpiredCredentialError,
+   redactLookupFailure,
+   redactTestFailure,
    resolveProxiedTls,
    testConnectionConfig,
-   isExpiredCredentialError,
-   redactTestFailure,
 } from "./connection";
+import { buildCloudStorageSecretSQL } from "./cloud_storage_secret";
+import { storageSecretScope } from "./dialects/ducklake_catalog";
+import { bigQueryAttachSQL } from "./dialects/bigquery";
+import { snowflakeAttachSQL } from "./dialects/snowflake";
+import { buildPgConnectionString } from "./postgres_conninfo";
+import { countStatements } from "./single_select";
 import {
    DEFAULT_S3_CREDENTIAL_CHAIN,
    resolveCloudStorageCredentials,
 } from "./gcs_s3_utils";
 import { assembleEnvironmentConnections } from "./connection_config";
-import { listStorageTables } from "./materialization/run/materialization_build_session";
+import { runInternalSQL } from "./duckdb_lockdown";
+import { listStorageTables } from "./materialization/run/storage_admin";
 import {
    ConnectionPoolExhaustedError,
    internalErrorToHttpError,
@@ -216,7 +221,7 @@ describe("connection integration tests", () => {
                expect(dbNames).toContain("pg_test");
 
                const result = await connection.runSQL(
-                  "SELECT 1 as test_value FROM pg_test.information_schema.tables LIMIT 1",
+                  "SELECT 1 as test_value FROM information_schema.schemata WHERE catalog_name = 'pg_test' LIMIT 1",
                );
                expect(result.rows).toBeDefined();
             },
@@ -267,7 +272,7 @@ describe("connection integration tests", () => {
 
                // listSchemas equivalent
                const result = await connection.runSQL(
-                  "SELECT schema_name FROM pg_schemas.information_schema.schemata ORDER BY schema_name",
+                  "SELECT schema_name FROM information_schema.schemata WHERE catalog_name = 'pg_schemas' ORDER BY schema_name",
                );
                expect(result.rows.length).toBeGreaterThan(0);
                const schemaNames = result.rows.map(
@@ -323,8 +328,9 @@ describe("connection integration tests", () => {
                // listTables equivalent
                const result = await connection.runSQL(`
                   SELECT table_schema, table_name, table_type
-                  FROM pg_tables_db.information_schema.tables
-                  WHERE table_schema NOT IN ('pg_catalog', 'information_schema')
+                  FROM information_schema.tables
+                  WHERE table_catalog = 'pg_tables_db'
+                    AND table_schema NOT IN ('pg_catalog', 'information_schema')
                   ORDER BY table_schema, table_name
                `);
                expect(result.rows).toBeDefined();
@@ -333,7 +339,7 @@ describe("connection integration tests", () => {
          );
 
          it(
-            "should get table columns from attached PostgreSQL database",
+            "refuses reading the attached PostgreSQL database's own information_schema",
             async () => {
                if (!hasPostgresCredentials()) {
                   console.log(
@@ -374,19 +380,16 @@ describe("connection integration tests", () => {
                ) as DuckDBConnection;
                createdConnections.push(connection);
 
-               const result = await connection.runSQL(`
-                  SELECT column_name, data_type, is_nullable
-                  FROM pg_cols.information_schema.columns
-                  WHERE table_schema = 'information_schema'
-                    AND table_name = 'tables'
-                  ORDER BY ordinal_position
-               `);
-               expect(result.rows.length).toBeGreaterThan(0);
-               const columnNames = result.rows.map(
-                  (row) => (row as Record<string, unknown>)["column_name"],
-               );
-               expect(columnNames).toContain("table_name");
-               expect(columnNames).toContain("table_schema");
+               // The attached database's own system schemas are not
+               // readable from caller SQL; only its tables are.
+               await expect(
+                  connection.runSQL(`
+                     SELECT column_name, data_type, is_nullable
+                     FROM pg_cols.information_schema.columns
+                     WHERE table_schema = 'information_schema'
+                       AND table_name = 'tables'
+                  `),
+               ).rejects.toThrow("pg_cols.information_schema");
             },
             { timeout: 30000 },
          );
@@ -532,7 +535,7 @@ describe("connection integration tests", () => {
                createdConnections.push(connection);
 
                const result = await connection.runSQL(
-                  "SELECT schema_name FROM bq_schemas.information_schema.schemata",
+                  "SELECT schema_name FROM information_schema.schemata WHERE catalog_name = 'bq_schemas'",
                );
                expect(result.rows.length).toBeGreaterThan(0);
                const datasetNames = result.rows.map(
@@ -1097,7 +1100,8 @@ describe("connection integration tests", () => {
                expect(connection).toBeDefined();
                createdConnections.push(connection);
 
-               const secrets = await connection.runSQL(
+               const secrets = await runInternalSQL(
+                  connection,
                   "SELECT name FROM duckdb_secrets()",
                );
                const secretNames = secrets.rows.map(
@@ -1190,7 +1194,8 @@ describe("connection integration tests", () => {
                expect(connection).toBeDefined();
                createdConnections.push(connection);
 
-               const secrets = await connection.runSQL(
+               const secrets = await runInternalSQL(
+                  connection,
                   "SELECT name FROM duckdb_secrets()",
                );
                const secretNames = secrets.rows.map(
@@ -2002,9 +2007,9 @@ describe("connection integration tests", () => {
          });
 
          it("should drop explicitly-null Snowflake options from private-key connOptions", async () => {
-            // This is the path that actually throws. A key-pair connection
+            // This is the path that actually throws. A Snowflake connection
             // bypasses the core connection registry (which strips nulls itself)
-            // and is built directly by buildSnowflakePrivateKeyConnection, where
+            // and is built directly by buildSnowflakeConnection, where
             // cloneApiConnection's shallow spread leaves nulls intact. A
             // surviving null reaches SnowflakeConnection.getDigest(), whose
             // makeDigest reads `.length` off each part and special-cases only
@@ -2370,6 +2375,89 @@ describe("connection integration tests", () => {
          );
 
          it(
+            "should read a .sql() source's schema with a session from the pool, under its cap",
+            async () => {
+               if (!hasPostgresCredentials()) {
+                  console.log(
+                     "Skipping: PostgreSQL credentials not configured",
+                  );
+                  return;
+               }
+
+               class OneSessionShortWait extends EnvironmentPooledPostgresConnection {
+                  protected poolLimits() {
+                     return { max: 1, connectionTimeoutMillis: 200 };
+                  }
+                  schemaReadClient() {
+                     return this.getClient();
+                  }
+               }
+               const connection = new OneSessionShortWait({
+                  name: "pg_sql_schema",
+                  host: process.env.POSTGRES_TEST_HOST,
+                  port: parseInt(process.env.POSTGRES_TEST_PORT || "5432"),
+                  username: process.env.POSTGRES_TEST_USER,
+                  password: process.env.POSTGRES_TEST_PASSWORD,
+                  databaseName: process.env.POSTGRES_TEST_DATABASE,
+               });
+               const sqlRef = (selectStr: string) =>
+                  ({
+                     connection: "pg_sql_schema",
+                     selectStr,
+                  }) as Parameters<
+                     EnvironmentPooledPostgresConnection["fetchSchemaForSQLStruct"]
+                  >[0];
+               try {
+                  const pool = await connection.getPool();
+                  // A free pool: the read takes one of its sessions and
+                  // destroys it after.
+                  const read = await connection.fetchSchemaForSQLStruct(
+                     sqlRef("SELECT 1 AS a, 'x'::text AS b"),
+                     {},
+                  );
+                  expect(read.error).toBeUndefined();
+                  expect(
+                     (
+                        read.structDef as { fields: { name: string }[] }
+                     ).fields.map((f) => f.name),
+                  ).toEqual(["a", "b"]);
+                  expect(pool.totalCount).toBe(0);
+                  // Any other member of the read's client is the pooled
+                  // session's own, not a stub.
+                  const client = await connection.schemaReadClient();
+                  await client.connect();
+                  expect(
+                     typeof (client as unknown as { processID?: unknown })
+                        .processID,
+                  ).toBe("number");
+                  expect(client.listenerCount("error")).toBeGreaterThan(0);
+                  expect((await client.query("SELECT 1 AS one")).rows).toEqual([
+                     { one: 1 },
+                  ]);
+                  await client.end();
+                  expect(pool.totalCount).toBe(0);
+                  // Its one session taken: the read waits for it, and gives up
+                  // as any pooled query does, rather than opening one more.
+                  const holding = connection.runSQL(
+                     "SELECT row_to_json(t) AS row FROM (SELECT pg_sleep(2)::text AS s) t",
+                  );
+                  await new Promise((resolve) => setTimeout(resolve, 100));
+                  const waited = await connection.fetchSchemaForSQLStruct(
+                     sqlRef("SELECT 2 AS c"),
+                     {},
+                  );
+                  expect(waited.error).toContain(
+                     "has no free database session",
+                  );
+                  await holding;
+               } finally {
+                  await connection.close();
+               }
+            },
+            { timeout: 30000 },
+         );
+
+         it(
             "should apply a direct connection's statementTimeoutMilliseconds on the database",
             async () => {
                if (!hasPostgresCredentials()) {
@@ -2515,7 +2603,8 @@ describe("connection integration tests", () => {
                createdConnections.push(connection);
                // postgres_query runs on the attach's own Postgres session, so
                // this reads the setting the libpq `options` pair gave it.
-               const result = await connection.runSQL(
+               const result = await runInternalSQL(
+                  connection,
                   "SELECT * FROM postgres_query('pg_stmt_timeout', 'SELECT current_setting(''statement_timeout'') AS v')",
                );
                expect(Object.values(result.rows[0])[0]).toBe("750ms");
@@ -2566,7 +2655,8 @@ describe("connection integration tests", () => {
                // libpq's own parse of the merged string, read back from the
                // session it opened: the string's search_path survives and the
                // field's timeout replaces the string's.
-               const result = await connection.runSQL(
+               const result = await runInternalSQL(
+                  connection,
                   `SELECT * FROM postgres_query('${name}', 'SELECT current_setting(''search_path'') AS sp, current_setting(''statement_timeout'') AS st')`,
                );
                expect(result.rows[0]).toEqual({
@@ -2846,42 +2936,58 @@ describe("connection integration tests", () => {
             restoreSettings = installSettings({
                env: { PUBLISHER_ALLOW_DUCKDB_SETUP_SQL: "true" },
             }).restore;
+
+            // An error only a statement that ran can raise.
+            const result = await testConnectionConfig({
+               name: "setup_sql_gate",
+               type: "duckdb",
+               duckdbConnection: {
+                  setupSQL: "SELECT error('setupSQL ran')",
+               },
+            });
+
+            expect(result.status).toBe("failed");
+            expect(result.errorMessage).toContain("setupSQL ran");
+         });
+
+         it("runs setupSQL confined to the environment directory", async () => {
+            restoreSettings = installSettings({
+               env: { PUBLISHER_ALLOW_DUCKDB_SETUP_SQL: "true" },
+            }).restore;
             const marker = path.join(dir, "ran.csv");
 
             const result = await testConnectionConfig(markerConfig(marker));
 
-            expect(result.status).toBe("ok");
-            expect(await exists(marker)).toBe(true);
+            // A write outside it is refused (duckdb_lockdown.ts).
+            expect(result.status).toBe("failed");
+            expect(await exists(marker)).toBe(false);
          });
       });
 
       // These specs drive real attach failures offline: the closing listener
       // accepts the connection and drops it, so DuckDB's postgres extension
       // fails with "server closed the connection unexpectedly" and echoes the
-      // full connection string into the error message. The assertions prove
-      // that string reaches the caller redacted (`***`) and never in
-      // cleartext.
+      // attach path into the error message. The assertions prove that the
+      // message reaches the caller with no credential in it: the attach path
+      // carries none, and the redaction still covers anything that would.
       describe("errorMessage redaction", () => {
          const leakedPassword = "supersecretpw";
 
          // The security invariant is unconditional: the cleartext password
          // must never appear (this is also what fails if the fix regresses).
-         // The positive redaction marker is asserted only once the DSN has
-         // actually reached the message (the attach got as far as the connect
-         // refusal, so the host is present). On a runner where a DuckDB
-         // extension can't load, the attach fails earlier with a message that
-         // carries no DSN to redact, and the marker check would then be
-         // meaningless rather than a real failure.
-         const expectRedacted = (
-            errorMessage: string | undefined,
-            marker: string,
-         ) => {
+         // Once the attach path has reached the message (the attach got as
+         // far as the connect refusal, so the host is present), it carries
+         // neither a password keyword nor URI userinfo, redacted or not. On a
+         // runner where a DuckDB extension can't load, the attach fails
+         // earlier with a message that carries no attach path at all.
+         const expectRedacted = (errorMessage: string | undefined) => {
             expect(errorMessage).not.toContain(leakedPassword);
             if (
                typeof errorMessage === "string" &&
                errorMessage.includes("127.0.0.1")
             ) {
-               expect(errorMessage).toContain(marker);
+               expect(errorMessage).not.toContain("password=");
+               expect(errorMessage).not.toContain("alice");
             }
          };
 
@@ -2905,7 +3011,7 @@ describe("connection integration tests", () => {
                });
 
                expect(result.status).toBe("failed");
-               expectRedacted(result.errorMessage, ":***@");
+               expectRedacted(result.errorMessage);
             },
             { timeout: 30000 },
          );
@@ -2934,7 +3040,7 @@ describe("connection integration tests", () => {
                });
 
                expect(result.status).toBe("failed");
-               expectRedacted(result.errorMessage, "password=***");
+               expectRedacted(result.errorMessage);
             },
             { timeout: 30000 },
          );
@@ -2962,7 +3068,7 @@ describe("connection integration tests", () => {
                });
 
                expect(result.status).toBe("failed");
-               expectRedacted(result.errorMessage, ":***@");
+               expectRedacted(result.errorMessage);
             },
             { timeout: 30000 },
          );
@@ -3062,11 +3168,11 @@ describe("connection integration tests", () => {
          );
 
          // The DSN-leak fix itself, pinned without depending on any extension:
-         // `attachedDatabases[].name` has a `pattern` in api-doc.yaml but there
-         // is no request validator, so a hyphen reaches the ATTACH. Unquoted it
-         // fails to parse after the DSN literal, which is what truncates the
-         // redactor's anchor away.
-         it("quotes a hyphenated attached-database alias in the ATTACH", async () => {
+         // an attached-database alias unquoted after the DSN literal fails to
+         // parse, which is what truncates the redactor's anchor away. A name
+         // off `attachedDatabases[].name`'s pattern (a hyphen) is now refused
+         // before any ATTACH, and a valid one is still quoted.
+         it("refuses a hyphenated attached-database alias, and quotes a valid one, in the ATTACH", async () => {
             const sql: string[] = [];
             sinon
                .stub(DuckDBConnection.prototype, "runSQL")
@@ -3075,25 +3181,75 @@ describe("connection integration tests", () => {
                   return { rows: [], totalRows: 0, runStats: {} } as never;
                });
 
+            const withAlias = (name: string) =>
+               testConnectionConfig({
+                  name: "probe_duckdb",
+                  type: "duckdb",
+                  duckdbConnection: {
+                     attachedDatabases: [
+                        {
+                           name,
+                           type: "postgres",
+                           postgresConnection: {
+                              connectionString: `postgres://alice:${leakedPassword}@127.0.0.1:1/db`,
+                           },
+                        },
+                     ],
+                  },
+               });
+            const isPostgresAttach = (q: string) =>
+               q.startsWith("ATTACH") && q.includes("TYPE postgres");
+
+            const refused = await withAlias("evil-db");
+            expect(refused.status).toBe("failed");
+            expect(refused.errorMessage).toContain("attachedDatabases[0].name");
+            expect(refused.errorMessage).not.toContain(leakedPassword);
+            expect(sql.some(isPostgresAttach)).toBe(false);
+
+            await withAlias("Evil_db");
+            const attach = sql.find(isPostgresAttach);
+            expect(attach).toBeDefined();
+            expect(attach).toContain('AS "Evil_db"');
+            expect(attach).not.toContain(leakedPassword);
+         });
+
+         // A config that predates the API's refusal still loads; the attach
+         // loop skips a database type's entry under a reserved catalog name
+         // rather than ATTACH it, and keeps attaching the others.
+         it("never ATTACHes an attached database under a catalog name DuckDB reserves", async () => {
+            const sql: string[] = [];
+            sinon
+               .stub(DuckDBConnection.prototype, "runSQL")
+               .callsFake(async (query: string) => {
+                  sql.push(query);
+                  return { rows: [], totalRows: 0, runStats: {} } as never;
+               });
+            const postgres = (name: string) => ({
+               name,
+               type: "postgres" as const,
+               postgresConnection: {
+                  connectionString: "postgres://u@127.0.0.1:1/db",
+               },
+            });
+
             await testConnectionConfig({
                name: "probe_duckdb",
                type: "duckdb",
                duckdbConnection: {
                   attachedDatabases: [
-                     {
-                        name: "evil-db",
-                        type: "postgres",
-                        postgresConnection: {
-                           connectionString: `postgres://alice:${leakedPassword}@127.0.0.1:1/db`,
-                        },
-                     },
+                     postgres("System"),
+                     postgres("temp"),
+                     postgres("warehouse"),
                   ],
                },
             });
-
-            const attach = sql.find((q) => q.includes("TYPE postgres"));
-            expect(attach).toBeDefined();
-            expect(attach).toContain('AS "evil-db"');
+            const attaches = sql.filter((q) => q.startsWith("ATTACH"));
+            expect(attaches.some((q) => /AS "(System|temp)"/.test(q))).toBe(
+               false,
+            );
+            expect(attaches.some((q) => q.includes('AS "warehouse"'))).toBe(
+               true,
+            );
          });
 
          it("hands libpq require, not no-verify, in an attached database's raw connectionString", async () => {
@@ -3122,7 +3278,9 @@ describe("connection integration tests", () => {
                },
             });
 
-            const attach = sql.find((q) => q.includes("TYPE postgres"));
+            const attach = sql.find(
+               (q) => q.startsWith("ATTACH") && q.includes("TYPE postgres"),
+            );
             expect(attach).toContain("sslmode=require");
             expect(attach).not.toContain("no-verify");
          });
@@ -3920,14 +4078,65 @@ describe("redactTestFailure", () => {
       expect(out).not.toContain("token-sentinel-1va1w7");
    });
 
+   it("removes a SQL Server service principal's client secret", () => {
+      // A clientSecret has no recognizable shape, so only the value pass,
+      // keyed on `secret` in the field name, can remove it.
+      const CLIENT_SECRET = "Xq8~entra-client-secret-sentinel-4hb4";
+      const out = redactTestFailure(
+         `AADSTS7000215: Invalid client secret provided: ${CLIENT_SECRET} for app client-1`,
+         {
+            name: "fabric",
+            type: "sqlserver",
+            sqlserverConnection: {
+               server: "ws.datawarehouse.fabric.microsoft.com",
+               authentication: "azure-service-principal",
+               tenantId: "tenant-1",
+               clientId: "client-1",
+               clientSecret: CLIENT_SECRET,
+            },
+         },
+      );
+      expect(out).not.toContain(CLIENT_SECRET);
+      expect(out).toContain("client-1");
+   });
+
    it("leaves a failure carrying no credential untouched", () => {
       const msg = "getaddrinfo ENOTFOUND db.internal";
       expect(redactTestFailure(msg, config)).toBe(msg);
    });
 });
 
+describe("redactLookupFailure", () => {
+   it("masks the credential values the connection is configured with, as the connection test does, and keeps the error", () => {
+      const config: ApiConnection = {
+         name: "pg",
+         type: "postgres",
+         postgresConnection: {
+            host: "db.internal",
+            userName: "u",
+            password: "hunter2-not-a-shape",
+         },
+      };
+      const error = new TypeError(
+         "could not connect to db.internal: auth hunter2-not-a-shape refused",
+      );
+      const redacted = redactLookupFailure(error, config);
+      expect(redacted).toBe(error);
+      expect((redacted as Error).message).toBe(
+         "could not connect to db.internal: auth *** refused",
+      );
+   });
+
+   it("leaves an error with no configured connection as it is", () => {
+      const error = new Error("hunter2-not-a-shape");
+      expect((redactLookupFailure(error, undefined) as Error).message).toBe(
+         "hunter2-not-a-shape",
+      );
+   });
+});
+
 describe("environment connection lookup for a connection the environment does not have", () => {
-   it("raises UnconfiguredConnectionError with Malloy's message, and still resolves a configured one", async () => {
+   it("raises UnconfiguredConnectionError naming the connections it does have, and still resolves a configured one", async () => {
       // The staging case: a model loaded while `bq_demo` existed, then the
       // connection was deleted. Malloy's own lookup throws a plain Error.
       const config = buildEnvironmentMalloyConfig(
@@ -3949,13 +4158,49 @@ describe("environment connection lookup for a connection the environment does no
             );
          expect(missing).toBeInstanceOf(UnconfiguredConnectionError);
          expect((missing as Error).message).toBe(
-            'No connection named "bq_demo" found in config',
+            `No connection named "bq_demo" found in config; the connections configured here are "present", and each package's own "duckdb"`,
          );
          expect(
             await config.malloyConfig.connections.lookupConnection("present"),
          ).toBeDefined();
       } finally {
          await config.releaseConnections();
+      }
+   });
+});
+
+describe("environment lookup of a plain DuckDB connection", () => {
+   it("answers every lookup, named or not, with one wrapper that the release closes", async () => {
+      const { restore } = installSettings({
+         env: { PUBLISHER_ALLOW_DUCKDB_SETUP_SQL: "true" },
+      });
+      const envPath = await fs.mkdtemp(path.join(os.tmpdir(), "plain-duck-"));
+      const config = buildEnvironmentMalloyConfig(
+         [
+            {
+               name: "plain",
+               type: "duckdb",
+               duckdbConnection: { setupSQL: "SELECT 1" },
+            },
+         ],
+         envPath,
+      );
+      try {
+         const named =
+            await config.malloyConfig.connections.lookupConnection("plain");
+         expect(
+            await config.malloyConfig.connections.lookupConnection("plain"),
+         ).toBe(named);
+         expect(await config.malloyConfig.connections.lookupConnection()).toBe(
+            named,
+         );
+         expect(named).toBeInstanceOf(DuckDBConnection);
+         await config.releaseConnections();
+         await expect(named.runSQL("SELECT 1")).rejects.toThrow(/closed/);
+      } finally {
+         await config.releaseConnections().catch(() => {});
+         restore();
+         await fs.rm(envPath, { recursive: true, force: true });
       }
    });
 });
@@ -4628,37 +4873,47 @@ describe("buildPgConnectionString", () => {
 describe("buildCloudStorageSecretSQL — scope", () => {
    const base = { accessKeyId: "AK", secretAccessKey: "SK", region: "r" };
 
-   it("adds SCOPE to the S3 chain, S3 key and GCS arms", () => {
+   it("adds SCOPE as a list to the S3 chain, S3 key and GCS arms", () => {
       const chain = buildCloudStorageSecretSQL("s", {
          type: "s3",
          ...base,
          provider: "credential_chain",
-         scope: "s3://b/p/",
+         scope: ["s3://b/p/main/", "s3://b/p/extra_a/"],
       });
       const key = buildCloudStorageSecretSQL("s", {
          type: "s3",
          ...base,
-         scope: "s3://b/p/",
+         scope: ["s3://b/p/main/", "s3://b/p/extra_a/"],
       });
       const gcs = buildCloudStorageSecretSQL("s", {
          type: "gcs",
          ...base,
-         scope: "gs://b/p/",
+         scope: ["gs://b/p/main/", "gs://b/p/extra_a/"],
       });
       expect(chain).toContain("PROVIDER credential_chain");
-      expect(chain).toContain("SCOPE 's3://b/p/'");
-      expect(key).toContain("SCOPE 's3://b/p/'");
-      expect(gcs).toContain("SCOPE 'gs://b/p/'");
+      expect(chain).toContain("SCOPE ['s3://b/p/main/', 's3://b/p/extra_a/']");
+      expect(key).toContain("SCOPE ['s3://b/p/main/', 's3://b/p/extra_a/']");
+      expect(gcs).toContain("SCOPE ['gs://b/p/main/', 'gs://b/p/extra_a/']");
    });
 
-   it("escapes the scope literal", () => {
+   it("emits the list form for a single prefix", () => {
       expect(
          buildCloudStorageSecretSQL("s", {
             type: "s3",
             ...base,
-            scope: "s3://b/o'brien/",
+            scope: ["s3://b/p/"],
          }),
-      ).toContain("SCOPE 's3://b/o''brien/'");
+      ).toContain("SCOPE ['s3://b/p/']");
+   });
+
+   it("escapes each scope literal", () => {
+      expect(
+         buildCloudStorageSecretSQL("s", {
+            type: "s3",
+            ...base,
+            scope: ["s3://b/o'brien/", "s3://b/x/"],
+         }),
+      ).toContain("SCOPE ['s3://b/o''brien/', 's3://b/x/']");
    });
 
    it("emits no SCOPE when none is set, as the generic attach does", () => {
@@ -4670,11 +4925,29 @@ describe("buildCloudStorageSecretSQL — scope", () => {
    });
 });
 
-// The prefix a DuckLake storage secret is held to. A configured data path wins;
+// The prefixes a DuckLake storage secret is held to. A configured data path wins;
 // a catalog whose config states none (an orchestrator's, which leaves the path to
 // the catalog so no attach can create one) is scoped to the path it recorded.
 describe("storageSecretScope", () => {
    const main = { path: "main/", relative: true };
+   const scopeOf = (
+      input: Omit<Parameters<typeof storageSecretScope>[0], "catalog">,
+   ) => storageSecretScope({ catalog: "lake", ...input });
+   const schemas = (
+      entries: Record<string, { path: string; relative: boolean }>,
+   ) => new Map(Object.entries(entries));
+   const view = (
+      readable: string[],
+      recorded: Record<string, { path: string; relative: boolean }>,
+      root = "s3://bucket/org_a/db_b/",
+   ) =>
+      scopeOf({
+         recordedDataPath: root,
+         schemaPaths: schemas({ main, ...recorded }),
+         readableSchemas: readable,
+         readOnly: true,
+         managed: true,
+      });
 
    it("takes the configured data path with exactly one trailing slash", () => {
       for (const [url, scope] of [
@@ -4684,82 +4957,84 @@ describe("storageSecretScope", () => {
          ["s3://bucket/prefix//", "s3://bucket/prefix/"],
       ]) {
          expect(
-            storageSecretScope({
+            scopeOf({
                configuredDataPath: url,
                readOnly: false,
                managed: false,
             }),
-         ).toBe(scope);
+         ).toEqual([scope]);
       }
    });
 
    it("falls back to the data path the catalog recorded", () => {
       expect(
-         storageSecretScope({
+         scopeOf({
             recordedDataPath: "gs://bucket/org_a/db_b/",
-            mainSchemaPath: main,
+            schemaPaths: schemas({ main }),
             readOnly: false,
             managed: false,
          }),
-      ).toBe("gs://bucket/org_a/db_b/");
+      ).toEqual(["gs://bucket/org_a/db_b/"]);
    });
 
    it("prefers a configured path over the recorded one", () => {
       expect(
-         storageSecretScope({
+         scopeOf({
             configuredDataPath: "s3://bucket/configured",
             recordedDataPath: "s3://bucket/recorded/",
             readOnly: false,
             managed: false,
          }),
-      ).toBe("s3://bucket/configured/");
+      ).toEqual(["s3://bucket/configured/"]);
    });
 
    it("narrows a managed read-only attach to the main schema's path", () => {
       expect(
-         storageSecretScope({
+         scopeOf({
             recordedDataPath: "s3://bucket/org_a/db_b",
-            mainSchemaPath: main,
+            schemaPaths: schemas({ main }),
             readOnly: true,
             managed: true,
          }),
-      ).toBe("s3://bucket/org_a/db_b/main/");
+      ).toEqual(["s3://bucket/org_a/db_b/main/"]);
+      expect(view([], { main: { path: "/main", relative: true } })).toEqual([
+         "s3://bucket/org_a/db_b/main/",
+      ]);
       expect(
-         storageSecretScope({
-            recordedDataPath: "s3://bucket/org_a/db_b/",
-            mainSchemaPath: { path: "/main", relative: true },
-            readOnly: true,
-            managed: true,
+         view([], {
+            main: { path: "s3://elsewhere/main", relative: false },
          }),
-      ).toBe("s3://bucket/org_a/db_b/main/");
-      expect(
-         storageSecretScope({
-            recordedDataPath: "s3://bucket/org_a/db_b/",
-            mainSchemaPath: { path: "s3://elsewhere/main", relative: false },
-            readOnly: true,
-            managed: true,
-         }),
-      ).toBe("s3://elsewhere/main/");
+      ).toEqual(["s3://elsewhere/main/"]);
    });
 
    it("does not narrow a managed read-write attach, which writes other schemas", () => {
       expect(
-         storageSecretScope({
+         scopeOf({
             recordedDataPath: "s3://bucket/org_a/db_b/",
-            mainSchemaPath: main,
+            schemaPaths: schemas({ main }),
+            readableSchemas: ["extra_a"],
             readOnly: false,
             managed: true,
          }),
-      ).toBe("s3://bucket/org_a/db_b/");
+      ).toEqual(["s3://bucket/org_a/db_b/"]);
    });
 
    it("fails closed: no path, or a managed view without its main path, scopes to nothing", () => {
+      expect(scopeOf({ readOnly: true, managed: false })).toBeUndefined();
       expect(
-         storageSecretScope({ readOnly: true, managed: false }),
+         scopeOf({
+            recordedDataPath: "s3://bucket/org_a/db_b/",
+            readOnly: true,
+            managed: true,
+         }),
       ).toBeUndefined();
       expect(
-         storageSecretScope({
+         scopeOf({
             recordedDataPath: "s3://bucket/org_a/db_b/",
+            schemaPaths: schemas({
+               extra_a: { path: "extra_a/", relative: true },
+            }),
+            readableSchemas: ["extra_a"],
             readOnly: true,
             managed: true,
          }),
@@ -4768,19 +5043,18 @@ describe("storageSecretScope", () => {
 
    it("reads an empty main path as the data path itself, as a catalog migrated from DuckLake 0.2 records it", () => {
       expect(
-         storageSecretScope({
-            recordedDataPath: "s3://bucket/org_a/db_b",
-            mainSchemaPath: { path: "", relative: true },
-            readOnly: true,
-            managed: true,
-         }),
-      ).toBe("s3://bucket/org_a/db_b/");
+         view(
+            [],
+            { main: { path: "", relative: true } },
+            "s3://bucket/org_a/db_b",
+         ),
+      ).toEqual(["s3://bucket/org_a/db_b/"]);
    });
 
    it("refuses a root that names no bucket, which DuckDB would match against every URL of the scheme", () => {
       for (const root of ["s3://", "s3:///", "gs://"]) {
          expect(
-            storageSecretScope({
+            scopeOf({
                configuredDataPath: root,
                readOnly: false,
                managed: false,
@@ -4788,22 +5062,292 @@ describe("storageSecretScope", () => {
          ).toBeUndefined();
       }
       expect(
-         storageSecretScope({
-            recordedDataPath: "s3://bucket/org_a/db_b/",
-            mainSchemaPath: { path: "gs://", relative: false },
-            readOnly: true,
-            managed: true,
-         }),
+         view([], { main: { path: "gs://", relative: false } }),
       ).toBeUndefined();
    });
 
    it("leaves a local data path alone", () => {
       expect(
-         storageSecretScope({
+         scopeOf({
             configuredDataPath: "/srv/lake//",
             readOnly: false,
             managed: false,
          }),
-      ).toBe("/srv/lake/");
+      ).toEqual(["/srv/lake/"]);
+   });
+
+   describe("readable schemas of a managed read-only view", () => {
+      let error: sinon.SinonStub;
+      beforeEach(() => {
+         error = sinon.stub(logger, "error");
+      });
+      afterEach(() => {
+         error.restore();
+      });
+
+      it("returns main and each listed schema, with one trailing slash apiece", () => {
+         expect(
+            view(["extra_a", "extra_b"], {
+               extra_a: { path: "extra_a/", relative: true },
+               extra_b: {
+                  path: "s3://bucket/org_a/db_b/extra_b//",
+                  relative: false,
+               },
+            }),
+         ).toEqual([
+            "s3://bucket/org_a/db_b/main/",
+            "s3://bucket/org_a/db_b/extra_a/",
+            "s3://bucket/org_a/db_b/extra_b/",
+         ]);
+         expect(error.called).toBe(false);
+      });
+
+      it("drops, and logs with catalog and schema, an entry that does not resolve strictly under the data path", () => {
+         const bad = {
+            outside: { path: "s3://other/extra/", relative: false },
+            sibling: {
+               path: "s3://bucket/org_a/db_bx/extra/",
+               relative: false,
+            },
+            parent: { path: "../x/", relative: true },
+            inner_parent: { path: "a/../x/", relative: true },
+            empty_segment: { path: "a//b/", relative: true },
+            leading_slash: { path: "/extra/", relative: true },
+            root_relative: { path: "", relative: true },
+            root_slashes: { path: "//", relative: true },
+            root_absolute: { path: "s3://bucket/org_a/db_b/", relative: false },
+            root_absolute_bare: {
+               path: "s3://bucket/org_a/db_b",
+               relative: false,
+            },
+            bucketless: { path: "s3://", relative: false },
+            dot: { path: "./x/", relative: true },
+         };
+         const names = Object.keys(bad);
+         expect(view(names, bad)).toEqual(["s3://bucket/org_a/db_b/main/"]);
+         expect(error.callCount).toBe(names.length);
+         expect(error.getCalls().map((call) => call.args[1])).toEqual(
+            names.map((schema) => ({ catalog: "lake", schema })),
+         );
+      });
+
+      it("skips, and logs, a listed schema the catalog does not record", () => {
+         expect(
+            view(["extra_a", "ghost"], {
+               extra_a: { path: "extra_a/", relative: true },
+            }),
+         ).toEqual([
+            "s3://bucket/org_a/db_b/main/",
+            "s3://bucket/org_a/db_b/extra_a/",
+         ]);
+         expect(error.callCount).toBe(1);
+         expect(error.firstCall.args[1]).toEqual({
+            catalog: "lake",
+            schema: "ghost",
+         });
+      });
+
+      it("keeps main's legacy handling whatever the listed schemas are", () => {
+         expect(
+            view(["extra_a"], {
+               main: { path: "s3://elsewhere/main", relative: false },
+               extra_a: { path: "extra_a/", relative: true },
+            }),
+         ).toEqual(["s3://elsewhere/main/", "s3://bucket/org_a/db_b/extra_a/"]);
+      });
+
+      it("lists a prefix once when two schemas share a path", () => {
+         expect(
+            view(["extra_a"], {
+               extra_a: { path: "main/", relative: true },
+            }),
+         ).toEqual(["s3://bucket/org_a/db_b/main/"]);
+      });
+
+      it("refuses, naming both schemas, a listed schema whose scope reaches an unlisted schema's files", () => {
+         expect(() =>
+            view(["extra_a"], {
+               extra_a: { path: "extra_a/", relative: true },
+               nested: { path: "extra_a/nested/", relative: true },
+            }),
+         ).toThrow(/'extra_a'.*'nested'/);
+         expect(() =>
+            view(["extra_a"], {
+               extra_a: { path: "extra_a/", relative: true },
+               nested: {
+                  path: "s3://bucket/org_a/db_b/extra_a/nested",
+                  relative: false,
+               },
+            }),
+         ).toThrow(/'extra_a'.*'nested'/);
+      });
+
+      it("refuses an unlisted schema under a main that is not the data root", () => {
+         for (const main of [
+            { path: "x/", relative: true },
+            { path: "s3://bucket/org_a/db_b/x/", relative: false },
+         ]) {
+            expect(() =>
+               view([], { main, other: { path: "x/y/", relative: true } }),
+            ).toThrow(/'main'.*'other'/);
+         }
+      });
+
+      it("keeps a catalog migrated from DuckLake 0.2 attachable: main's root-wide scope is warned about, not refused", () => {
+         const warn = sinon.stub(logger, "warn");
+         try {
+            for (const main of [
+               { path: "", relative: true },
+               { path: "s3://bucket/org_a/db_b/", relative: false },
+            ]) {
+               warn.resetHistory();
+               expect(
+                  view([], { main, other: { path: "other/", relative: true } }),
+               ).toEqual(["s3://bucket/org_a/db_b/"]);
+               expect(warn.callCount).toBe(1);
+               expect(String(warn.firstCall.args[0])).toContain("'lake'");
+               expect(String(warn.firstCall.args[0])).toContain("'other'");
+            }
+            // A listed non-main schema is still refused, whatever main is.
+            expect(() =>
+               view(["extra_a"], {
+                  main: { path: "", relative: true },
+                  extra_a: { path: "extra_a/", relative: true },
+                  nested: { path: "extra_a/nested/", relative: true },
+               }),
+            ).toThrow(/'extra_a'.*'nested'/);
+         } finally {
+            warn.restore();
+         }
+      });
+
+      it("lets an unlisted schema stand beside the listed ones, even by a shared name prefix", () => {
+         expect(
+            view(["extra_a"], {
+               extra_a: { path: "extra_a/", relative: true },
+               extra_ab: { path: "extra_ab/", relative: true },
+               elsewhere: { path: "s3://other/x/", relative: false },
+            }),
+         ).toEqual([
+            "s3://bucket/org_a/db_b/main/",
+            "s3://bucket/org_a/db_b/extra_a/",
+         ]);
+      });
+   });
+});
+
+describe("attached database ATTACH and SECRET SQL quotes the name", () => {
+   // Built as if validation had been bypassed: each statement must still read
+   // as exactly one statement to DuckDB's parser, with the name inside a quoted
+   // identifier or an escaped string literal.
+   const hostileNames = [
+      'evil"; SELECT 1 --',
+      "evil'; SELECT 1 --",
+      "evil AS x; DROP TABLE t; --",
+      "evil\nSELECT 1",
+   ];
+
+   it("keeps a valid name's BigQuery ATTACH as it was, but quoted", () => {
+      expect(bigQueryAttachSQL("sales_bq", "my-project")).toBe(
+         `ATTACH 'project=my-project' AS "sales_bq" (TYPE bigquery, READ_ONLY);`,
+      );
+   });
+
+   it("keeps a valid name's Snowflake statements as they were, but quoted", () => {
+      const statements = snowflakeAttachSQL("sales_sf", [
+         "      TYPE snowflake",
+      ]);
+      expect(statements.createSecret).toBe(
+         `CREATE OR REPLACE SECRET "sales_sf_secret" (\n      TYPE snowflake\n   );`,
+      );
+      expect(statements.test).toBe(
+         `SELECT * FROM snowflake_query('SELECT 1', 'sales_sf_secret');`,
+      );
+      expect(statements.attach).toBe(
+         `ATTACH 'sales_sf' AS "sales_sf" (TYPE snowflake, SECRET "sales_sf_secret", READ_ONLY);`,
+      );
+   });
+
+   for (const name of hostileNames) {
+      it(`quotes and escapes a hostile name (${JSON.stringify(name)})`, async () => {
+         const bigquery = bigQueryAttachSQL(name, "p'roj");
+         expect(bigquery).toContain(`AS "${name.replace(/"/g, '""')}"`);
+         expect(bigquery).toContain(`'project=p''roj'`);
+         expect(await countStatements(bigquery)).toBe(1);
+
+         const snowflake = snowflakeAttachSQL(name, ["      TYPE snowflake"]);
+         const quotedSecret = `"${`${name}_secret`.replace(/"/g, '""')}"`;
+         expect(snowflake.createSecret).toContain(
+            `CREATE OR REPLACE SECRET ${quotedSecret} (`,
+         );
+         expect(snowflake.test).toContain(
+            `'${`${name}_secret`.replace(/'/g, "''")}'`,
+         );
+         expect(snowflake.attach).toContain(
+            `ATTACH '${name.replace(/'/g, "''")}' AS "${name.replace(/"/g, '""')}"`,
+         );
+         expect(snowflake.attach).toContain(`SECRET ${quotedSecret},`);
+         for (const sql of [
+            snowflake.createSecret,
+            snowflake.test,
+            snowflake.attach,
+         ]) {
+            expect(await countStatements(sql)).toBe(1);
+         }
+      });
+   }
+
+   it("leaves a valid name's catalog reachable by its unquoted name", async () => {
+      // A model reads an attached catalog as `name.schema.table`, unquoted:
+      // quoting the alias at ATTACH must not change the name it answers to.
+      const connection = new DuckDBConnection({
+         name: "attach_quote_probe",
+         databasePath: ":memory:",
+      });
+      try {
+         const alias = bigQueryAttachSQL("Sales_Db", "x").match(
+            / AS ("[^"]+") /,
+         )?.[1];
+         expect(alias).toBe(`"Sales_Db"`);
+         await connection.runSQL(`ATTACH ':memory:' AS ${alias}`);
+         await connection.runSQL(
+            "CREATE TABLE Sales_Db.main.t AS SELECT 1 AS a",
+         );
+         const result = await connection.runSQL("SELECT a FROM sales_db.t");
+         expect(result.rows).toEqual([{ a: 1 }]);
+      } finally {
+         await connection.close();
+      }
+   });
+});
+
+describe("buildCloudStorageSecretSQL — region", () => {
+   // Built as if validation had been bypassed: a quote in the region must stay
+   // inside its string literal, on both S3 arms.
+   const hostile = "us-east-1'); SET threads=1; --";
+
+   for (const provider of ["config", "credential_chain"] as const) {
+      it(`escapes the region on the ${provider} arm`, async () => {
+         const sql = buildCloudStorageSecretSQL("secret_s3_x", {
+            type: "s3",
+            accessKeyId: "AK",
+            secretAccessKey: "SK",
+            region: hostile,
+            provider,
+         });
+         expect(sql).toContain(`REGION '${hostile.replace(/'/g, "''")}'`);
+         expect(await countStatements(sql)).toBe(1);
+      });
+   }
+
+   it("keeps a valid region as it was", () => {
+      expect(
+         buildCloudStorageSecretSQL("secret_s3_x", {
+            type: "s3",
+            accessKeyId: "AK",
+            secretAccessKey: "SK",
+            region: "eu-west-2",
+         }),
+      ).toContain("REGION 'eu-west-2'");
    });
 });

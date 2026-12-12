@@ -3,7 +3,7 @@
 
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { registerTool } from "../register_tool";
-import { BadRequestError, ModelNotFoundError } from "../../errors";
+import { InvalidQueryRequestError, modelNotQueryable } from "../../errors";
 import { ErrorCode, McpError } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod/v3";
 import type { GivenValue } from "@malloydata/malloy";
@@ -26,8 +26,8 @@ import {
 import type { RequestExtra } from "../request_extra";
 import { jsonResource, jsonToolError } from "../tool_response";
 import { buildQueryEnvelope } from "../query_envelope";
+import { compactQueryPath, type QueryProvenance } from "../query_provenance";
 import { bigIntReplacer } from "../../json_utils";
-import { MCP_ERROR_MESSAGES } from "../mcp_constants";
 import { recordDeprecatedFilterUsage } from "../../filter_deprecation";
 
 /**
@@ -42,6 +42,19 @@ function isUndefinedNameError(message: string): boolean {
    );
 }
 
+/**
+ * The answering package's materialization mode for the path's `servedBy`, or
+ * undefined when it cannot be read: like the path report itself, reporting
+ * never fails a query.
+ */
+function materializationModeOf(pkg: Package) {
+   try {
+      return pkg.materialization().materializationMode();
+   } catch {
+      return undefined;
+   }
+}
+
 const executeQueryShape = {
    environmentName: z
       .string()
@@ -54,7 +67,7 @@ const executeQueryShape = {
       .string()
       .optional()
       .describe(
-         `Ad-hoc Malloy query code with exactly one run: statement; source: and query: definitions may come before it. Text with more than one run: is refused, so send each as its own call. Runs in restricted mode: it may not use ${RESTRICTED_CONSTRUCTS} — put those in a model file and reload instead.`,
+         `Ad-hoc Malloy query code with exactly one run: statement; source: and query: definitions may come before it. Text with more than one run: is refused, so send each as its own call. Send it without sourceName and queryName: either one beside it is refused. Runs in restricted mode: it may not use ${RESTRICTED_CONSTRUCTS} — put those in a model file and reload instead.`,
       ),
    sourceName: z
       .string()
@@ -104,17 +117,18 @@ const EXECUTE_QUERY_DESCRIPTION = `Run a Malloy query against a model and return
 - query is RESTRICTED: no raw SQL/import/##! (see its param doc).
 
 ## Response
-A JSON object, the same shape Credible's execute_query and an in-package data app receive:
+JSON, Credible's execute_query shape plus servedFrom and path:
 - rows: flat objects keyed by column name.
-- _meta: the Malloy metadata flat rows drop (schema with field types and render tags, annotations, connection_name, query_timezone).
-- _query_row_limit: the cap pushed into the SQL, from the query's own limit: or the server default.
-- _limit_source: "query" when the cap came from the query's own limit:/top:, "server_default" otherwise.
-- _limit_hit: the row count equals that cap AND the cap was the server default, so a query carrying its own limit:/top: never sets it and exactly that many rows is a complete answer.
-- _rows_truncated / _total_rows / _returned_rows: present only when the payload cap dropped rows.
-- _query_id: this query's id in the warehouse's own query history. Present only where enabled.
-- warning, renderLogErrors: present only when they apply.
+- _meta: what flat rows drop (schema, render tags, annotations, connection_name, query_timezone).
+- _query_row_limit: the cap pushed into the SQL; _limit_source: "query" for the query's own limit:/top:, else "server_default".
+- _limit_hit: the row count equals a server_default cap; a query's own limit:/top: never sets it.
+- _rows_truncated / _total_rows / _returned_rows: only when the payload cap dropped rows.
+- _query_id: the warehouse query-history id, where enabled.
+- servedFrom: "database" (stored table), "extract" (partly or all) or "live_fallback"; null if live.
+- path.servedBy: kind, tier, tableId, via, mode (e.g. local, published; simulated under simulation). Live adds path.firstSkip (reason, code, message): why the source's own table, else the first, was skipped.
+- warning, renderLogErrors: only when they apply.
 
-Values above 2^53 are returned as JSON strings so their digits survive.`;
+Values above 2^53 come back as JSON strings.`;
 
 /**
  * execute_query's documented differences from the REST query route. Each
@@ -134,9 +148,6 @@ const MCP_QUERY_OPTIONS: QueryTransportOptions = {
    // PUBLISHER_MAX_CONCURRENT_QUERIES; the label separates MCP load on the
    // dashboard. Taken after the model resolves.
    querySlotLabel: "mcp:executeQuery",
-   // The two call modes differ only in which arguments carry the query.
-   // Ad-hoc text runs on its own: a sourceName sent beside it is not passed on.
-   adHocRunsAlone: true,
    noLayersLogMessage:
       "[MCP Tool executeQuery] No query-metadata layers for connection",
 };
@@ -175,14 +186,6 @@ export function registerExecuteQueryTool(
 
          logger.debug("[MCP Tool executeQuery] Received params", { params });
 
-         const hasAdhocQuery = !!query;
-         const hasNamedQuery = !!queryName;
-         const argumentError =
-            !hasAdhocQuery && !hasNamedQuery
-               ? MCP_ERROR_MESSAGES.MISSING_REQUIRED_PARAMS
-               : hasAdhocQuery && hasNamedQuery
-                 ? MCP_ERROR_MESSAGES.MUTUALLY_EXCLUSIVE_PARAMS
-                 : undefined;
          let refusal: ErrorDetails | undefined;
          let pkg: Package | undefined;
          try {
@@ -203,16 +206,11 @@ export function registerExecuteQueryTool(
                },
                {
                   ...MCP_QUERY_OPTIONS,
-                  // Inside the record, so a refused call is recorded; thrown
-                  // below as the protocol error.
-                  precondition: argumentError
-                     ? new BadRequestError(argumentError)
-                     : undefined,
                   // A setup refusal answers with the details worded here, in
                   // the catch below.
                   modelNotFound: (command) => {
                      refusal = modelNotFoundDetails(command);
-                     return new ModelNotFoundError(refusal.message);
+                     return modelNotQueryable(command.modelPath);
                   },
                   // The answering package, for the catch's reload advice.
                   resolveModel: async (store, command) => {
@@ -232,6 +230,7 @@ export function registerExecuteQueryTool(
                   },
                },
                ({
+                  pkg: answering,
                   result: {
                      result,
                      compactResult,
@@ -239,6 +238,8 @@ export function registerExecuteQueryTool(
                      rowLimitSource,
                      queryCorrelationId,
                      renderLogs,
+                     servedFrom,
+                     path,
                   },
                }) => {
                   recordDeprecatedFilterUsage({ filterParams });
@@ -253,6 +254,26 @@ export function registerExecuteQueryTool(
                      "result",
                   );
 
+                  // Where the answer came from: REST's `servedFrom`, and its
+                  // path report cut down to what answered and, for a live
+                  // answer, the first table that could not. Both are what the
+                  // query pipeline already produced for this request, as the
+                  // REST route returns them; nothing is computed again here.
+                  const provenance: QueryProvenance | undefined =
+                     servedFrom === undefined
+                        ? undefined
+                        : {
+                             servedFrom,
+                             ...(path
+                                ? {
+                                     path: compactQueryPath(
+                                        path,
+                                        materializationModeOf(answering),
+                                     ),
+                                  }
+                                : {}),
+                          };
+
                   const envelope = buildQueryEnvelope(
                      compactResult,
                      rowLimit,
@@ -261,6 +282,7 @@ export function registerExecuteQueryTool(
                      undefined,
                      rowLimitSource,
                      queryCorrelationId,
+                     provenance,
                   );
 
                   // A capped or truncated result, and a broken render tag, are the
@@ -282,8 +304,10 @@ export function registerExecuteQueryTool(
                },
             );
          } catch (queryError) {
-            if (argumentError) {
-               throw new McpError(ErrorCode.InvalidParams, argumentError);
+            // The request's shape (query_target.ts), refused inside the
+            // record and answered as the protocol error.
+            if (queryError instanceof InvalidQueryRequestError) {
+               throw new McpError(ErrorCode.InvalidParams, queryError.message);
             }
             if (refusal) {
                return jsonToolError(
@@ -328,7 +352,7 @@ export function registerExecuteQueryTool(
             }
 
             return jsonToolError("error://executeQuery/queryExecution", {
-               message: errorDetails.message,
+               ...errorDetails,
                suggestions,
             });
          }

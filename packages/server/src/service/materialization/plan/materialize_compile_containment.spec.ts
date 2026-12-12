@@ -18,7 +18,10 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import { pathToFileURL } from "url";
-import { tryCompileMaterializeCompanion } from "./materialize_compile";
+import {
+   compileProblemOf,
+   tryCompileMaterializeCompanion,
+} from "./materialize_compile";
 
 const dirs: string[] = [];
 const connections: DuckDBConnection[] = [];
@@ -91,13 +94,13 @@ source: regions is duckdb.table('rg') extend {
   where: region = $REGION
 }
 
-#(materialize) storage="lake" name="wide_t" inline=["r"]
+#(materialize) name="wide_t" inline=["r"]
 source: wide is duckdb.table('ev') extend {
   join_one: r is regions on rid = r.id
   measure: total is amt.sum()
 }
 
-#(materialize) storage="lake" name="plain_t"
+#(materialize) name="plain_t"
 source: plain is duckdb.table('ev') extend {
   measure: n is count()
 }
@@ -120,6 +123,12 @@ describe("an inline= join whose rows read a given", () => {
             {
                sourceName: "wide",
                sourceID: expect.stringMatching(/^wide@/),
+               outcome: {
+                  refused: {
+                     reason: "reads_given",
+                     tier: "database",
+                  },
+               },
                reason:
                   "inline= names `r`, through which a given is read, so its " +
                   "stored columns would hold one caller's values; reference " +
@@ -144,12 +153,12 @@ source: ev2 is duckdb.table('ev') extend {
   join_one: r is regions on rid = r.id
 }
 
-#(materialize) storage="lake" name="wide_t" inline=["e"]
+#(materialize) name="wide_t" inline=["e"]
 source: wide is duckdb.table('ev') extend {
   join_one: e is ev2 on id = e.id
 }
 
-#(materialize) storage="lake" name="plain_t"
+#(materialize) name="plain_t"
 source: plain is duckdb.table('ev')
 `);
       expect(generated?.plans.map((p) => p.sourceName)).toEqual(["plain"]);
@@ -172,7 +181,7 @@ source: items is duckdb.table('ev') extend {
   join_many: options is opts on rid = options.id
 }
 
-#(materialize) storage="lake" name="o_t" inline=["items.options"]
+#(materialize) name="o_t" inline=["items.options"]
 source: o is duckdb.table('rg') extend {
   primary_key: id
   join_many: items on id = items.rid
@@ -200,7 +209,7 @@ source: regions is duckdb.table('rg') extend {
 
 source: labels is duckdb.table('rg') extend { primary_key: id }
 
-#(materialize) storage="lake" name="wide_t" inline=["l"]
+#(materialize) name="wide_t" inline=["l"]
 source: wide is duckdb.table('ev') extend {
   join_one: r is regions on rid = r.id
   join_one: l is labels on rid = l.id
@@ -213,17 +222,17 @@ source: wide is duckdb.table('ev') extend {
 });
 
 describe("a generated build that does not compile", () => {
-   const model = `#(materialize) storage="lake" name="one_t"
+   const model = `#(materialize) name="one_t"
 source: one is duckdb.table('ev') extend {
   measure: n is count()
 }
 
-#(materialize) storage="lake" name="two_t"
+#(materialize) name="two_t"
 source: two is duckdb.table('ev') extend {
   dimension: twice is amt * 2
 }
 
-#(materialize) storage="lake" name="three_t"
+#(materialize) name="three_t"
 source: three is duckdb.table('rg')
 `;
 
@@ -241,6 +250,9 @@ source: three is duckdb.table('rg')
          {
             sourceName: "two",
             sourceID: expect.stringMatching(/^two@/),
+            outcome: {
+               refused: { reason: "generated_build_failed", tier: "database" },
+            },
             reason: expect.stringMatching(
                /^its generated build did not compile, so it is not built \(a Publisher bug; please report it\): .*no_such_field/,
             ),
@@ -268,35 +280,44 @@ source: base is duckdb.table('ev') extend {
   join_one: r is regions on rid = r.id
 }
 
-#(materialize) storage="lake" name="a_t"
+#(materialize) name="a_t"
 source: a is base extend {
   measure: total is amt.sum()
 }
 
-#(materialize) storage="lake" name="b_t"
+#(materialize) name="b_t"
 source: b is a extend {
   dimension: lbl is r.label
 }
 
-#(materialize) storage="lake" name="c_t"
+#(materialize) name="c_t"
 source: c is a extend {
   dimension: dbl is amt * 2
 }
 `;
 
-   it("sends the failing one alone to the raw chain; the other keeps its parent's table", async () => {
+   it("refuses the failing one alone, never building it over the raw chain; the other keeps its parent's table", async () => {
       const { generated, refused } = await companionOf(model);
-      expect(refused).toEqual([]);
+      expect(refused.map((r) => [r.sourceName, r.outcome])).toEqual([
+         [
+            "b",
+            {
+               refused: { reason: "upstream_table_unusable", tier: "database" },
+            },
+         ],
+      ]);
+      expect(refused[0].reason).toContain("it extends 'a'");
+      expect(refused[0].reason).toContain(
+         "never by recomputing its parent from the warehouse",
+      );
       const over = Object.fromEntries(
          (generated?.plans ?? []).map((p) => [
             p.sourceName,
             p.buildsOver?.sourceName ?? null,
          ]),
       );
-      expect(over).toEqual({ a: null, b: null, c: "a" });
-      // `c` still carries the text it builds from over `a`'s stored table.
+      expect(over).toEqual({ a: null, c: "a" });
       const c = generated?.plans.find((p) => p.sourceName === "c");
-      expect(c?.buildsOver?.overStored?.parentBuildSourceName).toBe("a__mat");
       // Its build copy leaves out `b`, empty, rather than lose the chain.
       expect(c?.buildsOver?.omit?.length).toBe(1);
       expect(generated?.buildCopies?.get(c?.sourceID ?? "")).toContain(
@@ -312,13 +333,13 @@ source: base is duckdb.table('ev') extend {
   join_one: r is regions on rid = r.id
 }
 
-#(materialize) storage="lake" name="a_t"
+#(materialize) name="a_t"
 source: a is base extend {
   measure: total is amt.sum()
 }
 `;
    const tail = `
-#(materialize) storage="lake" name="c_t"
+#(materialize) name="c_t"
 source: c is a extend {
   dimension: dbl is amt * 2
 }
@@ -342,9 +363,9 @@ source: c is a extend {
    });
 
    // Each sibling reads the one before, so each left out fails the next: past
-   // the round limit, `c` builds over the raw chain (the same rows) rather than
-   // costing the model its builds.
-   it("settles on the raw chain when leaving them out does not converge", async () => {
+   // the round limit, `c` is refused alone (never built over the raw chain),
+   // rather than costing the model its builds.
+   it("refuses the extension alone when leaving them out does not converge", async () => {
       const siblings = Array.from({ length: 8 }, (_, i) =>
          i === 0
             ? `source: y0 is a extend {\n  dimension: m0 is r.label\n}\n`
@@ -353,15 +374,59 @@ source: c is a extend {
       const { generated, refused } = await companionOf(
          `${head}\n${siblings}${tail}`,
       );
-      expect(refused).toEqual([]);
+      expect(refused.map((r) => [r.sourceName, r.outcome])).toEqual([
+         [
+            "c",
+            {
+               refused: { reason: "upstream_table_unusable", tier: "database" },
+            },
+         ],
+      ]);
       expect(
          generated?.plans.map((p) => [
             p.sourceName,
             p.buildsOver?.sourceName ?? null,
          ]),
-      ).toEqual([
-         ["a", null],
-         ["c", null],
-      ]);
+      ).toEqual([["a", null]]);
+   });
+});
+
+describe("the compile problem a build failure is logged with", () => {
+   const failure = (problems: unknown[]) => ({
+      error: { problems },
+      message: "the error's own message",
+   });
+
+   it("takes the message, file and line of one located problem", () => {
+      expect(
+         compileProblemOf(
+            failure([
+               { message: "no place\nmore" },
+               {
+                  message: "here\nmore",
+                  at: {
+                     url: "m.malloy",
+                     range: { start: { line: 4 } },
+                  },
+               },
+               {
+                  message: "later",
+                  at: {
+                     url: "o.malloy",
+                     range: { start: { line: 9 } },
+                  },
+               },
+            ]),
+         ),
+      ).toEqual({ message: "here", file: "m.malloy", line: 5 });
+   });
+
+   it("names no file or line for a problem with no location", () => {
+      expect(compileProblemOf(failure([{ message: "no place" }]))).toEqual({
+         message: "no place",
+      });
+      expect(compileProblemOf(failure([]))).toEqual({
+         message: "the error's own message",
+      });
    });
 });

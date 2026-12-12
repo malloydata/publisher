@@ -18,7 +18,7 @@
 
 import type { SiblingModelDefResolver } from "./filter_binding_guard";
 import type { MaterializedTableCatalog } from "./materialization/serve/query_path";
-import type { BuildManifest } from "./materialization/types";
+import type { Snapshot } from "./materialization/domain/binding";
 import type { ReportLayout } from "./report";
 
 /** The package's published surface, as an explained refusal describes it:
@@ -69,19 +69,25 @@ export interface ModelPolicy {
     */
    siblingModelDefResolver(): SiblingModelDefResolver | undefined;
    /**
-    * The freshness-filtered build manifest for this query, passed as Malloy's
-    * per-query `buildManifest` override. Undefined means no override.
+    * Every table the package serves now, as one immutable snapshot, which a
+    * query pins once (freshness included). Undefined serves nothing stored.
     */
-   freshBuildManifestEntries(): BuildManifest["entries"] | undefined;
+   snapshot(): Snapshot | undefined;
    /** The `sourceEntityId`s pre-aggregation synthesized, stripped from the
     *  author model's manifest. Undefined or empty strips nothing. */
    preaggregateEntityIds(): ReadonlySet<string> | undefined;
    /**
-    * The package's materialized tables (its build plan and bound colocated
+    * The package's materialized tables (its build plan and bound database
     * manifest), for the path report. Undefined outside a package, or before
-    * the package wires it; the report then names no colocated table.
+    * the package wires it; the report then names no database table.
     */
    materializedTables(): MaterializedTableCatalog | undefined;
+   /**
+    * Report that a stored read found these tables (by virtual handle) not as
+    * their bind found them (the drift handler's failed-read trigger). A
+    * model outside a package reports to nobody.
+    */
+   reportIncompatible?(handles: readonly string[]): void;
 }
 
 /**
@@ -117,8 +123,8 @@ export interface FixedModelPolicy {
    siblingModelDefResolver?: SiblingModelDefResolver;
    /** The materialized tables the path report reads; omitted names none. */
    materializedTables?: MaterializedTableCatalog;
-   /** The per-query build manifest; omitted passes none. Read per call. */
-   freshBuildManifestEntries?: () => BuildManifest["entries"] | undefined;
+   /** The tables served; omitted serves nothing stored. Read per query. */
+   snapshot?: () => Snapshot | undefined;
    /** The rollups' `sourceEntityId`s, stripped from the author's manifest. */
    preaggregateEntityIds?: ReadonlySet<string>;
 }
@@ -136,7 +142,7 @@ function fixedPolicy(
       discoveryCurationEnabled: () => discoveryCuration,
       queryBoundary: () => boundary,
       siblingModelDefResolver: () => sibling,
-      freshBuildManifestEntries: () => fields.freshBuildManifestEntries?.(),
+      snapshot: () => fields.snapshot?.(),
       preaggregateEntityIds: () => fields.preaggregateEntityIds,
       materializedTables: () => tables,
    });
@@ -177,27 +183,55 @@ export class PackageModelPolicy {
    private discoveryCuration = false;
    private boundaries: ReadonlyMap<string, QueryBoundaryPolicy> | undefined;
    private siblingResolver: SiblingModelDefResolver | undefined;
-   private freshness:
+   private serving:
       | {
-           manifest: () => BuildManifest["entries"] | undefined;
+           snapshot: () => Snapshot;
            preaggregateEntityIds: () => ReadonlySet<string>;
            materializedTables?: () => MaterializedTableCatalog | undefined;
+           reportIncompatible?: (handles: readonly string[]) => void;
         }
       | undefined;
 
+   /** The policy that replaced this one ({@link handOffTo}), if any. */
+   private successor: PackageModelPolicy | undefined;
+
    /** The live view one model reads. */
    public forModel(modelPath: string): ModelPolicy {
+      const live = () => this.current();
       return Object.freeze({
          origin: "package" as const,
-         discoveryCurationEnabled: () => this.discoveryCuration,
+         discoveryCurationEnabled: () => live().discoveryCuration,
          // A path the package did not decide is refused, never admitted.
          queryBoundary: () =>
-            this.boundaries?.get(modelPath) ?? UNDECIDED_PACKAGE_BOUNDARY,
-         siblingModelDefResolver: () => this.siblingResolver,
-         freshBuildManifestEntries: () => this.freshness?.manifest(),
-         preaggregateEntityIds: () => this.freshness?.preaggregateEntityIds(),
-         materializedTables: () => this.freshness?.materializedTables?.(),
+            live().boundaries?.get(modelPath) ?? UNDECIDED_PACKAGE_BOUNDARY,
+         siblingModelDefResolver: () => live().siblingResolver,
+         snapshot: () => live().serving?.snapshot(),
+         preaggregateEntityIds: () => live().serving?.preaggregateEntityIds(),
+         materializedTables: () => live().serving?.materializedTables?.(),
+         reportIncompatible: (handles: readonly string[]) =>
+            live().serving?.reportIncompatible?.(handles),
       });
+   }
+
+   /**
+    * Make every model hydrated under this policy read `next` from now on: a
+    * reload that keeps a model it could not recompile installs it beside
+    * models hydrated under `next`, and all of them read the package's one
+    * current policy.
+    */
+   public handOffTo(next: PackageModelPolicy): void {
+      if (next !== this) this.successor = next;
+   }
+
+   /**
+    * The policy in force: the last one handed off to. Points this one
+    * straight at it, so a model kept across many reloads holds no chain of
+    * the policies between.
+    */
+   private current(): PackageModelPolicy {
+      if (!this.successor) return this;
+      this.successor = this.successor.current();
+      return this.successor;
    }
 
    /** Whether discovery curates to each model's `export {}` closure (`explores` declared). */
@@ -218,14 +252,19 @@ export class PackageModelPolicy {
    }
 
    /**
-    * Install the per-query freshness resolvers. Left unset until the package
-    * wires them, so a model serves with its hydration manifest until then.
+    * Install the package's serving resolvers. Left unset until the package
+    * wires them, so a model serves nothing stored until then.
     */
-   public setFreshnessResolvers(resolvers: {
-      manifest: () => BuildManifest["entries"] | undefined;
+   public setServingResolvers(resolvers: {
+      snapshot: () => Snapshot;
       preaggregateEntityIds: () => ReadonlySet<string>;
       materializedTables?: () => MaterializedTableCatalog | undefined;
+      /**
+       * A stored read found these tables (by virtual handle) not as their
+       * bind found them: the drift handler's failed-read trigger.
+       */
+      reportIncompatible?: (handles: readonly string[]) => void;
    }): void {
-      this.freshness = resolvers;
+      this.serving = resolvers;
    }
 }

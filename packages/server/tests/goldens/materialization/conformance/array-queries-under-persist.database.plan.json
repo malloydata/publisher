@@ -1,0 +1,157 @@
+{
+  "internal": {
+    "annotationFindings": [
+      {
+        "code": "deprecated-persist-keys",
+        "key": "name",
+        "message": "#@ persist source \"cart_rows\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written. This will fail the load in a future release",
+        "model": "m.malloy",
+        "outcome": "deprecated",
+        "rewrite": "write `#(materialize) name=\"cart_rows\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "route": "@",
+        "subject": "cart_rows"
+      },
+      {
+        "code": "deprecated-persist-keys",
+        "key": "name",
+        "message": "#@ persist source \"cart_totals\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written. This will fail the load in a future release",
+        "model": "m.malloy",
+        "outcome": "deprecated",
+        "rewrite": "write `#(materialize) name=\"cart_totals\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "route": "@",
+        "subject": "cart_totals"
+      }
+    ],
+    "builds": [
+      {
+        "connectionName": "duckdb",
+        "dependsOn": {
+          "cart_rows@<pkg>/m.malloy": [],
+          "cart_totals@<pkg>/m.malloy": []
+        },
+        "order": [
+          "cart_rows@<pkg>/m.malloy",
+          "cart_totals@<pkg>/m.malloy"
+        ]
+      }
+    ],
+    "kinds": {
+      "cart_rows@<pkg>/m.malloy": "persist",
+      "cart_totals@<pkg>/m.malloy": "persist"
+    },
+    "materializePlans": {},
+    "rollupPlans": {},
+    "sourceGateOutcomes": {
+      "cart_rows@<pkg>/m.malloy": {
+        "attributed": true,
+        "classification": "row_level"
+      },
+      "cart_totals@<pkg>/m.malloy": {
+        "attributed": true,
+        "classification": "row_level"
+      }
+    },
+    "sourceModelPaths": {
+      "cart_rows@<pkg>/m.malloy": "m.malloy",
+      "cart_totals@<pkg>/m.malloy": "m.malloy"
+    }
+  },
+  "loadWarnings": [
+    {
+      "code": "deprecated-persist-keys",
+      "message": "#@ persist source \"cart_rows\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written. This will fail the load in a future release; write `#(materialize) name=\"cart_rows\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+      "model": "m.malloy",
+      "severity": "warn",
+      "subject": "cart_rows"
+    },
+    {
+      "code": "deprecated-persist-keys",
+      "message": "#@ persist source \"cart_totals\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written. This will fail the load in a future release; write `#(materialize) name=\"cart_totals\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+      "model": "m.malloy",
+      "severity": "warn",
+      "subject": "cart_totals"
+    }
+  ],
+  "wirePlan": {
+    "graphs": [
+      {
+        "connectionName": "duckdb",
+        "nodes": [
+          [
+            {
+              "dependsOn": [],
+              "sourceID": "cart_rows@<pkg>/m.malloy"
+            },
+            {
+              "dependsOn": [],
+              "sourceID": "cart_totals@<pkg>/m.malloy"
+            }
+          ]
+        ]
+      }
+    ],
+    "omittedFiles": [],
+    "omittedSources": [],
+    "refusedSources": {},
+    "sources": {
+      "cart_rows@<pkg>/m.malloy": {
+        "annotationFields": {
+          "name": "cart_rows"
+        },
+        "columns": [
+          {
+            "name": "id",
+            "type": "number"
+          },
+          {
+            "name": "g",
+            "type": "string"
+          }
+        ],
+        "connectionName": "duckdb",
+        "dialect": "duckdb",
+        "freshness": null,
+        "modelPath": "m.malloy",
+        "name": "cart_rows",
+        "origin": "persist",
+        "preaggregate": null,
+        "queryMetadata": null,
+        "refresh": null,
+        "sourceEntityId": "e12bf1e1b807417625a7648c73111597f4d49379378e6807b8a8bb105f5ae6a4",
+        "sourceID": "cart_rows@<pkg>/m.malloy",
+        "sql": "sha256:c247d4433be69012"
+      },
+      "cart_totals@<pkg>/m.malloy": {
+        "annotationFields": {
+          "name": "cart_totals"
+        },
+        "columns": [
+          {
+            "name": "id",
+            "type": "number"
+          },
+          {
+            "name": "g",
+            "type": "string"
+          },
+          {
+            "name": "t",
+            "type": "number"
+          }
+        ],
+        "connectionName": "duckdb",
+        "dialect": "duckdb",
+        "freshness": null,
+        "modelPath": "m.malloy",
+        "name": "cart_totals",
+        "origin": "persist",
+        "preaggregate": null,
+        "queryMetadata": null,
+        "refresh": null,
+        "sourceEntityId": "f734c3563b12fd25b86140398e9bcb346743a0084a7084114939be168e329271",
+        "sourceID": "cart_totals@<pkg>/m.malloy",
+        "sql": "sha256:b9865eadd5421a05"
+      }
+    }
+  }
+}

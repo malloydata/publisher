@@ -1,0 +1,654 @@
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+/**
+ * Refusals and declines that had no end-to-end test, each through the real
+ * package path (conformance/package_harness.ts): load, build and bind, then
+ * every query answered against live before any table was bound, by the R4
+ * comparator and the strict one, with the tier it must report and the code a
+ * refusal carries.
+ *
+ *  - Naming: two `#@ persist name=` values that differ only in case, on a
+ *    warehouse that folds case, and two persisted views that resolve to
+ *    one table, each failing the load.
+ *  - Rollups: two models' same-named bases rolled up at one grain, whose
+ *    hashed names never meet, so neither is refused; a
+ *    `#(rollup)` whose partial column clashes with a field
+ *    (`rollup-not-built`, `partial_name_collision`); unmergeable measures, failing the load (v1
+ *    and v2); a v1 rollup over a
+ *    persisted base, served by the rollup leg.
+ *  - Warnings: `materialization-unreachable`, for a persisted source nothing
+ *    published reads.
+ *  - Governance: a `#(secure)` given read by a stored source's own `where:`,
+ *    per caller; a persisted source joining a gated source, refused through
+ *    a plain join and built through an annotated one, which the eligibility
+ *    scan does not follow; a v1 rollup base with an array column, whose
+ *    rollups are refused alone as over a fan-out join.
+ *  - Known limitation 36: a gate inherited through a query-shaped
+ *    derivation answers live, filtered by the gate, while the rest of the
+ *    model serves.
+ */
+
+import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import { strictRowDifference } from "../../../src/test_helpers/conformance/answer_difference";
+import { installSettings } from "../../../src/test_helpers/settings_env";
+import { formatPublishRejections } from "../../../src/service/publish_checks";
+import { DATA_FILES, RAW_MODEL } from "./conformance/data";
+import {
+   freshLoadPool,
+   type LoadedFixture,
+   loadFixture,
+   type Outcome,
+} from "../../../src/test_helpers/conformance/package_runner";
+import { rowDifference } from "./harness";
+
+type Tier = "live" | "database" | "rollup" | "view";
+
+interface Probe {
+   name: string;
+   model?: string;
+   malloy: string;
+   givens?: Record<string, unknown>;
+   tier: Tier;
+}
+
+interface Scenario {
+   files: Record<string, string>;
+   env?: Record<string, string>;
+   includeRollups?: boolean;
+}
+
+interface Loaded {
+   fixture: LoadedFixture;
+   live: Map<string, Outcome>;
+   rejections: string | undefined;
+   restore(): void;
+}
+
+/** Load, answer every probe live, then build and bind. */
+async function load(s: Scenario, probes: Probe[]): Promise<Loaded> {
+   const restore = installSettings({
+      env: {
+         ...s.env,
+      },
+   }).restore;
+   await freshLoadPool();
+   const loader = await loadFixture({
+      ...DATA_FILES,
+      "raw.malloy": RAW_MODEL,
+      ...s.files,
+   });
+   const live = new Map<string, Outcome>();
+   for (const p of probes) {
+      live.set(
+         p.name,
+         await loader.run(p.model ?? "m.malloy", p.malloy, p.givens as never),
+      );
+   }
+   const rejections = formatPublishRejections(loader.pkg as never);
+   const fixture = await loader.bind({ includeRollups: s.includeRollups });
+   return { fixture, live, rejections, restore };
+}
+
+/** Assert a probe's served answer equals live's and reports its tier. */
+async function expectAsLive(l: Loaded, p: Probe): Promise<void> {
+   const live = l.live.get(p.name)!;
+   const served = await l.fixture.run(
+      p.model ?? "m.malloy",
+      p.malloy,
+      p.givens as never,
+   );
+   if ("error" in live) throw new Error(`live failed: ${live.error}`);
+   if ("error" in served) throw new Error(`served failed: ${served.error}`);
+   expect(rowDifference(live.answer.rows, served.answer.rows)).toBeUndefined();
+   expect(
+      strictRowDifference(live.answer.rows, served.answer.rows),
+   ).toBeUndefined();
+   switch (p.tier) {
+      case "live":
+         expect(served.answer.servedBy).toBe("live");
+         return;
+      case "rollup":
+      case "view":
+         expect(served.answer.servedBy).toBe(p.tier);
+         return;
+      case "database":
+         expect(served.answer.servedBy).toBe("materialized");
+         expect(served.answer.servedFrom).toBe("database");
+   }
+}
+
+const codes = (l: Loaded, code: string) =>
+   l.fixture.warnings.filter((w) => w.code === code);
+
+/** One scenario: load once, a test per probe, and the scenario's own checks. */
+function scenario(
+   title: string,
+   s: Scenario,
+   probes: Probe[],
+   checks: Record<string, (l: Loaded) => void | Promise<void>> = {},
+) {
+   describe(title, () => {
+      let l: Loaded | undefined;
+      beforeAll(async () => {
+         l = await load(s, probes);
+      }, 120_000);
+      afterAll(async () => {
+         l?.restore();
+         await l?.fixture.dispose();
+      });
+      for (const p of probes) {
+         it(`${p.name}: ${p.tier === "live" ? "live" : `served (${p.tier})`}, equal to live`, async () => {
+            await expectAsLive(l!, p);
+         });
+      }
+      for (const [name, check] of Object.entries(checks)) {
+         it(name, async () => {
+            await check(l!);
+         });
+      }
+   });
+}
+
+afterAll(freshLoadPool);
+
+const HEADER = "##! experimental { persistence }";
+
+// ---------------------------------------------------------------------------
+// Naming and placement
+// ---------------------------------------------------------------------------
+
+describe("names an author put on one table", () => {
+   beforeAll(async () => {
+      await freshLoadPool();
+   });
+   afterAll(async () => {
+      await freshLoadPool();
+   });
+
+   for (const [label, body, names] of [
+      [
+         "two #(materialize) names that differ only in case",
+         `#(materialize) name="T_east"
+source: east is orders_raw -> { where: region = 'east'; select: id, region, amount }
+#(materialize) name="t_east"
+source: west is orders_raw -> { where: region = 'west'; select: id, region, amount }`,
+         ["east", "west"],
+      ],
+      [
+         "two persisted views at one name=",
+         `source: orders is orders_raw extend {
+  measure: total is amount.sum()
+  #(materialize) name="by_key"
+  view: by_region is { group_by: region; aggregate: total }
+  #(materialize) name="by_key"
+  view: by_status is { group_by: status; aggregate: total }
+}`,
+         ["by_key"],
+      ],
+   ] as const) {
+      it(`${label}: the load fails, materialization-table-collision`, async () => {
+         let error: unknown;
+         try {
+            const loader = await loadFixture({
+               ...DATA_FILES,
+               "raw.malloy": RAW_MODEL,
+               "m.malloy": `${HEADER}\nimport "raw.malloy"\n\n${body}\n`,
+            });
+            await loader.dispose();
+         } catch (e) {
+            error = e;
+         }
+         expect(error).toBeInstanceOf(Error);
+         const message = (error as Error).message;
+         expect(message).toContain("[materialization-table-collision]");
+         for (const name of names) expect(message).toContain(name);
+      }, 120_000);
+   }
+});
+
+// ---------------------------------------------------------------------------
+// Rollups
+// ---------------------------------------------------------------------------
+
+const rollupBase = (region: string) => `${HEADER}
+import "raw.malloy"
+
+source: base is orders_raw extend {
+  where: region = '${region}'
+  #(rollup) grain=["status"]
+  measure: total is amount.sum()
+}
+`;
+
+scenario(
+   "two models' same-named bases rolled up at one grain, different content",
+   {
+      files: {
+         "m.malloy": rollupBase("east"),
+         "other.malloy": rollupBase("west"),
+      },
+      includeRollups: true,
+   },
+   [
+      {
+         name: "the first model's base",
+         malloy: "run: base -> { group_by: status; aggregate: total }",
+         tier: "rollup",
+      },
+      {
+         name: "the second model's base",
+         model: "other.malloy",
+         malloy: "run: base -> { group_by: status; aggregate: total }",
+         tier: "rollup",
+      },
+   ],
+   {
+      // A rollup's name carries a hash of its content, so two rollups of
+      // different content never share a table: neither is refused, and each
+      // model reads its own rollup.
+      "each rollup gets a table of its own, and none is refused": (l) => {
+         const names = l.fixture.built.map((b) => b.name);
+         expect(names).toHaveLength(2);
+         expect(new Set(names).size).toBe(2);
+         for (const name of names) {
+            expect(name).toMatch(/^base__rollup__status__[0-9a-f]{8}$/);
+         }
+      },
+   },
+);
+
+scenario(
+   "a #(rollup) measure whose partial column clashes with a field",
+   {
+      files: {
+         "m.malloy": `${HEADER}
+import "raw.malloy"
+
+source: orders is orders_raw extend {
+  dimension: total__partial is amount * 2
+  #(rollup) grain=["status"]
+  measure: total is amount.sum()
+  #(rollup) grain=["status"]
+  measure: n is count()
+}
+`,
+      },
+      includeRollups: true,
+   },
+   [
+      {
+         name: "the clashing measure",
+         malloy: "run: orders -> { group_by: status; aggregate: total }",
+         tier: "live",
+      },
+      {
+         name: "the other measure on its rollup",
+         malloy: "run: orders -> { group_by: status; aggregate: n }",
+         tier: "rollup",
+      },
+   ],
+   {
+      "warns rollup-not-built (partial_name_collision) on the clashing measure, and publish allows it":
+         (l) => {
+            const clash = codes(l, "rollup-not-built");
+            expect(clash.map((w) => w.subject)).toEqual(["orders.total"]);
+            expect(clash[0].message).toContain("total__partial");
+            expect(
+               Object.values(
+                  l.fixture.pkg.getBuildPlan()?.refusedSources ?? {},
+               ).map((r) => r.reason),
+            ).toEqual(["partial_name_collision"]);
+            expect(l.rejections ?? "").not.toContain("rollup-not-built");
+         },
+   },
+);
+
+describe("unmergeable rollup measures, refused through publish or load", () => {
+   const model = (body: string) => `${HEADER}
+import "raw.malloy"
+
+source: orders is orders_raw extend {
+  ${body}
+}
+`;
+   beforeAll(async () => {
+      await freshLoadPool();
+   });
+   afterAll(async () => {
+      await freshLoadPool();
+   });
+
+   it("#(rollup) on avg and count_distinct: the load fails, rollup-not-mergeable naming both", async () => {
+      let error: unknown;
+      try {
+         const loader = await loadFixture({
+            ...DATA_FILES,
+            "raw.malloy": RAW_MODEL,
+            "m.malloy": model(`#(rollup) grain=["status"]
+  measure: avg_amount is amount.avg()
+  #(rollup) grain=["status"]
+  measure: customers is count(customer_id)`),
+         });
+         await loader.dispose();
+      } catch (e) {
+         error = e;
+      }
+      expect(error).toBeInstanceOf(Error);
+      const lines = (error as Error).message
+         .split("\n")
+         .filter((l) => l.includes("[rollup-not-mergeable]"));
+      expect(lines.some((l) => l.includes("avg_amount"))).toBe(true);
+      expect(lines.some((l) => l.includes("customers"))).toBe(true);
+   }, 120_000);
+});
+
+{
+   scenario(
+      "a rollup over a persisted base",
+      {
+         env: {},
+         files: {
+            "m.malloy": `${HEADER}
+import "raw.malloy"
+
+#(materialize) name="stored_base"
+source: stored_base is orders_raw -> { select: id, region, status, amount } extend {
+  #(rollup) grain=["region"]
+  measure: total is amount.sum()
+}
+`,
+         },
+         includeRollups: true,
+      },
+      [
+         {
+            name: "a query the grain covers",
+            malloy:
+               "run: stored_base -> { group_by: region; aggregate: total }",
+            tier: "rollup",
+         },
+      ],
+      {
+         // Planned as the rollup leg's, as #(rollup) over a stored base
+         // is: built in the warehouse beside its base and served from there.
+         "the rollup is planned and served, not left out as rollup_over_stored_base":
+            async (l) => {
+               const verdicts = l.fixture.pkg
+                  .materialization()
+                  .serveVerdicts()
+                  .map(
+                     (v) =>
+                        `${v.origin}:${v.verdict}${v.reason ? `:${v.reason}` : ""}`,
+                  )
+                  .sort();
+               expect(verdicts).toEqual([
+                  "materialize:serves",
+                  "rollup:serves",
+               ]);
+               expect(l.fixture.built.map((b) => b.tier)).toEqual([
+                  "database",
+                  "database",
+               ]);
+               const out = await l.fixture.run(
+                  "m.malloy",
+                  "run: stored_base -> { group_by: region; aggregate: total }",
+               );
+               if ("error" in out) throw new Error(out.error);
+               expect(out.answer.servedFrom).toBe("database");
+            },
+      },
+   );
+}
+
+// ---------------------------------------------------------------------------
+// Warnings
+// ---------------------------------------------------------------------------
+
+scenario(
+   "a persisted source nothing published reads",
+   {
+      files: {
+         "m.malloy": `${HEADER}
+import "raw.malloy"
+
+#(materialize) name="published"
+source: published is orders_raw -> { select: id, region, amount } extend {
+  measure: total is amount.sum()
+}
+`,
+         "hidden.malloy": `${HEADER}
+import "raw.malloy"
+
+#(materialize) name="orphan"
+source: orphan is orders_raw -> { select: id, region, amount }
+`,
+         "index.malloy": `import "m.malloy"
+export { published }
+`,
+      },
+   },
+   [
+      {
+         name: "the published source",
+         malloy: "run: published -> { group_by: region; aggregate: total }",
+         tier: "database",
+      },
+   ],
+   {
+      "warns materialization-unreachable for the source nothing reads": (l) => {
+         const w = codes(l, "materialization-unreachable");
+         expect(w.map((x) => x.subject)).toEqual(["orphan"]);
+         expect(w[0].message ?? "").toContain("orphan");
+      },
+   },
+);
+
+// ---------------------------------------------------------------------------
+// Known limitation 36
+// ---------------------------------------------------------------------------
+
+scenario(
+   "a gate inherited through a query-shaped derivation (known limitation 36)",
+   {
+      files: {
+         "m.malloy": `##! experimental { persistence givens }
+import "raw.malloy"
+
+given: REGIONS :: string[]
+
+#(access_filter) region in $REGIONS
+source: locked is orders_raw extend {
+  measure: n is count()
+}
+
+#(materialize) name="derived"
+source: derived is locked extend {} -> {
+  select: id, region, status, amount
+} extend {
+  measure: total is amount.sum()
+}
+
+#(materialize) name="open_t"
+source: open_t is orders_raw -> { select: id, region, amount } extend {
+  measure: total is amount.sum()
+}
+`,
+      },
+   },
+   [
+      {
+         name: "the derivation, caller 1",
+         malloy: "run: derived -> { group_by: region; aggregate: total }",
+         givens: { REGIONS: ["north", "east"] },
+         tier: "live",
+      },
+      {
+         name: "the derivation, caller 2",
+         malloy: "run: derived -> { group_by: region; aggregate: total }",
+         givens: { REGIONS: ["west"] },
+         tier: "live",
+      },
+      {
+         name: "an ungated source beside it",
+         malloy: "run: open_t -> { group_by: region; aggregate: total }",
+         tier: "database",
+      },
+   ],
+);
+
+// ---------------------------------------------------------------------------
+// Governance
+// ---------------------------------------------------------------------------
+
+scenario(
+   "a #(secure) given read by the stored source's own where:, #(materialize) with and without name=",
+   {
+      files: {
+         "m.malloy": `##! experimental { persistence givens }
+import "raw.malloy"
+
+#(secure)
+given: TENANTS :: string[]
+
+#(materialize) name="scoped_v1"
+source: scoped_v1 is orders_raw -> {
+  select: id, region, status, amount
+} extend {
+  where: region in $TENANTS
+  measure: total is amount.sum()
+}
+
+#(materialize)
+source: scoped_v2 is orders_raw extend {
+  where: region in $TENANTS
+  measure: total is amount.sum()
+}
+`,
+      },
+   },
+   [
+      ...(["scoped_v1", "scoped_v2"] as const).flatMap((source) => [
+         {
+            name: `${source}, caller 1`,
+            malloy: `run: ${source} -> { group_by: region; aggregate: total }`,
+            givens: { TENANTS: ["north", "east"] },
+            tier: "database" as const,
+         },
+         {
+            name: `${source}, caller 2`,
+            malloy: `run: ${source} -> { group_by: status; aggregate: total }`,
+            givens: { TENANTS: ["west"] },
+            tier: "database" as const,
+         },
+      ]),
+   ],
+);
+
+// The eligibility scan reads a gate on a plainly joined source but not
+// through an annotated join, where Malloy replaces the target's
+// annotations. Live does not apply an author's joined source's gate either
+// (docs/authorize.md, "a join the author writes is not gated"), so the
+// stored answer is live's.
+scenario(
+   "a persisted source joining a gated source, plainly and through an annotated join",
+   {
+      files: {
+         "m.malloy": `##! experimental { persistence givens }
+import "raw.malloy"
+
+given: ROLE :: string
+
+#(authorize) $ROLE = 'admin'
+source: locked_customers is customers_raw extend {}
+
+#@ persist name="plain_join"
+source: plain_join is orders_raw extend {
+  join_one: c is locked_customers on c.id = customer_id
+} -> { group_by: segment is c.segment; aggregate: total is amount.sum() }
+
+#@ persist name="tagged_join"
+source: tagged_join is orders_raw extend {
+  # label="Customer"
+  join_one: c is locked_customers on c.id = customer_id
+} -> { group_by: segment is c.segment; aggregate: total is amount.sum() }
+`,
+      },
+   },
+   [
+      {
+         name: "through the plain join",
+         malloy:
+            "run: plain_join -> { group_by: segment; aggregate: t is total.sum() }",
+         givens: { ROLE: "viewer" },
+         tier: "live",
+      },
+      {
+         name: "through the annotated join",
+         malloy:
+            "run: tagged_join -> { group_by: segment; aggregate: t is total.sum() }",
+         givens: { ROLE: "viewer" },
+         tier: "database",
+      },
+   ],
+   {
+      "refuses the plain join (authorize) and builds the annotated one": (
+         l,
+      ) => {
+         expect([...l.fixture.verdicts].sort()).toEqual([
+            "plain_join:live:refused",
+            "tagged_join:serves",
+         ]);
+         const refused = codes(l, "persist-not-built").filter(
+            (w) => w.subject === "plain_join",
+         );
+         expect(refused).toHaveLength(1);
+         expect(refused[0].message).toContain("#(authorize)");
+      },
+   },
+);
+
+describe("a #(rollup) base with an array column", () => {
+   it("plans its rollup: the measure reads no array, so nothing is refused, and the package loads", async () => {
+      const restore = installSettings({
+         env: {},
+      }).restore;
+      try {
+         await freshLoadPool();
+         const planned = async (annotation: string) => {
+            const loader = await loadFixture({
+               ...DATA_FILES,
+               "m.malloy": `${HEADER}
+
+source: listed is duckdb.sql("""
+  SELECT * FROM (VALUES ('a', 1.5, [1, 2]), ('b', 4.0, [])) AS t(g, amount, lst)
+""") extend {
+  ${annotation}
+  measure: total is amount.sum()
+}
+`,
+            });
+            try {
+               return {
+                  refused: (loader.pkg.getPackageMetadata().warnings ?? [])
+                     .filter(
+                        (w) =>
+                           (w as { code?: string }).code === "rollup-not-built",
+                     )
+                     .map((w) => w.message),
+                  sources: Object.values(
+                     loader.pkg.getBuildPlan()?.sources ?? {},
+                  ).map((s) => s.name),
+               };
+            } finally {
+               await loader.dispose();
+            }
+         };
+         const rollup = await planned('#(rollup) grain=["g"]');
+         expect(rollup.refused).toEqual([]);
+         expect(rollup.sources).toHaveLength(1);
+      } finally {
+         restore();
+      }
+   }, 120_000);
+});

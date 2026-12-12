@@ -1,7 +1,17 @@
 {
-  "droppedPersistSources": [],
   "internal": {
-    "annotationFindings": [],
+    "annotationFindings": [
+      {
+        "code": "deprecated-persist-keys",
+        "key": "name",
+        "message": "#@ persist source \"arg_bound\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written. This will fail the load in a future release",
+        "model": "gpqa.malloy",
+        "outcome": "deprecated",
+        "rewrite": "write `#(materialize) name=\"gpqa_arg\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "route": "@",
+        "subject": "arg_bound"
+      }
+    ],
     "builds": [
       {
         "connectionName": "orders_pg",
@@ -13,7 +23,9 @@
         ]
       }
     ],
-    "droppedPersistSources": [],
+    "kinds": {
+      "arg_bound@<hammer>/gpqa/gpqa.malloy": "persist"
+    },
     "materializePlans": {},
     "rollupPlans": {},
     "sourceGateOutcomes": {
@@ -27,7 +39,6 @@
     }
   },
   "rollupsKeepingGates": [],
-  "rollupsOverStoredBase": [],
   "wirePlan": {
     "graphs": [
       {
@@ -46,12 +57,13 @@
     "omittedSources": [],
     "refusedSources": {
       "arg_bound@<hammer>/gpqa/gpqa.malloy": {
-        "message": "Source 'arg_bound' cannot be materialized (colocated '#@ persist'): its persisted query references a given. A given the persisted query is built with is substituted at BUILD time, so the table would hold the default's rows and serve them to every caller, ignoring the value each one supplies. Keep the given OUT of the persisted query and apply it when the source is read — a `where:` in the source's extend block, or a dimension, measure or join declared there — where it binds per caller over the materialized rows. Otherwise stop persisting this source.",
+        "message": "Source 'arg_bound' cannot be materialized (database): its persisted query references a given. A given the persisted query is built with is substituted at BUILD time, so the table would hold the default's rows and serve them to every caller, ignoring the value each one supplies. Keep the given OUT of the persisted query and apply it when the source is read — a `where:` in the source's extend block, or a dimension, measure or join declared there — where it binds per caller over the materialized rows. Otherwise stop persisting this source.",
         "modelPath": "gpqa.malloy",
         "name": "arg_bound",
-        "reason": "given_in_persisted_query",
+        "origin": "persist",
+        "reason": "reads_given",
         "sourceID": "arg_bound@<hammer>/gpqa/gpqa.malloy",
-        "tier": "colocated"
+        "tier": "database"
       }
     },
     "sources": {}

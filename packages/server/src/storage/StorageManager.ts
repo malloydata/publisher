@@ -1,13 +1,22 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import { existsSync } from "fs";
+import { errorCodeOf } from "../error_code";
 import { logger } from "../logger";
+import { settings } from "../settings";
 import { lazyCounter } from "../telemetry";
-import { ResourceRepository } from "./DatabaseInterface";
+import {
+   INTERRUPTED_RUN_ERROR,
+   LEASE_EXPIRED_RUN_ERROR,
+   Materialization,
+   ResourceRepository,
+} from "./DatabaseInterface";
 import { DuckDBConnection } from "./duckdb/DuckDBConnection";
 import { createDuckDBRepository } from "./duckdb/DuckDBRepository";
 import { MaterializationRepository } from "./duckdb/MaterializationRepository";
 import { initializeSchema } from "./duckdb/schema";
+import { createRunLeasePolicy, RunLeasePolicy } from "./duckdb/run_lease";
 
 export interface StorageConfig {
    type: "duckdb";
@@ -16,38 +25,77 @@ export interface StorageConfig {
    };
 }
 
-/** The error an interrupted run is settled with. */
-export const INTERRUPTED_RUN_ERROR =
-   "Interrupted: the server restarted during this run";
-
 /**
  * Settle the runs a previous process left unsettled (see
  * MaterializationRepository.failInterrupted), before anything reads the store:
  * otherwise each would hold its package's (or version's) build slot forever,
  * refusing every later build of it with a conflict. A settled run is FAILED,
- * as a run that threw is, so what reclaims a failed run's tables (a version's
- * archive or delete) reclaims its tables too, and the tables it claimed are
- * free to the next build.
+ * as a run that threw is, and the tables it claimed are free to the next
+ * build. The sweep drops none of its tables: they are reclaimed the next
+ * time its package's build plan is derived (`isSweptRun`), or with its
+ * version's archive or delete.
  */
 export async function failInterruptedMaterializations(
    connection: DuckDBConnection,
-): Promise<void> {
+   lease?: RunLeasePolicy,
+): Promise<Materialization[]> {
    const settled = await new MaterializationRepository(
       connection,
+      lease,
    ).failInterrupted(INTERRUPTED_RUN_ERROR);
+   logSettled(
+      settled,
+      "Marked a materialization FAILED: the server restarted during its run",
+   );
+   return settled;
+}
+
+/** Told of each run a sweep settled: the run lifecycle (see StorageManager.onRunsSwept). */
+export type SweptRunsListener = (runs: readonly Materialization[]) => void;
+
+/**
+ * The most settled runs held for a listener not yet registered: a store
+ * no run layer listens to (a spec, a tool) holds no more than this.
+ */
+export const SWEPT_HELD_MAX = 1_000;
+
+/** The `code` logged, once, when settled runs past {@link SWEPT_HELD_MAX} are dropped. */
+export const SWEPT_HELD_FULL_CODE = "swept_runs_held_full";
+
+/**
+ * Hand `runs` to `listener`. A listener that throws is logged on its own,
+ * never counted as a failed sweep: the sweep itself succeeded.
+ */
+function tellSwept(
+   listener: SweptRunsListener,
+   runs: readonly Materialization[],
+): void {
+   try {
+      listener(runs);
+   } catch (error) {
+      logger.warn("Could not record the runs a sweep settled", {
+         code: errorCodeOf(error),
+      });
+   }
+}
+
+/** How often the in-process sweep fails the runs whose lease lapsed. */
+export const LEASE_SWEEP_INTERVAL_MS = 30_000;
+
+function logSettled(
+   settled: Awaited<ReturnType<MaterializationRepository["failExpired"]>>,
+   message: string,
+): void {
    for (const m of settled) {
-      logger.warn(
-         "Marked a materialization FAILED: the server restarted during its run",
-         {
-            materializationId: m.id,
-            environmentId: m.environmentId,
-            packageName: m.packageName,
-            ...(m.version !== null ? { version: m.version } : {}),
-            ...(Array.isArray(m.metadata?.writesTables)
-               ? { writesTables: m.metadata.writesTables }
-               : {}),
-         },
-      );
+      logger.warn(message, {
+         runId: m.id,
+         environmentId: m.environmentId,
+         packageName: m.packageName,
+         ...(m.version !== null ? { version: m.version } : {}),
+         ...(Array.isArray(m.metadata?.writesTables)
+            ? { writesTables: m.metadata.writesTables }
+            : {}),
+      });
    }
 }
 
@@ -57,8 +105,49 @@ export async function failInterruptedMaterializations(
  */
 const interruptedRunSweepFailureCounter = lazyCounter(
    "publisher_interrupted_run_sweep_failures_total",
-   "Startup sweeps of the materialization runs a restart interrupted that failed. The server still starts; the unsettled runs refuse new builds of their package until a later restart's sweep settles them.",
+   "Sweeps of the materialization runs a restart interrupted that failed. The server still starts, and the periodic sweep retries until it succeeds; until then the unsettled runs refuse new builds of their package.",
 );
+
+/**
+ * Opens of publisher.db by how the previous process left it: `none` (a new
+ * store), `no_wal` (no write-ahead log beside it), `unclean` (its write-ahead
+ * log still there, so it exited without closing the store: a crash, a SIGKILL,
+ * or a shutdown that ran out of time). Read with the deployment's restarts: an
+ * `unclean` open after a planned restart means shutdown is not reaching the
+ * close.
+ *
+ * `no_wal` is not proof of a checkpoint. A closed store leaves no log, and so
+ * does a copy that took `publisher.db` without the log it still needed: from
+ * the files alone the two look the same.
+ */
+const storeOpensCounter = lazyCounter(
+   "publisher_store_opens_total",
+   "Opens of publisher.db by how the previous process left it (previous_close = none, no_wal or unclean). An unclean open replays the write-ahead log the previous process left. no_wal means no log was found: a closed store, or a copy that left its log behind, which look the same.",
+);
+
+export type PreviousClose = "none" | "no_wal" | "unclean";
+
+/** How the previous process left the store at `dbPath`, read before it is opened. */
+export function previousClose(dbPath: string): PreviousClose {
+   if (!existsSync(dbPath)) return "none";
+   return existsSync(`${dbPath}.wal`) ? "unclean" : "no_wal";
+}
+
+function recordOpen(previous: PreviousClose): void {
+   const counter = storeOpensCounter();
+   // Every label seeded, so each has a series. The open is counted at boot,
+   // before the first scrape, so on a new pod the series starts at 1 and
+   // increase() misses it: read `{previous_close="unclean"} > 0`.
+   for (const label of ["none", "no_wal", "unclean"] as const) {
+      counter.add(label === previous ? 1 : 0, { previous_close: label });
+   }
+   if (previous === "unclean") {
+      logger.warn(
+         "publisher.db was not closed by the previous process; replaying its write-ahead log",
+         { code: "store_not_closed" },
+      );
+   }
+}
 
 /**
  * Owns the storage backend (DuckDB) and exposes the resource repository. Only
@@ -68,13 +157,35 @@ const interruptedRunSweepFailureCounter = lazyCounter(
 export class StorageManager {
    private connection: DuckDBConnection | null = null;
    private repository: ResourceRepository | null = null;
+   private stopLeaseSweep: (() => void) | null = null;
 
-   constructor(private config: StorageConfig) {}
+   constructor(
+      private config: StorageConfig,
+      // A spec's own clock, owner and timer; otherwise this process's.
+      private readonly leases: {
+         policy?: RunLeasePolicy;
+         every?: (ms: number, fn: () => void) => () => void;
+      } = {},
+   ) {}
 
-   async initialize(reinit: boolean = false): Promise<void> {
+   /** The initialization in progress or done, for close() to wait on. */
+   private initializing: Promise<void> | null = null;
+
+   /** A failed initialization's own close that failed too, for close() to report once. */
+   private startupCloseError: unknown = undefined;
+
+   initialize(reinit: boolean = false): Promise<void> {
+      const initializing = this.open(reinit);
+      this.initializing = initializing;
+      return initializing;
+   }
+
+   private async open(reinit: boolean): Promise<void> {
       if (reinit) {
+         // At info because --init discards whatever the API changed; the
+         // per-table and per-path detail stays at debug.
          logger.info(
-            "Reinitialization mode: Database will be dropped and recreated",
+            "--init: resetting stored state to the config. Environments, connections, storage destinations, packages and the theme are reloaded from it, so changes made through the API and not in the config are discarded. The package copies and materialization build records are deleted. The search index is kept for the packages the config lists.",
          );
       } else {
          logger.info("Normal mode: Loading from existing database");
@@ -84,46 +195,129 @@ export class StorageManager {
          throw new Error(`Unsupported storage type: ${this.config.type}`);
       }
       const connection = new DuckDBConnection(this.config.duckdb?.path);
+      const previous =
+         connection.path === ":memory:" ? null : previousClose(connection.path);
       try {
          await connection.initialize();
          await initializeSchema(connection, reinit);
       } catch (error) {
          // Never assigned, so close() would not reach it: release it here.
-         await connection.close().catch((closeError: unknown) =>
+         await connection.close().catch((closeError: unknown) => {
+            // Kept for close(): a shutdown must not report a clean close of
+            // a store whose own cleanup left its log unapplied.
+            this.startupCloseError = closeError;
             logger.warn(
                "Could not close the storage database after a failed initialization",
-               {
-                  error:
-                     closeError instanceof Error
-                        ? closeError.message
-                        : String(closeError),
-               },
-            ),
-         );
+               { code: errorCodeOf(closeError) },
+            );
+         });
          throw error;
       }
 
       this.connection = connection;
-      this.repository = createDuckDBRepository(connection);
+      if (previous) recordOpen(previous);
+      const lease = this.leases.policy ?? createRunLeasePolicy();
+      this.repository = createDuckDBRepository(connection, lease);
 
+      // Skipped under simulated materialization (`materialize.simulate`),
+      // which makes no materialization write: the runs a previous server
+      // left stay as they are for a server started without it to settle.
+      // Read from the settings rather than service/simulation, which the
+      // storage layer does not import.
+      if (settings.get("materialize.simulate")) {
+         logger.info(
+            "Interrupted materialization runs left unsettled: simulated materialization is on",
+         );
+         return;
+      }
       // Not fatal: the store works without it. A failed sweep leaves the
-      // interrupted runs holding their build slots, which refuses builds of
-      // those packages until a later restart's sweep settles them; failing
-      // the boot would take every package down instead.
+      // interrupted runs holding their build slots, refusing builds of those
+      // packages until the periodic tick's retry settles them; failing the
+      // boot would take every package down instead.
+      let openSweepDone = false;
       try {
-         await failInterruptedMaterializations(connection);
+         this.deliverSwept(
+            await failInterruptedMaterializations(connection, lease),
+         );
+         openSweepDone = true;
       } catch (error) {
          interruptedRunSweepFailureCounter().add(1);
          logger.error(
             "Could not settle the materialization runs a restart interrupted; starting anyway",
-            {
-               error: error instanceof Error ? error.message : String(error),
-               ...(error instanceof Error && error.stack
-                  ? { stack: error.stack }
-                  : {}),
-            },
+            { code: errorCodeOf(error) },
          );
       }
+      this.startLeaseSweep(
+         connection,
+         lease,
+         () => openSweepDone,
+         () => {
+            openSweepDone = true;
+         },
+      );
+   }
+
+   /**
+    * Fail, every `LEASE_SWEEP_INTERVAL_MS`, the runs whose lease lapsed and
+    * that this process does not track: the open sweep has already failed what
+    * a gone owner left, so these are this boot's runs no lifecycle runs (one
+    * whose settle threw, or a create aborted before it started). A run hung in
+    * an await inside this process keeps renewing and keeps its slot.
+    * Until the open-time sweep has succeeded once, each tick retries it
+    * instead, which also settles the runs written without a lease. A failed
+    * tick is counted, logged and retried at the next.
+    */
+   private startLeaseSweep(
+      connection: DuckDBConnection,
+      lease: RunLeasePolicy,
+      openSweepDone: () => boolean,
+      markOpenSweepDone: () => void,
+   ): void {
+      this.closing = false;
+      this.stopLeaseSweep?.();
+      const every =
+         this.leases.every ??
+         ((ms: number, fn: () => void) => {
+            const t = setInterval(fn, ms);
+            t.unref?.();
+            return () => clearInterval(t);
+         });
+      const runs = new MaterializationRepository(connection, lease);
+      let sweeping = false;
+      this.stopLeaseSweep = every(LEASE_SWEEP_INTERVAL_MS, () => {
+         if (sweeping) return;
+         sweeping = true;
+         const tick = openSweepDone()
+            ? runs.failExpired(LEASE_EXPIRED_RUN_ERROR).then((settled) => {
+                 // The sweep writes runs outside the repository: the run
+                 // history it caches must not outlive the write.
+                 if (settled.length > 0) this.repository?.forgetRunHistory?.();
+                 logSettled(
+                    settled,
+                    "Marked a materialization FAILED: its lease expired",
+                 );
+                 this.deliverSwept(settled);
+              })
+            : failInterruptedMaterializations(connection, lease).then(
+                 (settled) => {
+                    this.repository?.forgetRunHistory?.();
+                    markOpenSweepDone();
+                    this.deliverSwept(settled);
+                 },
+              );
+         tick
+            .catch((error: unknown) => {
+               // A tick the store's close overtook is no failed sweep.
+               if (this.closing) return;
+               interruptedRunSweepFailureCounter().add(1);
+               logger.error("Could not sweep the materialization runs", {
+                  code: errorCodeOf(error),
+               });
+            })
+            .finally(() => {
+               sweeping = false;
+            });
+      });
    }
 
    /**
@@ -144,7 +338,63 @@ export class StorageManager {
       return this.repository;
    }
 
+   private sweptListener?: SweptRunsListener;
+   /** Runs a sweep settled before any listener was registered (the open sweep's). */
+   private sweptUnheard: Materialization[] = [];
+
+   /**
+    * Hand every run a sweep settles (FAILED by the open-time sweep or the
+    * lease sweep) to `listener`, the run lifecycle, which records how each
+    * ended. Runs settled before a listener is registered are held, up to
+    * {@link SWEPT_HELD_MAX}, and handed over on registration, so the open
+    * sweep's are not lost.
+    */
+   onRunsSwept(listener: SweptRunsListener): void {
+      this.sweptListener = listener;
+      const held = this.sweptUnheard;
+      this.sweptUnheard = [];
+      if (held.length > 0) tellSwept(listener, held);
+   }
+
+   private deliverSwept(settled: readonly Materialization[]): void {
+      if (settled.length === 0) return;
+      if (this.sweptListener) {
+         tellSwept(this.sweptListener, settled);
+         return;
+      }
+      const room = Math.max(0, SWEPT_HELD_MAX - this.sweptUnheard.length);
+      this.sweptUnheard.push(...settled.slice(0, room));
+      if (settled.length > room && !this.sweptDropLogged) {
+         this.sweptDropLogged = true;
+         logger.warn(
+            "Dropping settled runs held for a run layer that has not started listening",
+            { code: SWEPT_HELD_FULL_CODE },
+         );
+      }
+   }
+
+   /** Set once the held swept runs overflowed and that was logged. */
+   private sweptDropLogged = false;
+
+   /** Set once `close` starts: a sweep tick it overtakes is not counted as failed. */
+   private closing = false;
+
    async close(): Promise<void> {
+      this.closing = true;
+      // A close during startup (SIGTERM while the store opens) waits for the
+      // open, so it closes the handle the open made rather than finding none.
+      // A failed open already closed its own handle.
+      await this.initializing?.catch(() => undefined);
+      // Again: an open that finished while this waited started its sweep,
+      // which marks the store open.
+      this.closing = true;
+      this.stopLeaseSweep?.();
+      this.stopLeaseSweep = null;
+      if (this.startupCloseError !== undefined) {
+         const error = this.startupCloseError;
+         this.startupCloseError = undefined;
+         throw error;
+      }
       if (this.connection) {
          await this.connection.close();
          this.connection = null;

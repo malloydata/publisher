@@ -1,0 +1,43 @@
+{
+   "fleet": [
+      ["model_01.malloy", "sales_1_1", "brand", []],
+      ["model_01.malloy", "sales_1_1", "category", []],
+      ["model_01.malloy", "sales_1_1", "region", []],
+      ["model_01.malloy", "sales_1_1", "segment", []],
+      ["model_01.malloy", "sales_1_2", "brand", []],
+      ["model_01.malloy", "sales_1_2", "category", []],
+      ["model_01.malloy", "sales_1_2", "region", []],
+      ["model_01.malloy", "sales_1_2", "segment", []],
+      ["model_02.malloy", "sales_2_1", "brand", []],
+      ["model_02.malloy", "sales_2_1", "category", []],
+      ["model_02.malloy", "sales_2_1", "region", []],
+      ["model_02.malloy", "sales_2_1", "segment", []]
+   ],
+   "mixed": [
+      ["mat.malloy", "by_category", "category", ["by_category"]],
+      ["mat.malloy", "by_category_report", "category", ["by_category"]],
+      ["mat.malloy", "by_category_report", "category_ix", ["by_category"]],
+      ["mat.malloy", "by_status_report", "status_ix", ["by_status"]],
+      ["mat.malloy", "by_status_report", "status_iy", ["by_status"]],
+      ["mat.malloy", "sales_1_1", "brand", []],
+      ["mat.malloy", "sales_1_1", "category", []],
+      ["mat.malloy", "sales_1_1", "region", []],
+      ["mat.malloy", "sales_1_1", "segment", []],
+      ["mat.malloy", "sales_1_2", "brand", []],
+      ["mat.malloy", "sales_1_2", "category", []],
+      ["mat.malloy", "sales_1_2", "region", []],
+      ["mat.malloy", "sales_1_2", "segment", []],
+      ["mat.malloy", "sales_joined", "cm_segment", ["cust_m", "tiers"]],
+      ["mat.malloy", "sales_joined", "st_region", ["cust_m", "tiers"]],
+      ["mat.malloy", "sales_joined", "status_label", ["cust_m", "tiers"]],
+      ["model_01.malloy", "sales_1_1", "brand", []],
+      ["model_01.malloy", "sales_1_1", "category", []],
+      ["model_01.malloy", "sales_1_1", "region", []],
+      ["model_01.malloy", "sales_1_1", "segment", []],
+      ["model_01.malloy", "sales_1_2", "brand", []],
+      ["model_01.malloy", "sales_1_2", "category", []],
+      ["model_01.malloy", "sales_1_2", "region", []],
+      ["model_01.malloy", "sales_1_2", "segment", []]
+   ],
+   "composite-no-persist": [["model.malloy", "either", "segment_label", []]]
+}

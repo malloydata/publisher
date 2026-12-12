@@ -3,6 +3,7 @@
 
 import { afterEach, describe, expect, it } from "bun:test";
 import {
+   PackageNotFoundError,
    PackageVersionError,
    type PackageVersionErrorReason,
 } from "../../errors";
@@ -11,6 +12,7 @@ import { DuckDBConnection, isUniqueViolation } from "./DuckDBConnection";
 import { createDuckDBRepository } from "./DuckDBRepository";
 import type { ResourceRepository } from "../DatabaseInterface";
 import { initializeSchema } from "./schema";
+import { forgetMigrationLedger } from "../../test_helpers/pre_ledger_store";
 
 const ENV_ID = "env-1";
 const PKG = "sales";
@@ -167,7 +169,7 @@ describe("VersionRepository", () => {
          contentHash: "hash-1.0.0",
          sourceLocation: "/src/1.0.0",
          manifestPath: "gs://m/1.json",
-         archiveStatus: "unarchive",
+         archived: false,
          archivedAt: null,
          demotedAt: null,
          description: "release 1.0.0",
@@ -241,8 +243,35 @@ describe("VersionRepository", () => {
             { ...newVersion("1.0.0"), packageName: "ghost" },
             always,
          ),
-      ).rejects.toThrow(/no registry row/);
+      ).rejects.toBeInstanceOf(PackageNotFoundError);
       expect(await repo.listVersions(ENV_ID, "ghost")).toEqual([]);
+   });
+
+   it("writes a package's row with its first version when asked, and neither when the commit fails", async () => {
+      const { repo } = await freshRepo();
+      const ghost = { ...newVersion("1.0.0"), packageName: "ghost" };
+      await expect(
+         repo.commitPublish(
+            ghost,
+            () => {
+               throw new Error("rule failed");
+            },
+            { createPackage: true },
+         ),
+      ).rejects.toThrow("rule failed");
+      expect(await repo.getPackageByName(ENV_ID, "ghost")).toBeNull();
+
+      await repo.commitPublish(ghost, always, { createPackage: true });
+      expect(await repo.getPackageByName(ENV_ID, "ghost")).toMatchObject({
+         name: "ghost",
+         latestVersion: "1.0.0",
+      });
+      // An existing row is kept as it is.
+      const before = await repo.getPackageByName(ENV_ID, PKG);
+      await repo.commitPublish(newVersion("1.0.0"), always, {
+         createPackage: true,
+      });
+      expect((await repo.getPackageByName(ENV_ID, PKG))!.id).toBe(before!.id);
    });
 
    it("writes nothing when the promote rule throws", async () => {
@@ -291,7 +320,7 @@ describe("VersionRepository", () => {
          repo.setLatestVersion(ENV_ID, PKG, "9.0.0"),
          "VERSION_NOT_FOUND",
       );
-      await repo.setVersionArchiveStatus(ENV_ID, PKG, "2.0.0", "archive");
+      await repo.setVersionArchived(ENV_ID, PKG, "2.0.0", true);
       await expectReason(
          repo.setLatestVersion(ENV_ID, PKG, "2.0.0"),
          "VERSION_ARCHIVED",
@@ -304,29 +333,24 @@ describe("VersionRepository", () => {
       await repo.commitPublish(newVersion("1.0.0"), always);
       await repo.commitPublish(newVersion("2.0.0"), always);
 
-      const archived = await repo.setVersionArchiveStatus(
+      const archived = await repo.setVersionArchived(
          ENV_ID,
          PKG,
          "1.0.0",
-         "archive",
+         true,
       );
-      expect(archived.archiveStatus).toBe("archive");
+      expect(archived.archived).toBe(true);
       expect(archived.archivedAt).toBeInstanceOf(Date);
-      const again = await repo.setVersionArchiveStatus(
-         ENV_ID,
-         PKG,
-         "1.0.0",
-         "archive",
-      );
+      const again = await repo.setVersionArchived(ENV_ID, PKG, "1.0.0", true);
       expect(again).toEqual(archived);
 
-      const restored = await repo.setVersionArchiveStatus(
+      const restored = await repo.setVersionArchived(
          ENV_ID,
          PKG,
          "1.0.0",
-         "unarchive",
+         false,
       );
-      expect(restored.archiveStatus).toBe("unarchive");
+      expect(restored.archived).toBe(false);
       expect(restored.archivedAt).toBeNull();
    });
 
@@ -336,21 +360,21 @@ describe("VersionRepository", () => {
       // Under explicit promotion there may be no latest at all; the last
       // version in service is still kept.
       await expectReason(
-         repo.setVersionArchiveStatus(ENV_ID, PKG, "1.0.0", "archive"),
+         repo.setVersionArchived(ENV_ID, PKG, "1.0.0", true),
          "VERSION_IS_LAST_ACTIVE",
       );
 
       await repo.commitPublish(newVersion("2.0.0"), always);
       await expectReason(
-         repo.setVersionArchiveStatus(ENV_ID, PKG, "2.0.0", "archive"),
+         repo.setVersionArchived(ENV_ID, PKG, "2.0.0", true),
          "VERSION_IS_LATEST",
       );
-      await repo.setVersionArchiveStatus(ENV_ID, PKG, "1.0.0", "archive");
-      expect((await repo.getVersion(ENV_ID, PKG, "2.0.0"))!.archiveStatus).toBe(
-         "unarchive",
+      await repo.setVersionArchived(ENV_ID, PKG, "1.0.0", true);
+      expect((await repo.getVersion(ENV_ID, PKG, "2.0.0"))!.archived).toBe(
+         false,
       );
       await expectReason(
-         repo.setVersionArchiveStatus(ENV_ID, PKG, "9.0.0", "archive"),
+         repo.setVersionArchived(ENV_ID, PKG, "9.0.0", true),
          "VERSION_NOT_FOUND",
       );
    });
@@ -388,11 +412,11 @@ describe("VersionRepository", () => {
          repo.deleteVersion(ENV_ID, PKG, "2.0.0"),
          "VERSION_IS_LATEST",
       );
-      await repo.setVersionArchiveStatus(ENV_ID, PKG, "1.0.0", "archive");
+      await repo.setVersionArchived(ENV_ID, PKG, "1.0.0", true);
       await repo.commitPublish(newVersion("3.0.0"), never);
       // 2.0.0 is latest, 3.0.0 is in service, 1.0.0 is archived.
       const archived = await repo.deleteVersion(ENV_ID, PKG, "1.0.0");
-      expect(archived.version.archiveStatus).toBe("archive");
+      expect(archived.version.archived).toBe(true);
       expect(archived.wasLast).toBe(false);
 
       // Explicit promotion: no latest. With an archived version left, the
@@ -400,14 +424,14 @@ describe("VersionRepository", () => {
       const other = await freshRepo();
       await other.repo.commitPublish(newVersion("1.0.0"), never);
       await other.repo.commitPublish(newVersion("2.0.0"), never);
-      await other.repo.setVersionArchiveStatus(ENV_ID, PKG, "1.0.0", "archive");
+      await other.repo.setVersionArchived(ENV_ID, PKG, "1.0.0", true);
       await expectReason(
          other.repo.deleteVersion(ENV_ID, PKG, "2.0.0"),
          "VERSION_IS_LAST_ACTIVE",
       );
       expect(
-         (await other.repo.getVersion(ENV_ID, PKG, "2.0.0"))!.archiveStatus,
-      ).toBe("unarchive");
+         (await other.repo.getVersion(ENV_ID, PKG, "2.0.0"))!.archived,
+      ).toBe(false);
    });
 
    it("deletes a package left with no versions: its row, runs and ledger, keeping its versions' own auto-runs for their reclaim", async () => {
@@ -558,6 +582,73 @@ describe("VersionRepository", () => {
       );
    });
 
+   it("marks a version host-owned only when asked, never on a manifest alone, and keeps the mark through a clear", async () => {
+      const { db, repo } = await freshRepo();
+      // A publish records the mark it is given, false when none.
+      expect(
+         (await repo.commitPublish(newVersion("1.0.0"), always)).version
+            .hostOwned,
+      ).toBe(false);
+      expect(
+         (
+            await repo.commitPublish(
+               newVersion("2.0.0", {
+                  manifestPath: "s3://m.json",
+                  hostOwned: true,
+               }),
+               never,
+            )
+         ).version.hostOwned,
+      ).toBe(true);
+
+      // Recording a manifest does not mark it: only a bind that bound does.
+      expect(
+         (
+            await repo.setVersionManifestPath(
+               ENV_ID,
+               PKG,
+               "1.0.0",
+               "s3://typo.json",
+            )
+         ).hostOwned,
+      ).toBe(false);
+      expect(
+         (await repo.setVersionManifestPath(ENV_ID, PKG, "1.0.0", null))
+            .hostOwned,
+      ).toBe(false);
+
+      // Marked, it keeps the mark through a clear.
+      await repo.setVersionManifestPath(ENV_ID, PKG, "1.0.0", "s3://m.json");
+      await repo.markVersionHostOwned(ENV_ID, PKG, "1.0.0");
+      expect(
+         await repo.setVersionManifestPath(ENV_ID, PKG, "1.0.0", null),
+      ).toMatchObject({ manifestPath: null, hostOwned: true });
+      expect((await repo.getVersion(ENV_ID, PKG, "1.0.0"))!.hostOwned).toBe(
+         true,
+      );
+      // Marking a version with no row does nothing.
+      await repo.markVersionHostOwned(ENV_ID, PKG, "9.0.0");
+
+      // A row the backfill never reached reads as host-owned while it names
+      // a manifest, and a clear keeps that rather than dropping it.
+      await repo.setVersionManifestPath(ENV_ID, PKG, "1.0.0", "s3://m.json");
+      await db.run("UPDATE versions SET host_owned = NULL");
+      expect((await repo.getVersion(ENV_ID, PKG, "1.0.0"))!.hostOwned).toBe(
+         true,
+      );
+      expect(
+         await repo.setVersionManifestPath(ENV_ID, PKG, "1.0.0", null),
+      ).toMatchObject({ manifestPath: null, hostOwned: true });
+      // And one that named none stays not host-owned.
+      await db.run(
+         "UPDATE versions SET host_owned = NULL, manifest_path = NULL WHERE version_id = '2.0.0'",
+      );
+      expect(
+         (await repo.setVersionManifestPath(ENV_ID, PKG, "2.0.0", null))
+            .hostOwned,
+      ).toBe(false);
+   });
+
    it("deletes a package's versions with the package, and an environment's with it", async () => {
       const { repo, packageId } = await freshRepo();
       await repo.commitPublish(newVersion("1.0.0"), always);
@@ -573,6 +664,115 @@ describe("VersionRepository", () => {
       await repo.commitPublish(newVersion("1.0.0"), always);
       await repo.deleteEnvironment(ENV_ID);
       expect(await repo.listVersionsByEnvironment(ENV_ID)).toEqual([]);
+   });
+
+   it("sets a package's description only on a row that exists, never creating one", async () => {
+      const { repo, packageId } = await freshRepo();
+      expect(await repo.setPackageDescription(ENV_ID, PKG, "Sales")).toBe(true);
+      expect((await repo.getPackageByName(ENV_ID, PKG))!.description).toBe(
+         "Sales",
+      );
+      expect(await repo.setPackageDescription(ENV_ID, PKG, null)).toBe(true);
+      expect(
+         (await repo.getPackageByName(ENV_ID, PKG))!.description ?? null,
+      ).toBeNull();
+      await repo.deletePackage(packageId);
+      expect(await repo.setPackageDescription(ENV_ID, PKG, "Sales")).toBe(
+         false,
+      );
+      expect(await repo.getPackageByName(ENV_ID, PKG)).toBeNull();
+   });
+
+   it("lets no publish commit between a package delete's statements", async () => {
+      // A further version publishes without the package lock a package
+      // delete holds, so only the database keeps its commit out of the
+      // middle of the delete. The commit is started the moment the delete
+      // has removed the versions: queued behind that statement on the
+      // connection, it runs before the delete's next one unless the delete
+      // is one transaction.
+      const { db, repo, packageId } = await freshRepo();
+      await repo.commitPublish(newVersion("1.0.0"), always);
+      // Either statement path: the delete reads back what it removed.
+      const conn = db as unknown as {
+         runUnlocked(c: unknown, q: string, p?: unknown[]): Promise<void>;
+         allUnlocked(c: unknown, q: string, p?: unknown[]): Promise<unknown[]>;
+      };
+      let racing: Promise<unknown> | undefined;
+      const raceAfter = (q: string) => {
+         if (!racing && /^DELETE FROM versions WHERE/.test(q.trim())) {
+            racing = repo
+               .commitPublish(newVersion("2.0.0"), always)
+               .catch((err: unknown) => err);
+         }
+      };
+      const runUnlocked = conn.runUnlocked.bind(db);
+      conn.runUnlocked = async (c, q, p) => {
+         await runUnlocked(c, q, p);
+         raceAfter(q);
+      };
+      const allUnlocked = conn.allUnlocked.bind(db);
+      conn.allUnlocked = async (c, q, p) => {
+         const rows = await allUnlocked(c, q, p);
+         raceAfter(q);
+         return rows;
+      };
+      await repo.deletePackage(packageId);
+      expect(racing).toBeDefined();
+      // Refused as not found (a 404, not a 500): its package went, entirely,
+      // before it could commit.
+      const refused = await racing;
+      expect(await repo.listVersions(ENV_ID, PKG)).toEqual([]);
+      expect(await repo.getPackageByName(ENV_ID, PKG)).toBeNull();
+      expect(refused).toBeInstanceOf(PackageNotFoundError);
+   });
+
+   it("lets no publish commit between an environment delete's statements", async () => {
+      // The control plane unloads a whole environment from a worker while a
+      // version of one of its packages may be publishing. The commit is
+      // started the moment the delete has removed the environment's versions:
+      // queued behind that statement, it runs before the next one unless the
+      // delete is one transaction.
+      const { db, repo } = await freshRepo();
+      await repo.commitPublish(newVersion("1.0.0"), always);
+      const conn = db as unknown as {
+         runUnlocked(c: unknown, q: string, p?: unknown[]): Promise<void>;
+         allUnlocked(c: unknown, q: string, p?: unknown[]): Promise<unknown[]>;
+      };
+      let racing: Promise<unknown> | undefined;
+      const raceAfter = (q: string) => {
+         if (
+            !racing &&
+            /^DELETE FROM versions WHERE environment_id = \?$/.test(q.trim())
+         ) {
+            racing = repo
+               .commitPublish(newVersion("2.0.0"), always)
+               .catch((err: unknown) => err);
+         }
+      };
+      const runUnlocked = conn.runUnlocked.bind(db);
+      conn.runUnlocked = async (c, q, p) => {
+         await runUnlocked(c, q, p);
+         raceAfter(q);
+      };
+      const allUnlocked = conn.allUnlocked.bind(db);
+      conn.allUnlocked = async (c, q, p) => {
+         const rows = await allUnlocked(c, q, p);
+         raceAfter(q);
+         return rows;
+      };
+      const deleting = await repo.deleteEnvironment(ENV_ID).then(
+         () => undefined,
+         (err: unknown) => err,
+      );
+      expect(racing).toBeDefined();
+      const refused = await racing;
+      expect(deleting).toBeUndefined();
+      // Nothing of the environment is left, and the racing commit wrote
+      // nothing: its package went with the environment.
+      expect(await repo.listVersionsByEnvironment(ENV_ID)).toEqual([]);
+      expect(await repo.getPackageByName(ENV_ID, PKG)).toBeNull();
+      expect(await repo.getEnvironmentById(ENV_ID)).toBeNull();
+      expect(refused).toBeInstanceOf(PackageNotFoundError);
    });
 
    it("says whether a package has any version", async () => {
@@ -591,8 +791,8 @@ describe("VersionRepository", () => {
       await repo.commitPublish(newVersion("1.0.0"), never);
       await repo.commitPublish(newVersion("2.0.0"), never);
       const outcomes = await Promise.allSettled([
-         repo.setVersionArchiveStatus(ENV_ID, PKG, "1.0.0", "archive"),
-         repo.setVersionArchiveStatus(ENV_ID, PKG, "2.0.0", "archive"),
+         repo.setVersionArchived(ENV_ID, PKG, "1.0.0", true),
+         repo.setVersionArchived(ENV_ID, PKG, "2.0.0", true),
       ]);
       expect(outcomes.filter((o) => o.status === "fulfilled")).toHaveLength(1);
       const refused = outcomes.find((o) => o.status === "rejected") as
@@ -602,7 +802,7 @@ describe("VersionRepository", () => {
          "VERSION_IS_LAST_ACTIVE",
       );
       const active = (await repo.listVersions(ENV_ID, PKG)).filter(
-         (v) => v.archiveStatus === "unarchive",
+         (v) => !v.archived,
       );
       expect(active).toHaveLength(1);
    });
@@ -702,6 +902,8 @@ describe("versions schema upgrade", () => {
          "git_ref",
          "created_at",
          "updated_at",
+         "host_owned",
+         "restore_status",
       ]);
 
       const repo = createDuckDBRepository(db);
@@ -718,6 +920,49 @@ describe("versions schema upgrade", () => {
       expect(
          (await repo.getPackageByName("env-1", "sales"))!.latestVersion,
       ).toBe("1.0.0");
+   });
+
+   it("marks the rows a store held before host_owned by their manifest, or a host's build of them", async () => {
+      const { db, repo } = await freshRepo();
+      for (const v of ["1.0.0", "2.0.0", "3.0.0", "4.0.0"]) {
+         await repo.commitPublish(newVersion(v), never);
+      }
+      await repo.setVersionManifestPath(ENV_ID, PKG, "2.0.0", "s3://m.json");
+      // As a store that predates the column holds it once it is added: NULL,
+      // and with no ledger, so the next boot runs migration 0016's backfill.
+      await db.run("UPDATE versions SET host_owned = NULL");
+      await forgetMigrationLedger(db);
+      // 3.0.0 a host built (and cleared, so it names no manifest); 4.0.0
+      // only this server did.
+      for (const [id, version, mode] of [
+         ["m-3", "3.0.0", "orchestrated"],
+         ["m-4", "4.0.0", "auto"],
+      ]) {
+         await db.run(
+            `INSERT INTO materializations (id, environment_id, package_name, status, metadata, created_at, updated_at, version)
+             VALUES (?, ?, ?, 'MANIFEST_FILE_READY', ?, now(), now(), ?)`,
+            [id, ENV_ID, PKG, JSON.stringify({ mode }), version],
+         );
+      }
+
+      await initializeSchema(db);
+
+      const owned = Object.fromEntries(
+         (await repo.listVersions(ENV_ID, PKG)).map((v) => [
+            v.versionId,
+            v.hostOwned,
+         ]),
+      );
+      expect(owned).toEqual({
+         "1.0.0": false,
+         "2.0.0": true,
+         "3.0.0": true,
+         "4.0.0": false,
+      });
+      // Filled once: every row has a value, so a later boot changes nothing.
+      expect(
+         await db.all("SELECT 1 FROM versions WHERE host_owned IS NULL"),
+      ).toEqual([]);
    });
 
    it("lets a release that predates versions reset the store with --init", async () => {

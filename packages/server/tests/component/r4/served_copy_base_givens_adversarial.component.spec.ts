@@ -6,7 +6,11 @@
  * inherited given-reading `where:` and the base's given-reading dimensions
  * could be built into the table with one caller's value, or dropped from the
  * served copy, so a second caller reads the first caller's rows (#1637's
- * shape).
+ * shape). Only a materialized source's own term and dimensions are left out
+ * of its build and applied at read, so every shape here that inherits one is
+ * refused at plan and must answer live, each caller its own rows; a source
+ * that writes its own term beside them is served from its table under the
+ * same pressure.
  *
  * The given has a DEFAULT here, unlike the plain spec: a term or dimension the
  * build kept would then build silently with the default's value (one
@@ -18,7 +22,6 @@
 
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { AccessDeniedError } from "../../../src/errors";
-import { installSettings } from "../../../src/test_helpers/settings_env";
 import {
    buildScenario,
    disposeScenarios,
@@ -94,26 +97,36 @@ source: base is ev extend {
   view: by_mine is { group_by: mine; aggregate: n }
 }
 
-#(materialize) storage="lake"
+#(materialize)
 source: plain is base extend {
   measure: total is amt.sum()
+}
+
+// The term and dimension on the materialized source itself: served.
+#(materialize)
+source: own_term is ev extend {
+  where: org = $ORG
+  dimension: mine is org = $ORG
+  dimension: tag is pick 'me' when org = $ORG else 'other'
+  measure: total is amt.sum()
+  measure: n is count()
 }
 
 // A parenthesised head: the base's block the served copy keeps is only
 // its trailing extend, so the term in the head cannot be kept.
 source: paren is (ev extend { where: org = $ORG }) extend { dimension: x is 1 }
-#(materialize) storage="lake"
+#(materialize)
 source: paren_ext is paren extend { measure: total is amt.sum() }
 
 // The base re-declared under another name.
 source: b2 is base
-#(materialize) storage="lake"
+#(materialize)
 source: renamed_ext is b2 extend { measure: total is amt.sum() }
 
 // Two steps of renames and extends.
 source: b3 is b2 extend { dimension: big is amt > 6 }
 source: b4 is b3
-#(materialize) storage="lake"
+#(materialize)
 source: rename_chain is b4 extend { measure: total is amt.sum() }
 
 source: base_x is ev extend {
@@ -122,13 +135,13 @@ source: base_x is ev extend {
   dimension: dbl is amt * 2
 }
 // except: of the given-reading dimension.
-#(materialize) storage="lake"
+#(materialize)
 source: excepts is base_x extend {
   except: xmine
   measure: total is amt.sum()
 }
 // include of everything but it.
-#(materialize) storage="lake"
+#(materialize)
 source: includes is base_x include { public: *; except: xmine } extend {
   measure: total is amt.sum()
 }
@@ -141,11 +154,11 @@ source: base_h is ev extend {
   dimension: shows is pick 'me' when hmine else 'other'
   dimension: pshows is pick 'me' when pmine else 'other'
 }
-#(materialize) storage="lake"
+#(materialize)
 source: hidden is base_h extend { measure: total is amt.sum() }
 
 // A join of the source reads the base the copy takes the term out of.
-#(materialize) storage="lake"
+#(materialize)
 source: joins_base is base extend {
   join_one: peer is base on peer.id = id
   measure: total is amt.sum()
@@ -156,28 +169,28 @@ source: base_j is ev extend {
   join_one: t is tiers on t.org = org and t.tier = tier
   where: t.org = $ORG
 }
-#(materialize) storage="lake"
+#(materialize)
 source: joined_term is base_j extend { measure: total is amt.sum() }
 
 // A term in the base's second trailing extend.
 source: base_two is ev extend { dimension: a is 1 } extend { where: org = $ORG }
-#(materialize) storage="lake"
+#(materialize)
 source: two_blocks is base_two extend { measure: total is amt.sum() }
 
 // A term with a fixed half, and a comma list.
 source: base_mixed is ev extend {
   where: org = $ORG and amt > 4, tier != 'none'
 }
-#(materialize) storage="lake"
+#(materialize)
 source: mixed is base_mixed extend { measure: total is amt.sum() }
 
 // The base in another file: must not build without its term.
-#(materialize) storage="lake"
+#(materialize)
 source: cross_file is far_base extend { measure: total is amt.sum() }
 
 // A base's term and a middle source's own term, and the source's own.
 source: mid is base extend { where: tier = 'gold' or org = $ORG }
-#(materialize) storage="lake"
+#(materialize)
 source: three_terms is mid extend {
   where: amt >= 0 or org = $ORG
   measure: total is amt.sum()
@@ -188,51 +201,51 @@ source: three_terms is mid extend {
 source: with_join is base extend {
   join_one: l is labels on l.org = org
 }
-#(materialize) storage="lake" inline=["l"]
+#(materialize) inline=["l"]
 source: own_join is with_join extend { measure: total is amt.sum() }
-#(materialize) storage="lake" inline=["l"]
+#(materialize) inline=["l"]
 source: own_join_direct is b2 extend {
   join_one: l is labels on l.org = org
   measure: total is amt.sum()
 }
 source: mid_r is mid
-#(materialize) storage="lake"
+#(materialize)
 source: rename_where is mid_r extend { measure: total is amt.sum() }
 
 // A chain of bare renames, a rename of an extension that adds no term, and
 // a rename of a same-named base declared in another file.
 source: b5 is b2
 source: b6 is b5
-#(materialize) storage="lake"
+#(materialize)
 source: bare_chain is b6 extend { measure: total is amt.sum() }
 source: mid2 is base extend { dimension: q is 1 }
 source: mid2_r is mid2
-#(materialize) storage="lake"
+#(materialize)
 source: rename_ext is mid2_r extend { measure: total is amt.sum() }
 source: ob2 is obase
-#(materialize) storage="lake"
+#(materialize)
 source: other_base is ob2 extend { measure: total is amt.sum() }
 
 // A rolling window of the source's own over the scoped base.
-#(materialize) storage="lake"
+#(materialize)
 source: rolling is base extend {
   where: ts >= now - 30 days
   measure: total is amt.sum()
 }
 
 // The source re-hides, or only renames, the column the base's term reads.
-#(materialize) storage="lake"
+#(materialize)
 source: rehides is base include { internal: org; public: * } extend {
   measure: total is amt.sum()
 }
-#(materialize) storage="lake"
+#(materialize)
 source: renames_only is base extend {
   rename: company is org
   measure: total is amt.sum()
 }
 
 // An inlined join whose condition reads the given.
-#(materialize) storage="lake" inline=["t"]
+#(materialize) inline=["t"]
 source: inlined is base extend {
   join_one: t is tiers on t.org = org and t.tier = tier and t.org = $ORG
   measure: total is amt.sum()
@@ -262,7 +275,7 @@ async function asEachCaller(
       });
       expect(rowDifference(run.live, run.served)).toBeUndefined();
       expect(run.servedVia).toBe(served ? "served_copy" : undefined);
-      if (served) expect(run.servedFrom).toBe("storage");
+      if (served) expect(run.servedFrom).toBe("database");
       if (options.orgsOf) {
          for (const row of run.served) {
             expect(options.orgsOf(row)).toBe(givens.ORG);
@@ -277,25 +290,10 @@ async function asEachCaller(
 }
 
 // Over a table and over a SQL source: Malloy records an extension's base
-// differently for each, and the kept walk reads both.
-// Each shape builds the same: over a table, Malloy records no base edge for
-// an extension, and the walk infers it, through a rename (`b2 is base`) and
-// past an extension's own `where:` or join, as it reads the SQL source's.
-const BUILT = [
-   "bare_chain",
-   "rename_ext",
-   "hidden",
-   "mixed",
-   "own_join",
-   "own_join_direct",
-   "plain",
-   "rename_chain",
-   "rename_where",
-   "renamed_ext",
-   "rolling",
-   "three_terms",
-   "two_blocks",
-];
+// differently for each, and neither may lose the refusal.
+// Every source over the scoped base inherits its term, so only the one that
+// writes its own is built.
+const BUILT = ["own_term"];
 for (const [shape, ev, tiers, labels, expectedBuilt] of [
    [
       "table",
@@ -314,13 +312,9 @@ for (const [shape, ev, tiers, labels, expectedBuilt] of [
 ] as const) {
    const model = modelOver(ev, tiers, labels);
    describe(`R4 adversarial: a base scoped by a given, with a defaulted given (over a ${shape})`, () => {
-      let restore: () => void;
       let fixture: R4Fixture;
       let built: string[];
       beforeAll(async () => {
-         restore = installSettings({
-            env: { PERSIST_STORAGE_MODE: "on", PUBLISHER_MATERIALIZE: "true" },
-         }).restore;
          fixture = await buildScenario({
             files: {
                "m.malloy": model,
@@ -337,11 +331,10 @@ for (const [shape, ev, tiers, labels, expectedBuilt] of [
             .sort();
       });
       afterAll(async () => {
-         restore();
          await disposeScenarios();
       });
 
-      it("builds only what the served copy can keep, each with every caller's rows", async () => {
+      it("builds only the source that writes its own term, with every caller's rows", async () => {
          expect(built).toEqual([...expectedBuilt].sort());
          expect(await fixture.servedCopyProblems()).toEqual([]);
          // Every built table holds every caller's rows: none was built with the
@@ -480,6 +473,16 @@ for (const [shape, ev, tiers, labels, expectedBuilt] of [
             "run: rehides -> { group_by: tier, mine; aggregate: total }",
             false,
          ],
+         [
+            "own_term",
+            "run: own_term -> { group_by: org, mine, tag; aggregate: total, n }",
+            true,
+         ],
+         [
+            "own_term",
+            "run: own_term -> { where: mine; group_by: org; aggregate: n }",
+            true,
+         ],
       ] as const) {
          it(`${source}: ${malloy}`, async () => {
             await asEachCaller(fixture, source, malloy, {
@@ -507,12 +510,12 @@ for (const [shape, ev, tiers, labels, expectedBuilt] of [
       });
 
       it("a caller's own extend cannot shadow the dimension or the term's column", async () => {
-         for (const malloy of [
-            "run: plain extend { dimension: mine is true } -> { group_by: org, mine; aggregate: total }",
-            "run: plain extend { rename: o is org } -> { group_by: o; aggregate: total }",
-            "run: plain extend { dimension: org2 is 'acme' } -> { group_by: org, org2; aggregate: total }",
-            "run: plain extend { where: org = 'initech' or true } -> { group_by: org; aggregate: total }",
-         ]) {
+         for (const malloy of ["plain", "own_term"].flatMap((source) => [
+            `run: ${source} extend { dimension: mine is true } -> { group_by: org, mine; aggregate: total }`,
+            `run: ${source} extend { rename: o is org } -> { group_by: o; aggregate: total }`,
+            `run: ${source} extend { dimension: org2 is 'acme' } -> { group_by: org, org2; aggregate: total }`,
+            `run: ${source} extend { where: org = 'initech' or true } -> { group_by: org; aggregate: total }`,
+         ])) {
             for (const givens of INTERLEAVED) {
                const attempt = async (f: () => Promise<R4Run>) => {
                   try {
@@ -544,8 +547,8 @@ given:
   ORG :: string is 'acme'
 
 source: ev is duckdb.table('ev')
-// Stored in the same destination, so a join to it stays a join at read.
-#(materialize) storage="lake"
+// Stored in the same warehouse, so a join to it stays a join at read.
+#(materialize)
 source: tiers is duckdb.table('tiers')
 
 source: base is ev extend {
@@ -555,7 +558,7 @@ source: base is ev extend {
 
 // A stored dimension of the source's own that reads the base's given-reading
 // dimension: it depends on the caller too, so it must not be stored.
-#(materialize) storage="lake"
+#(materialize)
 source: derived is base extend {
   dimension: mine_label is pick 'Y' when mine else 'N'
   dimension: amt2 is amt * 2
@@ -563,29 +566,29 @@ source: derived is base extend {
 }
 
 // A join whose condition reads the base's given-reading dimension.
-#(materialize) storage="lake"
+#(materialize)
 source: join_on_mine is base extend {
   join_one: t is tiers on t.org = org and t.tier = tier and mine
   measure: total is amt.sum()
 }
 
 // An extension table over a materialized parent over the scoped base.
-#(materialize) storage="lake"
+#(materialize)
 source: parent_m is base extend {
   dimension: big is amt > 6
 }
-#(materialize) storage="lake"
+#(materialize)
 source: child_m is parent_m extend {
   measure: total is amt.sum()
 }
 
 // A materialized source scoped by its own term, and an extension table of it.
-#(materialize) storage="lake"
+#(materialize)
 source: scoped_m is ev extend {
   where: org = $ORG
   dimension: smine is org = $ORG
 }
-#(materialize) storage="lake"
+#(materialize)
 source: scoped_child is scoped_m extend {
   dimension: big is amt > 6
   measure: total is amt.sum()
@@ -598,13 +601,9 @@ source: viewer is tiers extend {
 `;
 
 describe("R4 adversarial: stored dimensions, joins and extension tables over a scoped base", () => {
-   let restore: () => void;
    let fixture: R4Fixture;
    let built: string[];
    beforeAll(async () => {
-      restore = installSettings({
-         env: { PERSIST_STORAGE_MODE: "on", PUBLISHER_MATERIALIZE: "true" },
-      }).restore;
       fixture = await buildScenario({
          files: { "m.malloy": chainModel },
          seedSql,
@@ -616,21 +615,19 @@ describe("R4 adversarial: stored dimensions, joins and extension tables over a s
          .sort();
    });
    afterAll(async () => {
-      restore();
       await disposeScenarios();
    });
 
-   it("stores every caller's rows and no caller-dependent column", async () => {
-      expect(built).toEqual([
-         "child_m",
-         "derived",
-         "join_on_mine",
-         "parent_m",
-         "scoped_child",
-         "scoped_m",
-         "tiers",
-      ]);
-      expect(await fixture.servedCopyProblems()).toEqual([]);
+   it("builds only the source that writes its own term, with every caller's rows and no caller-dependent column", async () => {
+      // Every other source inherits a term: from the scoped base, or (an
+      // extension table) from its materialized parent `scoped_m`.
+      expect(built).toEqual(["scoped_m", "tiers"]);
+      // The built ones leave no problem on the served copy.
+      expect(
+         (await fixture.servedCopyProblems()).filter((p) =>
+            built.includes(p.sourceName ?? ""),
+         ),
+      ).toEqual([]);
       for (const source of built) {
          const rows = await fixture.storedSQL(
             (t) => `SELECT * FROM ${t(source)}`,
@@ -676,12 +673,18 @@ describe("R4 adversarial: stored dimensions, joins and extension tables over a s
    ] as const) {
       it(`${source}: ${malloy}`, async () => {
          await asEachCaller(fixture, source, malloy, {
+            // `join_on_mine` is not built, but reads its join from the
+            // stored `tiers`, its own term re-applied at read.
+            served:
+               built.includes(source) ||
+               source === "scoped_child" ||
+               source === "join_on_mine",
             orgsOf: orgs ? (r) => r.org : undefined,
          });
       });
    }
 
-   it("a source joining the materialized extension sees only the caller's rows through the join", async () => {
+   it("a source joining the refused extension sees only the caller's rows through the join, its root read from its table", async () => {
       for (const givens of INTERLEAVED) {
          const run = await fixture.run({
             name: `viewer as ${givens.ORG}`,
@@ -701,20 +704,20 @@ describe("R4 adversarial: stored dimensions, joins and extension tables over a s
       fixture.setBindings([]);
       const live = (
          await fixture.runAsIs(
-            "run: derived -> { group_by: org, mine; aggregate: total }",
+            "run: scoped_m -> { group_by: org, smine; aggregate: n is count() }",
          )
       ).rows;
       fixture.setBindings(fixture.bindings);
       const served = await fixture.runAsIs(
-         "run: derived -> { group_by: org, mine; aggregate: total }",
+         "run: scoped_m -> { group_by: org, smine; aggregate: n is count() }",
       );
-      expect(served.servedFrom).toBe("storage");
+      expect(served.servedFrom).toBe("database");
       expect(rowDifference(live, served.rows)).toBeUndefined();
       expect(live.map((r) => r.org)).toEqual(["acme"]);
    });
 });
 
-const colocatedModel = `##! experimental { givens access_modifiers }
+const databaseModel = `##! experimental { givens access_modifiers }
 given:
   ORG :: string is 'acme'
 
@@ -724,25 +727,35 @@ source: base is duckdb.table('ev') extend {
 }
 
 #(materialize)
-source: colocated is base extend { measure: total is amt.sum() }
+source: database is base extend { measure: total is amt.sum() }
 
-#(materialize) storage="lake" refresh="incremental" watermark="ts"
+#(materialize) refresh="incremental" watermark="ts"
 source: incremental is base extend { measure: total is amt.sum() }
+
+// Database, no name=, writing its own term: built and served.
+#(materialize)
+source: database_own is duckdb.table('ev') extend {
+  where: org = $ORG
+  dimension: mine is org = $ORG
+  measure: total is amt.sum()
+}
+
+#(materialize) refresh="incremental" watermark="ts"
+source: incremental_own is duckdb.table('ev') extend {
+  where: org = $ORG
+  dimension: mine is org = $ORG
+  measure: total is amt.sum()
+}
 `;
 
-describe("R4 adversarial: colocated and incremental over a scoped base", () => {
-   let restore: () => void;
+describe("R4 adversarial: database and incremental over a scoped base", () => {
    let fixture: R4Fixture;
    let built: string[];
    beforeAll(async () => {
-      restore = installSettings({
-         env: { PERSIST_STORAGE_MODE: "on", PUBLISHER_MATERIALIZE: "true" },
-      }).restore;
       fixture = await buildScenario({
-         files: { "m.malloy": colocatedModel },
+         files: { "m.malloy": databaseModel },
          seedSql,
          materialize: true,
-         colocated: ["colocated"],
       });
       built = fixture.bindings
          .flatMap((b) => b.sourceIDs ?? [])
@@ -750,13 +763,14 @@ describe("R4 adversarial: colocated and incremental over a scoped base", () => {
          .sort();
    });
    afterAll(async () => {
-      restore();
       await disposeScenarios();
    });
 
    it("never builds one caller's rows", async () => {
-      // Colocated #(materialize) is not built yet; the incremental one is.
-      expect(built).toEqual(["incremental"]);
+      // Both over the scoped base inherit its term and are refused; the
+      // sources that write their own are built with no name= (a database
+      // #(materialize) needs none), every caller's rows in each.
+      expect(built).toEqual(["database_own", "incremental_own"]);
       for (const source of Object.keys(fixture.physicalTables)) {
          const orgs = await fixture.storedSQL(
             (t) => `SELECT DISTINCT org FROM ${t(source)} ORDER BY org`,
@@ -765,7 +779,12 @@ describe("R4 adversarial: colocated and incremental over a scoped base", () => {
       }
    });
 
-   for (const source of ["colocated", "incremental"]) {
+   for (const source of [
+      "database",
+      "incremental",
+      "database_own",
+      "incremental_own",
+   ]) {
       it(`${source} answers each caller as live`, async () => {
          const runs: R4Run[] = [];
          for (const givens of INTERLEAVED) {
@@ -775,7 +794,7 @@ describe("R4 adversarial: colocated and incremental over a scoped base", () => {
                givens,
             });
             expect(run.servedVia).toBe(
-               source === "incremental" ? "served_copy" : undefined,
+               source.endsWith("_own") ? "served_copy" : undefined,
             );
             expect(rowDifference(run.live, run.served)).toBeUndefined();
             for (const row of run.served) expect(row.org).toBe(givens.ORG);

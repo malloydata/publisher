@@ -41,7 +41,12 @@ import {
    rowDifference,
    type R4Fixture,
    type Row,
+   expectPairServedVia,
+   itLeavesNoServedCopyProblem,
 } from "./harness";
+
+/** Measures that count through the inlined path (see {@link expectPairServedVia}). */
+const PATH_COUNTS: string[] = [];
 
 // Orders 1–7. Order 4 and 6 have no item; item 12, 14 and 16 have no option;
 // item 13 has three options, item 11 two. Payments: order 2 has two, 4 one,
@@ -114,7 +119,7 @@ const measures = `  measure:
 
 const model = `${children}
 // One path of two join_manys, its start named too: one table.
-#(materialize) storage="lake" inline=["items", "items.opts"]
+#(materialize) inline=["items", "items.opts"]
 source: orders_hop is duckdb.table('orders') extend {
   primary_key: id
   join_many: items on items.order_id = id
@@ -128,7 +133,7 @@ ${measures}
 
 // A path whose first join is keyed on a dimension, not the primary key: its
 // items are not proven to have one order each.
-#(materialize) storage="lake" inline=["items.opts"]
+#(materialize) inline=["items.opts"]
 source: orders_alias_key is duckdb.table('orders') extend {
   primary_key: id
   dimension: oid2 is id
@@ -137,7 +142,7 @@ ${measures}
 }
 
 // A path and another join_many: two blocks of one table.
-#(materialize) storage="lake" inline=["items.opts", "pays"]
+#(materialize) inline=["items.opts", "pays"]
 source: orders is duckdb.table('orders') extend {
   primary_key: id
   join_many: items on items.order_id = id
@@ -157,12 +162,8 @@ ${measures}
 `;
 
 describe("R4: a path of join_manys and more than one join_many, served flat from one pair table, answer equal to live", () => {
-   let restore: () => void;
    let fixture: R4Fixture;
    beforeAll(async () => {
-      restore = installSettings({
-         env: { PERSIST_STORAGE_MODE: "on", PUBLISHER_MATERIALIZE: "true" },
-      }).restore;
       fixture = await buildScenario({
          files: { "m.malloy": model },
          seedSql,
@@ -170,13 +171,10 @@ describe("R4: a path of join_manys and more than one join_many, served flat from
       });
    });
    afterAll(async () => {
-      restore();
       await disposeScenarios();
    });
 
-   it("leaves no problem on the served copy", async () => {
-      expect(await fixture.servedCopyProblems()).toEqual([]);
-   });
+   itLeavesNoServedCopyProblem(() => fixture);
 
    it("stores one row per row of live's three-way LEFT JOIN, with one flag per level above the leaf", async () => {
       const rows = await fixture.storedSQL(
@@ -332,12 +330,29 @@ describe("R4: a path of join_manys and more than one join_many, served flat from
          "a middle ratio beside the leaf",
          "run: orders_hop -> { group_by: cat; aggregate: price_per_order, extra_per_order }",
       ],
+      // A middle count, and a middle average of a computed field (not null on
+      // a childless item row's null-extended row), beside the leaf: under the
+      // level's presence field the flagged rows are the items, one per item,
+      // as live's count and average by the item key read them (known
+      // limitation 40, narrowed).
+      [
+         "a middle count beside a leaf measure (live aggregates the middle by its key)",
+         "run: orders_hop -> { group_by: cat; aggregate: item_n, opt_n }",
+      ],
+      [
+         "a middle count in a query whose nest reads the leaf",
+         "run: orders_hop -> { group_by: cat; aggregate: item_n; nest: k is { group_by: items.opts.kind; aggregate: opt_n } }",
+      ],
+      [
+         "a middle average of a computed field beside the leaf (its null row is not null)",
+         "run: orders_hop -> { group_by: cat; aggregate: pricey_avg, opt_n }",
+      ],
    ] as const;
    for (const [name, query] of served) {
       for (const malloy of both(query)) {
          it(`${name} (${malloy.split(" ")[1]})`, async () => {
             const run = await fixture.run({ name, malloy });
-            expect(run.servedVia).toBe("served_copy");
+            expectPairServedVia(run, PATH_COUNTS);
             expect(run.live.length).toBeGreaterThan(0);
             expect(rowDifference(run.live, run.served)).toBeUndefined();
          });
@@ -374,37 +389,35 @@ describe("R4: a path of join_manys and more than one join_many, served flat from
    for (const [name, malloy] of servedBlock) {
       it(`the payments block: ${name}`, async () => {
          const run = await fixture.run({ name, malloy });
-         expect(run.servedVia).toBe("served_copy");
+         expectPairServedVia(run, PATH_COUNTS);
          expect(run.live.length).toBeGreaterThan(0);
          expect(rowDifference(run.live, run.served)).toBeUndefined();
       });
    }
 
-   it("reproduces live's middle count of a childless order (one), not the true count", async () => {
+   it("serves a childless order's middle count (none, since malloydata/malloy#3208)", async () => {
       const run = await fixture.run({
          name: "childless",
          malloy:
             "run: orders_hop -> { where: id = 4 | 1; group_by: id; aggregate: item_n }",
       });
+      // The flag marks order 4's null-extended row, which would count one as
+      // written; the served copy counts only the flagged rows whose item key
+      // is not null.
       expect(run.servedVia).toBe("served_copy");
       expect(
-         run.served
+         run.live
             .map((r) => [Number(r.id), Number(r.item_n)])
             .sort((a, b) => a[0] - b[0]),
       ).toEqual([
          [1, 2],
-         [4, 1],
+         [4, 0],
       ]);
       expect(rowDifference(run.live, run.served)).toBeUndefined();
    });
 
    // Each answered live, equal to live, with the reason the path report gives.
    const declined = [
-      [
-         "a middle measure beside a leaf measure (live aggregates the middle by its key)",
-         "run: orders_hop -> { group_by: cat; aggregate: item_n, opt_n }",
-         "COUNT_SEMANTICS",
-      ],
       [
          "a middle measure grouped by the leaf",
          "run: orders_hop -> { group_by: items.opts.kind; aggregate: item_n, price_sum }",
@@ -413,16 +426,6 @@ describe("R4: a path of join_manys and more than one join_many, served flat from
       [
          "a middle measure filtered by the leaf",
          "run: orders_hop -> { where: items.opts.kind = 'x'; group_by: cat; aggregate: item_n }",
-         "COUNT_SEMANTICS",
-      ],
-      [
-         "a middle count in a query whose nest reads the leaf",
-         "run: orders_hop -> { group_by: cat; aggregate: item_n; nest: k is { group_by: items.opts.kind; aggregate: opt_n } }",
-         "COUNT_SEMANTICS",
-      ],
-      [
-         "a middle average of a computed field beside the leaf (its null row is not null)",
-         "run: orders_hop -> { group_by: cat; aggregate: pricey_avg, opt_n }",
          "COUNT_SEMANTICS",
       ],
       [
@@ -536,14 +539,10 @@ describe("R4: a path of join_manys and more than one join_many, served flat from
 // The query check, mutated: the same served text with a guard taken out
 // answers wrong, and the check refuses the query it would have answered.
 describe("R4: the pair-layout guards, mutated", () => {
-   let restore: () => void;
    let fixture: R4Fixture;
    let duckdb: DuckDBConnection;
    let dir: string;
    beforeAll(async () => {
-      restore = installSettings({
-         env: { PERSIST_STORAGE_MODE: "on", PUBLISHER_MATERIALIZE: "true" },
-      }).restore;
       fixture = await buildScenario({
          files: { "m.malloy": model },
          seedSql,
@@ -566,7 +565,6 @@ describe("R4: the pair-layout guards, mutated", () => {
       }
    });
    afterAll(async () => {
-      restore();
       await duckdb.close();
       rmSync(dir, { recursive: true, force: true });
       await disposeScenarios();
@@ -646,6 +644,9 @@ source: ${rerootDeclaration(declaration, {
          {
             join: pair.join,
             parentRowField: pair.parentRowField,
+            // The fixture's leaf keys are unique and never null: a passing
+            // leaf key record, as the served copy reads one.
+            leafKeyChecked: true,
             ...(pair.hops ? { hops: pair.hops.map((h) => h.join) } : {}),
             ...(pair.levelRows
                ? { levelRowFields: pair.levelRows.map((l) => l.field) }
@@ -734,14 +735,13 @@ source: ${rerootDeclaration(declaration, {
 
    it("a middle measure without its level's row flag answers wrong, and is refused", async () => {
       const malloy =
-         "run: orders_hop -> { group_by: cat; aggregate: order_n, item_n, price_sum }";
+         "run: orders_hop -> { group_by: cat; aggregate: order_n, price_sum }";
       const live = (await fixture.run({ name: "mutation", malloy })).live;
       const flagged = await answer(
          "hop",
          hopDeclaration("orders_hop"),
          await hopPair([
             { name: "order_n", internalName: "order_n__pair" },
-            { name: "item_n", internalName: "item_n__pair", level: 1 },
             { name: "price_sum", internalName: "price_sum__pair", level: 1 },
          ]),
          ["id", "cat", "amt"],
@@ -782,7 +782,8 @@ source: ${rerootDeclaration(declaration, {
          "orders_hop",
       );
       expect(rowDifference(live, flagged.rows)).toBeDefined();
-      expect(flagged.refusal).toMatch(/beside fields below it/);
+      // Since malloydata/malloy#3208 any middle count reads that row wrong.
+      expect(flagged.refusal).toMatch(/a count through the inlined join/);
    });
 
    it("a middle sum or average of a stored column beside the leaf answers right under the flag only where each item has one order", async () => {
@@ -810,7 +811,7 @@ source: ${rerootDeclaration(declaration, {
          childStoredDimensions: ["pricey", "pricey_n"],
       };
       const sums =
-         "run: orders_hop -> { group_by: id; aggregate: price_sum, price_avg, opt_n }";
+         "run: orders_hop -> { group_by: id; aggregate: price_sum, price_avg, e is items.opts.extra.sum() }";
       const live = (await fixture.run({ name: "sums", malloy: sums })).live;
       const served = await answer(
          "hop",
@@ -846,7 +847,7 @@ source: ${rerootDeclaration(declaration, {
          "orders_hop",
       );
       expect(rowDifference(want, got.rows)).toBeDefined();
-      expect(got.refusal).toMatch(/beside fields below it/);
+      expect(got.refusal).toMatch(/a count through the inlined join/);
       // A computed column is 0, not null, on that null row; whether live's
       // symmetric average reads it depends on the dialect (DuckDB's hash of a
       // null key is not null, so it does here), so it is refused.
@@ -855,17 +856,18 @@ source: ${rerootDeclaration(declaration, {
          declaration,
          proven,
          ["id", "cat", "amt"],
-         "run: orders_hop -> { group_by: cat; aggregate: pricey_avg, opt_n }",
+         "run: orders_hop -> { group_by: cat; aggregate: pricey_avg, e is items.opts.extra.sum() }",
          "orders_hop",
       );
-      expect(computed.refusal).toMatch(/beside fields below it/);
+      expect(computed.refusal).toMatch(
+         /not null on the pair table's row|beside fields below it/,
+      );
    });
 
    it("a query read from the wrong block answers wrong, and is refused", async () => {
       // The payments query, answered from block 0 (the items path): its
       // rows hold the payments' columns as nulls.
-      const malloy =
-         "run: orders -> { group_by: cat; aggregate: pay_n, paid_sum }";
+      const malloy = "run: orders -> { group_by: cat; aggregate: paid_sum }";
       const live = (await fixture.run({ name: "block", malloy })).live;
       const types = await typesOf("blocks");
       const declaration = `orders is duckdb.table('orders') extend {
@@ -1010,7 +1012,7 @@ given: M :: string
 ${children}
 
 #(access_filter) cat = $C
-#(materialize) storage="lake" inline=["items.opts", "pays"]
+#(materialize) inline=["items.opts", "pays"]
 source: by_cat is duckdb.table('orders') extend {
   primary_key: id
   join_many: items on items.order_id = id
@@ -1026,7 +1028,7 @@ source: by_cat is duckdb.table('orders') extend {
 }
 
 #(access_filter) items.color = $K
-#(materialize) storage="lake" inline=["items.opts"]
+#(materialize) inline=["items.opts"]
 source: by_color is duckdb.table('orders') extend {
   primary_key: id
   join_many: items on items.order_id = id
@@ -1039,7 +1041,7 @@ source: by_color is duckdb.table('orders') extend {
 }
 
 #(access_filter) pays.method = $M
-#(materialize) storage="lake" inline=["items.opts", "pays"]
+#(materialize) inline=["items.opts", "pays"]
 source: by_method is duckdb.table('orders') extend {
   primary_key: id
   join_many: items on items.order_id = id
@@ -1053,12 +1055,12 @@ source: by_method is duckdb.table('orders') extend {
 }
 
 // A one-hop pair table beside a join_many it does not inline, stored in the
-// same destination, so the served copy keeps that join.
-#(materialize) storage="lake"
+// same warehouse, so the served copy keeps that join.
+#(materialize)
 source: items_stored is duckdb.table('items') extend { primary_key: item_id }
 
 #(access_filter) its.color = $K
-#(materialize) storage="lake" inline=["pays"]
+#(materialize) inline=["pays"]
 source: one_hop is duckdb.table('orders') extend {
   primary_key: id
   join_many: pays on pays.order_id = id
@@ -1070,16 +1072,14 @@ source: one_hop is duckdb.table('orders') extend {
 }
 `;
 
+// A gated table is read with its gate kept, except where the gate or the
+// query fans out the rows a level's flag counts: those answer live.
 describe("R4: row-level gates on multi-join and multi-hop pair sources", () => {
    let restore: () => void;
    let fixture: R4Fixture;
    beforeAll(async () => {
       restore = installSettings({
-         env: {
-            PERSIST_STORAGE_MODE: "on",
-            PUBLISHER_MATERIALIZE: "true",
-            PUBLISHER_MATERIALIZE_GATED_SOURCES: "true",
-         },
+         env: {},
       }).restore;
       fixture = await buildScenario({
          files: { "m.malloy": gatedModel },
@@ -1092,9 +1092,7 @@ describe("R4: row-level gates on multi-join and multi-hop pair sources", () => {
       await disposeScenarios();
    });
 
-   it("leaves no problem on the served copy", async () => {
-      expect(await fixture.servedCopyProblems()).toEqual([]);
-   });
+   itLeavesNoServedCopyProblem(() => fixture);
 
    const cases = [
       [
@@ -1158,17 +1156,17 @@ describe("R4: row-level gates on multi-join and multi-hop pair sources", () => {
          false,
       ],
    ] as const;
-   for (const [name, malloy, givens, servedHere] of cases) {
-      it(`${servedHere ? "serves" : "answers live"}: ${name}`, async () => {
+   for (const [name, malloy, givens, served] of cases) {
+      it(`answers ${served ? "from the table" : "live"}: ${name}`, async () => {
          const run = await fixture.run({
             name,
             malloy,
             givens,
-            ...(servedHere ? {} : { expectLive: true }),
+            expectLive: !served,
          });
-         expect(run.servedVia).toBe(servedHere ? "served_copy" : undefined);
          expect(run.live.length).toBeGreaterThan(0);
          expect(rowDifference(run.live, run.served)).toBeUndefined();
+         expect(run.servedVia).toBe(served ? "served_copy" : undefined);
       });
    }
 });
@@ -1178,14 +1176,14 @@ describe("R4: row-level gates on multi-join and multi-hop pair sources", () => {
 // build checks every flagged level's key first and is refused, so the source
 // answers live, equal to live.
 const keyModel = `${children}
-#(materialize) storage="lake" inline=["items.opts"]
+#(materialize) inline=["items.opts"]
 source: orders_hop is duckdb.table('orders') extend {
   primary_key: id
   join_many: items on items.order_id = id
 ${measures}
 }
 
-#(materialize) storage="lake" inline=["items.opts", "pays"]
+#(materialize) inline=["items.opts", "pays"]
 source: orders is duckdb.table('orders') extend {
   primary_key: id
   join_many: items on items.order_id = id
@@ -1222,12 +1220,8 @@ const keySeeds = {
 
 for (const [label, overrides] of Object.entries(keySeeds)) {
    describe(`R4: a pair table over ${label} is not built, and answers live`, () => {
-      let restore: () => void;
       let fixture: R4Fixture;
       beforeAll(async () => {
-         restore = installSettings({
-            env: { PERSIST_STORAGE_MODE: "on", PUBLISHER_MATERIALIZE: "true" },
-         }).restore;
          const replaced = new Set(overrides.map((sql) => sql.split(" ")[2]));
          fixture = await buildScenario({
             files: { "m.malloy": keyModel },
@@ -1240,7 +1234,6 @@ for (const [label, overrides] of Object.entries(keySeeds)) {
          });
       });
       afterAll(async () => {
-         restore();
          await disposeScenarios();
       });
 
@@ -1279,12 +1272,8 @@ for (const [label, overrides] of Object.entries(keySeeds)) {
 // UNION ALL: a null of the warehouse's float type would widen an integer
 // column to it, and a key past 2^53 would be stored rounded.
 describe("R4: a block table keeps each column's own type across the union", () => {
-   let restore: () => void;
    let fixture: R4Fixture;
    beforeAll(async () => {
-      restore = installSettings({
-         env: { PERSIST_STORAGE_MODE: "on", PUBLISHER_MATERIALIZE: "true" },
-      }).restore;
       fixture = await buildScenario({
          files: { "m.malloy": keyModel },
          seedSql: [
@@ -1305,7 +1294,6 @@ describe("R4: a block table keeps each column's own type across the union", () =
       });
    });
    afterAll(async () => {
-      restore();
       await disposeScenarios();
    });
 
@@ -1327,7 +1315,7 @@ describe("R4: a block table keeps each column's own type across the union", () =
    ]) {
       it(`serves, equal to live: ${malloy}`, async () => {
          const run = await fixture.run({ name: malloy, malloy });
-         expect(run.servedVia).toBe("served_copy");
+         expectPairServedVia(run, PATH_COUNTS);
          expect(rowDifference(run.live, run.served)).toBeUndefined();
       });
    }
@@ -1336,7 +1324,7 @@ describe("R4: a block table keeps each column's own type across the union", () =
 // A join_many reached through a join_one fans out the pair rows as much as
 // one on the source: a gate through it, or a query that groups or filters
 // through it, is answered live. Both joins are to sources stored in the same
-// destination, so the served copy keeps them over the pair rows.
+// warehouse, so the served copy keeps them over the pair rows.
 const fanOutModel = `##! experimental.givens
 given: G :: string
 
@@ -1346,17 +1334,17 @@ source: items is duckdb.table('items') extend {
   join_many: opts on opts.item_id = item_id
 }
 
-#(materialize) storage="lake"
+#(materialize)
 source: gates_stored is duckdb.table('gates') extend { primary_key: gate_id }
 
-#(materialize) storage="lake"
+#(materialize)
 source: hubs_stored is duckdb.table('hubs') extend {
   primary_key: code
   join_many: gs is gates_stored on gs.code = code
 }
 
 #(access_filter) hub.gs.gate = $G
-#(materialize) storage="lake" inline=["items.opts"]
+#(materialize) inline=["items.opts"]
 source: by_gate is duckdb.table('orders') extend {
   primary_key: id
   join_many: items on items.order_id = id
@@ -1367,7 +1355,7 @@ source: by_gate is duckdb.table('orders') extend {
     extra_sum is items.opts.extra.sum()
 }
 
-#(materialize) storage="lake" inline=["items.opts"]
+#(materialize) inline=["items.opts"]
 source: by_hub is duckdb.table('orders') extend {
   primary_key: id
   join_many: items on items.order_id = id
@@ -1386,11 +1374,7 @@ describe("R4: a join_many reached through a join_one, beside a pair table", () =
    let fixture: R4Fixture;
    beforeAll(async () => {
       restore = installSettings({
-         env: {
-            PERSIST_STORAGE_MODE: "on",
-            PUBLISHER_MATERIALIZE: "true",
-            PUBLISHER_MATERIALIZE_GATED_SOURCES: "true",
-         },
+         env: {},
       }).restore;
       fixture = await buildScenario({
          files: { "m.malloy": fanOutModel },
@@ -1413,9 +1397,7 @@ describe("R4: a join_many reached through a join_one, beside a pair table", () =
       await disposeScenarios();
    });
 
-   it("leaves no problem on the served copy", async () => {
-      expect(await fixture.servedCopyProblems()).toEqual([]);
-   });
+   itLeavesNoServedCopyProblem(() => fixture);
 
    const cases = [
       [
@@ -1457,7 +1439,7 @@ describe("R4: a join_many reached through a join_one, beside a pair table", () =
             givens: { G: "A1" },
             ...(servedHere ? {} : { expectLive: true }),
          });
-         expect(run.servedVia).toBe(servedHere ? "served_copy" : undefined);
+         expectPairServedVia(run, PATH_COUNTS, servedHere);
          expect(run.live.length).toBeGreaterThan(0);
          expect(rowDifference(run.live, run.served)).toBeUndefined();
       });

@@ -84,7 +84,7 @@ describe("a versioned package's sub-resources", () => {
       expect((await at("/status")).json).toMatchObject({
          versionId: "2.0.0",
          loaded: true,
-         archiveStatus: "unarchive",
+         archived: false,
       });
       expect((await at("/status", "1.0.0")).json).toMatchObject({
          versionId: "1.0.0",
@@ -106,10 +106,7 @@ describe("a versioned package's sub-resources", () => {
    }, 60_000);
 
    it("with inline fields off, GET /status lists one slim entry per version", async () => {
-      // Installed over the process's variables, which do not hold the suite's
-      // versioning, so this keeps it on beside inline fields off.
       restoreInline = installVariables({
-         PUBLISHER_PACKAGE_VERSIONING: "on",
          PUBLISHER_PACKAGE_INLINE_FIELDS: "off",
       });
       const entries = await r.statusEntries("shop");
@@ -119,7 +116,9 @@ describe("a versioned package's sub-resources", () => {
       ]);
       for (const entry of entries) {
          expect(Object.keys(entry).sort()).toEqual([
-            "archiveStatus",
+            "archived",
+            // What confirms a bind: the slim entry keeps it.
+            "boundManifestDigest",
             "boundManifestUri",
             "latestVersion",
             "loaded",

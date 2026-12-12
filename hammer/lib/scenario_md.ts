@@ -11,41 +11,41 @@
 // step executor), so the lib/ + orchestrator layer is unchanged.
 //
 // Section grammar (ASCII-friendly, human-authored):
-//   ## Publisher [<name>]               [body: `- PERSIST_STORAGE_MODE: on`, plus any
-//                                       `- SOME_ENV: value` bullets passed as extra env]  -> (re)start
-//                                       the publisher at that mode; following steps inherit it
+//   ## Publisher [<name>]               [body: `- SOME_ENV: value` bullets passed as extra
+//                                       env]  -> (re)start the publisher; following steps run
+//                                       against it
 //   ## Data <conn>.<table>              + a GFM table (headers `name:type`)  -> seed
 //   ## Mutate <conn>.<table>            + a GFM table (append) OR a ```sql block
 //   ## Model [<pkg>/]<path.malloy>      + a ```malloy block                  -> write model
 //   ## Publish [<pkg>] [(forceRefresh, sources=a[+b])]  [body: `expect binding: src -> conn`]
 //   ## Delete [<pkg>]                    -> unload + DELETE the package from serving
-//   ## Reclaim [<pkg>]                   -> DELETE the latest materialization with dropTables
-//                                        (destination-aware physical-table drop / GC)
-//   ## Destination tables|files|drop <table>|cleanup [(dest=lake, schema=main, snapshots=7d, files=1d)]
-//                                        -> the storage-destination table routes; `tables` and
-//                                        `files` take an Expect: table (`name` / `table`),
-//                                        `cleanup` an optional `deleted: <n>` body key
+//   ## Forget [<pkg>]                    -> DELETE the latest successful materialization's
+//                                        record (record-only: its tables stay)
 //   ## Build refused [<pkg>]             [body: `cites: <substring>`, `excludes: <substring>`;
 //                                        `${pg.password}` / `${pg.user}` / `${pg.host}` are
 //                                        substituted with the throwaway container's values, so a
 //                                        redaction check can name a secret only the harness knows]
 //   ## Compile <label> (pkg=P[, refused]) + ```malloy (appended source) + `cites:` -> /compile
 //   ## Warns [<pkg>]                     [body: `cites: <substring>`]  -> package warning
-//   ## Preview [<pkg>]                   + `- <source>[.<view>]: serves|live|not_built` lines ->
+//   ## Preview [<pkg>]                   + `- <source>[.<view>]: serves|live|awaiting_build` lines ->
 //                                        POST /packages?dryRun=true on the package's own tree,
 //                                        asserting each source's serve verdict, or one view's
-//   ## Republish [refused] [<pkg>]       [body: `cites: <substring>`]  -> POST /packages (the
-//                                        author-in-the-loop publish gate); `refused` asserts a 4xx
-//   ## Bind [<pkg>] [(empty|clear|bad|from=<publisher>)]  -> orchestrator manifestLocation PATCH
+//   ## Republish [refused] [<pkg>]       [body: `cites: <substring>`]  -> POST /packages with the
+//                                        package's own tree as its location (the author-in-the-loop
+//                                        publish gate); `refused` asserts a 4xx
+//   ## Bind [<pkg>] [(empty|clear|bad|lost|from=<publisher>)]  -> orchestrator manifestLocation PATCH;
+//                                        `bad` asserts the PATCH is refused (400 MANIFEST_UNAVAILABLE)
+//                                        and applied nothing; `lost` deletes the bound manifest file
+//   ## Binding [<pkg>]                   + `status: <manifestBindingStatus>` -> the package's /status entry
 //   ## Query <label> [(again|refused)]   + ```malloy (or reuse last) + Expect: GFM table
 //                                        [body: `givens: NAME=v; OTHER=v` to supply runtime
 //                                        givens; `columns: exact` to assert the Expect table's
 //                                        columns are the COMPLETE result column set]
-//   ## Build [refused] (orchestrated, …) + `- <src> -> <name> @ <dest> [(failed)]` lines;
+//   ## Build [refused] (orchestrated, …) + `- <src> -> <name> [(failed)]` lines;
 //                                        `(failed)` = instructed but expected to FAIL, asserted
 //                                        against the manifest's `failures`. An unmarked source is
 //                                        asserted built AND absent from `failures`.
-//   ## Build refusals [(pkg=P)]          + GFM table `source [| tier | reason]` -> assert the
+//   ## Build refusals [(pkg=P)]          + GFM table `source [| tier | reason | origin]` -> assert the
 //                                        compiled build plan's REFUSED sources (examined and
 //                                        refused, as opposed to never present). An EMPTY table
 //                                        asserts nothing was refused. Runs nothing.
@@ -56,13 +56,28 @@
 //                                        labels must differ (the label is arbitrary).
 //   ## Note | ## Attention              -> a prose callout (`> …` blockquote),
 //                                          surfaced in the report's attention block
-//   ## Connection <name> (type=postgres|ducklake)  -> DECLARE a connection wired into the
+//   ## Connection <name> (type=postgres|duckdb)  -> DECLARE a connection wired into the
 //                                        config (pre-pass; a postgres points at the source
-//                                        warehouse, a ducklake gets its own catalog+storage).
+//                                        warehouse, a duckdb is a local-dialect source over it).
 //                                        WITHOUT type= (and with a ```sql block) it RUNS SQL —
 //                                        add an Expect: table to compare its rows, or `(rows=<n>)`
 //                                        to assert only the count (an order-independent claim).
 //   ## Hook <exportName>                -> call hooks.ts export(api, assert)
+//   ## Restart [(init, refused)]        -> reboot the active publisher (store kept unless `init`);
+//                                        `(refused)` + `cites: <substring>` asserts the boot refuses
+//                                        its store: up, readiness 503, liveness 200, the reason in
+//                                        /api/v0/status initError
+//   ## Stop                             -> stop the active publisher, keeping its server root, so
+//                                        its store can be read (`## Ledger`) or edited (`## Store`)
+//   ## Store <label>                    + ```sql -> run the SQL on the stopped publisher's
+//                                        publisher.db, as an operator does with the duckdb CLI
+//   ## Ledger                           + `count: <n>|all` and/or an Expect: table `version [| name |
+//                                        checksum | compatible]`, rows matched by version ->
+//                                        assert the stopped store's schema_migrations; a checksum of
+//                                        `this release` is this build's; the ledger is printed
+//   ## Move store                       -> move the active publisher's server root to another
+//                                        directory (a volume at a new mount point); its next boot
+//                                        takes different ports
 // Server-facing steps (Publish/Query/Build/Compile/Warns/Bind/Connection/Rejected)
 // accept `(pub=<name>)` to target a specific started publisher instead of the
 // active one — e.g. query p1 and p2 side by side without switching active — and
@@ -71,10 +86,9 @@
 // registers the package under that environment.
 // Front matter: `id`, `package`, `title`, `tags: a, b`, `requires: dialect:x`.
 
-import { mkdtempSync, rmSync, writeFileSync } from "fs";
+import { existsSync, mkdtempSync, rmSync, unlinkSync, writeFileSync } from "fs";
 import os from "os";
 import path from "path";
-import type { PersistStorageMode } from "./server";
 import { Rest } from "./rest";
 import { log, sleep } from "./util";
 
@@ -102,7 +116,6 @@ interface Table {
 interface ManifestEntrySpec {
    src: string;
    table: string;
-   dest: string;
    /** The build plan has no id for this source; use the name as the handle. */
    unplanned: boolean;
    fallback?: string;
@@ -113,10 +126,9 @@ interface ManifestEntrySpec {
 /**
  * How a source that reads a persisted upstream computed its rows, as a scenario
  * states it and as the entry's `upstreamReuse` reports it: `reused` = read from
- * the upstream's stored table, `recomputed` = the upstream was recomputed from
- * its definition and inlined into this build.
+ * the upstream's stored table, the one value a build writes.
  */
-type UpstreamReuse = "reused" | "recomputed";
+type UpstreamReuse = "reused";
 
 // Server-facing steps carry an optional `env` (from `(env=…)`), selecting which
 // environment the step runs against; it defaults to PRIMARY_ENV. A publisher
@@ -128,9 +140,8 @@ type Step =
         pub?: string;
         env: string;
         pkg: string;
-        mode: PersistStorageMode;
         bindings: { source: string; conn: string }[];
-        /** `expect upstreams: src -> reused|recomputed`, against the build's manifest. */
+        /** `expect upstreams: src -> reused`, against the build's manifest. */
         upstreams: { source: string; mode: UpstreamReuse }[];
         forceRefresh: boolean;
         reseed: boolean;
@@ -146,18 +157,13 @@ type Step =
         pub?: string;
         env: string;
         pkg: string;
-        mode: PersistStorageMode;
         refused: boolean;
-        strict: boolean;
-        /** `(reach=recompute|refuse)`: the body's `warehouseReach`; omitted, absent. */
-        warehouseReach?: string;
         sources: {
            src: string;
            name: string;
-           dest: string;
            failed: boolean;
            /**
-            * `(reused)` / `(recomputed)`: how a source that reads a persisted
+            * `(reused)`: how a source that reads a persisted
             * upstream computed its rows, asserted against its entry's
             * `upstreamReuse`.
             */
@@ -172,42 +178,18 @@ type Step =
         pub?: string;
         env: string;
         pkg: string;
-        mode: PersistStorageMode;
      }
    | {
-        kind: "reclaim";
+        kind: "forget";
         pub?: string;
         env: string;
         pkg: string;
-        mode: PersistStorageMode;
-     }
-   | {
-        kind: "destination";
-        pub?: string;
-        env: string;
-        mode: PersistStorageMode;
-        action: "tables" | "files" | "drop" | "cleanup";
-        dest: string;
-        schema: string;
-        table?: string;
-        snapshotsAgeMs?: number;
-        filesAgeMs?: number;
-        deleted?: number;
-        /** `tables` only: an expected non-200 status, in place of an `Expect:` table. */
-        status?: number;
-        /**
-         * `tables` only: how long the listing may take to settle. Re-read until
-         * it matches `expect` or the time is up; the last listing is compared.
-         */
-        withinMs?: number;
-        expect?: Table;
      }
    | {
         kind: "buildRefused";
         pub?: string;
         env: string;
         pkg: string;
-        mode: PersistStorageMode;
         cites: string;
         excludes?: string;
         /** `(version=…)`: the published version whose build must be refused. */
@@ -219,7 +201,6 @@ type Step =
         env: string;
         pkg: string;
         label: string;
-        mode: PersistStorageMode;
         malloy?: string;
         again: boolean;
         refused: boolean;
@@ -227,7 +208,7 @@ type Step =
         expect?: Table;
         givens?: Record<string, string>;
         exactColumns: boolean;
-        /** `servedFrom: storage` — assert which tier produced the answer. */
+        /** `servedFrom: database` — assert which tier produced the answer. */
         servedFrom?: string;
         /** `(version=…)`: the published version to query; omitted, latest. */
         versionId?: string;
@@ -237,7 +218,6 @@ type Step =
         pub?: string;
         env: string;
         pkg: string;
-        mode: PersistStorageMode;
         expect: Table;
      }
    | {
@@ -245,7 +225,6 @@ type Step =
         pub?: string;
         env: string;
         pkg: string;
-        mode: PersistStorageMode;
         expect: Table;
      }
    | { kind: "mutate"; conn: string; table: string; rows?: Table; sql?: string }
@@ -253,7 +232,6 @@ type Step =
    | {
         kind: "operator";
         conn: string;
-        mode: PersistStorageMode;
         sql: string;
         expect?: Table;
      }
@@ -262,7 +240,6 @@ type Step =
         pub?: string;
         env: string;
         conn: string;
-        mode: PersistStorageMode;
         sql: string;
         refused: boolean;
         cites?: string;
@@ -274,7 +251,6 @@ type Step =
         pub?: string;
         env: string;
         pkg: string;
-        mode: PersistStorageMode;
         cites?: string;
      }
    | {
@@ -282,7 +258,6 @@ type Step =
         pub?: string;
         env: string;
         pkg: string;
-        mode: PersistStorageMode;
         cites: string;
      }
    | {
@@ -291,7 +266,6 @@ type Step =
         env: string;
         pkg: string;
         label: string;
-        mode: PersistStorageMode;
         source: string;
         refused: boolean;
         cites?: string;
@@ -301,7 +275,6 @@ type Step =
         pub?: string;
         env: string;
         pkg: string;
-        mode: PersistStorageMode;
         entries: ManifestEntrySpec[];
      }
    | {
@@ -309,16 +282,22 @@ type Step =
         pub?: string;
         env: string;
         pkg: string;
-        mode: PersistStorageMode;
-        variant: "full" | "empty" | "clear" | "bad";
+        variant: "full" | "empty" | "clear" | "bad" | "lost";
         from?: string;
         fresh?: number;
         asof?: string;
         fallback?: string;
      }
    | {
+        /** `## Binding [<pkg>]`: the manifestBindingStatus its /status entry reports. */
+        kind: "binding";
+        pub?: string;
+        env: string;
+        pkg: string;
+        status: string;
+     }
+   | {
         kind: "publisher";
-        mode: PersistStorageMode;
         name?: string;
         extraEnv?: Record<string, string>;
      }
@@ -328,7 +307,6 @@ type Step =
         pub?: string;
         env: string;
         pkg: string;
-        mode: PersistStorageMode;
         expects: { source: string; view?: string; verdict: string }[];
      }
    | {
@@ -336,11 +314,20 @@ type Step =
         pub?: string;
         env: string;
         pkg: string;
-        mode: PersistStorageMode;
         refused: boolean;
         cites?: string;
      }
-   | { kind: "restart"; mode: PersistStorageMode; init: boolean }
+   | {
+        kind: "restart";
+        init: boolean;
+        /** `(refused)`: the boot must refuse its store, citing `cites`. */
+        refused: boolean;
+        cites?: string;
+     }
+   | { kind: "stop" }
+   | { kind: "store"; label: string; sql: string }
+   | { kind: "ledger"; expect?: Table; count?: number | "all" }
+   | { kind: "move" }
    | {
         /** `## Version <pkg>@<x.y.z>`: publish an immutable version. */
         kind: "version";
@@ -348,7 +335,6 @@ type Step =
         env: string;
         pkg: string;
         version: string;
-        mode: PersistStorageMode;
         malloy: string;
         /** `(scope=version|package)`: the package's materialization scope. */
         scope?: string;
@@ -365,7 +351,6 @@ type Step =
         env: string;
         pkg: string;
         version: string;
-        mode: PersistStorageMode;
         refused: boolean;
         reason?: string;
      }
@@ -375,7 +360,6 @@ type Step =
         pub?: string;
         env: string;
         pkg: string;
-        mode: PersistStorageMode;
         expect: Table;
      }
    | { kind: "hook"; name: string };
@@ -411,8 +395,7 @@ const UNIVERSAL_ATTRS = ["pub", "env"] as const;
 const SECTION_SPEC: Record<string, { attrs?: string[]; keys?: string[] }> = {
    note: { attrs: ["since"] },
    attention: { attrs: ["since"] },
-   // A bare mode reads better than `mode=off` and is already in use; both work.
-   publisher: { attrs: ["mode", "off", "write-only", "on"] },
+   publisher: {},
    data: {},
    mutate: {},
    model: {},
@@ -421,13 +404,9 @@ const SECTION_SPEC: Record<string, { attrs?: string[]; keys?: string[] }> = {
    },
    await: { attrs: ["label"] },
    delete: {},
-   reclaim: {},
-   destination: {
-      attrs: ["dest", "schema", "snapshots", "files", "within"],
-      keys: ["deleted", "status"],
-   },
+   forget: {},
    build: {
-      attrs: ["orchestrated", "strict", "reach", "pkg", "version"],
+      attrs: ["orchestrated", "pkg", "version"],
       // `reference:` is an orchestrated-build body line, not an assertion key.
       keys: ["cites", "excludes", "reference"],
    },
@@ -438,7 +417,7 @@ const SECTION_SPEC: Record<string, { attrs?: string[]; keys?: string[] }> = {
    sql: {},
    operator: {},
    connection: {
-      attrs: ["type", "refused", "rows", "metadataschema", "datapath"],
+      attrs: ["type", "refused", "rows"],
       keys: ["cites"],
    },
    rejected: { keys: ["cites"] },
@@ -446,10 +425,24 @@ const SECTION_SPEC: Record<string, { attrs?: string[]; keys?: string[] }> = {
    republish: { attrs: ["refused"], keys: ["cites"] },
    compile: { attrs: ["pkg", "refused"], keys: ["cites"] },
    bind: {
-      attrs: ["bad", "empty", "clear", "from", "fresh", "asof", "fallback"],
+      attrs: [
+         "bad",
+         "lost",
+         "empty",
+         "clear",
+         "from",
+         "fresh",
+         "asof",
+         "fallback",
+      ],
    },
+   binding: { keys: ["status"] },
    manifest: { attrs: ["pkg"] },
-   restart: { attrs: ["init"] },
+   restart: { attrs: ["init", "refused"], keys: ["cites"] },
+   stop: {},
+   store: {},
+   ledger: { keys: ["count"] },
+   move: {},
    // Package versions: publish one, move latest, archive, and assert the list.
    version: { attrs: ["scope", "refused"], keys: ["reason", "cites"] },
    latest: { attrs: ["refused"], keys: ["reason"] },
@@ -489,6 +482,9 @@ const SIDE_EFFECT_ONLY_STEPS = new Set([
    "operator",
    "publisher",
    "restart",
+   "stop",
+   "store",
+   "move",
    "bind",
    "manifest",
    "hook",
@@ -498,8 +494,8 @@ const SIDE_EFFECT_ONLY_STEPS = new Set([
 /**
  * Candidate body keys in a section: a lowercase `word:` at the start of a line.
  * Fenced code blocks are skipped (Malloy's `group_by:` is not a body key), as are
- * blockquotes, table rows, and bullets (`- PERSIST_STORAGE_MODE: on` is publisher
- * env, and `expect binding: …` has a space before the colon so it never matches).
+ * blockquotes, table rows, and bullets (`- SOME_ENV: value` is publisher env,
+ * and `expect binding: …` has a space before the colon so it never matches).
  * Prose is excluded in practice by the lowercase-first-word rule.
  */
 function bodyKeys(body: string[]): string[] {
@@ -607,15 +603,6 @@ function parseMarkdown(text: string, fallbackId: string): ParsedMd {
    const dataSeeds: { conn: string; table: string; data: Table }[] = [];
    const connectionDecls: ConnectionDecl[] = [];
 
-   // PERSIST_STORAGE_MODE is a server-level setting fixed at process start — you
-   // change it by RESTARTING the publisher, not per request. So it is not a
-   // per-action attribute: a `## Publisher` section (re)starts the publisher at a
-   // declared mode, and every subsequent step runs against that publisher until
-   // the next `## Publisher`. `currentMode` tracks the running publisher's mode
-   // as we walk the sections in order; steps inherit it (there is no per-step
-   // `(mode=…)` override — switching modes means a new `## Publisher`).
-   let currentMode: PersistStorageMode =
-      (fm.mode as PersistStorageMode) ?? "on";
    let note: { since?: string; text: string } | undefined;
 
    for (const sec of sections) {
@@ -640,27 +627,14 @@ function parseMarkdown(text: string, fallbackId: string): ParsedMd {
          continue;
       }
       if (kind === "publisher") {
-         // `## Publisher (off)` — a bare mode flag. Resolved here as well as from
-         // `mode=` and the body bullet, so the header form is not silently
-         // decorative (it was, until the strict parse surfaced it).
-         const bareMode = (["off", "write-only", "on"] as const).find(
-            (candidate) => attrs[candidate] === true,
-         );
-         const m =
-            (attrs.mode as PersistStorageMode) ??
-            bareMode ??
-            extractPublisherMode(sec.body);
-         if (m) currentMode = m;
-         const extraEnv = extractPublisherEnv(sec.body);
+         const extraEnv = extractPublisherEnv(sec.body, sec.header);
          steps.push({
             kind: "publisher",
-            mode: currentMode,
             name: arg.trim() || undefined,
             extraEnv: Object.keys(extraEnv).length ? extraEnv : undefined,
          });
          continue;
       }
-      const mode = currentMode;
       // `(pub=<name>)` targets a specific (already-started) publisher for this
       // step, instead of the active one — so a scenario can query p1 and p2
       // side by side without switching the active publisher between them.
@@ -722,7 +696,6 @@ function parseMarkdown(text: string, fallbackId: string): ParsedMd {
                pub,
                env,
                pkg,
-               mode,
                bindings,
                upstreams,
                forceRefresh: !!attrs.forcerefresh,
@@ -747,85 +720,16 @@ function parseMarkdown(text: string, fallbackId: string): ParsedMd {
                pub,
                env,
                pkg: arg.trim() || defaultPackage,
-               mode,
             });
             break;
          }
-         case "reclaim": {
+         case "forget": {
             steps.push({
-               kind: "reclaim",
+               kind: "forget",
                pub,
                env,
                pkg: arg.trim() || defaultPackage,
-               mode,
             });
-            break;
-         }
-         case "destination": {
-            const [verb, ...rest] = arg.split(/\s+/).filter(Boolean);
-            const action = (verb ?? "").toLowerCase();
-            const base = {
-               kind: "destination" as const,
-               pub,
-               env,
-               mode,
-               dest: (attrs.dest as string) || "lake",
-               schema: (attrs.schema as string) || "main",
-            };
-            const status = firstKey(sec.body, "status");
-            if (attrs.within !== undefined && action !== "tables")
-               throw new Error(
-                  `## Destination ${action}: (within=) applies only to ## Destination tables`,
-               );
-            if (attrs.within !== undefined && status !== undefined)
-               throw new Error(
-                  `## Destination tables: (within=) waits for an Expect: table, not a status:`,
-               );
-            if (status !== undefined && action !== "tables")
-               throw new Error(
-                  `## Destination ${action}: status: applies only to ## Destination tables`,
-               );
-            if (action === "tables" && status !== undefined) {
-               // A refused listing: the status is the whole assertion, so an
-               // Expect: table beside it would never be compared.
-               if (!/^\d{3}$/.test(status))
-                  throw new Error(
-                     `## Destination tables: status must be an HTTP status code, got ${status}`,
-                  );
-               if (parseExpectTable(sec.body))
-                  throw new Error(
-                     `## Destination tables: give status: or an Expect: table, not both`,
-                  );
-               steps.push({ ...base, action, status: Number(status) });
-            } else if (action === "tables" || action === "files") {
-               steps.push({
-                  ...base,
-                  action,
-                  ...(attrs.within !== undefined
-                     ? { withinMs: parseWithin(attrs.within) }
-                     : {}),
-                  expect: requireExpectTable(sec.body, sec.header),
-               });
-            } else if (action === "drop") {
-               if (rest.length !== 1)
-                  throw new Error(
-                     `## Destination drop: expected one table name`,
-                  );
-               steps.push({ ...base, action, table: rest[0] });
-            } else if (action === "cleanup") {
-               const deleted = firstKey(sec.body, "deleted");
-               steps.push({
-                  ...base,
-                  action,
-                  snapshotsAgeMs: parseAge(attrs.snapshots, "snapshots"),
-                  filesAgeMs: parseAge(attrs.files, "files"),
-                  deleted: deleted === undefined ? undefined : Number(deleted),
-               });
-            } else {
-               throw new Error(
-                  `## Destination ${arg}: expected tables, files, drop <table> or cleanup`,
-               );
-            }
             break;
          }
          case "build": {
@@ -840,7 +744,6 @@ function parseMarkdown(text: string, fallbackId: string): ParsedMd {
                   pub,
                   env,
                   pkg: (attrs.pkg as string) ?? defaultPackage,
-                  mode,
                   expect: requireExpectTable(sec.body, sec.header),
                });
                break;
@@ -861,7 +764,6 @@ function parseMarkdown(text: string, fallbackId: string): ParsedMd {
                   pub,
                   env,
                   pkg: (attrs.pkg as string) ?? defaultPackage,
-                  mode,
                   expect,
                });
                break;
@@ -891,20 +793,24 @@ function parseMarkdown(text: string, fallbackId: string): ParsedMd {
                         `a part-way failure, or drop \`(failed)\` to assert the whole run fails.`,
                   );
                }
+               // A successful run records no prose to cite, so `cites:` there
+               // would assert nothing and let the step pass regardless.
+               const cites = firstKey(sec.body, "cites");
+               if (!refused && cites !== undefined) {
+                  throw new Error(
+                     `${sec.header}: \`cites:\` reads a refusal; a build that succeeds ` +
+                        `records no reason to cite. Add \`refused\` or drop \`cites:\`.`,
+                  );
+               }
                steps.push({
                   kind: "orchestratedBuild",
                   pub,
                   env,
                   pkg,
-                  mode,
                   refused,
-                  strict: !!attrs.strict,
-                  ...(typeof attrs.reach === "string"
-                     ? { warehouseReach: attrs.reach }
-                     : {}),
                   sources,
                   references,
-                  cites: firstKey(sec.body, "cites"),
+                  cites,
                   excludes: firstKey(sec.body, "excludes"),
                });
             } else {
@@ -914,7 +820,6 @@ function parseMarkdown(text: string, fallbackId: string): ParsedMd {
                   pub,
                   env,
                   pkg,
-                  mode,
                   cites,
                   excludes: firstKey(sec.body, "excludes"),
                   versionId: (attrs.version as string | undefined) || undefined,
@@ -937,7 +842,7 @@ function parseMarkdown(text: string, fallbackId: string): ParsedMd {
             const exactColumns = /^exact$/i.test(
                firstKey(sec.body, "columns") ?? "",
             );
-            // `servedFrom: storage` — the only direct evidence a materialized
+            // `servedFrom: database` — the only direct evidence a materialized
             // table was read. Rows cannot supply it: a correct tier and a live
             // fallback return the same answer by design, so a scenario that
             // asserts only rows passes whether or not the tier was used.
@@ -956,7 +861,6 @@ function parseMarkdown(text: string, fallbackId: string): ParsedMd {
                   env,
                   pkg,
                   label: arg.trim(),
-                  mode,
                   malloy,
                   again,
                   refused: true,
@@ -973,7 +877,6 @@ function parseMarkdown(text: string, fallbackId: string): ParsedMd {
                   env,
                   pkg,
                   label: arg.trim(),
-                  mode,
                   malloy,
                   again,
                   refused: false,
@@ -1005,7 +908,6 @@ function parseMarkdown(text: string, fallbackId: string): ParsedMd {
             steps.push({
                kind: "operator",
                conn: arg.trim(),
-               mode,
                sql,
                // Optional: provisioning DDL asserts nothing, a read asserts rows.
                expect: parseExpectTable(sec.body),
@@ -1019,50 +921,12 @@ function parseMarkdown(text: string, fallbackId: string): ParsedMd {
             // existing connection (the original behavior).
             if (attrs.type) {
                const kind = String(attrs.type).toLowerCase();
-               if (
-                  kind !== "postgres" &&
-                  kind !== "ducklake" &&
-                  kind !== "duckdb"
-               ) {
+               if (kind !== "postgres" && kind !== "duckdb") {
                   throw new Error(
-                     `## Connection ${arg}: unsupported type="${attrs.type}" (expected postgres | ducklake | duckdb)`,
+                     `## Connection ${arg}: unsupported type="${attrs.type}" (expected postgres | duckdb)`,
                   );
                }
-               const metadataSchema =
-                  typeof attrs.metadataschema === "string"
-                     ? attrs.metadataschema
-                     : undefined;
-               if (metadataSchema !== undefined && kind !== "ducklake")
-                  throw new Error(
-                     `## Connection ${arg}: metadataSchema applies only to type=ducklake`,
-                  );
-               if (
-                  metadataSchema !== undefined &&
-                  !/^[A-Za-z_][A-Za-z0-9_]*$/.test(metadataSchema)
-               )
-                  throw new Error(
-                     `## Connection ${arg}: metadataSchema must be a plain identifier, got ${metadataSchema}`,
-                  );
-               const dataPathRaw = attrs.datapath;
-               if (dataPathRaw !== undefined) {
-                  if (kind !== "ducklake")
-                     throw new Error(
-                        `## Connection ${arg}: dataPath applies only to type=ducklake`,
-                     );
-                  if (dataPathRaw !== "recorded")
-                     throw new Error(
-                        `## Connection ${arg}: dataPath must be "recorded" (omit bucketUrl), got ${String(dataPathRaw)}`,
-                     );
-               }
-               connectionDecls.push({
-                  env,
-                  name: arg.trim(),
-                  kind,
-                  ...(metadataSchema ? { metadataSchema } : {}),
-                  ...(dataPathRaw !== undefined
-                     ? { recordedDataPath: true }
-                     : {}),
-               });
+               connectionDecls.push({ env, name: arg.trim(), kind });
                break;
             }
             const sql = extractCode(sec.body, "sql");
@@ -1078,7 +942,6 @@ function parseMarkdown(text: string, fallbackId: string): ParsedMd {
                pub,
                env,
                conn: arg.trim(),
-               mode,
                sql,
                refused: !!attrs.refused,
                cites: firstKey(sec.body, "cites"),
@@ -1094,7 +957,6 @@ function parseMarkdown(text: string, fallbackId: string): ParsedMd {
                pub,
                env,
                pkg: arg.trim() || defaultPackage,
-               mode,
                cites: firstKey(sec.body, "cites"),
             });
             break;
@@ -1105,7 +967,6 @@ function parseMarkdown(text: string, fallbackId: string): ParsedMd {
                pub,
                env,
                pkg: arg.trim() || defaultPackage,
-               mode,
                cites: firstKey(sec.body, "cites") ?? "",
             });
             break;
@@ -1120,7 +981,7 @@ function parseMarkdown(text: string, fallbackId: string): ParsedMd {
             }[] = [];
             for (const line of sec.body) {
                const m =
-                  /^\s*-\s*([A-Za-z_][\w]*)(?:\.([A-Za-z_][\w]*))?\s*:\s*(serves|live|not_built)\s*$/.exec(
+                  /^\s*-\s*([A-Za-z_][\w]*)(?:\.([A-Za-z_][\w]*))?\s*:\s*(serves|live|awaiting_build)\s*$/.exec(
                      line,
                   );
                if (m) {
@@ -1133,7 +994,7 @@ function parseMarkdown(text: string, fallbackId: string): ParsedMd {
             }
             if (expects.length === 0) {
                throw new Error(
-                  `## Preview ${arg}: expected at least one \`- <source>[.<view>]: serves|live|not_built\` line`,
+                  `## Preview ${arg}: expected at least one \`- <source>[.<view>]: serves|live|awaiting_build\` line`,
                );
             }
             steps.push({
@@ -1141,7 +1002,6 @@ function parseMarkdown(text: string, fallbackId: string): ParsedMd {
                pub,
                env,
                pkg: arg.trim() || defaultPackage,
-               mode,
                expects,
             });
             break;
@@ -1149,14 +1009,13 @@ function parseMarkdown(text: string, fallbackId: string): ParsedMd {
          case "republish": {
             // Re-publish a package through the POST /packages endpoint (the
             // author-in-the-loop gate), distinct from `## Publish` (a build). With
-            // `(refused)` it asserts the publish is rejected (e.g. a collision
-            // under PERSIST_COLLISION_ENFORCE) and cites the reason.
+            // `(refused)` it asserts the publish is rejected (e.g. a collision)
+            // and cites the reason.
             steps.push({
                kind: "republish",
                pub,
                env,
                pkg: arg.replace(/^refused/i, "").trim() || defaultPackage,
-               mode,
                refused: /^refused\b/i.test(arg) || !!attrs.refused,
                cites: firstKey(sec.body, "cites"),
             });
@@ -1175,7 +1034,6 @@ function parseMarkdown(text: string, fallbackId: string): ParsedMd {
                env,
                pkg,
                label: arg.trim() || "compile",
-               mode,
                source,
                refused: !!attrs.refused,
                cites: firstKey(sec.body, "cites"),
@@ -1191,7 +1049,7 @@ function parseMarkdown(text: string, fallbackId: string): ParsedMd {
             const entries = parseManifestBody(sec.body);
             if (entries.length === 0) {
                throw new Error(
-                  `${sec.header}: no entries — expected \`- <source> -> <table> @ <destination>\` lines`,
+                  `${sec.header}: no entries — expected \`- <source> -> <table>\` lines`,
                );
             }
             steps.push({
@@ -1199,7 +1057,6 @@ function parseMarkdown(text: string, fallbackId: string): ParsedMd {
                pub,
                env,
                pkg: (attrs.pkg as string) ?? (arg.trim() || defaultPackage),
-               mode,
                entries,
             });
             break;
@@ -1208,15 +1065,38 @@ function parseMarkdown(text: string, fallbackId: string): ParsedMd {
             // Simulate the orchestrator binding a manifest: full = re-serve the
             // last build's manifest via manifestLocation; empty = a present-but-
             // empty manifest (host says "nothing to serve" → live); clear =
-            // manifestLocation:null (revert to the publisher's local-store rebind).
+            // manifestLocation:null (revert to the publisher's local-store rebind);
+            // bad = a refused PATCH naming a manifest that is not there; lost =
+            // the bound manifest's file disappears from the store, no PATCH.
+            const variants = ["bad", "lost", "empty", "clear"].filter(
+               (v) => attrs[v],
+            );
+            if (variants.length > 1) {
+               throw new Error(
+                  `${sec.header}: (${variants.join(", ")}) are alternatives — pick one`,
+               );
+            }
+            // `bad` and `lost` write no manifest, so a manifest-shaping attribute
+            // would be silently ignored.
+            const shaping = ["from", "fresh", "asof", "fallback"].filter(
+               (a) => attrs[a] !== undefined,
+            );
+            if ((attrs.bad || attrs.lost) && shaping.length) {
+               throw new Error(
+                  `${sec.header}: (${shaping.join(", ")}) shapes a manifest that ` +
+                     `(${attrs.bad ? "bad" : "lost"}) never writes`,
+               );
+            }
             const variant = attrs.bad
                ? "bad"
-               : attrs.empty
-                 ? "empty"
-                 : attrs.clear
-                   ? "clear"
-                   : "full";
-            // `fresh=<seconds>` / `asof=<iso>` / `fallback=<live|stale_ok|fail>`
+               : attrs.lost
+                 ? "lost"
+                 : attrs.empty
+                   ? "empty"
+                   : attrs.clear
+                     ? "clear"
+                     : "full";
+            // `fresh=<seconds>` / `asof=<iso>` / `fallback=<live|stale_ok>`
             // stamp freshness fields onto each bound entry — for exercising the
             // freshness gate (age = now - asof vs the window).
             steps.push({
@@ -1224,7 +1104,6 @@ function parseMarkdown(text: string, fallbackId: string): ParsedMd {
                pub,
                env,
                pkg: arg.trim() || defaultPackage,
-               mode,
                variant,
                from: attrs.from as string | undefined,
                fresh:
@@ -1234,11 +1113,108 @@ function parseMarkdown(text: string, fallbackId: string): ParsedMd {
             });
             break;
          }
+         case "binding": {
+            const status = firstKey(sec.body, "status");
+            if (!status) {
+               throw new Error(
+                  `${sec.header}: needs \`status: <unbound|bound|bind_failed>\``,
+               );
+            }
+            steps.push({
+               kind: "binding",
+               pub,
+               env,
+               pkg: arg.trim() || defaultPackage,
+               status,
+            });
+            break;
+         }
          case "restart": {
             // `(init)` reboots with --init: re-copies packages (picks up a mid-run
             // `## Model` edit) and resets the store. Bare `## Restart` preserves the
             // materialization store (no --init).
-            steps.push({ kind: "restart", mode, init: !!attrs.init });
+            const cites = firstKey(sec.body, "cites");
+            if (!!attrs.refused !== (cites !== undefined)) {
+               throw new Error(
+                  `## ${sec.header}: (refused) and \`cites:\` go together: a refused restart names what it cites`,
+               );
+            }
+            steps.push({
+               kind: "restart",
+               init: !!attrs.init,
+               refused: !!attrs.refused,
+               cites,
+            });
+            break;
+         }
+         case "stop": {
+            steps.push({ kind: "stop" });
+            break;
+         }
+         case "store": {
+            const sql = extractCode(sec.body, "sql");
+            if (!sql) {
+               throw new Error(`## ${sec.header}: needs a \`\`\`sql block`);
+            }
+            steps.push({ kind: "store", label: arg.trim(), sql });
+            break;
+         }
+         case "ledger": {
+            const expect = parseExpectTable(sec.body);
+            const countKey = firstKey(sec.body, "count");
+            if (!expect && countKey === undefined) {
+               throw new Error(
+                  `## ${sec.header}: needs \`count: <n>\`, an Expect: table, or both`,
+               );
+            }
+            if (expect) {
+               const known = new Set([
+                  "version",
+                  "name",
+                  "checksum",
+                  "compatible",
+               ]);
+               const unknown = expect.cols.filter((c) => !known.has(c.name));
+               if (
+                  !expect.cols.some((c) => c.name === "version") ||
+                  unknown.length
+               ) {
+                  throw new Error(
+                     `## ${sec.header}: the Expect table needs a "version" column, and may add ` +
+                        `"name", "checksum" and "compatible"` +
+                        (unknown.length
+                           ? `; unknown: ${unknown.map((c) => c.name).join(", ")}`
+                           : ""),
+                  );
+               }
+            }
+            // `all`: as many rows as this build has migrations, so a scenario
+            // does not need editing each time a migration is added.
+            const count: number | "all" | undefined =
+               countKey === undefined
+                  ? undefined
+                  : countKey.trim() === "all"
+                    ? "all"
+                    : Number(countKey);
+            if (
+               count !== undefined &&
+               count !== "all" &&
+               !Number.isInteger(count)
+            ) {
+               throw new Error(
+                  `## ${sec.header}: count: must be a whole number or \`all\``,
+               );
+            }
+            steps.push({ kind: "ledger", expect, count });
+            break;
+         }
+         case "move": {
+            if (arg.trim() !== "store") {
+               throw new Error(
+                  `## ${sec.header}: the step is \`## Move store\``,
+               );
+            }
+            steps.push({ kind: "move" });
             break;
          }
          case "hook": {
@@ -1267,7 +1243,6 @@ function parseMarkdown(text: string, fallbackId: string): ParsedMd {
                env,
                pkg,
                version,
-               mode,
                malloy,
                scope: attrs.scope as string | undefined,
                refused,
@@ -1294,7 +1269,6 @@ function parseMarkdown(text: string, fallbackId: string): ParsedMd {
                env,
                pkg,
                version,
-               mode,
                refused,
                reason,
             });
@@ -1321,7 +1295,6 @@ function parseMarkdown(text: string, fallbackId: string): ParsedMd {
                pub,
                env,
                pkg: arg.trim() || defaultPackage,
-               mode,
                expect,
             });
             break;
@@ -1366,29 +1339,38 @@ function parseMarkdown(text: string, fallbackId: string): ParsedMd {
 }
 
 /**
- * The publisher's `PERSIST_STORAGE_MODE` from a `## Publisher` section body.
- * Accepts a `- PERSIST_STORAGE_MODE: on` bullet, a `KEY: value` line, or a
- * `| PERSIST_STORAGE_MODE | on |` table row — whatever reads cleanest.
+ * Settings Publisher removed. Naming one in a `## Publisher` body is a parse
+ * error, so a scenario cannot appear to configure what the server ignores:
+ * storage serving and collision enforcement are always on, and gated sources
+ * are off.
  */
-function extractPublisherMode(body: string[]): PersistStorageMode | undefined {
-   const m = body
-      .join("\n")
-      .match(/PERSIST_STORAGE_MODE\s*[:|]?\s*\|?\s*(off|write-only|on)\b/i);
-   return m ? (m[1].toLowerCase() as PersistStorageMode) : undefined;
-}
+const RETIRED_PUBLISHER_ENV = new Set([
+   "PERSIST_STORAGE_MODE",
+   "PUBLISHER_PERSIST_STORAGE_MODE",
+   "PERSIST_COLLISION_ENFORCE",
+   "PUBLISHER_PERSIST_COLLISION_ENFORCEMENT_ENABLED",
+   "PUBLISHER_MATERIALIZE_GATED_SOURCES",
+]);
 
 /**
  * Extra environment variables from a `## Publisher` body — every
- * `- KEY: value` (or `KEY: value`) bullet whose key is a SCREAMING_SNAKE env name,
- * EXCEPT `PERSIST_STORAGE_MODE` (which is the mode, handled separately). Lets a
- * scenario boot a publisher with a deployment flag fixed at process start, e.g.
- * `- PERSIST_COLLISION_ENFORCE: true`.
+ * `- KEY: value` (or `KEY: value`) bullet whose key is a SCREAMING_SNAKE env name.
+ * Lets a scenario boot a publisher with a deployment flag fixed at process
+ * start, e.g. `- PUBLISHER_VERSION_PROMOTION: explicit`.
  */
-function extractPublisherEnv(body: string[]): Record<string, string> {
+function extractPublisherEnv(
+   body: string[],
+   header: string,
+): Record<string, string> {
    const env: Record<string, string> = {};
    for (const raw of body) {
       const m = raw.match(/^\s*-?\s*([A-Z][A-Z0-9_]*)\s*[:=]\s*(.+?)\s*$/);
-      if (m && m[1] !== "PERSIST_STORAGE_MODE") env[m[1]] = m[2].trim();
+      if (!m) continue;
+      if (RETIRED_PUBLISHER_ENV.has(m[1]))
+         throw new Error(
+            `## ${header}: ${m[1]} names a removed setting, which the server ignores; drop it`,
+         );
+      env[m[1]] = m[2].trim();
    }
    return env;
 }
@@ -1419,32 +1401,6 @@ function parseHeader(header: string): {
    const kind = (sp < 0 ? h : h.slice(0, sp)).toLowerCase();
    const arg = sp < 0 ? "" : h.slice(sp + 1).trim();
    return { kind, arg, attrs };
-}
-
-/** `7d`, `12h`, `30m`, `0s` -> milliseconds. Required: a cleanup with no
- * stated window would be one that silently picked a default. */
-function parseAge(raw: string | boolean | undefined, what: string): number {
-   const m = typeof raw === "string" ? raw.match(/^(\d+)([smhd])$/) : null;
-   if (!m)
-      throw new Error(
-         `## Destination cleanup: (${what}=<n>s|m|h|d) is required, got ${String(raw)}`,
-      );
-   const unit = { s: 1e3, m: 6e4, h: 36e5, d: 864e5 }[
-      m[2] as "s" | "m" | "h" | "d"
-   ];
-   return Number(m[1]) * unit;
-}
-
-/** `(within=<n>s)` -> milliseconds: a bound of a minute at most, so a listing
- * that never settles fails in seconds rather than hanging the run. */
-function parseWithin(raw: string | boolean | undefined): number {
-   const m = typeof raw === "string" ? raw.match(/^(\d+)s$/) : null;
-   const ms = m ? Number(m[1]) * 1e3 : NaN;
-   if (!(ms > 0 && ms <= 60_000))
-      throw new Error(
-         `## Destination tables: (within=<n>s) takes 1s to 60s, got ${String(raw)}`,
-      );
-   return ms;
 }
 
 function splitConnTable(arg: string): [string, string] {
@@ -1596,17 +1552,14 @@ function requireExpectTable(body: string[], header: string): Table {
  * `entries` carrying the physical name it was headed for, and a check reading only
  * that name cannot tell the two apart.
  *
- * Per-source `reused` / `recomputed` — how a source that reads a persisted
- * upstream computed its rows, asserted against its entry's `upstreamReuse`.
- * Opt-in, because most sources read no persisted upstream and carry no such
- * field; a chained scenario states which path it expects, since both paths leave
- * a correct table and the rows alone cannot tell them apart.
+ * Per-source `reused` — a source that reads a persisted upstream read its
+ * table, asserted against its entry's `upstreamReuse`. Opt-in, because most
+ * sources read no persisted upstream and carry no such field.
  */
 function parseOrchestratedBody(body: string[]): {
    sources: {
       src: string;
       name: string;
-      dest: string;
       failed: boolean;
       upstreams?: UpstreamReuse;
    }[];
@@ -1615,22 +1568,16 @@ function parseOrchestratedBody(body: string[]): {
    const sources: {
       src: string;
       name: string;
-      dest?: string;
       failed: boolean;
       upstreams?: UpstreamReuse;
    }[] = [];
    const references: { src: string; from?: string }[] = [];
    for (const raw of body) {
-      // Split a trailing (…) off first so the destination match stays simple.
+      // Split a trailing (…) off first so the table match stays simple.
       const line = raw.trim();
       const withAttrs = line.match(/^(.*?)\s*\(([^)]*)\)\s*$/);
       const head = withAttrs ? withAttrs[1] : line;
-      // `@ <destination>` is OPTIONAL. A host may issue an instruction carrying no
-      // destination — because it could not resolve one, or chose not to — and what
-      // the publisher does with such an instruction for a source that DECLARES
-      // `storage=` is a rule worth being able to state in a scenario rather than
-      // only in a unit test.
-      const s = head.match(/^-\s*(\S+)\s*->\s*(\S+)\s*(?:@\s*(\S+)\s*)?$/);
+      const s = head.match(/^-\s*(\S+)\s*->\s*(\S+)\s*$/);
       if (s) {
          const attrs = withAttrs
             ? withAttrs[2]
@@ -1642,13 +1589,8 @@ function parseOrchestratedBody(body: string[]): {
          let upstreams: UpstreamReuse | undefined;
          for (const a of attrs) {
             if (a === "failed") failed = true;
-            else if (a === "reused" || a === "recomputed") {
-               if (upstreams)
-                  throw new Error(
-                     `## Build (orchestrated): "${a}" and "${upstreams}" on one source on "${line}"`,
-                  );
-               upstreams = a;
-            } else
+            else if (a === "reused") upstreams = a;
+            else
                throw new Error(
                   `## Build (orchestrated): unknown attribute "${a}" on "${line}"`,
                );
@@ -1658,7 +1600,7 @@ function parseOrchestratedBody(body: string[]): {
             throw new Error(
                `## Build (orchestrated): "(${upstreams})" on a (failed) source on "${line}"`,
             );
-         sources.push({ src: s[1], name: s[2], dest: s[3], failed, upstreams });
+         sources.push({ src: s[1], name: s[2], failed, upstreams });
          continue;
       }
       const r = line.match(
@@ -1670,7 +1612,7 @@ function parseOrchestratedBody(body: string[]): {
 }
 
 /**
- * `- <source> -> <table> @ <destination> [(attr, …)]` lines for a hand-authored
+ * `- <source> -> <table> [(attr, …)]` lines for a hand-authored
  * manifest. Per-entry attributes, because a host stamps a manifest entry by
  * entry and the interesting forgeries are per entry:
  *
@@ -1678,7 +1620,7 @@ function parseOrchestratedBody(body: string[]): {
  *   cannot look up its `sourceEntityId` and uses the source name as the handle.
  *   Say it out loud in the markdown: without the attribute an unknown source is
  *   a typo and still throws.
- * - `fallback=<live|stale_ok|fail>`, `asof=<iso>`, `fresh=<seconds>` — stamp the
+ * - `fallback=<live|stale_ok>`, `asof=<iso>`, `fresh=<seconds>` — stamp the
  *   freshness fields on THIS entry. `## Bind` stamps every entry with one value,
  *   so a MIXED set is only expressible here — and mixed is the normal case for a
  *   host, since it stamps per generation.
@@ -1686,7 +1628,7 @@ function parseOrchestratedBody(body: string[]): {
 function parseManifestBody(body: string[]): ManifestEntrySpec[] {
    const out: ManifestEntrySpec[] = [];
    for (const raw of body) {
-      // Split a trailing (…) off first so the destination match stays simple.
+      // Split a trailing (…) off first so the table match stays simple.
       const line = raw.trim();
       const withAttrs = line.match(/^(.*?)\s*\(([^)]*)\)\s*$/);
       const head = withAttrs ? withAttrs[1] : line;
@@ -1696,12 +1638,11 @@ function parseManifestBody(body: string[]): ManifestEntrySpec[] {
               .map((a) => a.trim())
               .filter(Boolean)
          : [];
-      const m = head.match(/^-\s*(\S+)\s*->\s*(\S+)\s*@\s*(\S+)\s*$/);
+      const m = head.match(/^-\s*(\S+)\s*->\s*(\S+)\s*$/);
       if (!m) continue;
       const entry: ManifestEntrySpec = {
          src: m[1],
          table: m[2],
-         dest: m[3],
          unplanned: false,
       };
       for (const a of attrs) {
@@ -1735,7 +1676,7 @@ function parseBindings(body: string[]): { source: string; conn: string }[] {
 }
 
 /**
- * `expect upstreams: <source> -> reused|recomputed` lines: how a source that
+ * `expect upstreams: <source> -> reused` lines: how a source that
  * reads a persisted upstream computed its rows, asserted against the build's
  * manifest entry for it.
  */
@@ -1747,9 +1688,9 @@ function parseUpstreams(
       const m = raw.match(/expect\s+upstreams\s*:\s*(\S+)\s*->\s*(\S+)\s*$/i);
       if (!m) continue;
       const mode = m[2].toLowerCase();
-      if (mode !== "reused" && mode !== "recomputed")
+      if (mode !== "reused")
          throw new Error(
-            `expect upstreams: unknown mode "${m[2]}" (reused | recomputed) on "${raw.trim()}"`,
+            `expect upstreams: unknown mode "${m[2]}" (reused) on "${raw.trim()}"`,
          );
       out.push({ source: m[1], mode });
    }
@@ -1846,6 +1787,26 @@ function validateSubstitutions(header: string, body: string[]): void {
          }
       }
    }
+}
+
+/**
+ * What a package says it is bound to: its configured `manifestLocation` (the
+ * package resource) and the `manifestBindingStatus` its /status entry reports
+ * (the latest version's entry when it has several).
+ */
+async function bindingState(
+   rest: Rest,
+   pkg: string,
+): Promise<{ manifestLocation: unknown; manifestBindingStatus: unknown }> {
+   const resource = await rest.getPackage(pkg);
+   const entries = await rest.statusEntries(pkg);
+   const entry =
+      entries.find((e) => !e.versionId || e.versionId === resource.versionId) ??
+      entries[0];
+   return {
+      manifestLocation: resource.manifestLocation ?? null,
+      manifestBindingStatus: entry?.manifestBindingStatus ?? null,
+   };
 }
 
 function firstKey(body: string[], key: string): string | undefined {
@@ -2011,14 +1972,12 @@ interface OrchestratedBody {
          materializedTableId: string;
          physicalTableName: string;
          realization: string;
-         destination: string;
       }[];
       referenceManifest?: {
          sourceEntityId: string;
          physicalTableName: string;
+         connectionName?: string;
       }[];
-      strictUpstreams: boolean;
-      warehouseReach?: string;
    };
 }
 
@@ -2033,12 +1992,9 @@ async function buildOrchestratedBody(
    rest: Rest,
    step: {
       pkg: string;
-      strict: boolean;
-      warehouseReach?: string;
       sources: {
          src: string;
          name: string;
-         dest?: string;
          failed: boolean;
          upstreams?: UpstreamReuse;
       }[];
@@ -2067,14 +2023,12 @@ async function buildOrchestratedBody(
          materializedTableId: `mt-${s.name}`,
          physicalTableName: s.name,
          realization: "COPY",
-         // Omitted entirely when the line named none, so the wire instruction is
-         // shaped the way a host that resolved no destination would send it.
-         ...(s.dest ? { destination: s.dest } : {}),
       };
    });
    const referenceManifest: {
       sourceEntityId: string;
       physicalTableName: string;
+      connectionName?: string;
    }[] = [];
    for (const ref of step.references) {
       const refRest = ref.from ? ctx.restOf(ref.from) : rest;
@@ -2085,11 +2039,14 @@ async function buildOrchestratedBody(
          );
       }
       const entry = (await refRest.latestManifestEntries(step.pkg))[refEid] as
-         | { physicalTableName?: string }
+         | { physicalTableName?: string; connectionName?: string }
          | undefined;
       referenceManifest.push({
          sourceEntityId: refEid,
          physicalTableName: entry?.physicalTableName ?? "",
+         ...(entry?.connectionName
+            ? { connectionName: entry.connectionName }
+            : {}),
       });
    }
    return {
@@ -2097,10 +2054,6 @@ async function buildOrchestratedBody(
          buildInstructions: {
             sources,
             ...(referenceManifest.length ? { referenceManifest } : {}),
-            strictUpstreams: step.strict,
-            ...(step.warehouseReach
-               ? { warehouseReach: step.warehouseReach }
-               : {}),
          },
       },
       failedEids,
@@ -2271,11 +2224,9 @@ export async function parseScenarioFile(dir: string): Promise<Scenario> {
       // subsequent step. Steps run against whichever publisher is active, so a
       // multi-publisher scenario just switches focus with `## Publisher <name>`.
       let activeName = "default";
-      let activeMode: PersistStorageMode = "on";
       let activeRest: Rest | null = null;
       const active = async (): Promise<Rest> => {
-         if (!activeRest)
-            activeRest = await ctx.usePublisher(activeName, activeMode);
+         if (!activeRest) activeRest = await ctx.usePublisher(activeName);
          return activeRest;
       };
       // The server a step runs against: an explicit `(pub=<name>)` target (it must
@@ -2361,9 +2312,12 @@ export async function parseScenarioFile(dir: string): Promise<Scenario> {
                   // reads the latest successful materialization — it is eventually
                   // consistent, not synchronous with the build response. Poll so
                   // the assertion is deterministic rather than racing the rebind.
+                  // A bound table is a `bound` item of the package's
+                  // materialization summary, on the connection it was built on.
                   type Binding = {
-                     sourceName: string;
-                     storageDestinationName: string;
+                     name: string;
+                     state: string;
+                     destination?: string;
                   };
                   const has = (
                      bindings: Binding[],
@@ -2371,17 +2325,18 @@ export async function parseScenarioFile(dir: string): Promise<Scenario> {
                   ): boolean =>
                      bindings.some(
                         (x) =>
-                           x.sourceName === b.source &&
-                           x.storageDestinationName === b.conn,
+                           x.name === b.source &&
+                           x.state === "bound" &&
+                           x.destination === b.conn,
                      );
                   let bindings: Binding[] = [];
                   for (let attempt = 0; attempt < 40; attempt++) {
-                     const pkg = (await rest.getPackage(step.pkg, {
+                     const pkg = (await rest.getPackageStatus(step.pkg, {
                         versionId: step.versionId,
                      })) as {
-                        storageServeBindings?: Binding[];
+                        materializationSummary?: { items?: Binding[] };
                      };
-                     bindings = pkg.storageServeBindings ?? [];
+                     bindings = pkg.materializationSummary?.items ?? [];
                      if (step.bindings.every((b) => has(bindings, b))) break;
                      await sleep(250);
                   }
@@ -2481,35 +2436,11 @@ export async function parseScenarioFile(dir: string): Promise<Scenario> {
                         {
                            physicalTableName?: string;
                            upstreamReuse?: string;
-                           upstreamRecomputeReason?: string;
                         }
                      >;
                      failures?: Record<string, { reason?: string }>;
                   } | null;
                   const entries = manifest?.entries ?? {};
-                  // On a build that succeeded, `cites:` reads the reasons the
-                  // build recorded for recomputing a persisted upstream rather
-                  // than reading its table — the one prose a successful run
-                  // carries.
-                  if (step.cites) {
-                     // The sources the scenario marked `(recomputed)`, when it
-                     // marked any; otherwise every entry.
-                     const marked = [...reuseEids.entries()]
-                        .filter(([, mode]) => mode === "recomputed")
-                        .map(([eid]) => eid);
-                     const reasons = (
-                        marked.length
-                           ? marked.map((eid) => entries[eid])
-                           : Object.values(entries)
-                     )
-                        .map((e) => e?.upstreamRecomputeReason ?? "")
-                        .join("\n");
-                     assert.includes(
-                        `recompute reason cites "${step.cites}"`,
-                        reasons.toLowerCase(),
-                        step.cites.toLowerCase(),
-                     );
-                  }
                   // A part-way failure still commits a manifest, and a failed
                   // source is MIRRORED into `entries` carrying the physical name
                   // it was headed for — a table that does not exist. The
@@ -2539,8 +2470,7 @@ export async function parseScenarioFile(dir: string): Promise<Scenario> {
                      if (reuse) {
                         // Asserted positively against the declared value, never
                         // by absence: an entry with no `upstreamReuse` is a
-                        // source that read no persisted upstream, and "nothing"
-                        // must not read as "recomputed".
+                        // source that read no persisted upstream.
                         assert.eq(
                            `built ${s.physicalTableName}: upstreams ${reuse}`,
                            entries[s.sourceEntityId]?.upstreamReuse ??
@@ -2620,13 +2550,16 @@ export async function parseScenarioFile(dir: string): Promise<Scenario> {
             }
             case "buildRefusals": {
                const rest = await serverFor(step.pub, step.env);
-               const pkg = (await rest.getPackage(step.pkg)) as {
-                  buildPlan?: {
-                     refusedSources?: Record<
-                        string,
-                        { name?: string; tier?: string; reason?: string }
-                     >;
-                  };
+               const plan = (await rest.getBuildPlan(step.pkg)) as {
+                  refusedSources?: Record<
+                     string,
+                     {
+                        name?: string;
+                        tier?: string;
+                        reason?: string;
+                        origin?: string;
+                     }
+                  >;
                };
                // The plan's second collection: sources compiled, EXAMINED and
                // refused, distinct from a source the plan never contained at all
@@ -2634,13 +2567,11 @@ export async function parseScenarioFile(dir: string): Promise<Scenario> {
                // host-binding-of-unplanned-source). An empty Expect table asserts
                // exactly that nothing was refused, which is the only way to pin
                // the absence side positively.
-               const refused = Object.values(
-                  pkg.buildPlan?.refusedSources ?? {},
-               );
+               const refused = Object.values(plan.refusedSources ?? {});
                // One row per DISTINCT source name, sorted both sides so the
                // comparison is order-independent — plan iteration order is not a
-               // contract. `tier` and `reason` are opt-in columns, the same way
-               // `## Build targets` treats `entity`.
+               // contract. `tier`, `reason` and `origin` are opt-in columns, the
+               // same way `## Build targets` treats `entity`.
                const actual = [
                   ...new Map(
                      refused
@@ -2651,6 +2582,7 @@ export async function parseScenarioFile(dir: string): Promise<Scenario> {
                               source: r.name!,
                               tier: r.tier ?? "",
                               reason: r.reason ?? "",
+                              origin: r.origin ?? "",
                            },
                         ]),
                   ).values(),
@@ -2674,21 +2606,19 @@ export async function parseScenarioFile(dir: string): Promise<Scenario> {
             }
             case "buildTargets": {
                const rest = await serverFor(step.pub, step.env);
-               const pkg = (await rest.getPackage(step.pkg)) as {
-                  buildPlan?: {
-                     sources?: Record<
-                        string,
-                        {
-                           name?: string;
-                           sourceEntityId?: string;
-                           annotationFields?: { name?: string };
-                        }
-                     >;
-                  };
+               const plan = (await rest.getBuildPlan(step.pkg)) as {
+                  sources?: Record<
+                     string,
+                     {
+                        name?: string;
+                        sourceEntityId?: string;
+                        annotationFields?: { name?: string };
+                     }
+                  >;
                };
-               const sources = Object.values(pkg.buildPlan?.sources ?? {});
+               const sources = Object.values(plan.sources ?? {});
                // One row per DISTINCT source name: `source | writes` (the resolved
-               // `#@ persist name=`, else the source name). Sorted both sides so the
+               // `name=`, else the source name). Sorted both sides so the
                // comparison is order-independent — build iteration order is not a
                // contract.
                const actual = [
@@ -2774,9 +2704,8 @@ export async function parseScenarioFile(dir: string): Promise<Scenario> {
                break;
             }
             case "operator": {
-               // Ensure a server is up in the requested mode (some flows expect
-               // one running), then run the operator's read-write DDL out-of-band
-               // (via the operator's OWN DuckLake client, not the publisher).
+               // Ensure a server is up (some flows expect one running), then run the
+               // operator's DDL out-of-band, never through the publisher.
                await active();
                const operatorRows = await ctx.operatorSql(step.conn, step.sql);
                if (step.expect) {
@@ -2791,10 +2720,7 @@ export async function parseScenarioFile(dir: string): Promise<Scenario> {
             }
             case "connection": {
                // Runs THROUGH the publisher's connection sqlQuery endpoint (what a
-               // caller can reach). A storage destination is not in that
-               // namespace at all, and a user connection onto a lake is attached
-               // read-only, so `refused` covers both: unreachable, or reachable
-               // but not writable.
+               // caller can reach); `refused` asserts the endpoint rejects it.
                const rest = await serverFor(step.pub, step.env);
                if (step.refused) {
                   let threw = false;
@@ -2934,11 +2860,12 @@ export async function parseScenarioFile(dir: string): Promise<Scenario> {
                break;
             }
             case "manifest": {
-               // Author the manifest a host would send, and bind it. The schema is
-               // copied from whichever CAPTURED entry already describes that
-               // physical table — a real build has to have produced it, which is
-               // what keeps the forged entry honest about the table's shape while
-               // being dishonest about which source may be served from it.
+               // Author the manifest a host would send, and bind it. The schema and
+               // column contract are copied from whichever CAPTURED entry already
+               // describes that physical table — a real build has to have produced
+               // them, which is what keeps the forged entry honest about the table's
+               // shape while being dishonest about which source may be served from
+               // it. (A bound entry without a contract is never served from.)
                const rest = await serverFor(step.pub, step.env);
                const captured = await rest.latestManifestEntries(step.pkg);
                const ids = await rest.sourceEntityIds(step.pkg);
@@ -2965,8 +2892,15 @@ export async function parseScenarioFile(dir: string): Promise<Scenario> {
                      (c) =>
                         (c as { physicalTableName?: string })
                            .physicalTableName === e.table,
-                  ) as { schema?: unknown } | undefined;
-                  if (!schemaOf?.schema) {
+                  ) as
+                     | {
+                          schema?: unknown;
+                          nativeSchema?: unknown;
+                          contract?: unknown;
+                          connectionName?: string;
+                       }
+                     | undefined;
+                  if (!schemaOf?.schema && !schemaOf?.nativeSchema) {
                      throw new Error(
                         `## Manifest: no captured schema for table "${e.table}" — ` +
                            `a real build must have produced it before a manifest can name it`,
@@ -2976,8 +2910,16 @@ export async function parseScenarioFile(dir: string): Promise<Scenario> {
                      sourceEntityId: eid,
                      sourceName: e.src,
                      physicalTableName: e.table,
-                     storageDestinationName: e.dest,
-                     schema: schemaOf.schema,
+                     ...(schemaOf.connectionName
+                        ? { connectionName: schemaOf.connectionName }
+                        : {}),
+                     ...(schemaOf.schema ? { schema: schemaOf.schema } : {}),
+                     ...(schemaOf.nativeSchema
+                        ? { nativeSchema: schemaOf.nativeSchema }
+                        : {}),
+                     ...(schemaOf.contract
+                        ? { contract: schemaOf.contract }
+                        : {}),
                      ...(e.fallback ? { freshnessFallback: e.fallback } : {}),
                      ...(e.asof ? { dataAsOf: e.asof } : {}),
                      ...(e.fresh !== undefined
@@ -3001,13 +2943,58 @@ export async function parseScenarioFile(dir: string): Promise<Scenario> {
                   // route (see RestClient.clearManifest).
                   await rest.clearManifest(step.pkg);
                } else if (step.variant === "bad") {
-                  // Bind an unreachable manifestLocation (a file:// URI that does
-                  // not exist). The publisher must fetch-fail and fall back to
-                  // serving live rather than erroring the package — the degraded
-                  // path in bindManifest ("serving live" on fetch failure).
-                  await rest.patchPackage(step.pkg, {
+                  // PATCH an unreachable manifestLocation (a file:// URI that does
+                  // not exist). The PATCH is refused with 400 MANIFEST_UNAVAILABLE
+                  // and applies nothing: the package keeps its manifestLocation and
+                  // binding, and serves what it served. (A publish naming such a
+                  // manifest still answers 200 with bind_failed, and a load degrades
+                  // to live — see `lost` + `## Restart` for that path.)
+                  const label = `bind ${step.pkg} (bad)`;
+                  const before = await bindingState(rest, step.pkg);
+                  const res = await rest.tryPatchPackage(step.pkg, {
                      manifestLocation: `file:///hammer/nonexistent/${step.pkg}-missing.json`,
                   });
+                  assert.eq(`${label}: refused status`, res.status, 400);
+                  assert.eq(
+                     `${label}: refusal reason`,
+                     res.body.reason,
+                     "MANIFEST_UNAVAILABLE",
+                  );
+                  const after = await bindingState(rest, step.pkg);
+                  assert.eq(
+                     `${label}: manifestLocation unchanged`,
+                     after.manifestLocation,
+                     before.manifestLocation,
+                  );
+                  assert.eq(
+                     `${label}: manifestBindingStatus unchanged`,
+                     after.manifestBindingStatus,
+                     before.manifestBindingStatus,
+                  );
+               } else if (step.variant === "lost") {
+                  // The host's manifest store loses the bound manifest: delete the
+                  // file the package's manifestLocation names, and PATCH nothing.
+                  // What serves now is unchanged until the next load, which has to
+                  // fetch it again (`## Restart`).
+                  const location = (await rest.getPackage(step.pkg))
+                     .manifestLocation;
+                  if (
+                     typeof location !== "string" ||
+                     !location.startsWith("file://")
+                  ) {
+                     throw new Error(
+                        `## Bind ${step.pkg} (lost): the package has no file:// ` +
+                           `manifestLocation to lose (got ${JSON.stringify(location)}); ` +
+                           `bind a manifest first`,
+                     );
+                  }
+                  const file = new URL(location).pathname;
+                  if (!existsSync(file)) {
+                     throw new Error(
+                        `## Bind ${step.pkg} (lost): ${file} is already gone`,
+                     );
+                  }
+                  unlinkSync(file);
                } else {
                   // `from=<publisher>` sources the manifest from ANOTHER publisher's
                   // build — the cluster pattern: one worker builds the table, the
@@ -3039,100 +3026,14 @@ export async function parseScenarioFile(dir: string): Promise<Scenario> {
                }
                break;
             }
-            case "destination": {
-               // The storage-destination routes, as an orchestrator that owns
-               // table lifecycle calls them. `files` alone bypasses the
-               // publisher: it reads the destination's storage directory, which
-               // is the only way to tell whether bytes are really gone.
-               const label = `destination ${step.dest} ${step.action}`;
-               if (step.action === "files") {
-                  await active();
-                  compareRows(
-                     assert,
-                     label,
-                     step.expect!,
-                     ctx
-                        .storedTables(step.dest, step.schema)
-                        .map((table) => ({ table })),
-                  );
-                  break;
-               }
+            case "forget": {
+               // Delete the latest successful materialization's record
+               // (record-only: its tables stay). The post-delete rebind, or a
+               // following `## Restart`, re-establishes serving from the store,
+               // now empty for this source, so it reverts to live.
                const rest = await serverFor(step.pub, step.env);
-               if (step.action === "tables" && step.status !== undefined) {
-                  const { status, body } =
-                     await rest.listDestinationTablesStatus(
-                        step.dest,
-                        step.schema,
-                     );
-                  assert.eq(`${label} status`, status, step.status);
-                  // A refusal names what is missing in the server's own words;
-                  // it must never echo the catalog's connection string.
-                  assert.ok(
-                     `${label} body names no credential`,
-                     !/password=|:\/\/[^/\s]*:[^@\s]*@/i.test(body),
-                     body,
-                  );
-               } else if (step.action === "tables") {
-                  const list = async () =>
-                     (
-                        await rest.listDestinationTables(step.dest, step.schema)
-                     ).map((name) => ({ name }));
-                  let names = await list();
-                  // A bounded wait for work the server finishes just after it
-                  // reports a run terminal: re-read until the listing matches
-                  // or the time is up, then compare the last one, so a listing
-                  // that never settles still fails with what it held.
-                  if (step.withinMs !== undefined) {
-                     const deadline = Date.now() + step.withinMs;
-                     while (
-                        rowsMismatch(step.expect!, names) &&
-                        Date.now() < deadline
-                     ) {
-                        await sleep(100);
-                        names = await list();
-                     }
-                  }
-                  compareRows(assert, label, step.expect!, names);
-               } else if (step.action === "drop") {
-                  const status = await rest.dropDestinationTable(
-                     step.dest,
-                     step.schema,
-                     step.table!,
-                  );
-                  assert.eq(`${label} ${step.table}`, status, 204);
-               } else {
-                  const now = Date.now();
-                  const result = await rest.createFileCleanup(step.dest, {
-                     snapshotsOlderThan: new Date(
-                        now - step.snapshotsAgeMs!,
-                     ).toISOString(),
-                     filesOlderThan: new Date(
-                        now - step.filesAgeMs!,
-                     ).toISOString(),
-                  });
-                  if (step.deleted !== undefined)
-                     assert.eq(
-                        `${label} deletedFiles`,
-                        result.deletedFiles,
-                        step.deleted,
-                     );
-                  else
-                     assert.ok(
-                        label,
-                        typeof result.deletedFiles === "number",
-                        `deleted ${result.deletedFiles} file(s)`,
-                     );
-               }
-               break;
-            }
-            case "reclaim": {
-               // Reclaim the latest successful materialization: DELETE it with
-               // dropTables (the destination-aware read-write drop of the physical
-               // table). A following `## Restart` re-establishes serving from the
-               // store — now empty for this source — so it reverts to live.
-               const rest = await serverFor(step.pub, step.env);
-               const id = await rest.reclaimLatest(step.pkg);
-               assert.ok(`reclaim ${step.pkg}`, !!id, `reclaimed ${id}`);
+               const id = await rest.forgetLatest(step.pkg);
+               assert.ok(`forget ${step.pkg}`, !!id, `deleted ${id}`);
                break;
             }
             case "delete": {
@@ -3155,14 +3056,11 @@ export async function parseScenarioFile(dir: string): Promise<Scenario> {
                break;
             }
             case "publisher": {
-               // Make <name> the active publisher, (re)starting it at this mode.
-               // usePublisher boots it (or restarts on a mode change), so the
-               // narrative shows each mode as a distinct publisher process — which
-               // is what changing PERSIST_STORAGE_MODE actually requires — and a
-               // named publisher is addressable for a multi-publisher scenario.
+               // Make <name> the active publisher, starting it if it is not up
+               // (or restarting it with the step's extra env), so a named
+               // publisher is addressable for a multi-publisher scenario.
                activeName = step.name ?? "default";
-               activeMode = step.mode;
-               activeRest = await ctx.usePublisher(activeName, activeMode, {
+               activeRest = await ctx.usePublisher(activeName, {
                   extraEnv: step.extraEnv,
                });
                break;
@@ -3212,11 +3110,21 @@ export async function parseScenarioFile(dir: string): Promise<Scenario> {
                break;
             }
             case "republish": {
-               // POST /packages to re-publish through the author-in-the-loop gate
-               // (addPackage), which — unlike startup/reload — is strict: under
-               // PERSIST_COLLISION_ENFORCE a colliding package is rejected here.
+               // POST /packages with the package's own tree as its location, to
+               // publish through the author-in-the-loop gate (addPackage),
+               // which, unlike startup/reload, is strict: a colliding package
+               // is rejected here. The same tree again is a placement.
                const rest = await serverFor(step.pub, step.env);
-               const res = await rest.addPackage(step.pkg);
+               const published = await rest.publishFrom(
+                  step.pkg,
+                  ctx.packageDir(step.pkg, step.env),
+               );
+               const res = published.ok
+                  ? { ok: true as const }
+                  : {
+                       ok: false as const,
+                       error: JSON.stringify(published.body),
+                    };
                if (step.refused) {
                   assert.ok(
                      `republish ${step.pkg}: refused`,
@@ -3247,11 +3155,137 @@ export async function parseScenarioFile(dir: string): Promise<Scenario> {
                // materialization store (no --init), so serving is re-established
                // from the persisted store on load; `## Restart (init)` re-copies
                // packages (picking up a mid-run `## Model` edit) and resets it.
+               if (!step.refused) {
+                  activeRest = await ctx.reboot({
+                     name: activeName,
+                     init: step.init,
+                  });
+                  break;
+               }
+               // `(refused)`: the server must come up refusing its store.
                activeRest = await ctx.reboot({
                   name: activeName,
-                  mode: activeMode,
                   init: step.init,
+                  allowRefusal: true,
                });
+               const refusal = ctx.refusalOf(activeName);
+               assert.ok(
+                  "restart: the boot refuses its store",
+                  refusal !== undefined,
+                  "it reached ready",
+               );
+               if (refusal === undefined) break;
+               const base = activeRest.baseUrl;
+               const readiness = (await fetch(`${base}/health/readiness`))
+                  .status;
+               const liveness = (await fetch(`${base}/health/liveness`)).status;
+               const status = (await (
+                  await fetch(`${base}/api/v0/status`)
+               ).json()) as { initError?: string };
+               assert.eq("restart refused: readiness", readiness, 503);
+               assert.eq("restart refused: liveness", liveness, 200);
+               assert.ok(
+                  `restart refused: initError cites "${step.cites}"`,
+                  (status.initError ?? "").includes(step.cites ?? ""),
+                  `initError: ${status.initError ?? "(none)"}`,
+               );
+               break;
+            }
+            case "stop": {
+               await ctx.stopPublisher(activeName);
+               break;
+            }
+            case "store": {
+               if (ctx.isRunning(activeName)) {
+                  throw new Error(
+                     `## Store ${step.label}: the publisher is running and holds publisher.db; add ## Stop before it`,
+                  );
+               }
+               await withStore(ctx.storePathOf(activeName), (c) =>
+                  c.run(step.sql),
+               );
+               break;
+            }
+            case "ledger": {
+               if (ctx.isRunning(activeName)) {
+                  throw new Error(
+                     "## Ledger: the publisher is running and holds publisher.db; add ## Stop before it",
+                  );
+               }
+               const rows = await withStore(
+                  ctx.storePathOf(activeName),
+                  async (c) =>
+                     (
+                        await c.runAndReadAll(
+                           "SELECT version, name, checksum, compatible_with_prior FROM schema_migrations ORDER BY version",
+                        )
+                     ).getRowObjectsJS() as Array<{
+                        version: number;
+                        name: string;
+                        checksum: string;
+                        compatible_with_prior: boolean;
+                     }>,
+               );
+               log.info(
+                  `ledger:\n${rows
+                     .map(
+                        (r) =>
+                           `  ${String(r.version).padStart(4, "0")} ${r.name.padEnd(34)} ${r.checksum.slice(0, 12).padEnd(12)} ${r.compatible_with_prior}`,
+                     )
+                     .join("\n")}`,
+               );
+               if (step.count !== undefined) {
+                  const want =
+                     step.count === "all"
+                        ? Object.keys(await releaseChecksums()).length
+                        : step.count;
+                  assert.eq("ledger: rows", rows.length, want);
+               }
+               if (step.expect) {
+                  const cols = step.expect.cols.map((c) => c.name);
+                  const thisRelease = await releaseChecksums();
+                  for (const row of step.expect.rows) {
+                     const want = Object.fromEntries(
+                        cols.map((c, i) => [c, row[i]]),
+                     );
+                     const got = rows.find(
+                        (r) => r.version === Number(want.version),
+                     );
+                     if (!got) {
+                        assert.fail(
+                           `ledger: row ${want.version}`,
+                           "absent from schema_migrations",
+                        );
+                        continue;
+                     }
+                     const actual: Record<string, string> = {
+                        version: String(got.version),
+                        name: got.name,
+                        checksum:
+                           got.checksum ===
+                           thisRelease[
+                              `${String(got.version).padStart(4, "0")}_${got.name}`
+                           ]
+                              ? "this release"
+                              : got.checksum,
+                        compatible: String(got.compatible_with_prior),
+                     };
+                     for (const c of cols) {
+                        assert.eq(
+                           `ledger: row ${want.version} ${c}`,
+                           actual[c],
+                           want[c],
+                        );
+                     }
+                  }
+               }
+               break;
+            }
+            case "move": {
+               const { from, to } = await ctx.moveStore(activeName);
+               log.info(
+                  `moved the server root ${from} -> ${to}; next boot on different ports`,
+               );
                break;
             }
             case "version": {
@@ -3320,10 +3354,10 @@ export async function parseScenarioFile(dir: string): Promise<Scenario> {
                const res =
                   step.action === "latest"
                      ? await rest.setLatestVersion(step.pkg, step.version)
-                     : await rest.setArchiveStatus(
+                     : await rest.setArchived(
                           step.pkg,
                           step.version,
-                          step.action,
+                          step.action === "archive",
                        );
                const label = `${step.action} ${step.pkg}@${step.version}`;
                if (step.refused) {
@@ -3351,6 +3385,19 @@ export async function parseScenarioFile(dir: string): Promise<Scenario> {
                }
                break;
             }
+            case "binding": {
+               const rest = await serverFor(step.pub, step.env);
+               const { manifestBindingStatus } = await bindingState(
+                  rest,
+                  step.pkg,
+               );
+               assert.eq(
+                  `binding ${step.pkg}: manifestBindingStatus`,
+                  manifestBindingStatus,
+                  step.status,
+               );
+               break;
+            }
             case "versions": {
                // The published versions (highest first), with what /status says
                // is loaded. Only the columns the Expect table names are compared.
@@ -3368,7 +3415,7 @@ export async function parseScenarioFile(dir: string): Promise<Scenario> {
                   versions.map((v) => ({
                      version: v.id,
                      latest: v.latest,
-                     archived: v.archiveStatus === "archive",
+                     archived: v.archived,
                      loaded: loaded.has(v.id),
                   })),
                );
@@ -3423,14 +3470,31 @@ export async function parseScenarioFile(dir: string): Promise<Scenario> {
       title: parsed.title,
       packages,
       sourceTables,
-      // Every mode this scenario will boot at, in order (see Scenario.modes).
-      modes: parsed.steps
-         .filter(
-            (s): s is Extract<Step, { kind: "publisher" }> =>
-               s.kind === "publisher",
-         )
-         .map((s) => s.mode),
       connections: parsed.connectionDecls,
       run,
    };
+}
+
+/** Open a stopped publisher's publisher.db, run `fn`, and close it. */
+async function withStore<T>(
+   dbPath: string,
+   fn: (c: import("@duckdb/node-api").DuckDBConnection) => Promise<T>,
+): Promise<T> {
+   const { DuckDBInstance } = await import("@duckdb/node-api");
+   const instance = await DuckDBInstance.create(dbPath);
+   const connection = await instance.connect();
+   try {
+      return await fn(connection);
+   } finally {
+      connection.closeSync();
+      instance.closeSync();
+   }
+}
+
+/** This build's migration checksums, keyed by label (`0005_themes`). */
+async function releaseChecksums(): Promise<Readonly<Record<string, string>>> {
+   const mod = (await import(
+      "../../packages/server/src/storage/migrations/checksums"
+   )) as { MIGRATION_CHECKSUMS: Readonly<Record<string, string>> };
+   return mod.MIGRATION_CHECKSUMS;
 }

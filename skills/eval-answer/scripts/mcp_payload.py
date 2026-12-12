@@ -56,6 +56,13 @@ from typing import Any
 
 ENTITY_KINDS = {"source", "dimension", "measure", "view", "join", "query"}
 
+# Keys whose contents were not handed to the caller as results, so the walk
+# skips them. resource_id repeats the parent's identity. joins name other
+# sources without returning them. debug (a host's, when asked for) lists the
+# candidates from before reranking, so an entity the reranker dropped would
+# count as returned.
+NOT_RETURNED = {"resource_id", "joins", "debug"}
+
 
 def search_terms(tool_input: dict[str, Any]) -> list[str]:
     """What the answerer asked for, across both request conventions."""
@@ -92,38 +99,41 @@ def entity_hits(payload: dict[str, Any]) -> list[dict[str, Any]]:
     `entity_ids` answers "what came back". This answers "how", and the two
     facts it adds are the ones the scorer needs and never had:
 
-    - `relevance`, the server's own score. On the semantic path it is a cosine
-      and IS comparable across targets, which is exactly why the server
-      publishes it there and withholds it on the lexical path, where a lunr
-      score is relative to its own query.
+    - `relevance`, the server's own score, kept for a response from an older
+      server. A current Publisher sends no score (None here): the order of
+      the response is the ranking.
     - `matched_targets`, naming WHICH of the caller's search targets matched
       this entity and how well. Without it a required entity that never came
       back is indistinguishable from one the agent never asked for -- the
       distinction between a retrieval defect and a phrase-detection defect,
       and the whole reason retrieval scoring could not attribute a miss.
 
-    `position` is the entity's index in the flattened response and is NOT a
-    rank. The response is sorted globally by relevance and then bucketed into
-    source cards, so flattening card by card interleaves. The harness used to
-    write `range(1, n+1)` here and call it a rank; read `relevance` instead.
+    `position` is the entity's index in the flattened response, card by card.
+    On a current Publisher that IS the ranking: `sources` are best first and
+    each card's entities are best first, so `position` orders by source and
+    then by entity, and `position_in_source` is the rank within its card. An
+    older server sorted globally by `relevance` and then bucketed into cards,
+    so there `position` interleaves and `relevance` is the rank to read.
 
-    Entities are the only thing that carries this. A source card's own target
-    attribution is discarded by the server before an entity object exists, so
-    a `source:` hit has none and says so with `matched_targets: None`.
+    A `source:` hit takes the card's own `matched_targets`: the `source`
+    targets whose search found it. A card without them (an older server, a
+    listing, or no source target asked) has no attribution to report, so the
+    hit says `matched_targets: None`.
     """
     hits: list[dict[str, Any]] = []
     seen: set[str] = set()
 
     def add(ident: str, source: str, ent: dict[str, Any] | None,
-            in_card: int | None) -> None:
+            in_card: int | None, card: dict[str, Any] | None = None) -> None:
         if ident in seen:
             return
         seen.add(ident)
-        mt = (ent or {}).get("matched_targets")
+        own = ent if ent is not None else card or {}
+        mt = own.get("matched_targets")
         hits.append({
             "entity_id": ident,
             "source": source,
-            "relevance": (ent or {}).get("relevance"),
+            "relevance": own.get("relevance"),
             # None and [] are different claims: None is "this path publishes
             # no attribution" (a source hit, or a lexical run), [] is "the
             # server attributed it to no target".
@@ -143,7 +153,7 @@ def entity_hits(payload: dict[str, Any]) -> list[dict[str, Any]]:
         src = rid.get("source") if isinstance(rid, dict) else None
         if not isinstance(src, str) or not src:
             continue
-        add(f"source:{src}:{src}", src, None, 0)
+        add(f"source:{src}:{src}", src, None, 0, node)
         for i, ent in enumerate(node.get("entities") or [], 1):
             if not isinstance(ent, dict):
                 continue
@@ -183,6 +193,36 @@ def target_shapes(tool_input: dict[str, Any]) -> list[dict[str, Any]]:
         text = t.get("search_text") or t.get("text")
         out.append({"type": t.get("target_type") or "?",
                     "has_text": bool(isinstance(text, str) and text.strip())})
+    return out
+
+
+def search_targets(tool_input: dict[str, Any]) -> list[dict[str, Any]]:
+    """The `search_targets` the answerer sent, one row per target, as sent.
+
+    `search_terms` flattens each target to `"measure: revenue"` and drops one
+    with no text; `target_shapes` keeps the type and loses the text. Neither
+    can be compared target by target against a golden's `searchTargets`, and
+    both lose `example_values`. This keeps the three fields a golden target
+    names, in the request's own order, so `score_targets.py` can pair each
+    golden target with what the agent actually asked for.
+
+    `example_values` is kept when the host's get_context accepts it.
+    Publisher's does not, so on Publisher it is only ever absent.
+    """
+    out: list[dict[str, Any]] = []
+    for t in tool_input.get("search_targets") or []:
+        if not isinstance(t, dict):
+            continue
+        text = t.get("search_text") or t.get("text")
+        row: dict[str, Any] = {
+            "target_type": t.get("target_type") or "?",
+            "search_text": text.strip() if isinstance(text, str) and text.strip()
+            else None}
+        values = t.get("example_values")
+        if isinstance(values, list) and values:
+            row["example_values"] = [v for v in values
+                                     if isinstance(v, (str, int, float))]
+        out.append(row)
     return out
 
 
@@ -287,9 +327,7 @@ def entity_ids(payload: Any) -> list[str]:
                 found[ident] = (rank, seq)
 
         for key, value in node.items():
-            if key in ("resource_id", "joins"):
-                # resource_id repeats the parent's identity; joins name other
-                # sources without returning them, so neither is a hit.
+            if key in NOT_RETURNED:
                 continue
             walk(value, in_sources or key == "sources")
 
@@ -327,8 +365,9 @@ def doc_tokens(payload: Any) -> list[str]:
             for t in texts:
                 for m in _IDENT.findall(t):
                     out.setdefault(m, None)
-            for v in node.values():
-                walk(v)
+            for k, v in node.items():
+                if k != "debug":
+                    walk(v)
 
     walk(payload)
     return list(out)

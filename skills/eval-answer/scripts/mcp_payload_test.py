@@ -11,7 +11,7 @@ are now `delivered, wrong` and `not retrieved`.
 """
 import unittest
 
-from mcp_payload import entity_hits, entity_ids, search_terms
+from mcp_payload import doc_tokens, entity_hits, entity_ids, search_targets, search_terms
 
 FLAT = {"results": [
     {"kind": "measure", "name": "total_sales_2022", "source": "order_items",
@@ -111,6 +111,23 @@ class SearchTerms(unittest.TestCase):
         self.assertEqual(search_terms({"query": "  "}), [])
 
 
+class SearchTargets(unittest.TestCase):
+    def test_every_target_is_kept_as_sent_including_a_bare_one(self):
+        # `search_terms` drops the bare target and flattens the rest; this is
+        # the request target by target, which score_targets pairs with goldens.
+        self.assertEqual(
+            search_targets({"search_targets": [
+                {"target_type": "dimension", "search_text": " category ",
+                 "example_values": ["Outerwear"]},
+                {"target_type": "source"}]}),
+            [{"target_type": "dimension", "search_text": "category",
+              "example_values": ["Outerwear"]},
+             {"target_type": "source", "search_text": None}])
+
+    def test_the_query_string_convention_has_no_targets(self):
+        self.assertEqual(search_targets({"query": "total sales"}), [])
+
+
 class EntityIds(unittest.TestCase):
     def test_the_flat_results_shape(self):
         self.assertEqual(entity_ids(FLAT),
@@ -133,6 +150,17 @@ class EntityIds(unittest.TestCase):
         got = entity_ids(NESTED)
         self.assertNotIn("source:users:users", got)
         self.assertNotIn("source:inventory_items:inventory_items", got)
+
+    def test_the_debug_block_is_not_returned(self):
+        # A host's debug block lists the candidates from before reranking. An
+        # entity the reranker dropped was never handed to the caller.
+        payload = {"sources": [{"source_info": {"resource_id": {"source": "orders"}},
+                                "entities": [{"name": "revenue", "entity_type": "measure"}]}],
+                   "debug": {"candidates": [{"source_info": {"resource_id": {"source": "orders"},
+                                                             "docs": "see dropped_field"},
+                                             "entities": [{"name": "dropped", "entity_type": "measure"}]}]}}
+        self.assertEqual(entity_ids(payload), ["source:orders:orders", "measure:orders:revenue"])
+        self.assertNotIn("dropped_field", doc_tokens(payload))
 
     def test_per_target_results(self):
         self.assertEqual(entity_ids(PER_TARGET),
@@ -249,11 +277,23 @@ class EntityHits(unittest.TestCase):
                          [{"search_text": "flight count", "relevance": 0.81}])
 
     def test_a_source_hit_has_no_attribution_and_says_null(self):
-        # The server discards a source card's target attribution before an
-        # entity object exists, so there is none to report. `null` is that
-        # claim; `[]` would claim the server attributed it to no target.
+        # A card with no `matched_targets` (no source target found it, or an
+        # older server) has none to report. `null` is that claim; `[]` would
+        # claim the server attributed it to no target.
         h = {x["entity_id"]: x for x in entity_hits(self.PAYLOAD)}
         self.assertIsNone(h["source:flights:flights"]["matched_targets"])
+
+    def test_a_source_hit_takes_the_cards_own_source_target_attribution(self):
+        # A current server names, on the card, the `source` targets whose
+        # search found it.
+        found = {"sources": [{
+            "source_info": {"resource_id": {"source": "flights"}},
+            "matched_targets": [{"search_text": "flight legs"}],
+            "entities": []}]}
+        h = entity_hits(found)[0]
+        self.assertEqual(h["entity_id"], "source:flights:flights")
+        self.assertEqual(h["matched_targets"],
+                         [{"search_text": "flight legs", "relevance": None}])
 
     def test_a_lexical_response_reports_no_attribution_not_an_empty_one(self):
         # The lexical path withholds matched_targets by design: a lunr score is
@@ -265,13 +305,25 @@ class EntityHits(unittest.TestCase):
         self.assertIsNone(h["matched_targets"])
         self.assertIsNone(h["relevance"])
 
-    def test_position_is_not_a_rank(self):
-        # Kept because it is occasionally useful for reading a response back,
-        # never because it orders by relevance: the response sorts globally
-        # and then buckets into source cards.
+    def test_position_follows_the_response_order(self):
+        # A current Publisher sends no score: sources and each card's
+        # entities are best first, so this order is the ranking.
         hits = entity_hits(self.PAYLOAD)
         self.assertEqual([h["position"] for h in hits], [1, 2, 3])
         self.assertEqual([h["position_in_source"] for h in hits], [0, 1, 2])
+
+    def test_a_response_with_no_scores_reads_none_not_zero(self):
+        ranked = {"sources": [{"source_info": {"resource_id": {"source": "f"}},
+                               "entities": [
+                                   {"entity_id": "measure:f:x",
+                                    "matched_targets": [{"search_text": "x"}]},
+                                   {"entity_id": "dimension:f:y"}]}]}
+        hits = entity_hits(ranked)
+        self.assertEqual([h["relevance"] for h in hits], [None, None, None])
+        self.assertEqual(hits[1]["matched_targets"],
+                         [{"search_text": "x", "relevance": None}])
+        self.assertEqual([h["entity_id"] for h in hits[1:]],
+                         ["measure:f:x", "dimension:f:y"])
 
     def test_a_duplicate_entity_is_taken_once(self):
         dup = {"sources": [
@@ -281,6 +333,17 @@ class EntityHits(unittest.TestCase):
              "entities": [{"entity_id": "measure:f:x", "relevance": 0.1}]}]}
         ids = [h["entity_id"] for h in entity_hits(dup)]
         self.assertEqual(ids.count("measure:f:x"), 1)
+
+    def test_a_card_that_states_its_own_attribution_carries_it(self):
+        """A host that attributes source cards says so on the card; Publisher's card stays unattributed."""
+        body = {"sources": [
+            {"source_info": {"resource_id": {"source": "orders"}}, "relevance": 0.9,
+             "matched_targets": [{"search_text": "order facts", "relevance": 0.9}], "entities": []},
+            {"source_info": {"resource_id": {"source": "customers"}}, "entities": []}]}
+        h = {x["entity_id"]: x for x in entity_hits(body)}
+        self.assertEqual((h["source:orders:orders"]["relevance"], h["source:orders:orders"]["matched_targets"]),
+                         (0.9, [{"search_text": "order facts", "relevance": 0.9}]))
+        self.assertIsNone(h["source:customers:customers"]["matched_targets"])
 
     def test_an_empty_payload_is_no_hits(self):
         self.assertEqual(entity_hits({}), [])

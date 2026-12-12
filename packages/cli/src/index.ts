@@ -13,6 +13,7 @@ process.on("warning", (warning) => {
   logWarning(`${warning.name}: ${warning.message}`);
 });
 
+import { readFileSync } from "node:fs";
 import { Command } from "commander";
 import { PublisherClient } from "./api/client";
 import { logError, logOutput, logWarning } from "./utils/logger.js";
@@ -22,15 +23,22 @@ import * as connectionCommands from "./commands/connections.js";
 import * as materializationCommands from "./commands/materializations.js";
 import * as scheduleCommands from "./commands/schedule.js";
 import * as modelCommands from "./commands/models.js";
-import * as notebookCommands from "./commands/notebooks.js";
 import * as databaseCommands from "./commands/databases.js";
+
+// The version this package was published as. `../package.json` resolves to
+// packages/cli/package.json both from the bundle (dist/index.js) and from source
+// (src/index.ts), and npm always ships package.json, so `--version` reports the
+// lockstep release version rather than a number kept by hand.
+const { version: cliVersion } = JSON.parse(
+  readFileSync(new URL("../package.json", import.meta.url), "utf8"),
+) as { version: string };
 
 const program = new Command();
 
 program
   .name("malloy-pub")
   .description("Malloy Publisher CLI - Manage Publisher resources")
-  .version("0.0.50")
+  .version(cliVersion)
   .option(
     "--url <server>",
     "Publisher server URL (overrides MALLOY_PUBLISHER_URL)",
@@ -48,18 +56,24 @@ function getClient(): PublisherClient {
   return new PublisherClient(globalUrl);
 }
 
-// Parse an optional non-negative integer flag (e.g. --limit / --offset),
-// erroring clearly instead of forwarding NaN to the server.
+// Parse an optional integer flag of at least `min` (e.g. --offset from 0,
+// --limit from 1, as the server requires), erroring clearly instead of
+// forwarding NaN or a value the server refuses.
 function parseOptionalCount(
   value: string | undefined,
   flag: string,
+  min = 0,
 ): number | undefined {
   if (value === undefined) {
     return undefined;
   }
   const parsed = Number(value);
-  if (!Number.isInteger(parsed) || parsed < 0) {
-    logError(`${flag} must be a non-negative integer`);
+  if (!Number.isInteger(parsed) || parsed < min) {
+    logError(
+      min === 0
+        ? `${flag} must be a non-negative integer`
+        : `${flag} must be an integer of at least ${min}`,
+    );
     process.exit(1);
   }
   return parsed;
@@ -69,7 +83,7 @@ function parseOptionalCount(
 program
   .command("list <resource>")
   .description(
-    "List resources (environment, package, connection, materialization, model, notebook, database)",
+    "List resources (environment, package, connection, materialization, model, database)",
   )
   .option(
     "--environment <n>",
@@ -77,7 +91,7 @@ program
   )
   .option(
     "--package <n>",
-    "Package name (required for model, notebook, database and materialization)",
+    "Package name (required for model, database and materialization)",
   )
   .option("--limit <n>", "Max materializations to return")
   .option("--offset <n>", "Materializations to skip")
@@ -115,7 +129,7 @@ program
             options.environment,
             options.package,
             {
-              limit: parseOptionalCount(options.limit, "--limit"),
+              limit: parseOptionalCount(options.limit, "--limit", 1),
               offset: parseOptionalCount(options.offset, "--offset"),
             },
           );
@@ -127,17 +141,6 @@ program
             process.exit(1);
           }
           await modelCommands.listModels(
-            client,
-            options.environment,
-            options.package,
-          );
-          break;
-        case "notebook":
-          if (!options.environment || !options.package) {
-            logError("--environment and --package are required");
-            process.exit(1);
-          }
-          await notebookCommands.listNotebooks(
             client,
             options.environment,
             options.package,
@@ -157,7 +160,7 @@ program
         default:
           logError(`Unknown resource: ${resource}`);
           logOutput(
-            "Valid types: environment, package, connection, materialization, model, notebook, database",
+            "Valid types: environment, package, connection, materialization, model, database",
           );
           process.exit(1);
       }
@@ -230,22 +233,10 @@ program
             name,
           );
           break;
-        case "notebook":
-          if (!options.environment || !options.package) {
-            logError("--environment and --package are required");
-            process.exit(1);
-          }
-          await notebookCommands.getNotebook(
-            client,
-            options.environment,
-            options.package,
-            name,
-          );
-          break;
         default:
           logError(`Unknown resource: ${resource}`);
           logOutput(
-            "Valid types: environment, package, connection, materialization, model, notebook",
+            "Valid types: environment, package, connection, materialization, model",
           );
           process.exit(1);
       }
@@ -319,7 +310,7 @@ program
   .option("--environment <n>", "Environment name")
   .option("--package <n>", "Package name")
   .option("--readme <text>", "Environment readme")
-  .option("--location <path>", "Location")
+  .option("--location <path>", "Location (environments only)")
   .option("--description <text>", "Description")
   .option("--file <path>", "JSON file (for connections)")
   .option("--json <string>", "JSON string (for connections)")
@@ -374,10 +365,6 @@ program
     "Environment name (required for package/connection)",
   )
   .option("--package <n>", "Package name")
-  .option(
-    "--drop-tables",
-    "Also drop the materialized tables (materialization only)",
-  )
   .action(async (resource, name, options) => {
     try {
       const client = getClient();
@@ -418,7 +405,6 @@ program
             options.environment,
             options.package,
             name,
-            options.dropTables === true,
           );
           break;
         default:
@@ -451,10 +437,18 @@ program
     "--reseed",
     "Rebuild incremental sources from scratch, discarding their covered_through boundary (--force-refresh does NOT do this)",
   )
-  .option("--wait", "Poll until the run settles (build complete or failed)")
+  .option(
+    "--source <name>",
+    "Build only this persist source (repeatable); default: every source",
+    (value: string, previous: string[] = []) => [...previous, value],
+  )
+  .option(
+    "--wait",
+    "Poll until the run settles, then print the package's materialization summary, one line per item; exit 0 when built and served, 2 when built but not served (its manifest did not load, or an item it built answers live for a reason that is not by design), 1 when failed",
+  )
   .option(
     "--timeout <seconds>",
-    "With --wait, seconds to wait before giving up (default 120)",
+    "With --wait, seconds to wait before giving up (default 900)",
   )
   .option(
     "--poll-interval <seconds>",
@@ -468,13 +462,14 @@ program
         options.pollInterval,
         "--poll-interval",
       );
-      await materializationCommands.materialize(
+      process.exitCode = await materializationCommands.materialize(
         client,
         options.environment,
         options.package,
         {
           forceRefresh: options.forceRefresh,
           reseed: options.reseed,
+          sourceNames: options.source,
           wait: options.wait,
           timeoutMs: timeoutSec !== undefined ? timeoutSec * 1000 : undefined,
           pollIntervalMs: pollSec !== undefined ? pollSec * 1000 : undefined,

@@ -25,15 +25,33 @@ import * as path from "path";
 import { pathToFileURL } from "url";
 import {
    collectModelBuildPlan,
-   deriveBuildPlan,
-   deriveBuildPlanOutcome,
+   deriveBuildPlan as wirePlanOf,
+   derivePackagePlan,
+   finishBuildPlan,
    emptyBuildPlanParts,
-   plannedSources,
    type BuildPlanParts,
 } from "./build_plan";
-import { finalizeOmissions, omittedFromFile } from "./omitted_sources";
-import { fakeSource } from "../../../test_helpers/materialization_test_fixtures";
+import { planAddresses, plannedSources } from "./addressing";
+import { finalizeOmissions, omittedFromFile } from "../domain/omitted_sources";
+import type { TablePlan } from "../domain/table_plans";
+import {
+   fakeSource,
+   materializePlansIn,
+   persistTables,
+   rollupPlansIn,
+   sourcesIn,
+} from "../../../test_helpers/materialization_test_fixtures";
 import { installSettings } from "../../../test_helpers/settings_env";
+
+/** {@link wirePlanOf} over a hand-made plan, its addresses computed. */
+function deriveBuildPlan(
+   plan: Omit<Parameters<typeof wirePlanOf>[0], "addresses">,
+   ...rest: Parameters<typeof wirePlanOf> extends [unknown, ...infer R]
+      ? R
+      : never
+): ReturnType<typeof wirePlanOf> {
+   return wirePlanOf({ ...plan, addresses: planAddresses(plan) }, ...rest);
+}
 
 const duckdb = new DuckDBConnection("duckdb", ":memory:");
 const connections = new FixedConnectionMap(
@@ -54,7 +72,7 @@ function reader(overlay: ReadonlyMap<string, string>): URLReader {
 
 /**
  * Plan one model file. `companionsFail`: the factory every generated
- * companion (and the v1 build copy) compiles through throws, as a companion
+ * companion compiles through throws, as a companion
  * whose generated text does not compile would. `"unreadable"`: the factory
  * works, but the files it reads with no overlay cannot be read, so a `#@`
  * line of the author's file cannot be set aside. `"overlay"`: the author's
@@ -64,7 +82,11 @@ async function plan(
    text: string,
    env: Record<string, string>,
    companionsFail: boolean | "unreadable" | "overlay",
-): Promise<{ parts: BuildPlanParts; dir: string }> {
+): Promise<{
+   parts: BuildPlanParts;
+   /** The package directory, spelled as a file URL's path. */
+   dir: string;
+}> {
    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "omitted-sources-"));
    fs.writeFileSync(path.join(dir, "m.malloy"), text);
    const { restore } = installSettings({ env });
@@ -115,7 +137,9 @@ async function plan(
             };
          },
       });
-      return { parts, dir };
+      // As the package appears inside a source ID's file URL, so a test can
+      // replace it: on Windows the path is D:\..., the URL /D:/....
+      return { parts, dir: pathToFileURL(dir).pathname };
    } finally {
       restore();
    }
@@ -123,8 +147,13 @@ async function plan(
 
 /** The wire plan a package load would keep from `parts`. */
 function wirePlan(parts: BuildPlanParts) {
-   return deriveBuildPlanOutcome(
-      { ...parts, connectionDigests: { duckdb: "digest" } },
+   return derivePackagePlan(
+      finishBuildPlan(parts, {
+         connectionDigests: { duckdb: "digest" },
+         connections: new Map(),
+         versionScoped: false,
+         keepIncrementalUnbuildable: true,
+      }),
       null,
    ).plan;
 }
@@ -133,7 +162,7 @@ const V1_ROLLUP = `##! experimental { persistence composite_sources }
 source: orders is duckdb.sql("""
   SELECT * FROM (VALUES (10, 'A'), (20, 'B')) AS t(amount, category)
 """) extend {
-  #@ preaggregate grain="category"
+  #(rollup) grain=["category"]
   measure: total is amount.sum()
 }
 `;
@@ -146,7 +175,7 @@ source: base is duckdb.sql("select 1 as a")
 #@ persist
 source: p is base -> { group_by: a }
 `,
-         { PUBLISHER_V1_SERVED_COPY: "off" },
+         {},
          false,
       );
       const wire = wirePlan(parts);
@@ -157,38 +186,10 @@ source: p is base -> { group_by: a }
       expect(wire?.omittedFiles).toEqual([]);
    });
 
-   it("off: a synthesized #@ preaggregate companion that fails reports its rollups as preaggregate_companion_failed", async () => {
-      const env = { PUBLISHER_V1_SERVED_COPY: "off" };
+   it("a rollup companion that fails reports the v1 rollups as rollup_companion_failed", async () => {
+      const env = {};
       const good = await plan(V1_ROLLUP, env, false);
-      const planned = Object.keys(good.parts.preaggregatePlans).map((id) =>
-         id.replace(good.dir, "<pkg>"),
-      );
-      expect(planned).toHaveLength(1);
-      expect(planned[0]).toMatch(/__preagg__.*@file:.*\.preagg\.malloy$/);
-
-      const bad = await plan(V1_ROLLUP, env, true);
-      expect(Object.keys(bad.parts.sources)).toEqual([]);
-      const wire = wirePlan(bad.parts);
-      // Kept, not null: a plan that lost sources is not "no plan".
-      expect(wire).not.toBeNull();
-      expect(
-         wire?.omittedSources?.map((o) => ({
-            ...o,
-            sourceID: o.sourceID.replace(bad.dir, "<pkg>"),
-         })),
-      ).toEqual(
-         planned.map((sourceID) => ({
-            sourceID,
-            reason: "preaggregate_companion_failed",
-         })),
-      );
-      expect(JSON.stringify(wire)).not.toContain("secret-value");
-   });
-
-   it("on: a rollup companion that fails reports the v1 rollups as rollup_companion_failed", async () => {
-      const env = { PUBLISHER_V1_SERVED_COPY: "on" };
-      const good = await plan(V1_ROLLUP, env, false);
-      const planned = Object.keys(good.parts.preaggregatePlans).map((id) =>
+      const planned = Object.keys(rollupPlansIn(good.parts)).map((id) =>
          id.replace(good.dir, "<pkg>"),
       );
       expect(planned).toHaveLength(1);
@@ -208,48 +209,54 @@ source: p is base -> { group_by: a }
       );
    });
 
-   it("on: a rollup companion whose author file cannot be set aside reports its rollups as rollup_companion_blanking_failed", async () => {
+   it("a rollup companion whose author file cannot be set aside reports its rollups as rollup_companion_blanking_failed", async () => {
       // A `#@ persist` line is what the companion must set aside.
       const text = `${V1_ROLLUP}
 #@ persist
 source: by_category is orders -> { group_by: category }
 `;
-      const env = { PUBLISHER_V1_SERVED_COPY: "on" };
+      const env = {};
       const good = await plan(text, env, false);
-      const planned = Object.keys(good.parts.preaggregatePlans).map((id) =>
+      const planned = Object.keys(rollupPlansIn(good.parts)).map((id) =>
          id.replace(good.dir, "<pkg>"),
       );
       expect(planned).toHaveLength(1);
       const bad = await plan(text, env, "unreadable");
+      // The #@ persist companion is an overlay of the same author file, so
+      // it cannot be written either: its source is omitted under its own code.
       expect(
          wirePlan(bad.parts)?.omittedSources?.map((o) => ({
             ...o,
             sourceID: o.sourceID.replace(bad.dir, "<pkg>"),
          })),
-      ).toEqual(
-         planned.map((sourceID) => ({
+      ).toEqual([
+         {
+            sourceID: "by_category@file://<pkg>/m.malloy",
+            reason: "persist_companion_failed",
+         },
+         ...planned.map((sourceID) => ({
             sourceID,
             reason: "rollup_companion_blanking_failed",
          })),
-      );
+      ]);
    });
 
-   it("on: a v1 build copy that fails reports the file's #@ persist sources as v1_build_companion_failed", async () => {
+   it("a #@ persist companion that fails reports the file's #@ persist sources as persist_companion_failed", async () => {
       const text = `source: base is duckdb.sql("select 1 as a, 'x' as b")
 #@ persist
 source: p is base extend { measure: n is count() } -> { group_by: a, b; aggregate: n }
 `;
-      const env = { PUBLISHER_V1_SERVED_COPY: "on" };
+      const env = {};
       const good = await plan(text, env, false);
-      const planned = Object.keys(good.parts.sources).map((id) =>
+      const planned = Object.keys(sourcesIn(good.parts)).map((id) =>
          id.replace(good.dir, "<pkg>"),
       );
       expect(planned).toHaveLength(1);
 
-      // The copy's text unreadable, or the copy not compiling.
+      // The companion's text unreadable, or the companion not compiling.
       for (const fails of [true, "overlay"] as const) {
          const bad = await plan(text, env, fails);
-         expect(Object.keys(bad.parts.sources)).toEqual([]);
+         expect(Object.keys(sourcesIn(bad.parts))).toEqual([]);
          expect(
             wirePlan(bad.parts)?.omittedSources?.map((o) => ({
                ...o,
@@ -258,7 +265,7 @@ source: p is base extend { measure: n is count() } -> { group_by: a, b; aggregat
          ).toEqual(
             planned.map((sourceID) => ({
                sourceID,
-               reason: "v1_build_companion_failed",
+               reason: "persist_companion_failed",
             })),
          );
       }
@@ -270,9 +277,9 @@ source: plain is duckdb.sql("select 1 as a") extend {
   measure: n is count()
 }
 `;
-      const env = { PUBLISHER_MATERIALIZE: "true" };
+      const env = {};
       const good = await plan(text, env, false);
-      const planned = Object.keys(good.parts.materializePlans).map((id) =>
+      const planned = Object.keys(materializePlansIn(good.parts)).map((id) =>
          id.replace(good.dir, "<pkg>"),
       );
       expect(planned).toHaveLength(1);
@@ -294,13 +301,13 @@ source: plain is duckdb.sql("select 1 as a") extend {
    it("a persisted-view companion that fails reports its views as persisted_view_companion_failed", async () => {
       const text = `source: ops is duckdb.sql("select 1 as id, 'aa' as carrier") extend {
   measure: n is count()
-  #@ persist name="ops_by_carrier"
+  #(materialize) name="ops_by_carrier"
   view: by_carrier is { group_by: carrier; aggregate: n }
 }
 `;
-      const env = { PUBLISHER_MATERIALIZE: "true" };
+      const env = {};
       const good = await plan(text, env, false);
-      const planned = Object.keys(good.parts.sources)
+      const planned = Object.keys(sourcesIn(good.parts))
          .filter((id) => id.includes("__view@"))
          .map((id) => id.replace(good.dir, "<pkg>"));
       expect(planned).toHaveLength(1);
@@ -321,40 +328,33 @@ source: plain is duckdb.sql("select 1 as a") extend {
 });
 
 describe("BuildPlan.omittedSources: a #@ line that does not parse", () => {
-   // Malloy plans a source none of whose `#@` lines parse as no source at
-   // all, and the finding names a line, not a source: without an entry here
-   // the source would read as having left the plan.
+   // A `#@` line that does not parse is an invalid annotation: a malformed
+   // `persist-unparseable` finding that fails the load and names its source,
+   // not an omission (`persist_annotation_unparseable` is no longer produced).
    const BROKEN = `source: base is duckdb.sql("select 1 as a")
 #@ persist name="unterminated
 source: p is base -> { group_by: a }
 #@ persist
 source: q is base -> { group_by: a }
 `;
-   for (const [mode, text] of [
-      ["off", `##! experimental.persistence\n${BROKEN}`],
-      ["on", BROKEN],
+   for (const [file, text] of [
+      ["a flagged file", `##! experimental.persistence\n${BROKEN}`],
+      ["an unflagged file", BROKEN],
    ] as const) {
-      it(`${mode}: reports the source as persist_annotation_unparseable, and only it`, async () => {
-         const { parts, dir } = await plan(
-            text,
-            { PUBLISHER_V1_SERVED_COPY: mode },
-            false,
-         );
+      it(`${file}: reports the line as persist-unparseable, malformed, and omits nothing`, async () => {
+         const { parts } = await plan(text, {}, false);
          const wire = wirePlan(parts);
          expect(Object.values(wire?.sources ?? {}).map((s) => s.name)).toEqual([
             "q",
          ]);
+         expect(wire?.omittedSources).toEqual([]);
+         // Located at its line; a line that does not parse claims no table, so
+         // the finding names no source.
          expect(
-            wire?.omittedSources?.map((o) => ({
-               ...o,
-               sourceID: o.sourceID.replace(dir, "<pkg>"),
-            })),
-         ).toEqual([
-            {
-               sourceID: "p@file://<pkg>/m.malloy",
-               reason: "persist_annotation_unparseable",
-            },
-         ]);
+            parts.annotationFindings
+               .filter((f) => f.code === "persist-unparseable")
+               .map((f) => f.outcome),
+         ).toEqual(["malformed"]);
       });
    }
 
@@ -366,7 +366,7 @@ source: base is duckdb.sql("select 1 as a")
 #@ refresh="unterminated
 source: p is base -> { group_by: a }
 `,
-         { PUBLISHER_V1_SERVED_COPY: "off" },
+         {},
          false,
       );
       const wire = wirePlan(parts);
@@ -412,20 +412,27 @@ describe("BuildPlan.omittedSources: projection failures", () => {
          },
       };
       const sources = { ok, unkeyable, stray, broken };
+      const tables: Record<string, TablePlan> = {
+         ...persistTables(sources),
+         broken: {
+            kind: "rollup",
+            source: broken,
+            rollup: brokenRollup as never,
+         },
+      };
       const wire = deriveBuildPlan(
-         [
-            {
-               connectionName: "duckdb",
-               order: Object.keys(sources),
-               dependsOn: {},
-            },
-         ],
-         sources,
-         { duckdb: "digest" },
-         undefined,
-         undefined,
+         {
+            builds: [
+               {
+                  connectionName: "duckdb",
+                  order: Object.keys(sources),
+                  dependsOn: {},
+               },
+            ],
+            tables,
+            connectionDigests: { duckdb: "digest" },
+         },
          null,
-         { preaggregatePlans: { broken: brokenRollup as never } },
       );
       expect(Object.keys(wire.sources)).toEqual(["ok"]);
       expect(wire.omittedSources).toEqual([
@@ -439,21 +446,21 @@ describe("BuildPlan.omittedSources: projection failures", () => {
    it("drops a recorded omission the plan did list, keeps the first reason per sourceID, and sorts", () => {
       const ok = fakeSource({ name: "ok2", sourceEntityId: "e-ok2" });
       const wire = deriveBuildPlan(
-         [{ connectionName: "duckdb", order: ["ok2"], dependsOn: {} }],
-         { ok2: ok },
-         { duckdb: "digest" },
-         undefined,
-         undefined,
-         null,
          {
+            builds: [
+               { connectionName: "duckdb", order: ["ok2"], dependsOn: {} },
+            ],
+            tables: persistTables({ ok2: ok }),
+            connectionDigests: { duckdb: "digest" },
             omittedSources: [
                { sourceID: "z@f", reason: "rollup_companion_failed" },
                // Another model's walk planned it: not omitted.
-               { sourceID: "ok2", reason: "v1_build_companion_failed" },
+               { sourceID: "ok2", reason: "persist_companion_failed" },
                { sourceID: "a@f", reason: "materialize_companion_failed" },
                { sourceID: "z@f", reason: "projection_failed" },
             ],
          },
+         null,
       );
       expect(wire.omittedSources).toEqual([
          { sourceID: "a@f", reason: "materialize_companion_failed" },
@@ -478,19 +485,19 @@ describe("BuildPlan.omittedSources: projection failures", () => {
       // written as `*@<file>` would read as, and be dropped beside, it.
       const star = fakeSource({ name: "*", sourceEntityId: "e-star" });
       const wire = deriveBuildPlan(
-         [{ connectionName: "duckdb", order: ["*@f"], dependsOn: {} }],
-         { "*@f": star },
-         { duckdb: "digest" },
-         undefined,
-         undefined,
-         null,
          {
+            builds: [
+               { connectionName: "duckdb", order: ["*@f"], dependsOn: {} },
+            ],
+            tables: persistTables({ "*@f": star }),
+            connectionDigests: { duckdb: "digest" },
             omittedSources: [
                { file: "f", reason: "materialize_companion_failed" },
                { file: "f", reason: "projection_failed" },
                { file: "a", reason: "rollup_companion_failed" },
             ],
          },
+         null,
       );
       expect(Object.keys(wire.sources)).toEqual(["*@f"]);
       expect(wire.omittedSources).toEqual([]);
@@ -502,5 +509,114 @@ describe("BuildPlan.omittedSources: projection failures", () => {
          omittedSources: [],
          omittedFiles: [],
       });
+   });
+});
+
+describe("BuildPlan.omittedSources: every companion kind under every failure", () => {
+   /** One model per companion kind, as the cases above write them. */
+   const KINDS = {
+      rollup: { text: V1_ROLLUP, env: {} },
+      persist: {
+         text: `source: base is duckdb.sql("select 1 as a, 'x' as b")
+#@ persist
+source: p is base extend { measure: n is count() } -> { group_by: a, b; aggregate: n }
+`,
+         env: {},
+      },
+      materialize: {
+         text: `#(materialize) name="plain_t"
+source: plain is duckdb.sql("select 1 as a") extend {
+  measure: n is count()
+}
+`,
+         env: {},
+      },
+      persisted_view: {
+         text: `source: ops is duckdb.sql("select 1 as id, 'aa' as carrier") extend {
+  measure: n is count()
+  #(materialize) name="ops_by_carrier"
+  view: by_carrier is { group_by: carrier; aggregate: n }
+}
+`,
+         env: {},
+      },
+   } as const;
+   const FAILURES = [true, "overlay", "unreadable"] as const;
+
+   /** What each failure leaves: planned names, then each omission as `id reason`. */
+   const EXPECTED: Record<string, { planned: string[]; omitted: string[] }> = {
+      "rollup true": {
+         planned: [],
+         omitted: [
+            "orders__rollup__category__4bc36c1b@file://<pkg>/m.malloy.preaggregate.malloy rollup_companion_failed",
+         ],
+      },
+      "rollup overlay": {
+         planned: [],
+         omitted: [
+            "orders__rollup__category__4bc36c1b@file://<pkg>/m.malloy.preaggregate.malloy rollup_companion_failed",
+         ],
+      },
+      // No `#@` line to set aside, so an unreadable author file costs nothing.
+      "rollup unreadable": {
+         planned: ["orders__rollup__category__4bc36c1b"],
+         omitted: [],
+      },
+      "persist true": {
+         planned: [],
+         omitted: ["p@file://<pkg>/m.malloy persist_companion_failed"],
+      },
+      "persist overlay": {
+         planned: [],
+         omitted: ["p@file://<pkg>/m.malloy persist_companion_failed"],
+      },
+      "persist unreadable": {
+         planned: [],
+         omitted: ["p@file://<pkg>/m.malloy persist_companion_failed"],
+      },
+      "materialize true": {
+         planned: [],
+         omitted: ["plain@file://<pkg>/m.malloy materialize_companion_failed"],
+      },
+      "materialize overlay": {
+         planned: [],
+         omitted: ["plain@file://<pkg>/m.malloy materialize_companion_failed"],
+      },
+      "materialize unreadable": { planned: ["plain"], omitted: [] },
+      "persisted_view true": {
+         planned: [],
+         omitted: [
+            "ops__by_carrier__view@file://<pkg>/m.malloy.persist-view.malloy persisted_view_companion_failed",
+         ],
+      },
+      "persisted_view overlay": {
+         planned: [],
+         omitted: [
+            "ops__by_carrier__view@file://<pkg>/m.malloy.persist-view.malloy persisted_view_companion_failed",
+         ],
+      },
+      "persisted_view unreadable": {
+         planned: ["ops__by_carrier__view"],
+         omitted: [],
+      },
+   };
+
+   it("omits exactly these sources, refuses none, and never omits a file", async () => {
+      const seen: typeof EXPECTED = {};
+      for (const [kind, { text, env }] of Object.entries(KINDS)) {
+         for (const fails of FAILURES) {
+            const { parts, dir } = await plan(text, env, fails);
+            const wire = wirePlan(parts);
+            expect(wire?.refusedSources ?? {}).toEqual({});
+            expect(wire?.omittedFiles).toEqual([]);
+            seen[`${kind} ${fails}`] = {
+               planned: Object.values(wire?.sources ?? {}).map((s) => s.name),
+               omitted: (wire?.omittedSources ?? []).map(
+                  (o) => `${o.sourceID.replace(dir, "<pkg>")} ${o.reason}`,
+               ),
+            };
+         }
+      }
+      expect(seen).toEqual(EXPECTED);
    });
 });

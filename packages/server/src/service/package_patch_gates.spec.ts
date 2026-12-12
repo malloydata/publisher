@@ -132,7 +132,7 @@ source: bridge is ${ROWS} extend {
          fs.cp(newTree, staging, { recursive: true });
       let error: unknown;
       try {
-         await env.installPackage("pkg", download, undefined, {
+         await env.installPackage("pkg", download, {
             update: {
                name: "pkg",
                location: "gs://bucket/next.zip",
@@ -173,7 +173,6 @@ source: bridge is ${ROWS} extend {
       await env.installPackage(
          "pkg",
          (staging) => fs.cp(newTree, staging, { recursive: true }),
-         undefined,
          { update: { name: "pkg", location: "gs://bucket/next.zip" } },
       );
       expect((await metadata()).location).toBe("gs://bucket/next.zip");

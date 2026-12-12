@@ -2,11 +2,12 @@
 // SPDX-License-Identifier: MIT
 
 import { describe, expect, it } from "bun:test";
+import { internalErrorToHttpError } from "../errors";
+import { deserializeError, serializeError } from "../package_load/error_wire";
 import {
    materializationWithQueryMetadata,
    parsePackageMaterialization,
    parsePackageScope,
-   queryMetadataParseWarnings,
    resolveExplores,
    resolvePackageQueryMetadata,
    resolvePackageScope,
@@ -359,14 +360,60 @@ describe("service/package_manifest", () => {
          });
       });
 
-      it("drops invalid freshness fields rather than defaulting them", () => {
-         // A bad value is reported as absent — never substituted — so the
-         // control plane sees exactly what was (validly) declared.
+      it("refuses a window that is not a positive duration, which fails the load", () => {
+         for (const window of [24, "a day", "0h", "1.5h"]) {
+            expect(() =>
+               parsePackageMaterialization({ freshness: { window } }),
+            ).toThrow(
+               "materialization.freshness in publisher.json: has a freshness.window= that is not a positive duration",
+            );
+         }
          expect(
-            parsePackageMaterialization({
-               freshness: { window: 24, fallback: "retry" },
-            }),
-         ).toEqual({ schedule: null, freshness: {}, queryMetadata: null });
+            parsePackageMaterialization({ freshness: { window: "24h" } }),
+         ).toEqual({
+            schedule: null,
+            freshness: { window: "24h" },
+            queryMetadata: null,
+         });
+      });
+
+      it("#19: answers a freshness mistake 400, as the same mistake on an annotation does, across the load worker's wire", () => {
+         for (const freshness of [{ window: "a day" }, { fallback: "fail" }]) {
+            let thrown: unknown;
+            try {
+               parsePackageMaterialization({ freshness });
+            } catch (err) {
+               thrown = err;
+            }
+            for (const error of [
+               thrown as Error,
+               deserializeError(serializeError(thrown)),
+            ]) {
+               expect(internalErrorToHttpError(error).status).toBe(400);
+            }
+         }
+      });
+
+      it("refuses a fallback outside live and stale_ok, fail included, which fails the load", () => {
+         expect(() =>
+            parsePackageMaterialization({ freshness: { fallback: "retry" } }),
+         ).toThrow(
+            "materialization.freshness in publisher.json: has a freshness.fallback= that is not one of live, stale_ok",
+         );
+         expect(() =>
+            parsePackageMaterialization({ freshness: { fallback: "fail" } }),
+         ).toThrow(
+            'materialization.freshness in publisher.json: `freshness.fallback="fail"` is no longer supported: remove it, or use "live" or "stale_ok"',
+         );
+         for (const fallback of ["live", "stale_ok"] as const) {
+            expect(
+               parsePackageMaterialization({ freshness: { fallback } }),
+            ).toEqual({
+               schedule: null,
+               freshness: { fallback },
+               queryMetadata: null,
+            });
+         }
       });
 
       it("degrades a non-object freshness to null", () => {
@@ -389,33 +436,22 @@ describe("service/package_manifest", () => {
          });
       });
 
-      it("keeps a contract-violating property so publish can report it", () => {
-         // Filtering here would make the author's typo disappear with nothing
-         // to point at; the validator warns and the runtime clamps instead.
-         expect(
-            parsePackageMaterialization({
-               queryMetadata: { "team.name": "finance" },
-            }),
-         ).toEqual({
-            schedule: null,
-            freshness: null,
-            queryMetadata: { "team.name": "finance" },
-         });
+      it("refuses a property whose name is not plain, as query-metadata-invalid", () => {
+         for (const name of ["team.name", "cost-center", "1abc"]) {
+            expect(() =>
+               parsePackageMaterialization({
+                  queryMetadata: { [name]: "finance" },
+               }),
+            ).toThrow("[query-metadata-invalid]");
+         }
       });
 
-      it("drops non-string values and empties to null", () => {
-         expect(
+      it("refuses a non-string value, and reads a non-object as none", () => {
+         expect(() =>
             parsePackageMaterialization({
                queryMetadata: { team: "finance", retries: 3 },
             }),
-         ).toEqual({
-            schedule: null,
-            freshness: null,
-            queryMetadata: { team: "finance" },
-         });
-         expect(
-            parsePackageMaterialization({ queryMetadata: { retries: 3 } }),
-         ).toEqual({ schedule: null, freshness: null, queryMetadata: null });
+         ).toThrow("[query-metadata-invalid]");
          expect(
             parsePackageMaterialization({ queryMetadata: "team=finance" }),
          ).toEqual({ schedule: null, freshness: null, queryMetadata: null });
@@ -514,19 +550,6 @@ describe("service/package_manifest", () => {
          expect(
             resolvePackageQueryMetadata(undefined, { schedule: "0 6 * * *" }),
          ).toEqual({ queryMetadata: undefined, home: "root", warnings: [] });
-      });
-   });
-
-   describe("queryMetadataParseWarnings", () => {
-      it("names the home the author actually wrote", () => {
-         // Hardcoding the enveloped spelling pointed the author of a root-only
-         // manifest at a `materialization` block their file does not have.
-         expect(queryMetadataParseWarnings({ team: 3 }, "root")[0]).toContain(
-            "queryMetadata: property 'team'",
-         );
-         expect(
-            queryMetadataParseWarnings({ team: 3 }, "envelope")[0],
-         ).toContain("materialization.queryMetadata: property 'team'");
       });
    });
 

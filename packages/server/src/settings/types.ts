@@ -3,7 +3,7 @@
 
 /**
  * The value types in the configuration design's table
- * (docs/configuration-design.md, "Types, read the same way from every
+ * (docs/publisher-v1.md, Appendix C, "Types, read the same way from every
  * source"). Each one reads a value as a variable or flag spells it
  * (`fromString`) and as the config file holds it (`fromJson`), and says what it
  * expects in the words a message uses.
@@ -200,6 +200,16 @@ export class EnumType<V extends string> extends SettingType<V> {
 export class ListType extends SettingType<string[]> {
    readonly expected = "a list of strings";
 
+   /**
+    * @param ordered whether the order means something, as it does for
+    *    `watchEnvironments` (only the first auto-reloads). An unordered list
+    *    (`mcp.corsOrigins`) given as `a,b` under one name and `b,a` under
+    *    another says the same thing.
+    */
+   constructor(readonly ordered = true) {
+      super();
+   }
+
    fromString(raw: string): string[] {
       return raw
          .split(",")
@@ -218,12 +228,41 @@ export class ListType extends SettingType<string[]> {
    }
 }
 
-/** Any text, trimmed. */
+/**
+ * Any text, trimmed unless the spaces are part of it, and matching `pattern`
+ * where one is given.
+ */
 export class StringType extends SettingType<string> {
-   readonly expected = "a string";
+   readonly expected: string;
+
+   /**
+    * @param trim false for text whose edges matter: an embedding prefix
+    *    (`"search_query: "`) is sent as written.
+    * @param pattern what the whole value must match, after any trim.
+    * @param expected what a message says the value must be, where a
+    *    pattern makes "a string" too loose.
+    */
+   constructor(
+      readonly trim = true,
+      readonly pattern?: RegExp,
+      expected?: string,
+   ) {
+      super();
+      this.expected = expected ?? "a string";
+   }
 
    fromString(raw: string): string {
-      return raw.trim();
+      const value = this.trim ? raw.trim() : raw;
+      if (this.pattern && !this.pattern.test(value)) throw new Mismatch();
+      return value;
+   }
+
+   allows(value: unknown): boolean {
+      return (
+         typeof value !== "string" ||
+         this.pattern === undefined ||
+         this.pattern.test(value)
+      );
    }
 }
 
@@ -249,6 +288,12 @@ export const integer = (range?: Range) => new IntegerType(range);
 export const number = (range?: Range) => new NumberType(range);
 export const oneOf = <const V extends string>(values: readonly V[]) =>
    new EnumType(values);
-export const list = () => new ListType();
-export const string = () => new StringType();
+export const list = (options?: { ordered?: boolean }) =>
+   new ListType(options?.ordered ?? true);
+export const string = (options?: {
+   trim?: boolean;
+   pattern?: RegExp;
+   expected?: string;
+}) =>
+   new StringType(options?.trim ?? true, options?.pattern, options?.expected);
 export const structured = () => new StructuredType();

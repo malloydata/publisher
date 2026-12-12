@@ -9,6 +9,7 @@
  * report could vanish with nothing said, which is what these lock out.
  */
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
+import { expectRefused } from "../test_helpers/expect_refused";
 import fs from "fs/promises";
 import os from "os";
 import path from "path";
@@ -18,7 +19,6 @@ import * as reportManifest from "./report_manifest";
 import { Environment } from "./environment";
 import { Model } from "./model";
 import { Package } from "./package";
-import { getDashboard } from "./legacy_report_views";
 import { parsePackageName } from "./identity";
 
 type ApiPackageWarning = NonNullable<
@@ -45,12 +45,12 @@ const BASE = `source: s is duckdb.sql("select 1 as x") extend {
 const FILES: Record<string, string> = {
    "publisher.json": JSON.stringify({ name: "drops", version: "1.0.0" }),
    "base.malloy": BASE,
-   "grid.malloy": `## artifact { layout=grid tiles=["s -> v"] }\nimport "base.malloy"\n`,
-   "story.malloy": `## artifact { layout=linear tiles=["s -> v"] }\nimport "base.malloy"\n`,
+   "grid.malloy": `## artifact { layout="grid" tiles=["s -> v"] }\nimport "base.malloy"\n`,
+   "story.malloy": `## artifact { layout="linear" tiles=["s -> v"] }\nimport "base.malloy"\n`,
 };
 
-/** A grid report that does not compile. A first install refuses a package with one, so it arrives by a reload, which keeps a failed model (`reloadAllModels`). */
-const BROKEN = `## artifact { layout=grid tiles=["s -> v"] }\nsource: t is nowhere.table('x')\n`;
+/** A grid report that does not compile, which a load refuses. */
+const BROKEN = `## artifact { layout="grid" tiles=["s -> v"] }\nsource: t is nowhere.table('x')\n`;
 
 const DROPPED = (modelPath: string) =>
    `"${modelPath}" carries an artifact tag but could not be read, so it is not served and there is no report at that path. The cause is in the server log. Reload the package to try again.`;
@@ -100,46 +100,22 @@ describe("report discovery: what it does with a report it cannot read", () => {
       ).toEqual([]);
    });
 
-   it("lists a grid report that does not compile, carrying its compile error", async () => {
+   it("never lists a grid report added since the load that does not compile: the reload that loads it refuses it", async () => {
       const pkg = await install();
       await fs.writeFile(
          path.join(rootDir, "env", "drops", "broken.malloy"),
          BROKEN,
       );
-      await pkg.reloadAllModels({});
+      expect(await pkg.reloadAllModels({})).toBe(false);
       expect(listed(pkg)).toEqual([
-         ["broken.malloy", "grid"],
          ["grid.malloy", "grid"],
          ["story.malloy", "linear"],
       ]);
-      const [entry] = pkg
-         .listReports()
-         .filter((report) => report.path === "broken.malloy");
-      expect(entry).toMatchObject({
-         path: "broken.malloy",
-         name: "broken",
-         layout: "grid",
-         title: "broken",
-         editable: true,
-      });
-      expect(entry.error).toContain("nowhere");
-      // The stub manifest the deprecated route serves for it.
-      expect(await getDashboard(pkg, "env", "broken")).toMatchObject({
-         name: "broken",
-         layout: "grid",
-         kind: "dashboard",
-         title: "broken",
-         autorun: true,
-         path: "broken.malloy",
-         givens: [],
-         tiles: undefined,
-      });
-      expect((await getDashboard(pkg, "env", "broken"))?.error).toContain(
-         "nowhere",
+      expect(await pkg.getReport("broken.malloy")).toBeUndefined();
+      await expectRefused(
+         env.getPackage(parsePackageName("drops"), true),
+         /nowhere/,
       );
-      const report = await pkg.getReport("broken.malloy");
-      expect(report?.error).toContain("nowhere");
-      expect(report?.tiles).toBeUndefined();
    });
 
    it("drops a grid report whose manifest cannot be built, and says so", async () => {
@@ -160,6 +136,7 @@ describe("report discovery: what it does with a report it cannot read", () => {
       expect(listed(pkg)).toEqual([["story.malloy", "linear"]]);
       expect(warningsOf(pkg)).toContainEqual({
          model: "grid.malloy",
+         code: "report-unreadable",
          subject: "grid",
          message: DROPPED("grid.malloy"),
          severity: "error",
@@ -187,6 +164,7 @@ describe("report discovery: what it does with a report it cannot read", () => {
          expect(listed(pkg).map(([p]) => p)).not.toContain(modelPath);
          expect(warningsOf(pkg)).toContainEqual({
             model: modelPath,
+            code: "report-unreadable",
             subject: modelPath.replace(/\.malloy$/, ""),
             message: DROPPED(modelPath),
             severity: "error",
@@ -226,10 +204,11 @@ describe("report discovery: what it does with a report it cannot read", () => {
          ),
       ).toEqual([
          {
+            code: "report-lint-incomplete",
             message:
                "Report lint stopped early, so this list is incomplete: an " +
-               "unknown subset of the tile, report, drill, given and curation " +
-               "checks did not run. Treat a missing " +
+               "unknown subset of the tile, report, drill, given, curation " +
+               "and .malloynb cell checks did not run. Treat a missing " +
                "finding of any of those kinds as unknown rather than clean. " +
                "Reload the package to run the lint again. The reports " +
                "themselves are unaffected, because they are discovered " +
@@ -240,6 +219,7 @@ describe("report discovery: what it does with a report it cannot read", () => {
       // A drop is pushed before any check that can throw, so it survives.
       expect(warnings).toContainEqual({
          model: "grid.malloy",
+         code: "report-unreadable",
          subject: "grid",
          message: DROPPED("grid.malloy"),
          severity: "error",

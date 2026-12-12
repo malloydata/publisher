@@ -1,7 +1,27 @@
 {
-  "droppedPersistSources": [],
   "internal": {
-    "annotationFindings": [],
+    "annotationFindings": [
+      {
+        "code": "deprecated-persist-keys",
+        "key": "name",
+        "message": "#@ persist source \"deals\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written. This will fail the load in a future release",
+        "model": "fch.malloy",
+        "outcome": "deprecated",
+        "rewrite": "write `#(materialize) name=\"fch_deals_tbl\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "route": "@",
+        "subject": "deals"
+      },
+      {
+        "code": "deprecated-persist-keys",
+        "key": "name",
+        "message": "#@ persist source \"pipeline_now\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written. This will fail the load in a future release",
+        "model": "fch.malloy",
+        "outcome": "deprecated",
+        "rewrite": "write `#(materialize) name=\"fch_open_tbl\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "route": "@",
+        "subject": "pipeline_now"
+      }
+    ],
     "builds": [
       {
         "connectionName": "orders_pg",
@@ -15,7 +35,10 @@
         ]
       }
     ],
-    "droppedPersistSources": [],
+    "kinds": {
+      "deals@<hammer>/fch/fch.malloy": "persist",
+      "pipeline_now@<hammer>/fch/fch.malloy": "persist"
+    },
     "materializePlans": {},
     "rollupPlans": {},
     "sourceGateOutcomes": {
@@ -34,7 +57,6 @@
     }
   },
   "rollupsKeepingGates": [],
-  "rollupsOverStoredBase": [],
   "wirePlan": {
     "graphs": [
       {
@@ -59,8 +81,7 @@
     "sources": {
       "deals@<hammer>/fch/fch.malloy": {
         "annotationFields": {
-          "name": "fch_deals_tbl",
-          "storage": "lake"
+          "name": "fch_deals_tbl"
         },
         "columns": [
           {
@@ -89,14 +110,13 @@
         "preaggregate": null,
         "queryMetadata": null,
         "refresh": null,
-        "sourceEntityId": "0661ea6f1ff1c4b38c274b4742f96bac1ebcf1b6b2ef0dfe34c114274b6ff586",
+        "sourceEntityId": "236df6a74f584bdafe1071b6d0692bc163b8b7624800d74054b385d11d24afad",
         "sourceID": "deals@<hammer>/fch/fch.malloy",
         "sql": "sha256:becc8d0f65a9021d"
       },
       "pipeline_now@<hammer>/fch/fch.malloy": {
         "annotationFields": {
-          "name": "fch_open_tbl",
-          "storage": "lake"
+          "name": "fch_open_tbl"
         },
         "columns": [
           {
@@ -125,7 +145,7 @@
         "preaggregate": null,
         "queryMetadata": null,
         "refresh": null,
-        "sourceEntityId": "0661ea6f1ff1c4b38c274b4742f96bac1ebcf1b6b2ef0dfe34c114274b6ff586",
+        "sourceEntityId": "3cf1e97a12cdd2c16a7efae6a0df2f0dd4aba0fdf914b73e31a0ac03ed725260",
         "sourceID": "pipeline_now@<hammer>/fch/fch.malloy",
         "sql": "sha256:becc8d0f65a9021d"
       }

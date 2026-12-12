@@ -64,8 +64,13 @@ import { readReportTagOfText, type ReportLayout } from "./report";
 
 /** The decisions only the owning environment can make, passed in so this module stays a pure reader. */
 export interface DocumentGates {
-   /** Throws AccessDeniedError when the caller may not read what `text` names; NotQueryableError when that source is hidden. */
-   text(text: string): Promise<void>;
+   /**
+    * Throws AccessDeniedError when the caller may not read what `text` names;
+    * NotQueryableError when that source is hidden. `definitions` is the
+    * document's readable definition cells before `text`, so a name one of
+    * them declares is not read as a name that does not exist.
+    */
+   text(text: string, definitions: string): Promise<void>;
    /** The compiled backstop: throws AccessDeniedError when the query actually reads a source the caller may not. */
    compiled(runnable: { getPreparedQuery(): Promise<unknown> }): Promise<void>;
    /** Throws NotQueryableError when `query`, or a join the document's definitions write, reaches a source off the package's query surface. */
@@ -151,9 +156,13 @@ function readsSource(prepared: unknown): string | undefined {
    return named?.as || named?.name;
 }
 
-async function denied(gates: DocumentGates, text: string): Promise<boolean> {
+async function denied(
+   gates: DocumentGates,
+   text: string,
+   definitions: string,
+): Promise<boolean> {
    try {
-      await gates.text(text);
+      await gates.text(text, definitions);
       return false;
    } catch (error) {
       if (error instanceof AccessDeniedError) return true;
@@ -167,7 +176,7 @@ function tileProblem(
    cause: "parse" | "compile",
 ): LogMessage {
    return {
-      code: "tile-does-not-compile",
+      code: "report-tile-compile-failed",
       severity: "error",
       message:
          `Tile "${expression}" ${cause === "parse" ? "could not be parsed" : "does not compile"}: ${reason.replace(/\.?\s*$/, ".")} ` +
@@ -236,12 +245,19 @@ export async function compileDocument(input: {
    const mentionsTainted = (text: string) =>
       tainted.size > 0 &&
       [...scanIdentifiers(text)].some((name) => tainted.has(name));
+   // The definition cells read so far, which a later cell may run by name.
+   const readDefinitions: string[] = [];
    for (const cell of code) {
-      if (mentionsTainted(cell.text) || (await denied(gates, cell.text))) {
+      if (
+         mentionsTainted(cell.text) ||
+         (await denied(gates, cell.text, readDefinitions.join("\n")))
+      ) {
          restrictedCells.add(cell);
          if (cell.kind === "definition") {
             for (const name of declaredNames(cell.text)) tainted.add(name);
          }
+      } else if (cell.kind === "definition") {
+         readDefinitions.push(cell.text);
       }
    }
    // malloy-text: tile expressions are the document author's Malloy, compiled as written
@@ -249,7 +265,10 @@ export async function compileDocument(input: {
    const restrictedTiles = new Set<string>();
    for (const expression of tileExpressions) {
       const text = `run: ${expression}`;
-      if (mentionsTainted(text) || (await denied(gates, text))) {
+      if (
+         mentionsTainted(text) ||
+         (await denied(gates, text, readDefinitions.join("\n")))
+      ) {
          restrictedTiles.add(normalizeTileExpression(expression));
       }
    }
@@ -349,7 +368,12 @@ export async function compileDocument(input: {
    }
    const modelDef: ModelDef = model._modelDef;
    const registry = modelDef.givens ?? {};
-   const sources = extractSourcesFromModelDef(modelDef, []).sources;
+   const sources = extractSourcesFromModelDef(
+      modelDef,
+      [],
+      undefined,
+      model.modelAnnotations.texts(),
+   ).sources;
 
    // Phase 3: the compiled backstop, for a name the text could not show.
    const settle = async (
@@ -407,7 +431,6 @@ export async function compileDocument(input: {
    const compiledTiles = await compileTileGivens(
       tileExpressions,
       { loadQuery: (text) => extended.loadRestrictedQuery(text) },
-      registry,
       (sourceName) => gateGivenSource(sources, sourceName),
       new Set([...restrictedTiles, ...unparsedTiles]),
       async (tile, prepared) => {
@@ -455,7 +478,12 @@ export async function compileDocument(input: {
    const facts = readReportModelFacts(
       path,
       modelDef,
-      Object.values(registry).map((given) => given.name),
+      // A given renamed on import is declared under its old name and bound
+      // under its new one (`model.givens`); both count.
+      [
+         ...model.givens.keys(),
+         ...Object.values(registry).map((given) => given.name),
+      ],
       new Map(
          sources.flatMap((entry) =>
             entry.name

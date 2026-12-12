@@ -4,12 +4,9 @@
 // The scenario contract + a tiny assertion recorder. A scenario declares the
 // Postgres source tables and packages it needs (so the orchestrator can seed +
 // register them before booting a server), then drives the server itself via
-// `ctx.use(mode)` — because PERSIST_STORAGE_MODE is read at server startup, a
-// scenario that spans modes (migration) or exercises the mode matrix asks for
-// the mode it wants and gets a server in that mode (reused if already running).
+// `ctx.use()`, which gets a server (reused if already running).
 
 import type { PostgresHandle } from "../lib/postgres";
-import type { PersistStorageMode } from "../lib/server";
 import type { ModelFile } from "../lib/packages";
 import type { Rest } from "../lib/rest";
 
@@ -28,54 +25,62 @@ export interface PackageSpec {
 
 /**
  * A scenario-declared connection to wire into the generated config (beyond the
- * always-present `orders_pg` source + `lake` destination), so a scenario can
- * exercise a second destination, a second source, or a different source dialect.
- * The harness fills in the details with defaults: a `postgres` connection points
- * at the run's source warehouse; a `ducklake` connection gets its OWN catalog +
- * storage (so it is a genuinely separate destination). Registered under `env`.
+ * always-present `orders_pg` source), so a scenario can exercise a second
+ * source or a different source dialect. The harness fills in the details with
+ * defaults: a `postgres` connection points at the run's source warehouse, and a
+ * `duckdb` one is a local-dialect source over it. Registered under `env`.
  */
 export interface ConnectionDecl {
    env?: string;
    name: string;
-   kind: "postgres" | "ducklake" | "duckdb";
-   /** ducklake only: the catalog's `catalog.metadataSchema`, as a per-tenant catalog sets it. */
-   metadataSchema?: string;
-   /** ducklake only: no `storage.bucketUrl`, so the recorded data path is used and no build creates the catalog. */
-   recordedDataPath?: boolean;
+   kind: "postgres" | "duckdb";
 }
 
 /** Controls the server lifecycle a scenario runs against. */
 export interface ServerControl {
    /**
-    * Get-or-start the NAMED publisher at `mode` (a distinct server process on its
-    * own ports, sharing the run's config so all publishers see the same source
-    * warehouse + DuckLake tier). Reuses it if already running at that mode;
-    * otherwise (re)boots with `--init` (re-copying packages, which is how a
+    * Get-or-start the NAMED publisher (a distinct server process on its own
+    * ports, sharing the run's config so all publishers see the same source
+    * warehouse). Reuses it if already running, unless `init` or
+    * `extraEnv` is given; otherwise (re)boots with `--init` (re-copying packages, which is how a
     * mid-scenario edit takes effect). Most scenarios use only `"default"`; a
     * multi-publisher scenario addresses several (`p1`, `p2`, …).
     */
    usePublisher(
       name: string,
-      mode: PersistStorageMode,
       opts?: { init?: boolean; extraEnv?: Record<string, string> },
    ): Promise<Rest>;
    /** Shorthand for the single `"default"` publisher (used by hooks). */
-   use(
-      mode: PersistStorageMode,
-      opts?: { init?: boolean; extraEnv?: Record<string, string> },
-   ): Promise<Rest>;
+   use(opts?: {
+      init?: boolean;
+      extraEnv?: Record<string, string>;
+   }): Promise<Rest>;
    /**
     * Force a fresh boot of a publisher (default `"default"`), preserving the
     * materialization store unless `init:true` — restart-survival tests. Pass
-    * `name`/`mode` to target/retune a specific publisher.
+    * `name` to target a specific publisher.
     */
    reboot(opts?: {
       name?: string;
-      mode?: PersistStorageMode;
       init?: boolean;
+      /** Let the boot refuse its store (up, not ready); see `refusalOf`. */
+      allowRefusal?: boolean;
    }): Promise<Rest>;
    /** The REST client of an already-running publisher (for cross-publisher steps). */
    restOf(name: string): Rest;
+   /** The PUBLISHER_INIT_FAILED line of the publisher's last boot, if it refused its store. */
+   refusalOf(name?: string): string | undefined;
+   /** Stop a publisher, keeping its server root, so its store can be read or edited. */
+   stopPublisher(name?: string): Promise<void>;
+   /** Whether the publisher is running. */
+   isRunning(name?: string): boolean;
+   /** The publisher's `publisher.db`. */
+   storePathOf(name?: string): string;
+   /**
+    * Move the publisher's server root to another directory (a volume attached
+    * at a different mount point); its next boot takes different ports.
+    */
+   moveStore(name?: string): Promise<{ from: string; to: string }>;
 }
 
 export interface ScenarioContext extends ServerControl {
@@ -92,15 +97,8 @@ export interface ScenarioContext extends ServerControl {
    /** This scenario's OWN Postgres source database. */
    sourceDb: string;
    /**
-    * The Postgres database backing a DuckLake connection's catalog. Per-scenario,
-    * so a hook that needs to interfere with a catalog out-of-band (dropping it to
-    * induce a build failure) can name it without hardcoding the layout.
-    */
-   catalogDbFor(connectionName: string): string;
-   /**
     * Overwrite a model file in the generated SOURCE package dir. Takes effect on
-    * the next `--init` boot (which re-copies the package). Used by the migration
-    * scenario to add `storage=` between phases. `env` selects which environment's
+    * the next `--init` boot (which re-copies the package). `env` selects which environment's
     * copy of the package to edit (defaults to the primary environment).
     */
    editPackageModel(
@@ -115,25 +113,12 @@ export interface ScenarioContext extends ServerControl {
     */
    packageDir(pkg: string, env?: string): string;
    /**
-    * Run operator/orchestrator DDL against a destination connection out-of-band.
-    * For the DuckLake destination this uses a READ-WRITE attach (the publisher's
-    * serve attach is read-only), mirroring how a orchestrator provisions the
-    * catalog (e.g. `CREATE SCHEMA`).
-    */
-   /**
     * Out-of-band SQL on a persist target, as an operator would run it — never
     * through the publisher. Returns rows so a scenario can ASSERT what the tier
     * actually wrote (which schema received a table, what it is named), not only
     * provision what it needs.
     */
    operatorSql(conn: string, sql: string): Promise<Record<string, string>[]>;
-   /**
-    * The tables that still have data files on disk in a DuckLake destination's
-    * storage, read straight from the directory the destination writes to. What
-    * the catalog says is one question; whether the bytes are actually gone is
-    * another, and only this answers it.
-    */
-   storedTables(conn: string, schema: string): string[];
    /**
     * Act as the orchestrator's manifest store: write a build manifest
     * (`{ entries }`) to a local file and return a `file://` URI the publisher can
@@ -154,8 +139,7 @@ export interface Scenario {
    title: string;
    /**
     * Capability tokens this scenario needs BEYOND the always-present defaults
-    * (`connection:orders_pg`/`dialect:postgres`, `connection:lake`/
-    * `dialect:duckdb`). If the run can't provide one — e.g. `dialect:snowflake`
+    * (`connection:orders_pg`/`dialect:postgres`). If the run can't provide one — e.g. `dialect:snowflake`
     * with no Snowflake connection wired — the scenario is SKIPPED, not failed.
     */
    requires: string[];
@@ -166,12 +150,6 @@ export interface Scenario {
     */
    note?: { since?: string; text: string };
    sourceTables?: SourceTable[];
-   /**
-    * The `PERSIST_STORAGE_MODE` values this scenario asks for, in order. A mode is
-    * fixed at publisher start, so changing it restarts the server — the runner uses
-    * this to run same-mode scenarios consecutively and stop paying for churn.
-    */
-   modes?: string[];
    packages: PackageSpec[];
    /** Connections to wire into the config beyond the defaults (see {@link ConnectionDecl}). */
    connections?: ConnectionDecl[];

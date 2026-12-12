@@ -3,10 +3,8 @@
 
 import { describe, expect, it } from "bun:test";
 import {
-   getPersistStorageMode,
    getVersionPromotionMode,
    isPackageInlineFieldsEnabled,
-   isVersioningEnabled,
 } from "./config";
 import { Settings } from "./settings";
 import { withSettings } from "./test_helpers/settings_env";
@@ -81,73 +79,23 @@ describe("versionPromotion setting", () => {
    });
 });
 
-// PERSIST_STORAGE_MODE: blank is off, case is ignored, and a typo throws.
-describe("PERSIST_STORAGE_MODE", () => {
-   it("defaults to off when unset or blank", () => {
-      withSettings({}, () => expect(getPersistStorageMode()).toBe("off"));
-      withSettings({ env: { PERSIST_STORAGE_MODE: "  " } }, () =>
-         expect(getPersistStorageMode()).toBe("off"),
-      );
-   });
-
-   it("ignores case and surrounding space", () => {
-      withSettings({ env: { PERSIST_STORAGE_MODE: " Write-Only " } }, () =>
-         expect(getPersistStorageMode()).toBe("write-only"),
-      );
-   });
-
-   it("refuses a value outside the set", () => {
-      withSettings({ env: { PERSIST_STORAGE_MODE: "read-only" } }, () =>
-         expect(() => getPersistStorageMode()).toThrow(
-            'persist.storageMode from PERSIST_STORAGE_MODE: expected one of "off", "write-only" or "on", got "read-only"',
-         ),
-      );
-   });
-});
-
-// The transition flag: on unless set to off, so a server that sets nothing
-// publishes versions.
-describe("PUBLISHER_PACKAGE_VERSIONING", () => {
-   it("is on when unset or blank", () => {
-      withSettings({}, () => expect(isVersioningEnabled()).toBe(true));
-      withSettings({ env: { PUBLISHER_PACKAGE_VERSIONING: " " } }, () =>
-         expect(isVersioningEnabled()).toBe(true),
-      );
-   });
-
-   it("is on only for on, ignoring case and surrounding space", () => {
-      withSettings({ env: { PUBLISHER_PACKAGE_VERSIONING: " On " } }, () =>
-         expect(isVersioningEnabled()).toBe(true),
-      );
-      withSettings({ env: { PUBLISHER_PACKAGE_VERSIONING: "off" } }, () =>
-         expect(isVersioningEnabled()).toBe(false),
-      );
-   });
-
-   it("refuses a value outside on and off, naming the setting", () => {
-      withSettings({ env: { PUBLISHER_PACKAGE_VERSIONING: "true" } }, () =>
-         expect(() => isVersioningEnabled()).toThrow(
-            'packageVersioning from PUBLISHER_PACKAGE_VERSIONING: expected one of "off" or "on", got "true"',
-         ),
-      );
-   });
-});
-
-// The transition flag for the fields that moved off Package: on unless set to
-// off, so a server that sets nothing answers as it did before they moved.
+// The transition flag for the fields that moved off Package: off unless set
+// to on, so a server that sets nothing answers each field at its own route.
 describe("PUBLISHER_PACKAGE_INLINE_FIELDS", () => {
-   it("is on when unset, empty or on, in any case", () => {
-      withSettings({}, () => expect(isPackageInlineFieldsEnabled()).toBe(true));
-      for (const value of ["", "on", " ON "]) {
+   it("is off when unset, empty or off, in any case", () => {
+      withSettings({}, () =>
+         expect(isPackageInlineFieldsEnabled()).toBe(false),
+      );
+      for (const value of ["", "off", " OFF "]) {
          withSettings({ env: { PUBLISHER_PACKAGE_INLINE_FIELDS: value } }, () =>
-            expect(isPackageInlineFieldsEnabled()).toBe(true),
+            expect(isPackageInlineFieldsEnabled()).toBe(false),
          );
       }
    });
 
-   it("is off when off", () => {
-      withSettings({ env: { PUBLISHER_PACKAGE_INLINE_FIELDS: "off" } }, () =>
-         expect(isPackageInlineFieldsEnabled()).toBe(false),
+   it("is on when on", () => {
+      withSettings({ env: { PUBLISHER_PACKAGE_INLINE_FIELDS: "on" } }, () =>
+         expect(isPackageInlineFieldsEnabled()).toBe(true),
       );
    });
 

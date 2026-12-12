@@ -37,6 +37,12 @@ import {
    recordQueryMetadataDropped,
 } from "../query_metadata_metrics";
 
+import {
+   usageCatalog,
+   type MeteredSource,
+   type UsageCatalogSource,
+} from "./statement_usage";
+
 export type { QueryMetadata };
 
 /**
@@ -299,7 +305,7 @@ export interface QueryMetadataLayers {
     * bag has to shrink.
     *
     * A multi-tenant host needs this for the properties it bills by; otherwise
-    * the tenant label is forgeable (`#@ persist queryMetadata.tenant=…`
+    * the tenant label is forgeable (`#@ query_metadata.tenant=…`
     * outranks a connection default) and shed first under budget.
     *
     * The operator/author trust split is the DEPLOYMENT's: nothing here
@@ -531,11 +537,13 @@ export interface ModelQueryMetadataInput {
       enforced?: QueryMetadata | null;
    } | null;
    /**
-    * Whether a statement on this connection is metered: a storage destination,
-    * or a connection an orchestrator marked `managed`. Supplied by the
-    * controller with the layers above; absent means nothing is metered.
+    * Where a statement on this connection name is metered, as its usage
+    * record names it (see {@link meteringReaders}): a storage destination, or
+    * a connection an orchestrator marked `managed`; undefined when it is not
+    * metered. Supplied by the controller with the layers above; absent means
+    * nothing is metered.
     */
-   meteredConnection?: (connectionName: string) => boolean;
+   meteredSource?: (connectionName: string) => MeteredSource | undefined;
    /**
     * The package's declared bag — the least specific author-declared layer.
     * Supplied by the controller, which owns the package; the model knows only
@@ -555,13 +563,13 @@ export interface ModelQueryMetadataInput {
 export function buildQueryMetadataInput(args: {
    environmentName: string;
    environment: {
-      getApiConnection(connectionName: string): {
+      getApiConnection(connectionName: string): UsageCatalogSource & {
          queryMetadata?: QueryMetadata;
          queryMetadataEnforced?: QueryMetadata;
          managed?: boolean;
       };
       /** Throws for a name that is not a configured storage destination. */
-      getStorageDestination?(destinationName: string): unknown;
+      getStorageDestination?(destinationName: string): UsageCatalogSource;
    };
    pkg: { getDeclaredQueryMetadata(): QueryMetadata | null };
    request?: QueryMetadata;
@@ -592,20 +600,67 @@ export function buildQueryMetadataInput(args: {
             return null;
          }
       },
-      meteredConnection: (connectionName) => {
+      ...meteringReaders(environment),
+   };
+}
+
+/** The environment a {@link meteringReaders} reads connections and destinations from. */
+export interface MeteringEnvironment {
+   getApiConnection(connectionName: string): UsageCatalogSource & {
+      managed?: boolean;
+   };
+   /** Throws for a name that is not a configured storage destination. */
+   getStorageDestination?(destinationName: string): UsageCatalogSource;
+}
+
+/**
+ * Where each statement is metered, by the connection name it ran on: a
+ * connection marked `managed`, or a storage destination. Every route that runs a model's statements passes this in its
+ * {@link ModelQueryMetadataInput}; a route that leaves it out meters nothing.
+ *
+ * A statement carries one connection name, so it resolves to one source and
+ * is recorded at most once:
+ *
+ *  - A name that is a connection is decided by that connection alone: it is
+ *    metered only when `managed`, with its own catalog.
+ *  - Any other name is looked up as a destination, with the catalog in the
+ *    destination's own config.
+ */
+export function meteringReaders(
+   environment: MeteringEnvironment,
+): Pick<ModelQueryMetadataInput, "meteredSource"> {
+   const destination = (destinationName: string): MeteredSource | undefined => {
+      if (!environment.getStorageDestination) return undefined;
+      try {
+         return {
+            connection: destinationName,
+            catalog: usageCatalog(
+               environment.getStorageDestination(destinationName),
+            ),
+         };
+      } catch {
+         return undefined;
+      }
+   };
+   return {
+      meteredSource: (connectionName) => {
+         let connection:
+            | (UsageCatalogSource & { managed?: boolean })
+            | undefined;
          try {
-            if (environment.getApiConnection(connectionName).managed === true) {
-               return true;
-            }
+            connection = environment.getApiConnection(connectionName);
          } catch {
-            // Not a connection; a served stored source runs on its destination.
+            // Not a connection.
          }
-         try {
-            environment.getStorageDestination?.(connectionName);
-            return environment.getStorageDestination !== undefined;
-         } catch {
-            return false;
+         if (connection) {
+            return connection.managed === true
+               ? {
+                    connection: connectionName,
+                    catalog: usageCatalog(connection),
+                 }
+               : undefined;
          }
+         return destination(connectionName);
       },
    };
 }

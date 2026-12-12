@@ -19,7 +19,7 @@ import {
  */
 
 const report = (title: string, importDepth: string) => `##! experimental.givens
-## artifact { layout=grid title="${title}" tiles=["orders -> by_brand"] } dashboard { columns=4 }
+## artifact { layout="grid" title="${title}" tiles=["orders -> by_brand"] } dashboard { columns=4 }
 import { orders } from '${importDepth}orders.malloy'
 import { BRAND, REGION } from '${importDepth}givens.malloy'
 `;

@@ -18,7 +18,12 @@
         ]
       }
     ],
-    "droppedPersistSources": [],
+    "kinds": {
+      "between@<pkg>/m.malloy": "materialize",
+      "older@<pkg>/m.malloy": "materialize",
+      "older_inherited@<pkg>/m.malloy": "materialize",
+      "recent@<pkg>/m.malloy": "materialize"
+    },
     "materializePlans": {
       "between@<pkg>/m.malloy": {
         "buildSourceName": "between__mat",
@@ -71,8 +76,7 @@
         ],
         "nameDefaulted": true,
         "persist": {
-          "name": "between",
-          "storage": "lake"
+          "name": "between"
         },
         "readTimeTerms": [
           {
@@ -256,8 +260,7 @@
         ],
         "nameDefaulted": true,
         "persist": {
-          "name": "older",
-          "storage": "lake"
+          "name": "older"
         },
         "readTimeTerms": [
           {
@@ -384,8 +387,7 @@
         ],
         "nameDefaulted": true,
         "persist": {
-          "name": "older_inherited",
-          "storage": "lake"
+          "name": "older_inherited"
         },
         "readTimeTerms": [
           {
@@ -512,8 +514,7 @@
         ],
         "nameDefaulted": true,
         "persist": {
-          "name": "recent",
-          "storage": "lake"
+          "name": "recent"
         },
         "readTimeTerms": [
           {
@@ -634,8 +635,7 @@
     "sources": {
       "between@<pkg>/m.malloy": {
         "annotationFields": {
-          "name": "between",
-          "storage": "lake"
+          "name": "between"
         },
         "columns": [
           {
@@ -680,7 +680,7 @@
         "freshness": null,
         "modelPath": "m.malloy",
         "name": "between",
-        "origin": "persist",
+        "origin": "materialize",
         "preaggregate": null,
         "queryMetadata": null,
         "refresh": null,
@@ -690,8 +690,7 @@
       },
       "older@<pkg>/m.malloy": {
         "annotationFields": {
-          "name": "older",
-          "storage": "lake"
+          "name": "older"
         },
         "columns": [
           {
@@ -736,7 +735,7 @@
         "freshness": null,
         "modelPath": "m.malloy",
         "name": "older",
-        "origin": "persist",
+        "origin": "materialize",
         "preaggregate": null,
         "queryMetadata": null,
         "refresh": null,
@@ -746,8 +745,7 @@
       },
       "older_inherited@<pkg>/m.malloy": {
         "annotationFields": {
-          "name": "older_inherited",
-          "storage": "lake"
+          "name": "older_inherited"
         },
         "columns": [
           {
@@ -792,7 +790,7 @@
         "freshness": null,
         "modelPath": "m.malloy",
         "name": "older_inherited",
-        "origin": "persist",
+        "origin": "materialize",
         "preaggregate": null,
         "queryMetadata": null,
         "refresh": null,
@@ -802,8 +800,7 @@
       },
       "recent@<pkg>/m.malloy": {
         "annotationFields": {
-          "name": "recent",
-          "storage": "lake"
+          "name": "recent"
         },
         "columns": [
           {
@@ -848,7 +845,7 @@
         "freshness": null,
         "modelPath": "m.malloy",
         "name": "recent",
-        "origin": "persist",
+        "origin": "materialize",
         "preaggregate": null,
         "queryMetadata": null,
         "refresh": null,

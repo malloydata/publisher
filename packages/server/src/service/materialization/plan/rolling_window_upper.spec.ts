@@ -1,6 +1,11 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import {
+   materializePlansIn,
+   sourcesIn,
+   targetsIn,
+} from "../../../test_helpers/materialization_test_fixtures";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { tempBuildPlanPackages } from "../../../test_helpers/incremental_test_harness";
 import { installSettings } from "../../../test_helpers/settings_env";
@@ -11,17 +16,19 @@ import {
    warehouseDeltaTarget,
 } from "../run/incremental_apply";
 import { incrementalLineage } from "../run/incremental_build";
-import {
-   buildCopyText,
-   givenReadTerms,
-   type MaterializePlan,
-} from "./build_file_generator";
-import {
-   addressSQL,
-   buildSQLOf,
-   collectIncrementalDeclarations,
-} from "./build_plan";
+import { buildCopyText } from "./materialize_build_copy";
+import { givenReadTerms } from "./build_file_generator";
+import { type MaterializePlan } from "../domain/table_plans";
+import { collectIncrementalDeclarations } from "./build_plan";
+import { addressSQL, buildSQLOf } from "./addressing";
 import { compilePackageBuildPlan } from "./build_plan_compile";
+
+/**
+ * These plan incremental machinery on DuckDB, which no load or run builds
+ * (the dialect cannot bound a delta: incremental_policy's rule 6), so keep
+ * those sources rather than refuse them alone.
+ */
+const KEEP_INCREMENTAL = { keepIncrementalUnbuildable: true };
 import { leftOutWindowTerms } from "./rolling_window";
 
 /**
@@ -39,7 +46,7 @@ let restore: () => void;
 
 beforeEach(() => {
    restore = installSettings({
-      env: { PUBLISHER_MATERIALIZE: "true" },
+      env: {},
    }).restore;
 });
 const opened: { runSQL: (sql: string) => Promise<unknown> }[] = [];
@@ -69,13 +76,17 @@ async function compiled(files: string | Record<string, string>) {
    const duckdb = await pkg.getMalloyConnection!("duckdb");
    opened.push(duckdb);
    await duckdb.runSQL(SEED);
-   return { pkg, duckdb, c: await compilePackageBuildPlan(pkg) };
+   return {
+      pkg,
+      duckdb,
+      c: await compilePackageBuildPlan(pkg, undefined, KEEP_INCREMENTAL),
+   };
 }
 
 type Compiled = Awaited<ReturnType<typeof compilePackageBuildPlan>>;
 
 function planNamed(c: Compiled, name: string): MaterializePlan {
-   const plan = Object.values(c.materializePlans ?? {}).find(
+   const plan = Object.values(materializePlansIn(c) ?? {}).find(
       (p) => p.sourceName === name,
    );
    if (!plan) {
@@ -89,9 +100,9 @@ function planNamed(c: Compiled, name: string): MaterializePlan {
 function buildSQL(c: Compiled, name: string): string {
    const plan = planNamed(c, name);
    return buildSQLOf(
-      c.sources[plan.sourceID],
+      sourcesIn(c)[plan.sourceID],
       { entries: {} },
-      c.targets?.[plan.sourceID],
+      targetsIn(c)?.[plan.sourceID],
    );
 }
 
@@ -99,7 +110,7 @@ const NOW = /LOCALTIMESTAMP|CURRENT_TIMESTAMP/g;
 
 const MODEL = `source: ev is duckdb.table('rwu_ev')
 
-#(materialize) storage="lake"
+#(materialize)
 source: older is ev extend {
   where: ts < now - 30 days
   where: amount > 1
@@ -107,15 +118,15 @@ source: older is ev extend {
 
 source: older_base is ev extend { where: now - 30 days > ts }
 
-#(materialize) storage="lake"
+#(materialize)
 source: older_inherited is older_base extend { where: amount > 1 }
 
-#(materialize) storage="lake"
+#(materialize)
 source: between is ev extend {
   where: ts >= now - 60 days and ts < now - 30 days
 }
 
-#(materialize) storage="lake"
+#(materialize)
 source: between_two is ev extend {
   where: ts >= now - 60 days
   where: ts < now - 30 days
@@ -217,12 +228,12 @@ describe("an upper-bound window is left out of the build and kept for the read",
             const a = planNamed(first.c, name);
             const b = planNamed(second.c, name);
             const sqlA = addressSQL(
-               first.c.sources[a.sourceID],
-               first.c.targets?.[a.sourceID],
+               sourcesIn(first.c)[a.sourceID],
+               targetsIn(first.c)?.[a.sourceID],
             );
             const sqlB = addressSQL(
-               second.c.sources[b.sourceID],
-               second.c.targets?.[b.sourceID],
+               sourcesIn(second.c)[b.sourceID],
+               targetsIn(second.c)?.[b.sourceID],
             );
             expect(sqlA).not.toMatch(/TIMESTAMP '20\d\d-/);
             expect(sqlA).not.toMatch(/20\d\d-\d\d-\d\d \d\d:\d\d/);
@@ -238,7 +249,7 @@ describe("an upper-bound window is left out of the build and kept for the read",
          const text = `##! experimental { givens }
 given: ORG :: number is 1
 source: ev is duckdb.table('rwu_ev')
-#(materialize) storage="lake"
+#(materialize)
 source: older is ev extend {
   where: ts < now - 30 days
   where: amount = $ORG
@@ -260,22 +271,41 @@ source: older is ev extend {
    );
 
    it(
-      "does not chain an extension over a parent whose build leaves an upper bound out",
+      "builds an extension over a parent whose build leaves an upper bound out over the parent's table, its re-root leaving the bound out too",
       async () => {
          const text = `source: ev is duckdb.table('rwu_ev')
-#(materialize) storage="lake"
+#(materialize)
 source: older is ev extend { where: ts < now - 30 days }
-#(materialize) storage="lake"
+#(materialize)
 source: older_big is older extend { where: amount > 100 }
 `;
-         const { duckdb, c } = await compiled(text);
-         const plan = planNamed(c, "older_big");
-         expect(plan.buildsOver).toBeUndefined();
-         const sql = buildSQL(c, "older_big");
-         expect(sql.match(NOW)).toBeNull();
-         expect(await count(duckdb, sql)).toBe(
-            await count(duckdb, "SELECT * FROM rwu_ev WHERE amount > 100"),
+         const { c } = await compiled(text);
+         const plans = Object.values(materializePlansIn(c) ?? {});
+         expect(plans.map((p) => p.sourceName).sort()).toEqual([
+            "older",
+            "older_big",
+         ]);
+         const ext = plans.find((p) => p.sourceName === "older_big")!;
+         expect(
+            ext.buildsOver?.mode.leftOutParentTerms?.map((t) => t.code),
+         ).toEqual(["ts < now - 30 days"]);
+         // The parent re-rooted on its build source, its bound left out, so
+         // the extension's table holds every row; the extension's plan keeps
+         // the inherited bound for its read.
+         const copy = buildCopyText(text, ext, {
+            parent: plans.find((p) => p.sourceName === "older")!,
+            importFrom: "m.malloy.0.materialize-level.malloy",
+         });
+         if (!("copy" in copy)) throw new Error(copy.reason);
+         expect(copy.copy).toContain(
+            "source: older is older__mat extend { where: true }",
          );
+         expect(leftOutWindowTerms(ext.readTimeTerms)).toHaveLength(1);
+         expect(
+            (c.annotationFindings ?? []).filter(
+               (f) => f.code === "materialize-not-built",
+            ),
+         ).toEqual([]);
       },
       { timeout: 30000 },
    );
@@ -290,12 +320,12 @@ describe("what is still refused", () => {
 source: older_base is ev extend { where: ts < now - 30 days }
 `,
             "m.malloy": `import { older_base } from 'base.malloy'
-#(materialize) storage="lake"
+#(materialize)
 source: older is older_base extend { where: amount > 1 }
 `,
          });
          expect(
-            Object.values(c.materializePlans ?? {}).map((p) => p.sourceName),
+            Object.values(materializePlansIn(c) ?? {}).map((p) => p.sourceName),
          ).not.toContain("older");
          const reason = (c.annotationFindings ?? []).find(
             (f) => f.code === "materialize-not-built" && f.subject === "older",
@@ -313,18 +343,18 @@ source: older is older_base extend { where: amount > 1 }
   primary_key: amount
   where: ts < now - 30 days
 }
-#(materialize) storage="lake" inline=["nxt"]
+#(materialize) inline=["nxt"]
 source: inlined is ev extend {
   dimension: next_key is amount + 1
   join_one: nxt is ev with next_key
 }
-#(materialize) storage="lake"
+#(materialize)
 source: served_join is ev extend {
   dimension: next_key is amount + 1
   join_one: nxt is ev with next_key
 }
 `);
-         const planned = Object.values(c.materializePlans ?? {}).map(
+         const planned = Object.values(materializePlansIn(c) ?? {}).map(
             (p) => p.sourceName,
          );
          // The build copy takes the term out of \`ev\`, which the inlined
@@ -344,19 +374,19 @@ source: served_join is ev extend {
       "refuses any other now-reading shape, and now through a dimension",
       async () => {
          const { c } = await compiled(`source: ev is duckdb.table('rwu_ev')
-#(materialize) storage="lake"
+#(materialize)
 source: shifted is ev extend { where: ts < now.day - 30 days }
-#(materialize) storage="lake"
+#(materialize)
 source: mixed is ev extend { where: ts < now - 30 days and amount > 1 }
-#(materialize) storage="lake"
+#(materialize)
 source: either is ev extend { where: ts < now - 30 days or ts > now }
-#(materialize) storage="lake"
+#(materialize)
 source: via_dim is ev extend {
   dimension: is_old is ts < now - 30 days
   where: is_old
 }
 `);
-         expect(Object.keys(c.materializePlans ?? {})).toEqual([]);
+         expect(Object.keys(materializePlansIn(c) ?? {})).toEqual([]);
          const refused = (c.annotationFindings ?? [])
             .filter((f) => f.code === "materialize-not-built")
             .map((f) => f.subject)
@@ -369,9 +399,9 @@ source: via_dim is ev extend {
 
 describe("an incremental refresh equals a full rebuild", () => {
    const INCREMENTAL = `source: ev is duckdb.table('rwu_ev')
-#(materialize) refresh="incremental" watermark="ts" storage="lake"
+#(materialize) refresh="incremental" watermark="ts"
 source: older is ev extend { where: ts < now - 30 days }
-#(materialize) refresh="incremental" watermark="ts" storage="lake"
+#(materialize) refresh="incremental" watermark="ts"
 source: between is ev extend { where: ts >= now - 60 days and ts < now - 30 days }
 `;
 
@@ -379,10 +409,7 @@ source: between is ev extend { where: ts >= now - 60 days and ts < now - 30 days
       "carries only a lower bound to the refresh's delete",
       async () => {
          const { c } = await compiled(INCREMENTAL);
-         const declarations = collectIncrementalDeclarations(
-            c.sources,
-            c.materializePlans,
-         );
+         const declarations = collectIncrementalDeclarations(c.tables);
          expect(
             declarations[planNamed(c, "older").sourceID]?.rollingWindow,
          ).toBeUndefined();
@@ -419,16 +446,14 @@ source: between is ev extend { where: ts >= now - 60 days and ts < now - 30 days
                FROM range(date_trunc('hour', LOCALTIMESTAMP) - INTERVAL 2 DAY,
                           date_trunc('hour', LOCALTIMESTAMP) - INTERVAL 1 DAY,
                           INTERVAL 1 HOUR) t(ts)`);
-            const declaration = collectIncrementalDeclarations(
-               c.sources,
-               c.materializePlans,
-            )[plan.sourceID];
+            const declaration = collectIncrementalDeclarations(c.tables)[
+               plan.sourceID
+            ];
             const lineage = incrementalLineage({
                declaration,
                // As stored from a Postgres origin: a DuckDB origin has no
                // incremental range to read; the SQL itself runs on DuckDB.
                dialect: "postgres",
-               targetDialect: "duckdb",
                physicalTableName: "memory.rwu_inc",
                connectionName: "duckdb",
                sourceEntityId: "sid",

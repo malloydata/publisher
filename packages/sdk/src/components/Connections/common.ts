@@ -479,6 +479,32 @@ export function typedConnectionConfig(
    return out;
 }
 
+/** Whether a stored SQL Server config signs in as a Microsoft Entra service principal. */
+export function isSqlServerServicePrincipal(
+   type: ConnectionTypeEnum,
+   storedConfig: Record<string, unknown> | undefined,
+): boolean {
+   return (
+      type === "sqlserver" &&
+      storedConfig?.authentication === "azure-service-principal"
+   );
+}
+
+/**
+ * Fields the edit form must not ask for, given the stored config: a SQL
+ * Server service principal signs in without a `user`, so the box the form
+ * renders for a SQL login is left optional rather than blocking Save.
+ */
+export function editFieldNotRequired(
+   type: ConnectionTypeEnum,
+   fieldName: string,
+   storedConfig: Record<string, unknown> | undefined,
+): boolean {
+   return (
+      fieldName === "user" && isSqlServerServicePrincipal(type, storedConfig)
+   );
+}
+
 /**
  * Connection types the Add/Edit dialogs offer as creatable. `publisher` proxy
  * connections are configured in publisher.config.json rather than through the

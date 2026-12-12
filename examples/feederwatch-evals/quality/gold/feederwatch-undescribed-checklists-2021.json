@@ -1,0 +1,21 @@
+{
+ "qid": "feederwatch-undescribed-checklists-2021",
+ "truthQuery": "run: t_observations extend { join_one: st is t_sites on LOC_ID = st.loc_id and PROJ_PERIOD_ID = st.proj_period_id } -> { where: PROJ_PERIOD_ID = 'PFW_2022' and st.loc_id is null; aggregate: value is count(SUB_ID) }",
+ "verifyQuery": "run: t_observations extend { join_one: st is t_sites on LOC_ID = st.loc_id and PROJ_PERIOD_ID = st.proj_period_id } -> { where: PROJ_PERIOD_ID = 'PFW_2022'; aggregate: a is count(SUB_ID), d is count(SUB_ID) { where: st.loc_id is not null } } -> { select: value is a - d }",
+ "truthRows": [
+  {
+   "value": 61137
+  }
+ ],
+ "verifyRows": [
+  {
+   "value": 61137
+  }
+ ],
+ "agreement": {
+  "agree": true,
+  "note": "agree on value"
+ },
+ "derivedAt": "2026-12-09",
+ "truthPackage": "feederwatch-truth"
+}

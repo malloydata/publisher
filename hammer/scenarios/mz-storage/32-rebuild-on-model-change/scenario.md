@@ -22,8 +22,6 @@ The flow is markdown; two tiny hooks capture and compare the internal
 
 ## Publisher
 
-- PERSIST_STORAGE_MODE: on
-
 ## Data orders_pg.rmc_orders
 
 | order_id:int | order_date:date | amount:num |
@@ -39,7 +37,7 @@ The flow is markdown; two tiny hooks capture and compare the internal
 
 source: orders is orders_pg.table('public.rmc_orders')
 
-#@ persist name="rmc_daily" storage=lake
+#(materialize) name="rmc_daily"
 source: daily is orders -> {
   group_by: order_date
   aggregate: total_amount is amount.sum()
@@ -50,7 +48,7 @@ source: daily is orders -> {
 
 Build v1.
 
-expect binding: daily -> lake
+expect binding: daily -> orders_pg
 
 ## Hook captureEid1
 
@@ -78,7 +76,7 @@ Edit the persisted SQL — add an aggregate. This changes the content address.
 
 source: orders is orders_pg.table('public.rmc_orders')
 
-#@ persist name="rmc_daily" storage=lake
+#(materialize) name="rmc_daily"
 source: daily is orders -> {
   group_by: order_date
   aggregate:
@@ -101,7 +99,7 @@ Rebuild into the new content address.
 
 ## Query v2 shape
 
-The new `order_count` column serves from storage.
+The new `order_count` column serves from its table.
 
 ```malloy
 run: daily -> { select: order_date, total_amount, order_count; order_by: order_date asc }

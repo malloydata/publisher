@@ -1,28 +1,74 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+/**
+ * A run's state machine and its life in this process ({@link RunLifecycle}):
+ * every status change through the transitions `VALID_TRANSITIONS` admits,
+ * cooperative cancellation, and a background run's settle, recording its
+ * terminal status and its failure. Read by the materialization service, the
+ * manifest committer and the reclaimer.
+ *
+ * Effects: writes the run store, logs a failed or cancelled run (secrets
+ * redacted). In-process only: a run on another
+ * process cannot be cancelled from here.
+ */
+
+import { BuildCancelledError } from "../domain/build_cancelled";
 import {
    InvalidStateTransitionError,
    MaterializationConflictError,
    MaterializationNotFoundError,
 } from "../../../errors";
-import { classifyRunFailure } from "./build_failure_class";
+import { classifyRunFailure, failedRunManifestOf } from "./build_failure_class";
 import { logger } from "../../../logger";
-import {
-   MaterializationMode,
-   recordMaterializationRun,
-} from "../../../materialization_metrics";
-import { redactPgSecrets } from "../../../pg_helpers";
+import { redactSecrets } from "../../../redaction";
 import {
    Materialization,
    MaterializationUpdate,
-   ResourceRepository,
 } from "../../../storage/DatabaseInterface";
+import type { RunStore } from "../host";
 import { errMessage } from "../../../utils";
-import { MaterializationStatus } from "../types";
-import { VALID_TRANSITIONS } from "./materialization_run_support";
-import { errorCodeOf } from "./error_code";
+import { MaterializationStatus } from "../domain/types";
+import { VALID_TRANSITIONS } from "./run_status";
+import { errorCodeOf } from "../../../error_code";
 import { runFailureReported } from "./run_telemetry";
+import {
+   trackedRunIds,
+   LEASE_RENEW_INTERVAL_MS,
+} from "../../../storage/duckdb/run_lease";
+
+/**
+ * How long a stopped run may take to unwind before the stop logs that it has
+ * not. The stop never records the run itself: a run still in an await that
+ * ignores the abort (a warehouse statement runs to completion) may still be
+ * writing its tables or committing, so its slot stays held until it unwinds
+ * and records CANCELLED, or until its lease lapses because its process died.
+ */
+export const STOP_UNWIND_WARN_MS = 10_000;
+
+/** The clock and timers a run's lease and stop use; a spec injects its own. */
+export interface RunTimers {
+   /** Call `fn` every `ms` until the returned function is called. */
+   every(ms: number, fn: () => void): () => void;
+   /** Call `fn` once after `ms`, unless the returned function is called first. */
+   after(ms: number, fn: () => void): () => void;
+   /** Epoch millis. */
+   now(): number;
+}
+
+export const realTimers: RunTimers = {
+   every(ms, fn) {
+      const t = setInterval(fn, ms);
+      t.unref?.();
+      return () => clearInterval(t);
+   },
+   after(ms, fn) {
+      const t = setTimeout(fn, ms);
+      t.unref?.();
+      return () => clearTimeout(t);
+   },
+   now: () => Date.now(),
+};
 
 /**
  * A run's state machine and its life in this process: every status change goes
@@ -35,8 +81,63 @@ import { runFailureReported } from "./run_telemetry";
 export class RunLifecycle {
    /** In-flight runs, so they can be cancelled. In-process only. */
    readonly runningAbortControllers = new Map<string, AbortController>();
+   /** Each in-flight run's package, and its settle. */
+   private readonly runningPackages = new Map<
+      string,
+      { environmentName: string; packageName: string; settled: Promise<void> }
+   >();
 
-   constructor(private readonly repository: () => ResourceRepository) {}
+   /**
+    * The runs {@link abortPackageRuns} aborted: their package is being
+    * deleted or unloaded, so the tables they wrote have no run to serve
+    * them. Cleared when the run settles.
+    */
+   private readonly retiring = new Set<string>();
+
+   /** Each create whose run has not started yet, so a retiring package's abort reaches it. */
+   private readonly creating = new Set<{
+      environmentName: string;
+      packageName: string;
+      controller: AbortController;
+      settled: Promise<void>;
+   }>();
+
+   constructor(
+      private readonly repository: () => RunStore,
+      private readonly timers: RunTimers = realTimers,
+      private readonly options: {
+         renewIntervalMs?: number;
+         stopWarnMs?: number;
+      } = {},
+   ) {}
+
+   /**
+    * Register a create of `owner`'s run before the create's first await, so
+    * {@link abortPackageRuns} aborts it as it aborts a running run: the
+    * create reads `signal` once its record is written and, aborted, records
+    * CANCELLED rather than start the run. `done` ends the registration, once
+    * the create has started its run (which the abort then reaches as a run)
+    * or given up; the abort's settle waits for it.
+    */
+   beginCreate(owner: { environmentName: string; packageName: string }): {
+      signal: AbortSignal;
+      done: () => void;
+   } {
+      const controller = new AbortController();
+      let done!: () => void;
+      const settled = new Promise<void>((resolve) => {
+         done = resolve;
+      });
+      const entry = { ...owner, controller, settled };
+      this.creating.add(entry);
+      return {
+         signal: controller.signal,
+         done: () => {
+            this.creating.delete(entry);
+            done();
+         },
+      };
+   }
 
    validateTransition(
       current: MaterializationStatus,
@@ -49,33 +150,41 @@ export class RunLifecycle {
       }
    }
 
+   /**
+    * Move a run to `next`. The write lands only while the run's status
+    * admits `next` (one conditional statement); the record is read only on a
+    * miss, to say why.
+    */
    async transition(
       id: string,
       next: MaterializationStatus,
       extra?: Omit<MaterializationUpdate, "status">,
    ): Promise<Materialization> {
-      const current = await this.repository().getMaterializationById(id);
-      if (!current) {
-         throw new MaterializationNotFoundError(
-            `Materialization ${id} not found`,
+      const updated = await this.repository().updateMaterializationFrom(
+         id,
+         { status: next, ...extra },
+         statusesInto(next),
+      );
+      if (updated === null) {
+         const current = await this.repository().getMaterializationById(id);
+         if (!current) {
+            throw new MaterializationNotFoundError(
+               `Materialization ${id} not found`,
+            );
+         }
+         this.validateTransition(current.status, next);
+         // Admitted now, but not when written: it moved meanwhile.
+         throw new InvalidStateTransitionError(
+            `Cannot transition to ${next}: materialization ${id} changed while it was written`,
          );
       }
-      this.validateTransition(current.status, next);
-      // Terminal transitions log at info; the MANIFEST_ROWS_READY hop at debug.
-      const terminal =
-         next === "MANIFEST_FILE_READY" ||
-         next === "FAILED" ||
-         next === "CANCELLED";
-      logger[terminal ? "info" : "debug"]("Materialization transition", {
-         materializationId: id,
-         packageName: current.packageName,
-         from: current.status,
+      // Debug: `materialization.run.finished` is the run's terminal event.
+      logger.debug("Materialization transition", {
+         runId: id,
+         packageName: updated?.packageName,
          to: next,
       });
-      return this.repository().updateMaterialization(id, {
-         status: next,
-         ...extra,
-      });
+      return updated;
    }
 
    /**
@@ -87,12 +196,142 @@ export class RunLifecycle {
       const abortController = this.runningAbortControllers.get(id);
       if (abortController) {
          abortController.abort();
+         // A second stop of the same run arms no second warning.
+         if (this.stopWatches.has(id)) return undefined;
+         // The run records CANCELLED itself as it unwinds, and only then
+         // frees its slot. Recording it here instead would free the slot
+         // while the run may still write: a second build of the package
+         // would share its staging tables, and a commit already under way
+         // would bind tables under a CANCELLED record. So a run that has not
+         // unwound after a while is reported, and keeps its slot.
+         const cancelWatch = this.timers.after(
+            this.options.stopWarnMs ?? STOP_UNWIND_WARN_MS,
+            () => this.warnStuckStop(id),
+         );
+         this.stopWatches.set(id, cancelWatch);
          return undefined;
       }
       return this.transition(id, "CANCELLED", {
          completedAt: new Date(),
          error: "Cancelled",
       });
+   }
+
+   /** Pending stop warnings, cleared when their run settles. */
+   private readonly stopWatches = new Map<string, () => void>();
+
+   private warnStuckStop(id: string): void {
+      this.stopWatches.delete(id);
+      if (!this.runningAbortControllers.has(id)) return;
+      logger.warn(
+         "A stopped materialization run has not unwound since its abort; its slot stays held until it does, or until a restart",
+         { runId: id },
+      );
+   }
+
+   /**
+    * Keep `id`'s lease alive while it runs here. A renewal that finds the run
+    * no longer active (stopped, or failed by a sweep after its lease lapsed)
+    * aborts the run: it no longer owns its slot. A renewal that fails (the
+    * store unreachable) is logged and retried at the next tick, and the run
+    * goes on: the only sweep that could fail it spares the runs this process
+    * tracks, so aborting it would protect nothing.
+    * Returns the function that ends the heartbeat.
+    */
+   private heartbeat(id: string, abortController: AbortController): () => void {
+      let renewing = false;
+      return this.timers.every(
+         this.options.renewIntervalMs ?? LEASE_RENEW_INTERVAL_MS,
+         () => {
+            if (renewing) return;
+            renewing = true;
+            // Through a promise from the start: the repository getter throws
+            // once storage has closed, and a throw out of a timer callback
+            // is uncaught.
+            Promise.resolve()
+               .then(() => this.repository().renewMaterializationLease(id))
+               .then(async (held) => {
+                  if (held) return;
+                  // A run that committed (MANIFEST_FILE_READY) is no longer
+                  // renewed but still owns what it is finishing: its rebind
+                  // and reclaim. Only a run settled by someone else (a sweep
+                  // or a stop) or gone has lost its slot.
+                  const run =
+                     await this.repository().getMaterializationById(id);
+                  if (run?.status === "MANIFEST_FILE_READY") return;
+                  logger.warn(
+                     "A materialization run no longer holds its lease; aborting it",
+                     { runId: id },
+                  );
+                  abortController.abort();
+               })
+               .catch((err) => {
+                  logger.warn("Could not renew a run's lease", {
+                     runId: id,
+                     code: errorCodeOf(err),
+                  });
+               })
+               .finally(() => {
+                  renewing = false;
+               });
+         },
+      );
+   }
+
+   /**
+    * Abort every run of `packageName` in `environmentName` running in this
+    * process, and every create of one not yet started, before this returns, so a package about to be unloaded starts
+    * no further build. Resolves once each has settled (CANCELLED, or what it
+    * reached first), or after `settleWithinMs`, whichever is sooner: a
+    * statement already sent finishes on a database that ignores the abort,
+    * and the run stops at its next check.
+    */
+   abortPackageRuns(
+      environmentName: string,
+      packageName: string,
+      settleWithinMs: number,
+   ): Promise<void> {
+      const settles: Promise<void>[] = [];
+      for (const [id, run] of this.runningPackages) {
+         if (
+            run.environmentName !== environmentName ||
+            run.packageName !== packageName
+         ) {
+            continue;
+         }
+         // Before the abort, which the run may read as soon as it lands.
+         this.retiring.add(id);
+         this.runningAbortControllers.get(id)?.abort();
+         settles.push(run.settled);
+      }
+      for (const create of this.creating) {
+         if (
+            create.environmentName !== environmentName ||
+            create.packageName !== packageName
+         ) {
+            continue;
+         }
+         create.controller.abort();
+         settles.push(create.settled);
+      }
+      if (settles.length === 0) return Promise.resolve();
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const bound = new Promise<void>((resolve) => {
+         timer = setTimeout(resolve, settleWithinMs);
+         timer.unref?.();
+      });
+      return Promise.race([
+         Promise.all(settles).then(() => undefined),
+         bound,
+      ]).finally(() => clearTimeout(timer));
+   }
+
+   /**
+    * Whether `id` was aborted because its package is being deleted or
+    * unloaded ({@link abortPackageRuns}), rather than stopped.
+    */
+   isRetiring(id: string): boolean {
+      return this.retiring.has(id);
    }
 
    /** The single-active conflict error, with the winning run's id when known. */
@@ -111,100 +350,176 @@ export class RunLifecycle {
       );
    }
 
-   recordRun(
-      mode: MaterializationMode,
-      outcome: "success" | "partial" | "failed" | "cancelled",
-      startedAtMs: number,
-   ): void {
-      recordMaterializationRun(mode, outcome, Date.now() - startedAtMs);
-   }
-
    runInBackground(
       id: string,
       run: (signal: AbortSignal) => Promise<void>,
       // Called once the run has settled and its final status is recorded.
       onSettled?: () => void,
+      // The run's package, so unloading it aborts the run.
+      owner?: { environmentName: string; packageName: string },
    ): void {
       const abortController = new AbortController();
       this.runningAbortControllers.set(id, abortController);
+      trackedRunIds.add(id);
+      const endHeartbeat = this.heartbeat(id, abortController);
 
-      run(abortController.signal)
+      const settled = run(abortController.signal)
          .catch(async (err) => {
             // Per-source failures arrive already redacted. A whole-run throw has
             // no connection to redact against but can still echo a DSN, so
-            // redactPgSecrets (which needs none) is the floor for log and record.
-            const message = redactPgSecrets(errMessage(err));
+            // redactSecrets (which needs none) is the floor for log and record,
+            // storage paths included: the record is read back by callers.
+            const message = redactSecrets(errMessage(err));
             const cancelled = abortController.signal.aborted;
             const next = cancelled ? "CANCELLED" : "FAILED";
+            const code = errorCodeOf(err);
+            // Whether retrying the run could help, for a consumer that
+            // decides on retries. A run that built nothing also records each
+            // source's own answer, in its manifest's `failures`; any other
+            // failed run commits no manifest. Omitted when unclassified, and
+            // for a cancel, which was asked for.
+            const retryable = cancelled ? undefined : classifyRunFailure(err);
+            // Publisher never serves or binds it: every reader that binds or
+            // reuses a run counts MANIFEST_FILE_READY runs only. A host may
+            // still bind the sources it reused, from its own records.
+            const failed = cancelled ? undefined : failedRunManifestOf(err);
+            const extra: Record<string, unknown> = {
+               ...(retryable !== undefined
+                  ? { errorRetryable: retryable }
+                  : {}),
+               // A cancel that raced a genuine failure records "Cancelled" as
+               // the run's error, and the logs carry only its code: the real
+               // message is kept here, on the record.
+               ...(cancelled && !isOwnCancellation(err)
+                  ? { errorAtCancel: message }
+                  : {}),
+               // Refused sources its `failures` does not report (one beside
+               // another source's failure on its address), as a committed
+               // run records them.
+               ...(failed?.refusedSources
+                  ? { refusedSources: failed.refusedSources }
+                  : {}),
+            };
             // A background throw answers no request, so log it (with the
             // stack's frames) or it is invisible in the server's output,
             // unless the run's own `materialization.run.finished` reported it
             // already. Its code, never its message: a whole-run failure joins
             // its sources' driver errors, which can quote SQL or a value. The
             // message is on the run's record either way.
-            const code = errorCodeOf(err);
-            if (runFailureReported(err)) {
-               // Logged once already, by the run.
-            } else if (cancelled) {
-               // An abort racing a genuine failure records "Cancelled"; this log
-               // is then the only place the real error's code appears.
-               logger.info("Materialization run cancelled", {
-                  materializationId: id,
-                  code,
-               });
-            } else {
-               logger.error("Materialization run failed", {
-                  materializationId: id,
-                  code,
-                  stack: stackFrames(err),
-               });
-            }
+            const report = () => {
+               if (runFailureReported(err)) return;
+               if (cancelled) {
+                  logger.info("Materialization run cancelled", {
+                     runId: id,
+                     code,
+                  });
+               } else {
+                  logger.error("Materialization run failed", {
+                     runId: id,
+                     code,
+                     stack: stackFrames(err),
+                  });
+               }
+            };
             try {
-               // Whether retrying the run could help, for a consumer that
-               // decides on retries: a failed run commits no manifest, so no
-               // per-source `failures` carry it. Omitted when unclassified,
-               // and for a cancel, which was asked for.
-               const retryable = cancelled
-                  ? undefined
-                  : classifyRunFailure(err);
+               // Read only for the metadata the settle merges into. A failed
+               // read never costs the status write, which would leave the run
+               // active and block the package's next one.
                let metadata: Record<string, unknown> | undefined;
-               if (retryable !== undefined) {
-                  // Its own try: a failed read must never cost the status
-                  // transition, which would leave the run active and block
-                  // the package's next one.
+               if (Object.keys(extra).length > 0) {
                   try {
                      const current =
                         await this.repository().getMaterializationById(id);
-                     metadata = {
-                        ...(current?.metadata ?? {}),
-                        errorRetryable: retryable,
-                     };
+                     metadata = { ...(current?.metadata ?? {}), ...extra };
                   } catch (readErr) {
                      logger.warn(
-                        "Could not read a failed run's metadata; recording its status without errorRetryable",
-                        { materializationId: id, error: errMessage(readErr) },
+                        "Could not read a run's record; recording its status without its metadata",
+                        { runId: id, code: errorCodeOf(readErr) },
                      );
                   }
                }
-               await this.repository().updateMaterialization(id, {
-                  status: next,
-                  completedAt: new Date(),
-                  error: cancelled ? "Cancelled" : message,
-                  ...(metadata ? { metadata } : {}),
-               });
+               // The settle is a transition like any other: a record already
+               // terminal (this run's manifest committed before a late throw,
+               // or another process stopped it) is kept, and the late throw
+               // is not reported as the run's failure.
+               const settled =
+                  await this.repository().updateMaterializationFrom(
+                     id,
+                     {
+                        status: next,
+                        completedAt: new Date(),
+                        error: cancelled ? "Cancelled" : message,
+                        ...(metadata ? { metadata } : {}),
+                        ...(failed
+                           ? {
+                                // No `builtAt`: nothing was built. The
+                                // run's `completedAt` says when it ended.
+                                manifest: {
+                                   entries: {},
+                                   failures: failed.failures,
+                                   strict: false,
+                                },
+                             }
+                           : {}),
+                     },
+                     statusesInto(next),
+                  );
+               if (settled !== null) {
+                  report();
+               } else {
+                  const now = await this.repository()
+                     .getMaterializationById(id)
+                     .catch(() => undefined);
+                  logger.warn(
+                     now
+                        ? "Materialization run threw after its status was recorded; keeping it"
+                        : "Materialization run threw after its record was deleted",
+                     {
+                        runId: id,
+                        ...(now ? { status: now.status } : {}),
+                        code,
+                        stack: stackFrames(err),
+                     },
+                  );
+               }
             } catch (transitionErr) {
+               report();
                logger.error("Failed to record materialization failure", {
-                  materializationId: id,
-                  code: errorCodeOf(err),
-                  transitionError: errMessage(transitionErr),
+                  runId: id,
+                  code,
+                  transitionErrorCode: errorCodeOf(transitionErr),
                });
             }
          })
          .finally(() => {
+            endHeartbeat();
+            trackedRunIds.delete(id);
+            this.stopWatches.get(id)?.();
+            this.stopWatches.delete(id);
             this.runningAbortControllers.delete(id);
+            this.runningPackages.delete(id);
+            this.retiring.delete(id);
             onSettled?.();
          });
+      if (owner) this.runningPackages.set(id, { ...owner, settled });
    }
+}
+
+/** The statuses `VALID_TRANSITIONS` admits a move to `next` from. */
+function statusesInto(next: MaterializationStatus): MaterializationStatus[] {
+   return (Object.keys(VALID_TRANSITIONS) as MaterializationStatus[]).filter(
+      (from) => VALID_TRANSITIONS[from].includes(next),
+   );
+}
+
+/**
+ * Whether `err` is the build loop's own answer to the cancel (it checks the
+ * signal between sources and after the last, before any whole-run failure is
+ * judged, so a cancelled run always ends in this error), rather than a
+ * failure the cancel raced.
+ */
+function isOwnCancellation(err: unknown): boolean {
+   return err instanceof BuildCancelledError;
 }
 
 /**

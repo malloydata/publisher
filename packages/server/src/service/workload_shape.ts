@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * The workload shape of one query (materialization v2, T1): what it asked of
+ * The workload shape of one query: what it asked of
  * its source, with every literal replaced, so a hundred runs of one dashboard
  * tile with different filter values are one shape. The workload log keys on
  * it, and what reads the log later (table stats, what-if, compare) groups by
@@ -17,8 +17,10 @@
  * or a name, so SQL text and literals never reach the record.
  */
 
+import { timezoneOf } from "./governance/ir/compiled_model";
 import { createHash } from "crypto";
 import type { ModelDef } from "@malloydata/malloy";
+import { forEachFieldPath } from "./governance/ir/array_query";
 import { resolveStructRef } from "./governance/ir/prepared_query";
 
 /** One query's shape. */
@@ -154,30 +156,24 @@ export function canonicalExpression(e: unknown): string {
    return render(e);
 }
 
-/** Every field path an expression reads, in order of first appearance. */
+/**
+ * Every field path an expression reads, in order of first appearance; one
+ * inside an array query is re-rooted under its array.
+ */
 function fieldPaths(e: unknown): string[] {
    const out: string[] = [];
-   const seen = new Set<object>();
-   const visit = (n: unknown): void => {
-      if (!n || typeof n !== "object" || seen.has(n)) return;
-      seen.add(n);
-      if (Array.isArray(n)) {
-         for (const item of n) visit(item);
-         return;
-      }
-      const obj = n as Record<string, unknown>;
-      if (obj.node === "field" && Array.isArray(obj.path)) {
-         const path = obj.path.map(String).join(".");
+   forEachFieldPath(
+      e,
+      (parts) => {
+         const path = parts.join(".");
          if (path && !out.includes(path)) out.push(path);
-      }
-      for (const [k, v] of Object.entries(obj)) {
-         if (k === "at" || k === "location") continue;
-         visit(v);
-      }
-   };
-   visit(e);
+      },
+      { skipKeys: FIELD_PATH_SKIPPED_KEYS },
+   );
    return out;
 }
+
+const FIELD_PATH_SKIPPED_KEYS = new Set(["at", "location"]);
 
 interface FieldLike {
    name?: string;
@@ -283,10 +279,7 @@ export function workloadShapeOf(args: {
          )
          .flatMap((f) => fieldPaths((f as { e?: unknown }).e)),
    );
-   const timezone =
-      typeof stage.queryTimezone === "string" && stage.queryTimezone
-         ? stage.queryTimezone
-         : undefined;
+   const timezone = timezoneOf(stage);
 
    // `view` stays out of the key (see WorkloadShape.view).
    const keyed = {

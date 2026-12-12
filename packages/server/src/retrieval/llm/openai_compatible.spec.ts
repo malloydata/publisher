@@ -185,7 +185,7 @@ describe("openai-compatible chat adapter", () => {
       }
       expect(requests).toHaveLength(1);
       expect(message).toContain("(401)");
-      expect(message).toContain("LLM_API_KEY");
+      expect(message).toContain("PUBLISHER_RETRIEVAL_LLM_API_KEY");
       expect(message).not.toContain(KEY);
       expect(JSON.stringify(warn.mock.calls)).not.toContain(KEY);
       expect(

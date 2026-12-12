@@ -1,7 +1,27 @@
 {
-  "droppedPersistSources": [],
   "internal": {
-    "annotationFindings": [],
+    "annotationFindings": [
+      {
+        "code": "deprecated-persist-keys",
+        "key": "name",
+        "message": "#@ persist source \"daily\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written. This will fail the load in a future release",
+        "model": "cti.malloy",
+        "outcome": "deprecated",
+        "rewrite": "write `#(materialize) name=\"cti_daily\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "route": "@",
+        "subject": "daily"
+      },
+      {
+        "code": "deprecated-persist-keys",
+        "key": "name",
+        "message": "#@ persist source \"rollup\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written. This will fail the load in a future release",
+        "model": "cti.malloy",
+        "outcome": "deprecated",
+        "rewrite": "write `#(materialize) name=\"cti_rollup\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "route": "@",
+        "subject": "rollup"
+      }
+    ],
     "builds": [
       {
         "connectionName": "orders_pg",
@@ -17,7 +37,10 @@
         ]
       }
     ],
-    "droppedPersistSources": [],
+    "kinds": {
+      "daily@<hammer>/cti/cti.malloy": "persist",
+      "rollup@<hammer>/cti/cti.malloy": "persist"
+    },
     "materializePlans": {},
     "rollupPlans": {},
     "sourceGateOutcomes": {
@@ -36,7 +59,6 @@
     }
   },
   "rollupsKeepingGates": [],
-  "rollupsOverStoredBase": [],
   "wirePlan": {
     "graphs": [
       {
@@ -63,8 +85,7 @@
     "sources": {
       "daily@<hammer>/cti/cti.malloy": {
         "annotationFields": {
-          "name": "cti_daily",
-          "storage": "lake"
+          "name": "cti_daily"
         },
         "columns": [
           {
@@ -84,6 +105,12 @@
         "origin": "persist",
         "preaggregate": null,
         "queryMetadata": null,
+        "reads": [
+          {
+            "connectionName": "orders_pg",
+            "table": "public.cti_orders"
+          }
+        ],
         "refresh": null,
         "sourceEntityId": "e65255304b213b45b04d9021f7bce7502de93d2f49b6f8ca33b364b6206fd293",
         "sourceID": "daily@<hammer>/cti/cti.malloy",
@@ -91,8 +118,7 @@
       },
       "rollup@<hammer>/cti/cti.malloy": {
         "annotationFields": {
-          "name": "cti_rollup",
-          "storage": "lake"
+          "name": "cti_rollup"
         },
         "columns": [
           {
@@ -108,6 +134,12 @@
         "origin": "persist",
         "preaggregate": null,
         "queryMetadata": null,
+        "reads": [
+          {
+            "connectionName": "orders_pg",
+            "table": "public.cti_orders"
+          }
+        ],
         "refresh": null,
         "sourceEntityId": "40f5f840284ecb473274db7715d9d756feb8ff569add70721df0c8653074be25",
         "sourceID": "rollup@<hammer>/cti/cti.malloy",

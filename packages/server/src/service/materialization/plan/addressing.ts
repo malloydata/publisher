@@ -6,8 +6,7 @@
  * order Malloy's `getBuildTargets` reports, the build target each source maps
  * onto, the content address (`sourceEntityId`) every plan, build and serve
  * path agrees on, the compiler's own key, and the connection digests both are
- * hashed with. The one place an address is computed. Split out of
- * build_plan.ts; behaviour unchanged.
+ * hashed with. The one place an address is computed.
  */
 
 import type {
@@ -18,52 +17,31 @@ import type {
    UnbuildableSource,
 } from "@malloydata/malloy";
 import { makeDigest } from "@malloydata/malloy";
+import { errorCodeOf } from "../../../error_code";
+import { tableNamesFoldCase } from "../domain/storage_table_path";
+import { tableNamesMeet } from "../domain/table_name";
+import { deriveAnnotationFields } from "./persist_source_fields";
+import type { SourceBuild } from "../domain/compiled_build_plan";
+import { targetUpstreams } from "./table_reads";
+import { sourceReads } from "../../governance/ir/source_reads";
 import {
-   getPersistAddressIncludesDestination,
-   getPersistStorageMode,
-} from "../../../config";
-import { resolvePartitionColumns } from "./persist_partition";
-import {
-   declaredStorage,
-   deriveAnnotationFields,
-} from "./persist_source_fields";
-
-/**
- * One connection's persist sources in the order they build, from Malloy's
- * `Runtime.getBuildTargets`: every source on every table, the tables a source
- * reads before it. Sources whose SQL does not compile on their own come last;
- * they have no table, and are refused per source like any other.
- *
- * Holds sourceIDs, resolved against a plan's `sources` when walked, so a
- * pre-aggregation companion that reaches an author's persisted source walks
- * the author's own `PersistSource` for it.
- */
-export interface SourceBuild {
-   connectionName: string;
-   /** sourceIDs, dependencies first; the sources of one table are adjacent */
-   order: string[];
-   /**
-    * sourceID -> the sourceIDs on the tables it reads. Sources on one table
-    * read none of each other: an extension is its base's table, not a reader
-    * of it. An unbuildable source lists none.
-    */
-   dependsOn: Record<string, string[]>;
-}
+   type UpstreamSchemaReadings,
+   type UpstreamTableSchema,
+   upstreamSchemaFold,
+   upstreamSchemasOf,
+} from "../domain/upstream_schemas";
 
 /** Project Malloy's targets for one connection into a {@link SourceBuild}. */
-export function sourceBuildOf(
+function sourceBuildOf(
    build: ConnectionBuild,
    unbuildable: UnbuildableSource[],
 ): SourceBuild {
    const order: string[] = [];
    const dependsOn: Record<string, string[]> = {};
    for (const target of build.targets) {
-      const reads = target.dependsOn.flatMap((t) =>
-         t.sources.map((s) => s.sourceID),
-      );
       for (const source of target.sources) {
          order.push(source.sourceID);
-         dependsOn[source.sourceID] = reads;
+         dependsOn[source.sourceID] = targetUpstreams(source, target);
       }
    }
    // Malloy reports an unbuildable source without the tables it reads.
@@ -145,13 +123,59 @@ export function isUnkeyable(source: PersistSource): boolean {
 }
 
 /**
+ * Give `source`, a source the planner reads in its own model's compile, the
+ * build target a generated companion's build source for it came back with,
+ * or the reason that compile could not key it: as {@link plannedSources}
+ * registers the sources Malloy's own walk returns, so {@link buildTargetOf}
+ * and {@link isUnkeyable} answer for it. Its address is computed from the
+ * target's SQL, so it is the address the build source would have.
+ */
+export function attachBuildTarget(
+   source: PersistSource,
+   attached: { target: BuildTarget } | { unkeyable: string },
+): void {
+   const forced = forcedUnkeyable?.(source);
+   const built = forced !== undefined ? { unkeyable: forced } : attached;
+   if ("target" in built) {
+      buildTargets.set(source, built.target);
+      unkeyable.delete(source);
+   } else {
+      unkeyable.set(source, built.unkeyable);
+      buildTargets.delete(source);
+   }
+}
+
+/**
  * Test doubles' chosen addresses, keyed by their TARGET. A fake target names
- * the address its fixture asserts, where a real one is hashed; a partitioned
- * source still folds its layout over it (see {@link computeSourceEntityId}),
- * so a partition regression is not hidden. Set only by
+ * the address its fixture asserts, where a real one is hashed; a source with a
+ * fold in its address still folds it over the chosen one (see
+ * {@link computeSourceEntityId}), so a regression there is not hidden. Set only by
  * `test_helpers/materialization_test_fixtures`, never on a real target.
  */
 const testAddresses = new WeakMap<BuildTarget, string>();
+
+/**
+ * A test seam: a source this names is attached as one Malloy could not key,
+ * with the problem it returns, wherever its build target is attached, so a
+ * spec can prove that one unkeyable source of a shape nobody has found yet
+ * never fails a whole run. Undefined (the default) forces nothing.
+ *
+ * It forces the run's compile only, not the plan's. So a forced source whose
+ * SQL is identical to a sibling's makes the plan and the run address that
+ * sibling differently (the {@link foldDistinctTableNames} fold drops), which
+ * yields an orphan table and a NOT_BUILT sibling that production cannot produce.
+ * Give a forced source SQL of its own.
+ */
+let forcedUnkeyable:
+   | ((source: PersistSource) => string | undefined)
+   | undefined;
+
+/** See {@link forcedUnkeyable}. For tests only; pass undefined to clear it. */
+export function forceUnkeyableForTests(
+   force: ((source: PersistSource) => string | undefined) | undefined,
+): void {
+   forcedUnkeyable = force;
+}
 
 /** See {@link testAddresses}. For test fixtures only. */
 export function setTestAddressForTarget(
@@ -190,7 +214,7 @@ export function buildTargetOf(
 
 /**
  * The SQL `source`'s table is keyed by: the target's fully inlined `sql`, with
- * no manifest substitution, so it describes what the source computes whatever
+ * no compiler manifest substitution, so it describes what the source computes whatever
  * else has been built.
  */
 export function addressSQL(
@@ -234,7 +258,20 @@ export function presentAs(
    if (target !== undefined) buildTargets.set(presented, target);
    const problem = unkeyable.get(source);
    if (problem !== undefined) unkeyable.set(presented, problem);
+   presentedSourceIDs.set(presented, source.sourceID);
    return presented;
+}
+
+/** Each presented source's own sourceID ({@link presentAs}). */
+const presentedSourceIDs = new WeakMap<PersistSource, string>();
+
+/**
+ * The sourceID `source` was compiled under, when {@link presentAs} presents
+ * it under another (a `#(materialize)` build source's `<src>__mat@…`, which
+ * a downstream compiled over its table names), else undefined.
+ */
+export function compiledSourceIDOf(source: PersistSource): string | undefined {
+   return presentedSourceIDs.get(source);
 }
 
 /** `build` with each sourceID `rename` maps replaced, everywhere it appears. */
@@ -271,31 +308,18 @@ export function withoutSourceIDs(
    };
 }
 
-/** Record `source`'s target on `parts`, when it has one (an unkeyable source has none). */
-export function recordTarget(
-   parts: { targets: Record<string, BuildTarget> },
-   sourceID: string,
+/** `source`'s build target, when it has one (an unkeyable source has none). */
+export function plannedTargetOf(
    source: PersistSource,
-): void {
-   const target = buildTargets.get(source);
-   if (target !== undefined) parts.targets[sourceID] = target;
-}
-
-/** The sources of `build` in build order, skipping any absent from `sources`. */
-export function* sourcesInBuildOrder(
-   build: SourceBuild,
-   sources: Record<string, PersistSource>,
-): Iterable<PersistSource> {
-   for (const sourceID of build.order) {
-      const source = sources[sourceID];
-      if (source) yield source;
-   }
+): BuildTarget | undefined {
+   return buildTargets.get(source);
 }
 
 /**
  * The sourceEntityId for a persist source: a stable content address of its
  * connection identity and canonical SQL. The only place the publisher derives
- * the id, so planning, build and serve-time manifest resolution all agree.
+ * the id, so planning, build and serve-time run manifest resolution all
+ * agree.
  *
  * The connection digest is fingerprint-aware (see applyConnectionFingerprint in
  * connection.ts), so ids survive credential rotation.
@@ -304,6 +328,15 @@ export function computeSourceEntityId(
    source: PersistSource,
    connectionDigests: Record<string, string>,
    target?: BuildTarget,
+   /** The plan's {@link TableFolds}; absent, nothing is folded. */
+   tableFolds?: TableFolds,
+   /**
+    * The plan's readings of the tables its sources read
+    * (`CompiledBuildPlan.upstreamSchemas`); absent, none is folded. Pass it
+    * wherever a plan's source is addressed, so a retyped upstream moves the
+    * address everywhere at once.
+    */
+   upstreamSchemas?: UpstreamSchemaReadings,
 ): string {
    // The target's `sql` is load-bearing: this address keys the covered_through
    // ledger (incremental_build.ts), so it must describe WHAT the source
@@ -312,39 +345,148 @@ export function computeSourceEntityId(
    // must not move it either (fact 1 in incremental_compiler_contract.spec.ts).
    //
    // Hashed the way the compiler hashes a BuildID (`makeDigest(digest, sql)`)
-   // over `addressText`: the target's `sql`, plus the `partition=` layout and,
-   // with PUBLISHER_PERSIST_ADDRESS_INCLUDES_DESTINATION on, the `storage=`
-   // destination. With neither, it equals the target's own `buildId`
-   // (build_targets_address_equality pins that); otherwise the two differ and
-   // `manifestForCompiler` carries an entry under both. The digest stays the
-   // caller's, so the same SQL on another connection is another table.
+   // over `addressText`: the target's `sql`, plus its folds. With none, it
+   // equals the target's own `buildId` (build_targets_address_equality pins
+   // that); otherwise the two differ and `manifestForCompiler` carries an
+   // entry under both. The digest stays the caller's, so the same SQL on
+   // another connection is another table.
+   //
+   // The upstream fold names each table the build reads with its columns'
+   // native types (domain/upstream_schemas.ts), so a column retyped upstream,
+   // which leaves the SQL as it was, still re-addresses the table.
    const resolved = buildTargetOf(source, target);
+   const fold = tableFolds?.[source.sourceID];
+   const upstream = upstreamFoldOf(source, upstreamSchemas, resolved.sql);
    const chosen = testAddresses.get(resolved);
    if (chosen !== undefined) {
-      const layout = addressText(source, "");
+      const layout = addressText("", fold, upstream);
       return layout === "" ? chosen : makeDigest(chosen, layout);
    }
-   return makeDigest(
-      connectionDigests[source.connectionName],
-      addressText(source, resolved.sql),
-   );
+   const digest = connectionDigests[source.connectionName];
+   // A connection that did not resolve has no digest. Hashed as undefined,
+   // every such connection's sources with one SQL would share one address,
+   // so the source has none: not built, answered live.
+   if (digest === undefined) throw new ConnectionUnresolvedError(source);
+   return makeDigest(digest, addressText(resolved.sql, fold, upstream));
+}
+
+/** `err`'s code, when it names more than its class (`errorCodeOf`). */
+function codeOf(err: unknown): { code?: string } {
+   const code = errorCodeOf(err);
+   return code === "Error" ? {} : { code };
+}
+
+/** {@link AddressSharedAcrossConnectionsError}'s code. */
+const ADDRESS_SHARED_ACROSS_CONNECTIONS = "address_shared_across_connections";
+
+/** The code of a source withheld for what it reads ({@link planAddresses}). */
+const UPSTREAM_ADDRESS_SHARED_ACROSS_CONNECTIONS =
+   "upstream_address_shared_across_connections";
+
+/** A planned source's recorded {@link UnaddressableSource}, thrown again. */
+class UnaddressableError extends Error {
+   readonly code?: string;
+   constructor(recorded: { unaddressable: string; code?: string }) {
+      super(recorded.unaddressable);
+      if (recorded.code !== undefined) this.code = recorded.code;
+   }
+}
+
+/**
+ * A source whose connection has no digest (it did not resolve), so it has no
+ * content address: it is not built and is answered live.
+ */
+class ConnectionUnresolvedError extends Error {
+   readonly code = "connection_unresolved";
+   constructor(source: PersistSource) {
+      super(
+         `'${source.name}' has no content address: its connection ` +
+            `'${source.connectionName}' did not resolve, so it is not built ` +
+            `and is answered live`,
+      );
+   }
+}
+
+/**
+ * A source whose content address, or the key the compiler files its table
+ * under, a source on another connection shares: one host fingerprint for
+ * several connections makes identical SQL on each one address. A table at
+ * that address holds one connection's rows, and Malloy substitutes a table
+ * by its key alone, never by connection, so neither source is given an
+ * address: neither is built or served, and both are answered live.
+ */
+class AddressSharedAcrossConnectionsError extends Error {
+   readonly code = ADDRESS_SHARED_ACROSS_CONNECTIONS;
+   constructor(source: PersistSource, connections: readonly string[]) {
+      super(
+         `'${source.name}' has no content address: a source on another ` +
+            `connection (${connections.map((c) => `'${c}'`).join(", ")}) ` +
+            `compiles to the same address, so no stored table is told apart ` +
+            `by connection; it is not built and is answered live`,
+      );
+   }
+}
+
+/**
+ * What `source`'s address folds in from `readings`: its `reads` with each
+ * table's reading. Undefined when its tables cannot be known, which keeps
+ * the address its SQL gives it.
+ */
+function upstreamFoldOf(
+   source: PersistSource,
+   readings: UpstreamSchemaReadings | undefined,
+   /** The target's SQL: the columns it names are the ones folded. */
+   sql: string,
+): string | undefined {
+   if (!readings) return undefined;
+   return upstreamSchemaFold(upstreamTablesOf(source), readings, sql);
+}
+
+/** Each source's `reads`, walked once: a compiled source never changes. */
+const readsBySource = new WeakMap<
+   PersistSource,
+   { reads: ReturnType<typeof sourceReads> }
+>();
+
+/** {@link sourceReads} of `source`, memoized. */
+export function upstreamTablesOf(
+   source: PersistSource,
+): ReturnType<typeof sourceReads> {
+   let known = readsBySource.get(source);
+   if (!known) {
+      known = { reads: sourceReads(source) };
+      readsBySource.set(source, known);
+   }
+   return known.reads;
+}
+
+/**
+ * The tables `source`'s build reads with their readings, as its manifest
+ * entry records them; undefined when its address folded none.
+ */
+export function upstreamSchemasOfSource(
+   source: PersistSource,
+   readings: UpstreamSchemaReadings | undefined,
+): UpstreamTableSchema[] | undefined {
+   if (!readings) return undefined;
+   return upstreamSchemasOf(upstreamTablesOf(source), readings);
 }
 
 /**
  * The key the compiler itself files a source's table under: its target's
  * `buildId`, which the compiler computed and looks tables up by. Like
- * {@link computeSourceEntityId} but without the partition layout, so for a
- * partitioned source the two differ and a manifest handed to the compiler
- * carries the entry under both (see `manifestForCompiler`).
+ * {@link computeSourceEntityId} but without what {@link addressText} folds in
+ * (a distinct `name=`, its upstream schemas), so for a source that has
+ * one the two differ and a manifest handed to the compiler carries the entry
+ * under both (see `manifestForCompiler`). Sources folded apart share one
+ * compiler key, whose entry is then either of their tables: the same rows.
  *
- * `connectionDigests` is unused: the target's key was computed under the
- * runtime's own digests, for the same connections Publisher resolves
- * (`build_targets_address_equality` pins the two forms equal). Kept so the
- * signature, and its callers, are unchanged.
+ * The target's key was computed under the runtime's own digests, for the
+ * same connections Publisher resolves (`build_targets_address_equality` pins
+ * the two forms equal).
  */
 export function compilerBuildId(
    source: PersistSource,
-   _connectionDigests: Record<string, string>,
    target?: BuildTarget,
 ): string {
    const resolved = buildTargetOf(source, target);
@@ -352,54 +494,471 @@ export function compilerBuildId(
 }
 
 /**
- * The storage destination folded into `source`'s address, or undefined: the
- * destination it declares with `storage=`, when
- * `PUBLISHER_PERSIST_ADDRESS_INCLUDES_DESTINATION` is on and
- * `PERSIST_STORAGE_MODE` is not `off` (off, `storage=` is inert and the source
- * builds colocated). Undefined for every colocated source, so turning the
- * switch on moves no colocated address (materialization v2's P12).
- */
-export function addressDestination(source: PersistSource): string | undefined {
-   if (!getPersistAddressIncludesDestination()) return undefined;
-   if (getPersistStorageMode() === "off") return undefined;
-   try {
-      return declaredStorage(source);
-   } catch {
-      // An unreadable annotation addresses as colocated, as partition does.
-      return undefined;
-   }
-}
-
-/**
  * Fold what the target's `sql` cannot carry into the text a source's address
- * is computed from: its `partition=` layout, and (P12, behind a switch) the
- * storage destination it builds into. The target's `sql` carries no
- * annotation bytes, so without this a `partition=` change would be skipped as
- * unchanged and the table would keep the old layout, and a source moved to
- * `storage=` would keep its colocated address (#7087).
+ * is computed from: the author's `name=` where another source of the same
+ * build names another table ({@link foldDistinctTableNames}). The target's
+ * `sql` carries no annotation bytes, so without this two `name=`s on one
+ * build would get one table.
  *
- * Derived here rather than passed in so every caller agrees
- * (`build_targets_address_equality` pins it). Nothing to fold appends
+ * The table fold is the plan's, which every caller addressing a plan's
+ * source passes. Nothing to fold appends
  * nothing, keeping such addresses stable; a change moves the address once,
  * which is the rebuild the author asked for.
  */
-export function addressText(source: PersistSource, sql: string): string {
-   let columns: string[] = [];
-   try {
-      const resolved = resolvePartitionColumns(
-         source,
-         deriveAnnotationFields(source),
-      );
-      // A refusal contributes nothing: such a source cannot build at all.
-      if (resolved.ok) columns = resolved.columns;
-   } catch {
-      // An unreadable annotation addresses as unpartitioned.
-   }
+export function addressText(
+   sql: string,
+   /** The source's entry in its plan's {@link TableFolds}. */
+   tableFold?: string,
+   /** What its upstream tables' readings fold in (upstreamSchemaFold). */
+   upstream?: string,
+): string {
    let text = sql;
-   if (columns.length > 0) text += `\n-- partitioned by: ${columns.join(", ")}`;
-   const destination = addressDestination(source);
-   if (destination !== undefined) text += `\n-- stored in: ${destination}`;
+   if (tableFold) text += `\n-- table: ${tableFold}`;
+   if (upstream) text += `\n-- upstream schemas: ${upstream}`;
    return text;
+}
+
+/**
+ * What {@link foldDistinctTableNames} folds into each moved source's address,
+ * by sourceID: its name's identity, and its stored columns where projections
+ * differ. A source not listed keeps its plain address. Carried on the plan
+ * (`CompiledBuildPlan.tableFolds`) and handed to every
+ * {@link computeSourceEntityId} that addresses a plan's source.
+ */
+export type TableFolds = Readonly<Record<string, string>>;
+
+/**
+ * Each planned source's content address, its table fold applied, by
+ * sourceID, or why it cannot be addressed (it is refused on its own path).
+ * Computed once, over the whole plan, once its folds are decided
+ * (`CompiledBuildPlan.addresses`).
+ */
+export type PlanAddresses = Readonly<
+   Record<string, string | UnaddressableSource>
+>;
+
+/** Why a planned source has no address ({@link PlanAddresses}). */
+interface UnaddressableSource {
+   unaddressable: string;
+   /** Why, as a code a log may carry (`errorCodeOf`). */
+   code?: string;
+   /**
+    * The keys it would have had (its address and its compiler key), when it
+    * lost them to a source on another connection sharing one
+    * ({@link AddressSharedAcrossConnectionsError}). No manifest handed to
+    * the compiler holds an entry under one ({@link withheldKeysOf}).
+    */
+   withheld?: readonly string[];
+}
+
+/** {@link PlanAddresses} for `plan`. */
+export function planAddresses(plan: {
+   tables: Readonly<
+      Record<string, { source: PersistSource; target?: BuildTarget }>
+   >;
+   connectionDigests: Record<string, string>;
+   tableFolds?: TableFolds;
+   upstreamSchemas?: UpstreamSchemaReadings;
+   /**
+    * Sources the compiler still keys that the plan left out before
+    * addressing (a failed `#@ persist` leg's): they hold keys too, so a
+    * planned source sharing one with another connection's is withheld.
+    */
+   alsoKeyed?: Readonly<
+      Record<string, { source: PersistSource; target?: BuildTarget }>
+   >;
+   /** The plan's build edges, so a downstream of a withheld source is too. */
+   builds?: readonly {
+      dependsOn: Readonly<Record<string, readonly string[]>>;
+   }[];
+}): PlanAddresses {
+   const addresses: Record<string, string | UnaddressableSource> = {};
+   // Each key (an address, a compiler key) with the connections whose
+   // sources it keys.
+   const keyed = new Map<string, Set<string>>();
+   const keysOf: Record<string, string[]> = {};
+   for (const [sourceID, { source, target }] of Object.entries(plan.tables)) {
+      try {
+         const address = computeSourceEntityId(
+            source,
+            plan.connectionDigests,
+            target,
+            plan.tableFolds,
+            plan.upstreamSchemas,
+         );
+         addresses[sourceID] = address;
+         const keys = [address];
+         try {
+            const key = compilerBuildId(source, target);
+            if (key !== address) keys.push(key);
+         } catch {
+            // No compiler key: Malloy files no table for it.
+         }
+         keysOf[sourceID] = keys;
+         for (const key of keys) {
+            const connections = keyed.get(key) ?? new Set<string>();
+            connections.add(source.connectionName);
+            keyed.set(key, connections);
+         }
+      } catch (err) {
+         addresses[sourceID] = {
+            unaddressable: err instanceof Error ? err.message : String(err),
+            ...codeOf(err),
+         };
+      }
+   }
+   for (const { source, target } of Object.values(plan.alsoKeyed ?? {})) {
+      const keys: string[] = [];
+      try {
+         keys.push(
+            computeSourceEntityId(
+               source,
+               plan.connectionDigests,
+               target,
+               plan.tableFolds,
+               plan.upstreamSchemas,
+            ),
+         );
+      } catch {
+         // No address: only its compiler key, if any.
+      }
+      try {
+         keys.push(compilerBuildId(source, target));
+      } catch {
+         // Malloy files no table for it.
+      }
+      for (const key of keys) {
+         const connections = keyed.get(key) ?? new Set<string>();
+         connections.add(source.connectionName);
+         keyed.set(key, connections);
+      }
+   }
+   // A key two connections' sources share names neither one's table: every
+   // source keyed by it loses its address.
+   for (const [sourceID, keys] of Object.entries(keysOf)) {
+      const shared = keys.filter((k) => keyed.get(k)!.size > 1);
+      if (shared.length === 0) continue;
+      const { source } = plan.tables[sourceID];
+      const others = new Set<string>();
+      for (const k of shared) {
+         for (const c of keyed.get(k)!) {
+            if (c !== source.connectionName) others.add(c);
+         }
+      }
+      addresses[sourceID] = {
+         unaddressable: new AddressSharedAcrossConnectionsError(
+            source,
+            [...others].sort(),
+         ).message,
+         code: ADDRESS_SHARED_ACROSS_CONNECTIONS,
+         withheld: keys,
+      };
+   }
+   withholdDownstreams(plan, addresses, keysOf);
+   return addresses;
+}
+
+/**
+ * Withhold, in `addresses`, every source that reads a withheld source,
+ * transitively along the plan's build edges, and every source keyed by a key
+ * a withheld source holds. A downstream's own address is its alone, but its
+ * build reads an upstream no table of its own backs, and a table at its
+ * address may have been built from another connection's rows before this
+ * rule: so it is never built or served, and answers live.
+ */
+function withholdDownstreams(
+   plan: {
+      tables: Readonly<Record<string, { source: PersistSource }>>;
+      builds?: readonly {
+         dependsOn: Readonly<Record<string, readonly string[]>>;
+      }[];
+   },
+   addresses: Record<string, string | UnaddressableSource>,
+   keysOf: Readonly<Record<string, string[]>>,
+): void {
+   const upstreamsOf = new Map<string, Set<string>>();
+   for (const build of plan.builds ?? []) {
+      for (const [id, ups] of Object.entries(build.dependsOn)) {
+         const set = upstreamsOf.get(id) ?? new Set<string>();
+         for (const u of ups) set.add(u);
+         upstreamsOf.set(id, set);
+      }
+   }
+   const isWithheld = (id: string) => {
+      const a = addresses[id];
+      return typeof a === "object" && a.withheld !== undefined;
+   };
+   const withheldKeys = new Set<string>();
+   for (const id of Object.keys(addresses)) {
+      if (isWithheld(id)) for (const k of keysOf[id] ?? []) withheldKeys.add(k);
+   }
+   let changed = withheldKeys.size > 0;
+   while (changed) {
+      changed = false;
+      for (const [sourceID, keys] of Object.entries(keysOf)) {
+         if (isWithheld(sourceID)) continue;
+         const readsWithheld = [...(upstreamsOf.get(sourceID) ?? [])].some(
+            isWithheld,
+         );
+         if (!readsWithheld && !keys.some((k) => withheldKeys.has(k))) {
+            continue;
+         }
+         const { source } = plan.tables[sourceID];
+         addresses[sourceID] = {
+            unaddressable:
+               `'${source.name}' has no content address: it reads, or ` +
+               `shares a table with, a source whose address a source on ` +
+               `another connection shares; it is not built and is answered live`,
+            code: UPSTREAM_ADDRESS_SHARED_ACROSS_CONNECTIONS,
+            withheld: keys,
+         };
+         for (const k of keys) withheldKeys.add(k);
+         changed = true;
+      }
+   }
+}
+
+const withheldByPlan = new WeakMap<object, ReadonlySet<string>>();
+
+/**
+ * Every key a plan withheld from a source because a source on another
+ * connection shares it ({@link UnaddressableSource.withheld}): no manifest
+ * handed to the compiler, a build's or a serve's, may hold an entry under
+ * one, since Malloy would substitute it for every source it keys.
+ */
+export function withheldKeysOf(
+   addresses: PlanAddresses | undefined,
+): ReadonlySet<string> {
+   if (!addresses) return new Set();
+   let known = withheldByPlan.get(addresses);
+   if (!known) {
+      const keys = new Set<string>();
+      for (const address of Object.values(addresses)) {
+         if (typeof address !== "string") {
+            for (const k of address.withheld ?? []) keys.add(k);
+         }
+      }
+      known = keys;
+      withheldByPlan.set(addresses, known);
+   }
+   return known;
+}
+
+/** `entries` less every key in `withheld`; unchanged when it holds none. */
+export function withoutWithheldKeys<T>(
+   entries: Readonly<Record<string, T>>,
+   withheld: ReadonlySet<string>,
+): Readonly<Record<string, T>> {
+   if (withheld.size === 0) return entries;
+   if (!Object.keys(entries).some((k) => withheld.has(k))) return entries;
+   return Object.fromEntries(
+      Object.entries(entries).filter(([k]) => !withheld.has(k)),
+   );
+}
+
+/**
+ * The content address of `source`, planned at `sourceID`, as its plan
+ * recorded it ({@link PlanAddresses}): the address a build, a key check or
+ * a manifest lookup keys the table by. A plan that recorded none (one a spec
+ * assembles), a table it could not address, a source that is not the table
+ * planned at `sourceID`, or a `target` other than that table's own is
+ * addressed here, as {@link computeSourceEntityId} addresses it over `target`
+ * (absent, the compile's own lookup), so a failure throws its own error.
+ */
+export function plannedAddressOf(
+   plan: {
+      tables: Readonly<
+         Record<
+            string,
+            { source: PersistSource; target?: BuildTarget } | undefined
+         >
+      >;
+      connectionDigests: Record<string, string>;
+      tableFolds?: TableFolds;
+      upstreamSchemas?: UpstreamSchemaReadings;
+      addresses?: PlanAddresses;
+   },
+   sourceID: string,
+   source: PersistSource,
+   target?: BuildTarget,
+): string {
+   const table = plan.tables[sourceID];
+   const planned =
+      table?.source === source &&
+      (target === undefined || target === table.target)
+         ? plan.addresses?.[sourceID]
+         : undefined;
+   if (typeof planned === "string") return planned;
+   // Withheld for a connection that shares it: recomputed, it would be the
+   // shared address again.
+   if (planned?.withheld) throw new UnaddressableError(planned);
+   const address = computeSourceEntityId(
+      source,
+      plan.connectionDigests,
+      target,
+      plan.tableFolds,
+      plan.upstreamSchemas,
+   );
+   if (withheldKeysOf(plan.addresses).has(address)) {
+      throw new AddressSharedAcrossConnectionsError(source, []);
+   }
+   return address;
+}
+
+/**
+ * The content address of the plan's source `sourceID`, read from its
+ * {@link PlanAddresses}. A source that cannot be addressed throws why.
+ */
+export function planAddressOf(
+   plan: { addresses: PlanAddresses },
+   sourceID: string,
+): string {
+   const address = plan.addresses[sourceID];
+   if (typeof address === "string") return address;
+   if (address) throw new UnaddressableError(address);
+   throw new Error(`'${sourceID}' has no planned address`);
+}
+
+/**
+ * Give each author `name=` its own table: two sources that compile to one
+ * build (one address, say gated differently at read) but name different
+ * tables are each addressed with their name folded in, so every plan, build,
+ * manifest and bind path keys two tables. A source with no `name=` of its
+ * own (a defaulted readable name, a rollup) names no table: it never moves,
+ * keeping the plain address and its own readable table, and beside a source
+ * that does name one it is still told apart, so the named source moves to an
+ * address of its own (a defaulted name is Publisher's table, a `name=` the
+ * author's; see hasAuthorTableName). Only an address whose sources all name
+ * one table, or all name none, keeps every source on the plain address: the
+ * same source reached from two models, or identical SQL with no `name=`.
+ *
+ * So only an address that held sources naming different tables moves, and
+ * the result does not depend on build order. A source moves when a
+ * same-build source naming another table is added or removed, so its table
+ * is rebuilt once then.
+ *
+ * Names are compared as persistTableTarget compares them: case folded where
+ * the destination folds it, and two names that may be one table
+ * ({@link tableNamesMeet}: `main.t` and `t`) are one, so they are never
+ * split onto two addresses writing it; `s1.t` and `s2.t` are two.
+ *
+ * Decided over the package's whole plan, before any source is refused, and
+ * carried on the plan, so a plan less its refused sources keeps the
+ * addresses.
+ */
+export function foldDistinctTableNames(plan: {
+   tables: Readonly<
+      Record<
+         string,
+         {
+            source: PersistSource;
+            target?: BuildTarget;
+            rollup?: { namespace?: string; prefix?: string };
+            materialize?: { nameDefaulted?: true };
+         }
+      >
+   >;
+   connectionDigests: Record<string, string>;
+}): TableFolds {
+   const groups = new Map<
+      string,
+      {
+         sourceID: string;
+         name: string;
+         defaulted: boolean;
+      }[]
+   >();
+   for (const [sourceID, table] of Object.entries(plan.tables)) {
+      const { source } = table;
+      let address: string;
+      try {
+         address = computeSourceEntityId(
+            source,
+            plan.connectionDigests,
+            table.target,
+         );
+      } catch {
+         continue; // Unaddressable: refused on its own path.
+      }
+      // A rollup's table is told apart by its container (its `name=`'s, or
+      // its base's) and its `name=` leaf, the prefix of its readable name:
+      // one grain placed in two containers, or named by two leaves, is two
+      // tables, never one written twice. Joined without dots, so the
+      // author-name rule of containers that meet never merges two of them.
+      const placed = table.rollup;
+      const declared = placed
+         ? placed.namespace !== undefined || placed.prefix !== undefined
+            ? `rollup:${[placed.namespace ?? "", placed.prefix ?? ""].join("\u0000").replace(/\./g, "\u0001")}`
+            : undefined
+         : deriveAnnotationFields(source).name?.trim();
+      const materialize = table.materialize;
+      const defaulted = materialize ? !!materialize.nameDefaulted : !declared;
+      const group = groups.get(address) ?? [];
+      group.push({
+         sourceID,
+         // As persistTableTarget compares names: case folded where the
+         // destination folds it, so `T` and `t` are one table there.
+         name: tableNamesFoldCase(source.dialectName)
+            ? (declared ?? "").toLowerCase()
+            : (declared ?? ""),
+         defaulted,
+      });
+      groups.set(address, group);
+   }
+   const folds: Record<string, string> = {};
+   for (const group of groups.values()) {
+      const tables = tableClusters(
+         group.filter((m) => !m.defaulted).map((m) => m.name),
+      );
+      const nameOf = (m: (typeof group)[number]) =>
+         m.defaulted ? "" : tables.get(m.name)!;
+      if (new Set(group.map(nameOf)).size < 2) continue;
+      for (const member of group) {
+         const key = nameOf(member);
+         if (key) folds[member.sourceID] = key;
+      }
+   }
+   return folds;
+}
+
+/**
+ * Each written name's table, as the smallest name of the names that are one
+ * table with it: names merge only where every pair of them meets
+ * ({@link tableNamesMeet}). `main.t` and `t` are one table, and `s1.t` and
+ * `s2.t` two. A name that meets two names which do not meet each other (a
+ * bare `t` beside `s1.t` and `s2.t`) merges with none: it is left on an
+ * address of its own, for the collision check to refuse, so it never stands
+ * for either of them and leaves the other unwritten.
+ */
+function tableClusters(names: string[]): Map<string, string> {
+   const distinct = [...new Set(names)].sort();
+   // A name whose every meeting name meets every other: only it may merge.
+   const settled = new Set(
+      distinct.filter((n) => {
+         const near = distinct.filter((m) => m !== n && tableNamesMeet(n, m));
+         return near.every((a, i) =>
+            near.slice(i + 1).every((b) => tableNamesMeet(a, b)),
+         );
+      }),
+   );
+   const root = new Map(distinct.map((n) => [n, n]));
+   const find = (n: string): string => {
+      const r = root.get(n)!;
+      return r === n ? n : find(r);
+   };
+   for (let i = 0; i < distinct.length; i++) {
+      for (let j = i + 1; j < distinct.length; j++) {
+         const [x, y] = [distinct[i], distinct[j]];
+         // Both settled: every component is then a set of names that all
+         // meet one another.
+         if (!settled.has(x) || !settled.has(y) || !tableNamesMeet(x, y)) {
+            continue;
+         }
+         const [a, b] = [find(x), find(y)];
+         if (a !== b) root.set(a < b ? b : a, a < b ? a : b);
+      }
+   }
+   return new Map(distinct.map((n) => [n, find(n)]));
 }
 
 /**

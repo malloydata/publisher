@@ -38,7 +38,7 @@ describe("reportWriteRoute", () => {
    const put = (fail: Error, file: string) =>
       request(app(fail))
          .put(`/api/v0/environments/env/packages/pkg/models/${file}`)
-         .send({ source: "## artifact { layout=grid }\n" });
+         .send({ source: '## artifact { layout="grid" }\n' });
 
    it("answers a write with its status, 201 when the file is new", async () => {
       const controller = {

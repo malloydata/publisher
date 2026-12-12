@@ -1,0 +1,174 @@
+{
+  "droppedPersistSources": [],
+  "internal": {
+    "annotationFindings": [
+      {
+        "code": "materialize-not-built",
+        "message": "#(materialize) on source \"east\" is not built, so the source is served live: the source inherits #@ persist from `all_orders`, so it is already stored as that source's table; put #(materialize) on a source that does not inherit #@ persist, or drop the #@ persist.",
+        "model": "base.malloy",
+        "refused": {
+          "name": "east",
+          "reason": "inherited_persist",
+          "sourceID": "east@<hammer>/mps/base.malloy",
+          "tier": "storage"
+        },
+        "route": "materialize",
+        "subject": "east",
+        "tier": "unservable"
+      }
+    ],
+    "builds": [
+      {
+        "connectionName": "orders_pg",
+        "dependsOn": {
+          "all_orders@<hammer>/mps/base.malloy": [],
+          "east@<hammer>/mps/base.malloy": []
+        },
+        "order": [
+          "all_orders@<hammer>/mps/base.malloy",
+          "east@<hammer>/mps/base.malloy"
+        ]
+      }
+    ],
+    "droppedPersistSources": [],
+    "kinds": {
+      "all_orders@<hammer>/mps/base.malloy": "persist",
+      "east@<hammer>/mps/base.malloy": "persist"
+    },
+    "materializePlans": {},
+    "rollupPlans": {},
+    "sourceGateOutcomes": {
+      "all_orders@<hammer>/mps/base.malloy": {
+        "attributed": true,
+        "classification": "row_level"
+      },
+      "east@<hammer>/mps/base.malloy": {
+        "attributed": true,
+        "classification": "row_level"
+      }
+    },
+    "sourceModelPaths": {
+      "all_orders@<hammer>/mps/base.malloy": "base.malloy",
+      "east@<hammer>/mps/base.malloy": "base.malloy"
+    }
+  },
+  "rollupsKeepingGates": [],
+  "wirePlan": {
+    "graphs": [
+      {
+        "connectionName": "orders_pg",
+        "nodes": [
+          [
+            {
+              "dependsOn": [],
+              "sourceID": "all_orders@<hammer>/mps/base.malloy"
+            },
+            {
+              "dependsOn": [],
+              "sourceID": "east@<hammer>/mps/base.malloy"
+            }
+          ]
+        ]
+      }
+    ],
+    "omittedFiles": [],
+    "omittedSources": [],
+    "refusedSources": {
+      "east@<hammer>/mps/base.malloy": {
+        "message": "#(materialize) on source \"east\" is not built, so the source is served live: the source inherits #@ persist from `all_orders`, so it is already stored as that source's table; put #(materialize) on a source that does not inherit #@ persist, or drop the #@ persist.",
+        "modelPath": "base.malloy",
+        "name": "east",
+        "origin": "persist",
+        "reason": "inherited_persist",
+        "sourceID": "east@<hammer>/mps/base.malloy",
+        "tier": "storage"
+      }
+    },
+    "sources": {
+      "all_orders@<hammer>/mps/base.malloy": {
+        "annotationFields": {
+          "name": "mps_all",
+          "storage": "lake"
+        },
+        "columns": [
+          {
+            "name": "amount",
+            "type": "number"
+          },
+          {
+            "name": "order_date",
+            "type": "date"
+          },
+          {
+            "name": "order_id",
+            "type": "number"
+          },
+          {
+            "name": "region",
+            "type": "string"
+          }
+        ],
+        "connectionName": "orders_pg",
+        "dialect": "duckdb",
+        "freshness": null,
+        "modelPath": "base.malloy",
+        "name": "all_orders",
+        "origin": "persist",
+        "preaggregate": null,
+        "queryMetadata": null,
+        "reads": [
+          {
+            "connectionName": "orders_pg",
+            "table": "public.mps_orders"
+          }
+        ],
+        "refresh": null,
+        "sourceEntityId": "66bb32846e5d71c65d11631aabd91ae23c355c9229c56815daa25ad5f4434499",
+        "sourceID": "all_orders@<hammer>/mps/base.malloy",
+        "sql": "sha256:1ceda337ff976c92"
+      },
+      "east@<hammer>/mps/base.malloy": {
+        "annotationFields": {
+          "name": "mps_all",
+          "storage": "lake"
+        },
+        "columns": [
+          {
+            "name": "amount",
+            "type": "number"
+          },
+          {
+            "name": "order_date",
+            "type": "date"
+          },
+          {
+            "name": "order_id",
+            "type": "number"
+          },
+          {
+            "name": "region",
+            "type": "string"
+          }
+        ],
+        "connectionName": "orders_pg",
+        "dialect": "duckdb",
+        "freshness": null,
+        "modelPath": "base.malloy",
+        "name": "east",
+        "origin": "persist",
+        "preaggregate": null,
+        "queryMetadata": null,
+        "reads": [
+          {
+            "connectionName": "orders_pg",
+            "table": "public.mps_orders"
+          }
+        ],
+        "refresh": null,
+        "sourceEntityId": "66bb32846e5d71c65d11631aabd91ae23c355c9229c56815daa25ad5f4434499",
+        "sourceID": "east@<hammer>/mps/base.malloy",
+        "sql": "sha256:1ceda337ff976c92"
+      }
+    }
+  }
+}

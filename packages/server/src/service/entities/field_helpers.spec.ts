@@ -5,120 +5,77 @@
  * @fileoverview Tests for field_helpers entity classification.
  */
 
-import { describe, test } from "bun:test";
+import { describe, spyOn, test } from "bun:test";
 import assert from "node:assert";
-import type { Field } from "@malloydata/malloy";
+import * as path from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import type { Explore, Field } from "@malloydata/malloy";
+import * as lexerCore from "../malloy_lexer_core";
 import { Runtime, InMemoryURLReader } from "@malloydata/malloy";
 import { DuckDBConnection } from "@malloydata/db-duckdb";
 import { AccessModifierEnum, EntityTypeEnum } from "./internal_types";
 import {
    getAccessModifier,
    getDescriptionFromTags,
+   getDirectTaglines,
    getEntityFromMalloyField,
    inferType,
    isFilePath,
-   isMalloyDefined,
    parseDocAnnotation,
 } from "./field_helpers";
+import { withModelTextCache } from "./model_text";
 
-// Build a minimal Field whose location.range spans the whole docString.
-// Using an `internal.malloy` URL means extractCodeFromEntity reads from
-// the provided docString instead of the filesystem.
-function mockField(name: string, code: string): { field: Field; doc: string } {
-   const lines = code.split("\n");
-   const lastLine = lines.length - 1;
-   const lastChar = lines[lastLine]!.length;
-   const field = {
-      name,
-      location: {
-         url: "file:///internal.malloy",
-         range: {
-            start: { line: 0, character: 0 },
-            end: { line: lastLine, character: lastChar },
-         },
-      },
-   } as unknown as Field;
-   return { field, doc: code };
+describe("inferType (compile-backed)", () => {
+   const MODEL = `source: s is duckdb.sql("select 1 as x, 2 as z, 3 as w") extend {
+  rename: y is x
+  dimension: d is z + 1
+  dimension: \`Major Recall\` is w > 100000
+  dimension: e is '\u{1F600}\u{1F600}\u{1F600}\u{1F600}\u{1F600}\u{1F600}'; dimension: ff is 1
+  dimension: alias_w is w
+  measure: c is count()
 }
+source: q is s -> { group_by: y, g is z + 1 }
+`;
 
-// Minimal Field for inferType: plain atomic non-hidden, non-aggregate,
-// non-explore dimension with no hidden tags and a boolean type.
-function mockDimensionField(
-   name: string,
-   code: string,
-): { field: Field; doc: string } {
-   const { field: base, doc } = mockField(name, code);
-   const field = Object.assign(base as unknown as Record<string, unknown>, {
-      isAtomicField: () => true,
-      isExploreField: () => false,
-      isCalculation: () => false,
-      type: { toString: () => "boolean" },
-      getTaglines: () => [],
-      parentExplore: {
-         // ``isFieldHidden`` reads the parent's taglines; none keeps the field
-         // non-hidden.
-         getTaglines: () => [],
-      },
-   }) as unknown as Field;
-   return { field, doc };
-}
+   async function kinds(source: string): Promise<Record<string, string>> {
+      const url = "file:///internal.malloy";
+      const conn = new DuckDBConnection("duckdb", ":memory:");
+      try {
+         const runtime = new Runtime({
+            urlReader: new InMemoryURLReader(new Map([[url, MODEL]])),
+            connection: conn,
+         });
+         const model = await runtime.getModel(new URL(url));
+         const out: Record<string, string> = {};
+         for (const field of model.getExploreByName(source).allFields) {
+            out[field.name] = inferType(field);
+         }
+         return out;
+      } finally {
+         await conn.close();
+      }
+   }
 
-describe("isMalloyDefined", () => {
-   test("recognizes a plain-identifier dimension definition", () => {
-      const { field, doc } = mockField(
-         "recall_url",
-         "recall_url is concat('https://example.com/', x)",
-      );
-      assert.strictEqual(isMalloyDefined(field, doc), true);
+   test("a raw column and a renamed column are columns", async () => {
+      const s = await kinds("s");
+      assert.strictEqual(s.z, EntityTypeEnum.Column);
+      assert.strictEqual(s.y, EntityTypeEnum.Column);
    });
 
-   test("recognizes a backtick-quoted dimension definition", () => {
-      // Regression: before stripping backticks from the code, the regex
-      // `/Major Recall\s+is/` failed to match "`Major Recall` is …" because
-      // \s+ does not consume the trailing backtick, causing the field to
-      // be misclassified as a column by inferType.
-      const { field, doc } = mockField(
-         "Major Recall",
-         "`Major Recall` is ifnull(`Potentially Affected`, 0) > 100000",
-      );
-      assert.strictEqual(isMalloyDefined(field, doc), true);
+   test("a defined dimension is a dimension, however it is spelled or placed", async () => {
+      const s = await kinds("s");
+      assert.strictEqual(s.d, EntityTypeEnum.Dimension);
+      assert.strictEqual(s["Major Recall"], EntityTypeEnum.Dimension);
+      assert.strictEqual(s.alias_w, EntityTypeEnum.Dimension);
+      // After characters outside the Basic Multilingual Plane on its line.
+      assert.strictEqual(s.ff, EntityTypeEnum.Dimension);
+      assert.strictEqual(s.c, EntityTypeEnum.Measure);
    });
 
-   test("returns false when the name appears only as a bare reference", () => {
-      const { field, doc } = mockField(
-         "Potentially Affected",
-         "`Potentially Affected`",
-      );
-      assert.strictEqual(isMalloyDefined(field, doc), false);
-   });
-});
-
-describe("inferType", () => {
-   test("classifies a backtick-quoted dimension as Dimension (not Column)", () => {
-      // End-to-end path from the bug: `Major Recall` is defined as a
-      // dimension but was being classified as a Column in CI because the
-      // backtick-aware check in isMalloyDefined missed it.
-      const { field, doc } = mockDimensionField(
-         "Major Recall",
-         "`Major Recall` is ifnull(`Potentially Affected`, 0) > 100000",
-      );
-      assert.strictEqual(inferType(field, doc), EntityTypeEnum.Dimension);
-   });
-
-   test("classifies a plain-identifier dimension as Dimension", () => {
-      const { field, doc } = mockDimensionField(
-         "recall_url",
-         "recall_url is concat('https://example.com/', x)",
-      );
-      assert.strictEqual(inferType(field, doc), EntityTypeEnum.Dimension);
-   });
-
-   test("classifies a bare column reference as Column", () => {
-      const { field, doc } = mockDimensionField(
-         "Potentially Affected",
-         "`Potentially Affected`",
-      );
-      assert.strictEqual(inferType(field, doc), EntityTypeEnum.Column);
+   test("a query's output fields are its columns", async () => {
+      const q = await kinds("q");
+      assert.strictEqual(q.y, EntityTypeEnum.Column);
+      assert.strictEqual(q.g, EntityTypeEnum.Column);
    });
 });
 
@@ -395,10 +352,281 @@ source: nums is duckdb.table('t') extend {
    });
 });
 
+// An absolute file URL on every platform: on Windows a drive-less file:///
+// URL has no path, so the model-text cache, keyed by path, would miss it.
+const ROOT = `${pathToFileURL(path.resolve("/")).href.replace(/\/?$/, "/")}`;
+
+describe("getDirectTaglines (compile-backed)", () => {
+   /** Each source's direct taglines, read as package load reads them: from `file:` models with their texts. */
+   async function direct(
+      model: string,
+      others: Record<string, string> = {},
+   ): Promise<Record<string, string[]>> {
+      const files = { "main.malloy": model, ...others };
+      const conn = new DuckDBConnection("duckdb");
+      try {
+         const runtime = new Runtime({
+            urlReader: new InMemoryURLReader(
+               new Map(
+                  Object.entries(files).map(([name, text]) => [
+                     `${ROOT}${name}`,
+                     text,
+                  ]),
+               ),
+            ),
+            connection: conn,
+         });
+         const compiled = await runtime.getModel(new URL(`${ROOT}main.malloy`));
+         const texts = new Map(
+            Object.entries(files).map(([name, text]) => [
+               fileURLToPath(`${ROOT}${name}`),
+               text,
+            ]),
+         );
+         // Each source, and each join in it as `source.join`.
+         const explores = compiled.explores.flatMap((e) => [
+            [e.name, e] as const,
+            ...e.allFields
+               .filter((f) => f.isExplore())
+               .map((f) => [`${e.name}.${f.name}`, f as Explore] as const),
+         ]);
+         return withModelTextCache(
+            () =>
+               Object.fromEntries(
+                  explores.map(([name, e]) => [
+                     name,
+                     getDirectTaglines(e).map((t) => t.trim()),
+                  ]),
+               ),
+            texts,
+         );
+      } finally {
+         await conn.close();
+      }
+   }
+
+   test("keeps a source's own notes across a blank line or a comment", async () => {
+      const notes = await direct(`
+#(doc) Gap
+#(agent-hidden)
+
+source: gap is duckdb.sql("select 1 as a")
+
+#(doc) Commented
+// a note
+source: commented is duckdb.sql("select 1 as a")
+
+#(doc) smile 😀😀
+
+SOURCE: shouted is duckdb.sql("select 1 as a")
+`);
+      assert.deepStrictEqual(notes.gap, ["#(doc) Gap", "#(agent-hidden)"]);
+      assert.deepStrictEqual(notes.commented, ["#(doc) Commented"]);
+      assert.deepStrictEqual(notes.shouted, ["#(doc) smile 😀😀"]);
+   });
+
+   test("keeps a note whose reported end is skewed by emoji earlier in the file", async () => {
+      const notes = await direct(`
+#(doc) ${"🚀".repeat(20)}
+source: earlier is duckdb.sql("select 1 as a")
+
+#(agent-hidden)
+source: later is duckdb.sql("select 1 as a")
+
+source: p is duckdb.sql("select 1 as a") extend {
+  #(doc) J
+  join_cross: j is earlier extend {}
+}
+
+source:
+  #(agent-hidden)
+  per_def is duckdb.sql("select 1 as a")
+`);
+      assert.deepStrictEqual(notes.later, ["#(agent-hidden)"]);
+      assert.deepStrictEqual(notes["p.j"], ["#(doc) J"]);
+      assert.deepStrictEqual(notes.per_def, ["#(agent-hidden)"]);
+   });
+
+   test("gives a note on a statement to definitions written without commas", async () => {
+      const notes = await direct(`
+source: base is duckdb.sql("select 1 as a")
+
+#(agent-hidden)
+source: c1 is base c2 is base extend {}
+
+#(doc) Lines
+source:
+  l1 is base
+  l2 is base extend {}
+`);
+      assert.deepStrictEqual(notes.c1, ["#(agent-hidden)"]);
+      assert.deepStrictEqual(notes.c2, ["#(agent-hidden)"]);
+      assert.deepStrictEqual(notes.l1, ["#(doc) Lines"]);
+      assert.deepStrictEqual(notes.l2, ["#(doc) Lines"]);
+   });
+
+   test("keeps a join's own notes across a blank line, never its base's", async () => {
+      const notes = await direct(`
+#(authorize) false
+source: base is duckdb.sql("select 1 as a")
+
+source: parent is duckdb.sql("select 1 as a") extend {
+  #(doc) Own join
+
+  join_cross: own_join is base extend {}
+  join_cross: bare_join is base extend {}
+}
+`);
+      assert.deepStrictEqual(notes["parent.own_join"], ["#(doc) Own join"]);
+      assert.deepStrictEqual(notes["parent.bare_join"], []);
+   });
+
+   test("reads a statement with space before its colon, or an access label in capitals", async () => {
+      const notes = await direct(`
+#(doc) Base
+source: base is duckdb.sql("select 1 as a")
+
+#(agent-hidden)
+source : spaced is base extend {}
+
+#(doc) Broken
+source
+:
+  b1 is base
+  b2 is base extend {}
+
+source: parent is duckdb.sql("select 1 as a") extend {
+  #(authorize) false
+  PUBLIC join_cross: guarded is base extend {}
+}
+`);
+      assert.deepStrictEqual(notes.spaced, ["#(agent-hidden)"]);
+      assert.deepStrictEqual(notes.b1, ["#(doc) Broken"]);
+      assert.deepStrictEqual(notes.b2, ["#(doc) Broken"]);
+      assert.deepStrictEqual(notes["parent.guarded"], ["#(authorize) false"]);
+   });
+
+   test("never takes a base's notes, declared above it or right above it", async () => {
+      const notes = await direct(`
+#(doc) Base
+#(agent-hidden)
+source: base is duckdb.sql("select 1 as a")
+
+source: below is base extend {}
+source: right_below is base extend {}
+`);
+      assert.deepStrictEqual(notes.base, ["#(doc) Base", "#(agent-hidden)"]);
+      assert.deepStrictEqual(notes.below, []);
+      assert.deepStrictEqual(notes.right_below, []);
+   });
+
+   test("never takes the notes of a base it reaches without extend, or that is written on its definition", async () => {
+      const notes = await direct(`
+#(agent-hidden)
+source: base is duckdb.sql("select 1 as a")
+
+source: plain is base
+
+source:
+  #(agent-hidden)
+  per_def is duckdb.sql("select 1 as a"),
+  per_def_child is per_def extend {}
+
+source: per_def_next is per_def extend {}
+`);
+      assert.deepStrictEqual(notes.plain, []);
+      assert.deepStrictEqual(notes.per_def, ["#(agent-hidden)"]);
+      assert.deepStrictEqual(notes.per_def_child, []);
+      assert.deepStrictEqual(notes.per_def_next, []);
+   });
+
+   test("never takes a base's notes when only the child is imported", async () => {
+      const notes = await direct(`import { child } from "other.malloy"\n`, {
+         "other.malloy": `#(agent-hidden)
+#(doc) Base doc
+source: base is duckdb.sql("select 1 as a")
+
+source: child is base extend {}
+`,
+      });
+      assert.deepStrictEqual(notes.child, []);
+   });
+
+   test("gives a note on a statement to every source it defines", async () => {
+      const notes = await direct(`
+source: base is duckdb.sql("select 1 as a")
+
+#(doc) Shared
+source: a1 is base, a2 is base
+`);
+      assert.deepStrictEqual(notes.a1, ["#(doc) Shared"]);
+      assert.deepStrictEqual(notes.a2, ["#(doc) Shared"]);
+   });
+
+   test("gives a note on a multi-line statement to every source it defines, past a blank line", async () => {
+      const notes = await direct(`
+#(doc) Base
+source: base is duckdb.sql("select 1 as a")
+
+#(doc) Shared
+
+source:
+  m1 is base,
+  #(doc) Second
+  m2 is base extend { dimension: b is 1 },
+  m3 is base extend {}
+`);
+      assert.deepStrictEqual(notes.m1, ["#(doc) Shared"]);
+      assert.deepStrictEqual(notes.m2, ["#(doc) Shared", "#(doc) Second"]);
+      assert.deepStrictEqual(notes.m3, ["#(doc) Shared"]);
+   });
+
+   test("lexes each file once, not once per source or note", async () => {
+      const lex = spyOn(lexerCore, "lexAll");
+      try {
+         const children = Array.from(
+            { length: 200 },
+            (_, i) => `source: s${i} is base extend {}`,
+         ).join("\n");
+         const notes = await direct(`
+#(doc) Base
+#(agent-hidden)
+source: base is duckdb.sql("select 1 as a")
+
+${children}
+`);
+         assert.deepStrictEqual(notes.s199, []);
+         assert.strictEqual(lex.mock.calls.length, 1);
+      } finally {
+         lex.mockRestore();
+      }
+   });
+});
+
+// A computed boolean dimension `d`, whose code is the whole of the
+// `internal.malloy` text the caller passes.
+const dimensionField = {
+   name: "d",
+   location: {
+      url: "file:///internal.malloy",
+      range: {
+         start: { line: 0, character: 0 },
+         end: { line: 0, character: 20 },
+      },
+   },
+   isAtomicField: () => true,
+   isExploreField: () => false,
+   isCalculation: () => false,
+   isIntrinsic: () => false,
+   type: { toString: () => "boolean" },
+   getTaglines: () => [],
+   parentExplore: { getTaglines: () => [] },
+} as unknown as Field;
+
 describe("getEntityFromMalloyField table", () => {
    const tableOf = (tablePath: string, dialect: string) =>
       getEntityFromMalloyField(
-         mockDimensionField("d", "dimension: d is true").field,
+         dimensionField,
          "s",
          "dimension: d is true",
          "conn",

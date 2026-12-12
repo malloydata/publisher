@@ -10,7 +10,7 @@ SPDX-License-Identifier: MIT
 
 # Building Malloy Models
 
-> **Tool names** are written bare here - `get_context`, `execute_query`, `search_malloy_docs`. The exact prefixed name depends on the host surface; match each against the tools you actually have.
+> **Tool names** are bare here (`get_context`, `execute_query`, `search_malloy_docs`); a host may prefix them, so match each against your tools.
 
 ## Getting Started (New Projects)
 
@@ -33,7 +33,7 @@ Versions for new packages should start at "0.0.1".
 
 **Before creating any files**, check for an existing `publisher.json` in the target directory. If one exists for a different package, create a new subdirectory for your package, don't overwrite another package's config.
 
-In Publisher an environment is a project, and Publisher is single-tenant, so there is no org/tenant layer to model around: one environment holds one set of packages.
+Publisher is single-tenant: model no org or tenant layer.
 
 ## Prior Art Dispatch
 
@@ -144,25 +144,7 @@ For advanced query-based source patterns (window functions, pipelines), see `ref
 
 ## Joined Source File Template
 
-```malloy
-import "customers.malloy"
-import "orders.malloy"
-import "user_order_facts.malloy"
-
-#(doc) Customer health analysis. Use for retention, segmentation, and churn risk.
-source: customer_health is customers extend {
-  join_one: user_order_facts with customer_id
-  join_many: orders on customer_id = orders.customer_id
-
-  dimension:
-    is_at_risk is user_order_facts.days_since_last_order > 90
-      and user_order_facts.total_orders > 1
-
-  measure:
-    revenue_per_customer is orders.sale_price.sum() / nullif(customer_count, 0)
-    at_risk_count is count() { where: is_at_risk = true }
-}
-```
+A template for a joined source file: `reference/joined-source-template.md`.
 
 ## Base vs Joined Sources
 
@@ -243,33 +225,13 @@ A given is **declared bare** but **referenced with a `$` sigil** in expressions 
 | A value every query must supply (the primary key is only unique within it, or the table is too big to scan whole) | a given with **no default**, e.g. `given: EVENT_DATE :: date` and `where: event_date = $EVENT_DATE`. A query that omits it fails with "Given 'EVENT_DATE' has no value and no default".                           | `#(filter) ... required`                              |
 | A row filter the system applies, not the caller                                                                   | `#(access_filter) org_id in $ORG_IDS`, with `ORG_IDS` set by a trusted tier (see the trust caveat below)                                                                                                          | `#(filter) ... implicit`                              |
 
-- **Across files, a given travels by name.** A file that imports another reaches a given only by importing it: a whole-file `import "x.malloy"` brings every given `x.malloy` declares, and a selective `import { src } from "x.malloy"` brings only what it names. The source still compiles either way, because Malloy carries the declaration underneath, but a caller can set only a given the entry model has in scope. In a package curated with `index.malloy`, that means `index.malloy` imports the declaring file whole or names the given in its selective import. Imports don't chain: a given the declaring file itself imports from elsewhere has to reach `index.malloy` too.
+- **Across files, a given travels by name.** A file that imports another reaches a given only by importing it: a whole-file `import "x.malloy"` brings every given `x.malloy` declares, and a selective `import { src } from "x.malloy"` brings only what it names. The source still compiles either way, because Malloy carries the declaration underneath, but a caller can set only a given the entry model has in scope. So `index.malloy` imports the declaring file whole or names the given. Imports chain only through an export, for givens or sources: `export { species }` in `index.malloy` needs `import "species.malloy"` there (or a file that exports `species`), or fails with `Cannot export 'species': no such definition above this statement`.
 
 Givens are also the substrate for access control - see "Access Control: `#(authorize)` and `#(access_filter)`" below.
 
 ## Legacy: reading an existing `#(filter)` model
 
-`#(filter)` is deprecated. Do not add one, and do not copy one from an existing model into a new source. This section is here so you can read, call, and migrate a model that already has them.
-
-Publisher parses the annotation, lists the filters in the API, and **injects a `where:` clause server-side** when a caller passes a value (`filterParams` / `filter_params`). The annotation sits above the `source:` line:
-
-```malloy
-#(filter) [name=NAME] dimension=DIMENSION type=TYPE [implicit] [required]
-```
-
-| Part        | Meaning                                                                                                                             |
-| ----------- | ----------------------------------------------------------------------------------------------------------------------------------- |
-| `name`      | The API parameter key. Defaults to the dimension name.                                                                              |
-| `dimension` | The dimension the filter targets.                                                                                                   |
-| `type`      | `equal` (`=`), `in` (any of several values), `like` (`~ '%value%'`), `greater_than` (`>`, exclusive), `less_than` (`<`, exclusive). |
-| `required`  | The server returns 400 when a query supplies no value.                                                                              |
-| `implicit`  | Hidden from the UI and the API filter list.                                                                                         |
-
-Publisher formats the value from the dimension's type (`'value'`, bare `true`/`false`, `@YYYY-MM-DD`), so a caller passes it unquoted.
-
-`#(filter)` is not a security boundary. A caller skips it with `bypass_filters=true` (REST) or `bypassFilters: true` (POST body), or by writing their own query text. Use givens with `#(authorize)` / `#(access_filter)` for access control.
-
-**To migrate** a source, replace each annotation using the table above, then delete it. An optional filter (`type=in`, `like`, `equal`, a range) moves to the reports that offer it, declared and bound there, and the source is left unfiltered; a `required` one stays in the model as a no-default given. `type=greater_than` and `type=less_than` are exclusive, so a plain comparison you convert one to is `>` or `<`, not `>=` or `<=`. `docs/givens.md` § "Coming from `#(filter)`" has a worked conversion.
+`#(filter)` is deprecated: do not add one. To read or migrate one a model already has: `reference/legacy-filter.md`.
 
 ## Access Control: `#(authorize)` and `#(access_filter)`
 
@@ -330,10 +292,12 @@ Each extension replaces the base's `false` on the lock route with its own rule. 
 - **Both only gate from the `source:` line.** The same annotation on a `dimension:`/`measure:`/`join_*:`/`view:` line, or on a top-level `query:`, is refused at load naming the position rather than silently protecting nothing.
 - **Every given the gate references must be declared on the entry model's own surface, and must carry no default.** In a package curated with `index.malloy`, "on the surface" means `index.malloy` imports it: import the declaring file whole, or name the given in a selective import (`import { orders, GROUPS } from "orders.malloy"`). A given the model cannot resolve is refused at load. So is a referenced given declared _with_ a default: a caller who supplies nothing would get that default and be admitted or excluded by a value the gate's own line never shows, so it is refused rather than reasoned about case by case.
 - **A scalar/array mismatch between the operator and the given's declared type is a load-time refusal**, not a request-time warehouse error: `org_id in $GROUPS` requires `GROUPS` to be array-typed, `region = $REGION` requires `REGION` scalar. Negation is likewise refused outright, so there is no empty-given inversion surprise to warn about.
-- **Entry point only: not joined, but inherited through `extend`.** The gate applies to the source a query enters through. A gate on a source reached only via `join_*` **never fires**, at any depth, so anything ungated that joins a locked base hands the base's rows to every caller. A source that `extend`s a locked base and declares no gate of its own **does** carry the base's gate; declaring its own annotation replaces it. A source derived from a locked base via a query (`source: z is locked -> { … }`) instead **always carries the base's gate in addition to its own**: the derivation recurses into the base unconditionally, so an own gate does not replace it, and the two combine as separate AND'd entries. Pair a locked base with curated extension sources, using access modifiers (`include { public: …, private: * }`), so an extension re-exposes only a curated column surface, and keep sensitive sources out of ungated joins. Publisher checks this at load and **warns** (`join-bypass`, in `warnings`, in every package) when a published source author-joins a locked source while carrying no gate of its own, or joins a row-filtered source whose gate reads a given none of the entry source's gates read (the fix is in the message: scope the entry on the same given, carry the key in the `on`, or drop the join). It never refuses the load for this; a compliance review run in CI is the hard stop. A join the _caller_ writes in query text is the caller entering the joined source, so that source's gate does apply to it: a lock is decided, a row filter is grafted into the join. That holds for a query source the model declares over an inline `table(...) extend { … }` base as much as for a table source: the join anchors on the declared source, and the derivation carries the base's gate. The author-join side has a contract of its own: when a gated entry source author-joins a tenant-scoped source, carry the tenant key in the `on` (`on list_id = values.list_id and org_id = values.org_id`), because the joined source's gate does not fire through that join and the ON is what keeps the rows to the caller's tenant. Where a join cannot be keyed that way, the entry source's own gate may reference the joined column (`#(access_filter) values.org_id = $ORG_ID`): that is enforced, at the cost of turning that `join_one` into an inner join, so a row with no match drops rather than surviving with nulls.
+- **Entry point only: not joined, but inherited through `extend`.** The gate applies to the source a query enters through. A gate on a source reached only via `join_*` **never fires**, at any depth and whatever the join is named, so anything ungated that joins a locked base hands the base's rows to every caller. A query may name the join directly (`base_locked.name`) through a join its run target declares. Two spellings are still refused before compiling when the lock refuses the caller: a path through another join (`a.base_locked.name`), and a run target the query itself declares over the model source. Write the first from the source that declares the join, and run the second against the model source by name. A source that `extend`s a locked base and declares no gate of its own **does** carry the base's gate; declaring its own annotation replaces it. A source derived from a locked base via a query (`source: z is locked -> { … }`) instead **always carries the base's gate in addition to its own**: the derivation recurses into the base unconditionally, so an own gate does not replace it, and the two combine as separate AND'd entries. Pair a locked base with curated extension sources, using access modifiers (`include { public: …, private: * }`), so an extension re-exposes only a curated column surface, and keep sensitive sources out of ungated joins. Publisher checks this at load and **warns** (`join-bypass`, in `warnings`, in every package) when a published source author-joins a locked source while carrying no gate of its own, or joins a row-filtered source whose gate reads a given none of the entry source's gates read (the fix is in the message: scope the entry on the same given, carry the key in the `on`, or drop the join). It never refuses the load for this; a compliance review run in CI is the hard stop. A join the _caller_ writes in query text is the caller entering the joined source, so that source's gate does apply to it: a lock is decided, a row filter is grafted into the join. That holds for a query source the model declares over an inline `table(...) extend { … }` base as much as for a table source: the join anchors on the declared source, and the derivation carries the base's gate. The author-join side has a contract of its own: when a gated entry source author-joins a tenant-scoped source, carry the tenant key in the `on` (`on list_id = values.list_id and org_id = values.org_id`), because the joined source's gate does not fire through that join and the ON is what keeps the rows to the caller's tenant. Where a join cannot be keyed that way, the entry source's own gate may reference the joined column (`#(access_filter) values.org_id = $ORG_ID`): that is enforced, at the cost of turning that `join_one` into an inner join, so a row with no match drops rather than surviving with nulls.
+- **Know this: a time-based gate follows the query's time zone.** `#(access_filter) dday = $ON_DAY`, with `dday is ts.day`, is computed in the query's `timezone:`, so a query choosing its zone shifts which rows the gate admits, by up to 14 hours around midnight. When the gate is an access boundary, gate on a column that already holds the date or key (a `date`-typed column or a `tenant_id`), not a timestamp truncated in a query stage or an `extend` dimension, or make sure the rows either side of the boundary belong to the same tenant.
+- **A gate inherited through `->` filters the derivation's input.** In `source: shares is sales -> { group_by: region, category; aggregate: total, share is total / all(total) }` over a source gated `region = $REGION`, the gate filters `sales`'s rows before the derivation runs, so `all()`, `exclude()`, window functions, `calculate:`, a top-N `limit` and a rename onto the gate's field name all see only the caller's rows, and the derivation need not keep the gate's column. A chain applies it at the innermost base. A gate declared on the derived source itself filters that source's output, after its query has run over every base row; declare it there only when that is the intent. A base that hides the gate's column (`sales extend { except: region } -> { … }`) leaves the gate nothing to filter, and every query is denied.
 - **A derivation that drops a column the gate reads fails CLOSED.** `extend { except: org_id }`, or an `accept:` that omits it, leaves the grafted filter unable to compile, so the request is denied rather than served ungated. The one hole to know: dropping the gated column and then `rename:`-ing a _different_ column onto that exact name grafts successfully and binds the gate to the wrong column. Narrow, but real, so don't recycle a gated column's name. If a derivation's own projection needs to drop the column a row-level term would read, use a source-level term (`'literal' in/= $GIVEN`) instead, since it never depends on any projected column.
 - **The quoted-string and file-level forms are refused at load and no longer exist.** A quoted expression on the `source:` line, in either quote, a file-level `##(…) "<expr>"` applying to every source in the file, and the earlier `internal dimension: authorized is <expr>` form are all retired; the load names the rewrite. Every `.malloy` file in a package compiles at load and any failure aborts the package, so a retired-form gate anywhere in the package is refused. Only a declaring file _outside_ the package escapes that: it loads and denies every request instead, with no compile-time hint. See your deployment's reference documentation.
-- **A gated source can be persisted, but the gating column freezes.** `storage=` and `#@ preaggregate` refuse a gated source outright; a colocated `#@ persist` is admitted when the gate is provably the entry point's own row filter. The gate still runs live on every query, so rows come back filtered - but the column it filters ON is frozen at build time, so a row whose access decision changes keeps being served under the old decision until the next rebuild. Pair `#@ persist` on a gated source with a freshness window (`fallback="live"`), which is the only control that bounds that - and read `skill:malloy-materialization` for where that window binds, because on a standalone Publisher it does not.
+- **A gated source can be materialized, but the gating column freezes.** `#(materialize)` is admitted when the gate is provably the entry point's own row filter (its table holds every caller's rows, ungated, in the warehouse), and a `#(rollup)` only where its gate holds on the rollup's rows. The gate still runs live on every query, so rows come back filtered - but the column it filters ON is frozen at build time, so a row whose access decision changes keeps being served under the old decision until the next rebuild. Pair `#(materialize)` on a gated source with a freshness window (`fallback="live"`), which is the only control that bounds that - and read `skill:malloy-materialization` for where that window binds.
 
 > **Trust caveat.** Givens are **caller-asserted**, anyone who can reach the query API can claim a favorable given, e.g. `{"ROLE":"admin"}`. Neither annotation is a real boundary unless it sits behind a trusted tier that sets givens from its own verified context, never directly from an untrusted caller. Neither is, on its own, end-user authentication. Publisher is a microservice that runs locally with the user's own permissions or inside their cloud behind that gateway, so say so whenever you describe what a gate protects.
 >
@@ -371,6 +335,7 @@ Load the relevant reference file when you encounter these scenarios:
 | Normalized/ER-style schema (4+ tables, no clear fact table) | `reference/normalized-schemas.md` |
 | Formalizing analysis into a model                           | `reference/analysis-to-model.md`  |
 | Many-to-many / bridge tables / composite keys               | `reference/bridge-tables.md`      |
+| A source is slow, or should be stored as a table            | `skill:malloy-materialization`: estimate first, tune with annotations, never reshape the model to speed it up |
 
 ## Done
 
@@ -378,16 +343,10 @@ Step complete. Output: base source files (`.malloy`, one per table) and joined s
 
 **Suggest next steps to the user**, unless your host's instructions say it shows follow-up suggestions of its own:
 
-- Open the model to see it live. On a local Publisher server that is `http://localhost:4000/<environmentName>/<packageName>` for the package, or `http://localhost:4000/<environmentName>/<packageName>/<modelPath>` for a single model file. First confirm the running server actually serves this package (it is in the loaded `publisher.config.json`, or mounted live with `--server_root . --watch-env <env>`); a package the server has not loaded returns a 404, so do not hand over a link to a package that was just authored but never loaded.
+- Open the model to see it live. On a local Publisher server that is `http://localhost:4000/<environmentName>/<packageName>` for the package, or `http://localhost:4000/<environmentName>/<packageName>/<modelPath>` for a single model file. First confirm the running server actually serves this package (it is in the loaded `publisher.config.json`, or mounted live with `--root . --watch-env <env>`); a package the server has not loaded returns a 404, so do not hand over a link to a package that was just authored but never loaded.
 - Run analysis questions against the model (see `skill:malloy-analysis`).
 - When you're ready to serve the model, publishing is out of scope for open-source Publisher v1: self-hosters commit the package to git and use their host's publish path.
 
 ## De-identified surfaces (Safe Harbor)
 
-A surface a policy calls de-identified (HIPAA Safe Harbor, 45 CFR 164.514(b)) reads its patient and its dates through sources that declare the reductions once, never through hand-made copies on each surface:
-
-- every date directly related to a person reduced to its year (`year(BIRTHDATE)`);
-- age capped: `pick 90 when <age> > 89 else <age>`;
-- geography reduced to the state and a three-digit ZIP, reporting the small-population three-digit areas as `'000'` by joining a list of them kept as data, not prose.
-
-Classify each derivation (`#(classification) "phi.quasi_identifier"` for a year or a three-digit ZIP), keep identifiers internal on the de-identified source, and give the surface a `#(carries)` that omits the identifier class, so a join that brings one back refuses the load. `examples/clinical-records/deidentify.malloy` is the worked version.
+A surface a policy calls de-identified (dates to years, ages capped at 90, three-digit ZIPs, and the classes and `#(carries)` that hold it there): `reference/de-identified-surfaces.md`.

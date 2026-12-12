@@ -1,0 +1,148 @@
+{
+  "extracts": [
+    {
+      "target": "credible.orders_base",
+      "targetKind": "source",
+      "queryName": "orders_base",
+      "modelPath": "base.malloy",
+      "origin": "duckdb (duckdb)",
+      "columns": [
+        {
+          "name": "region",
+          "type": "string"
+        },
+        {
+          "name": "status",
+          "type": "string"
+        },
+        {
+          "name": "total_amount",
+          "type": "number"
+        }
+      ],
+      "upstreams": []
+    },
+    {
+      "target": "credible.orders_rollup",
+      "targetKind": "source",
+      "queryName": "orders_rollup",
+      "modelPath": "base.malloy",
+      "origin": "credible (duckdb)",
+      "columns": [
+        {
+          "name": "status",
+          "type": "string"
+        },
+        {
+          "name": "regions",
+          "type": "number"
+        },
+        {
+          "name": "t",
+          "type": "number"
+        }
+      ],
+      "upstreams": [
+        "credible.orders_base"
+      ]
+    },
+    {
+      "target": "credible.orders_rollup_x",
+      "targetKind": "source",
+      "queryName": "orders_rollup_x",
+      "modelPath": "rollup.malloy",
+      "origin": "credible (duckdb)",
+      "columns": [
+        {
+          "name": "region",
+          "type": "string"
+        },
+        {
+          "name": "statuses",
+          "type": "number"
+        },
+        {
+          "name": "t",
+          "type": "number"
+        }
+      ],
+      "upstreams": [
+        "credible.orders_base"
+      ]
+    }
+  ],
+  "rounds": [
+    [
+      {
+        "query": "the downstream source in the same file",
+        "servedBy": "extract",
+        "rows": [
+          {
+            "status": "placed",
+            "r": "5n",
+            "t2": 1658.25
+          },
+          {
+            "status": "returned",
+            "r": "5n",
+            "t2": 1347.5
+          },
+          {
+            "status": "shipped",
+            "r": "5n",
+            "t2": 1636.75
+          }
+        ]
+      },
+      {
+        "query": "the downstream source in another file",
+        "servedBy": "extract",
+        "rows": [
+          {
+            "region": "east",
+            "s": "3n",
+            "t2": 885
+          },
+          {
+            "region": "north",
+            "s": "3n",
+            "t2": 1316
+          },
+          {
+            "region": "south",
+            "s": "3n",
+            "t2": 1257.5
+          },
+          {
+            "region": "west",
+            "s": "3n",
+            "t2": 1112.5
+          },
+          {
+            "region": null,
+            "s": "3n",
+            "t2": 71.5
+          }
+        ]
+      },
+      {
+        "query": "the upstream source through the importer",
+        "servedBy": "extract",
+        "rows": [
+          {
+            "status": "placed",
+            "t": 1658.25
+          },
+          {
+            "status": "returned",
+            "t": 1347.5
+          },
+          {
+            "status": "shipped",
+            "t": 1636.75
+          }
+        ]
+      }
+    ]
+  ]
+}

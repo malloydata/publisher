@@ -1,7 +1,17 @@
 {
-  "droppedPersistSources": [],
   "internal": {
-    "annotationFindings": [],
+    "annotationFindings": [
+      {
+        "code": "deprecated-persist-keys",
+        "key": "name",
+        "message": "#@ persist source \"_orders_fact\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written. This will fail the load in a future release",
+        "model": "wmf.malloy",
+        "outcome": "deprecated",
+        "rewrite": "write `#(materialize) name=\"wmf_orders_fact\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "route": "@",
+        "subject": "_orders_fact"
+      }
+    ],
     "builds": [
       {
         "connectionName": "orders_pg",
@@ -13,7 +23,9 @@
         ]
       }
     ],
-    "droppedPersistSources": [],
+    "kinds": {
+      "_orders_fact@<hammer>/wmf/wmf.malloy": "persist"
+    },
     "materializePlans": {},
     "rollupPlans": {},
     "sourceGateOutcomes": {
@@ -27,7 +39,6 @@
     }
   },
   "rollupsKeepingGates": [],
-  "rollupsOverStoredBase": [],
   "wirePlan": {
     "graphs": [
       {
@@ -48,8 +59,7 @@
     "sources": {
       "_orders_fact@<hammer>/wmf/wmf.malloy": {
         "annotationFields": {
-          "name": "wmf_orders_fact",
-          "storage": "lake"
+          "name": "wmf_orders_fact"
         },
         "columns": [
           {

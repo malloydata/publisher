@@ -1,33 +1,25 @@
 {
   "bind": {
     "buildErrors": {},
-    "built": [],
-    "verdicts": [
-      "gated_mat:live:refused",
-      "locked_mat:live:refused"
-    ],
-    "warnings": [
+    "built": [
       {
-        "code": "preaggregate-access-filter",
-        "message": "#(preaggregate) on measure \"total\" of source \"by_column\" is not built, so the measure is served live: the source has a row-level gate (`#(access_filter)` or `#(authorize)`), and a query on a gated source is not read from a rollup unless PUBLISHER_MATERIALIZE_GATED_SOURCES is on, so its table would cost a build no query reads.",
-        "subject": "by_column.total"
+        "name": "gated_mat",
+        "tier": "database"
       },
       {
-        "code": "preaggregate-access-filter",
-        "message": "#(preaggregate) on measure \"total\" of source \"by_lock\" is not built, so the measure is served live: the source has a row-level gate (`#(access_filter)` or `#(authorize)`), and a query on a gated source is not read from a rollup unless PUBLISHER_MATERIALIZE_GATED_SOURCES is on, so its table would cost a build no query reads.",
-        "subject": "by_lock.total"
+        "name": "by_column__rollup__region_status__5f704d70",
+        "tier": "database"
       },
       {
-        "code": "persist-source-refused",
-        "message": "Source 'gated_mat' cannot be materialized into a storage destination: it is protected by a gate — #(authorize) or #(access_filter), its own or a joined source's. Both are evaluated per request; a materialized-once table served frozen carries no gate, so it would be served to everyone, bypassing authorization. This is refused for safety. Serve this source live (drop 'storage=').",
-        "subject": "gated_mat"
-      },
-      {
-        "code": "persist-source-refused",
-        "message": "Source 'locked_mat' cannot be materialized into a storage destination: it is protected by a gate — #(authorize) or #(access_filter), its own or a joined source's. Both are evaluated per request; a materialized-once table served frozen carries no gate, so it would be served to everyone, bypassing authorization. This is refused for safety. Serve this source live (drop 'storage=').",
-        "subject": "locked_mat"
+        "name": "by_lock__rollup__status__eb4380b4",
+        "tier": "database"
       }
-    ]
+    ],
+    "verdicts": [
+      "gated_mat:serves",
+      "locked_mat:serves"
+    ],
+    "warnings": []
   },
   "queries": [
     {
@@ -81,8 +73,33 @@
       ],
       "malloy": "run: by_column -> { group_by: status; aggregate: total }",
       "path": {
-        "considered": [],
-        "notConsidered": [],
+        "considered": [
+          {
+            "kind": "rollup",
+            "origin": "rollup",
+            "outcome": "used",
+            "sourceName": "by_column",
+            "tableId": "39eda9310e4be81c33824b2ad31f408ba67139cd58a825e6023c8abbd56e0d60"
+          }
+        ],
+        "notConsidered": [
+          {
+            "built": true,
+            "kind": "rollup",
+            "origin": "rollup",
+            "relationship": "sibling",
+            "sourceName": "by_lock",
+            "tableId": "938641dc81f1620e036cdeb2408fe5eb9c87bb833bf074a38a84d1ae3406ec20"
+          },
+          {
+            "built": true,
+            "kind": "materialized",
+            "origin": "materialize",
+            "relationship": "sibling",
+            "sourceName": "gated_mat",
+            "tableId": "eae11fcde4b5b91f7571923a182628d686e43b4d324795e8e63d896255f534eb"
+          }
+        ],
         "query": {
           "filteredBy": [],
           "groupedBy": [
@@ -94,318 +111,20 @@
           "sourceName": "by_column"
         },
         "servedBy": {
-          "kind": "live"
+          "dataAsOf": "<timestamp>",
+          "kind": "rollup",
+          "measuredOn": "table",
+          "mode": "local",
+          "origin": "rollup",
+          "tableId": "39eda9310e4be81c33824b2ad31f408ba67139cd58a825e6023c8abbd56e0d60",
+          "tableSql": "sha256:b9ec0e3f2ed72808",
+          "tier": "database"
         },
         "warnings": []
       },
       "query": "a row filter over a rollup",
-      "servedBy": "live",
-      "servedFrom": null,
-      "switch": "off"
-    },
-    {
-      "access": {
-        "decision": "admitted",
-        "fieldsRead": [
-          {
-            "classifications": [],
-            "path": "status"
-          },
-          {
-            "classifications": [],
-            "path": "total"
-          }
-        ],
-        "fieldsReadComplete": true,
-        "gateGivenNames": [],
-        "gates": {
-          "accessFilter": [],
-          "authorize": [
-            "'admin' = $ROLE"
-          ]
-        },
-        "givenNames": [
-          "REGION",
-          "ROLE"
-        ],
-        "shape": {
-          "complete": true,
-          "dimensions": [
-            "status"
-          ],
-          "filteredDimensions": [],
-          "filters": [],
-          "key": "5047d86bff463630",
-          "kind": "reduce",
-          "measures": [
-            "total"
-          ],
-          "source": "by_lock",
-          "stages": 1
-        },
-        "source": "by_lock"
-      },
-      "equalToLive": true,
-      "givens": [
-        "REGION",
-        "ROLE"
-      ],
-      "malloy": "run: by_lock -> { group_by: status; aggregate: total }",
-      "path": {
-        "considered": [],
-        "notConsidered": [],
-        "query": {
-          "filteredBy": [],
-          "groupedBy": [
-            "status"
-          ],
-          "measures": [
-            "total"
-          ],
-          "sourceName": "by_lock"
-        },
-        "servedBy": {
-          "kind": "live"
-        },
-        "warnings": []
-      },
-      "query": "a lock admitting over a rollup",
-      "servedBy": "live",
-      "servedFrom": null,
-      "switch": "off"
-    },
-    {
-      "access": {},
-      "error": "Access denied for source \"by_lock\".",
-      "givens": [
-        "REGION",
-        "ROLE"
-      ],
-      "malloy": "run: by_lock -> { group_by: status; aggregate: total }",
-      "query": "a lock refusing",
-      "switch": "off"
-    },
-    {
-      "access": {
-        "decision": "filtered",
-        "fieldsRead": [
-          {
-            "classifications": [],
-            "path": "n"
-          },
-          {
-            "classifications": [],
-            "path": "status"
-          },
-          {
-            "classifications": [],
-            "path": "total"
-          }
-        ],
-        "fieldsReadComplete": true,
-        "gateGivenNames": [
-          "REGION"
-        ],
-        "gates": {
-          "accessFilter": [
-            "region = $REGION"
-          ],
-          "authorize": []
-        },
-        "givenNames": [
-          "REGION",
-          "ROLE"
-        ],
-        "shape": {
-          "complete": true,
-          "dimensions": [
-            "status"
-          ],
-          "filteredDimensions": [],
-          "filters": [],
-          "key": "6441fda2c32a4c05",
-          "kind": "reduce",
-          "measures": [
-            "n",
-            "total"
-          ],
-          "source": "gated_mat",
-          "stages": 1
-        },
-        "source": "gated_mat"
-      },
-      "equalToLive": true,
-      "givens": [
-        "REGION",
-        "ROLE"
-      ],
-      "malloy": "run: gated_mat -> { group_by: status; aggregate: n, total }",
-      "path": {
-        "considered": [],
-        "notConsidered": [],
-        "query": {
-          "filteredBy": [],
-          "groupedBy": [
-            "status"
-          ],
-          "measures": [
-            "n",
-            "total"
-          ],
-          "sourceName": "gated_mat"
-        },
-        "servedBy": {
-          "kind": "live"
-        },
-        "warnings": []
-      },
-      "query": "a row filter over a materialized source",
-      "servedBy": "live",
-      "servedFrom": null,
-      "switch": "off"
-    },
-    {
-      "access": {
-        "decision": "admitted",
-        "fieldsRead": [
-          {
-            "classifications": [],
-            "path": "n"
-          },
-          {
-            "classifications": [],
-            "path": "region"
-          }
-        ],
-        "fieldsReadComplete": true,
-        "gateGivenNames": [],
-        "gates": {
-          "accessFilter": [],
-          "authorize": [
-            "'admin' = $ROLE"
-          ]
-        },
-        "givenNames": [
-          "REGION",
-          "ROLE"
-        ],
-        "shape": {
-          "complete": true,
-          "dimensions": [
-            "region"
-          ],
-          "filteredDimensions": [],
-          "filters": [],
-          "key": "1255e8c3c97fef9b",
-          "kind": "reduce",
-          "measures": [
-            "n"
-          ],
-          "source": "locked_mat",
-          "stages": 1
-        },
-        "source": "locked_mat"
-      },
-      "equalToLive": true,
-      "givens": [
-        "REGION",
-        "ROLE"
-      ],
-      "malloy": "run: locked_mat -> { group_by: region; aggregate: n }",
-      "path": {
-        "considered": [],
-        "notConsidered": [],
-        "query": {
-          "filteredBy": [],
-          "groupedBy": [
-            "region"
-          ],
-          "measures": [
-            "n"
-          ],
-          "sourceName": "locked_mat"
-        },
-        "servedBy": {
-          "kind": "live"
-        },
-        "warnings": []
-      },
-      "query": "a lock over a materialized source",
-      "servedBy": "live",
-      "servedFrom": null,
-      "switch": "off"
-    },
-    {
-      "access": {
-        "decision": "filtered",
-        "fieldsRead": [
-          {
-            "classifications": [],
-            "path": "status"
-          },
-          {
-            "classifications": [],
-            "path": "total"
-          }
-        ],
-        "fieldsReadComplete": true,
-        "gateGivenNames": [
-          "REGION"
-        ],
-        "gates": {
-          "accessFilter": [
-            "region = $REGION"
-          ],
-          "authorize": []
-        },
-        "givenNames": [
-          "REGION",
-          "ROLE"
-        ],
-        "shape": {
-          "complete": true,
-          "dimensions": [
-            "status"
-          ],
-          "filteredDimensions": [],
-          "filters": [],
-          "key": "763efcc5b4220bdb",
-          "kind": "reduce",
-          "measures": [
-            "total"
-          ],
-          "source": "by_column",
-          "stages": 1
-        },
-        "source": "by_column"
-      },
-      "equalToLive": true,
-      "givens": [
-        "REGION",
-        "ROLE"
-      ],
-      "malloy": "run: by_column -> { group_by: status; aggregate: total }",
-      "path": {
-        "considered": [],
-        "notConsidered": [],
-        "query": {
-          "filteredBy": [],
-          "groupedBy": [
-            "status"
-          ],
-          "measures": [
-            "total"
-          ],
-          "sourceName": "by_column"
-        },
-        "servedBy": {
-          "kind": "live"
-        },
-        "warnings": []
-      },
-      "query": "a row filter over a rollup",
-      "servedBy": "live",
-      "servedFrom": null,
+      "servedBy": "rollup",
+      "servedFrom": "database",
       "switch": "on"
     },
     {
@@ -457,8 +176,33 @@
       ],
       "malloy": "run: by_lock -> { group_by: status; aggregate: total }",
       "path": {
-        "considered": [],
-        "notConsidered": [],
+        "considered": [
+          {
+            "kind": "rollup",
+            "origin": "rollup",
+            "outcome": "used",
+            "sourceName": "by_lock",
+            "tableId": "938641dc81f1620e036cdeb2408fe5eb9c87bb833bf074a38a84d1ae3406ec20"
+          }
+        ],
+        "notConsidered": [
+          {
+            "built": true,
+            "kind": "rollup",
+            "origin": "rollup",
+            "relationship": "sibling",
+            "sourceName": "by_column",
+            "tableId": "39eda9310e4be81c33824b2ad31f408ba67139cd58a825e6023c8abbd56e0d60"
+          },
+          {
+            "built": true,
+            "kind": "materialized",
+            "origin": "materialize",
+            "relationship": "sibling",
+            "sourceName": "gated_mat",
+            "tableId": "eae11fcde4b5b91f7571923a182628d686e43b4d324795e8e63d896255f534eb"
+          }
+        ],
         "query": {
           "filteredBy": [],
           "groupedBy": [
@@ -470,13 +214,20 @@
           "sourceName": "by_lock"
         },
         "servedBy": {
-          "kind": "live"
+          "dataAsOf": "<timestamp>",
+          "kind": "rollup",
+          "measuredOn": "table",
+          "mode": "local",
+          "origin": "rollup",
+          "tableId": "938641dc81f1620e036cdeb2408fe5eb9c87bb833bf074a38a84d1ae3406ec20",
+          "tableSql": "sha256:cde8d1c6e73cfb63",
+          "tier": "database"
         },
         "warnings": []
       },
       "query": "a lock admitting over a rollup",
-      "servedBy": "live",
-      "servedFrom": null,
+      "servedBy": "rollup",
+      "servedFrom": "database",
       "switch": "on"
     },
     {
@@ -546,8 +297,33 @@
       ],
       "malloy": "run: gated_mat -> { group_by: status; aggregate: n, total }",
       "path": {
-        "considered": [],
-        "notConsidered": [],
+        "considered": [
+          {
+            "kind": "materialized",
+            "origin": "materialize",
+            "outcome": "used",
+            "sourceName": "gated_mat",
+            "tableId": "eae11fcde4b5b91f7571923a182628d686e43b4d324795e8e63d896255f534eb"
+          }
+        ],
+        "notConsidered": [
+          {
+            "built": true,
+            "kind": "rollup",
+            "origin": "rollup",
+            "relationship": "sibling",
+            "sourceName": "by_column",
+            "tableId": "39eda9310e4be81c33824b2ad31f408ba67139cd58a825e6023c8abbd56e0d60"
+          },
+          {
+            "built": true,
+            "kind": "rollup",
+            "origin": "rollup",
+            "relationship": "sibling",
+            "sourceName": "by_lock",
+            "tableId": "938641dc81f1620e036cdeb2408fe5eb9c87bb833bf074a38a84d1ae3406ec20"
+          }
+        ],
         "query": {
           "filteredBy": [],
           "groupedBy": [
@@ -560,13 +336,21 @@
           "sourceName": "gated_mat"
         },
         "servedBy": {
-          "kind": "live"
+          "dataAsOf": "<timestamp>",
+          "kind": "materialized",
+          "measuredOn": "table",
+          "mode": "local",
+          "origin": "materialize",
+          "tableId": "eae11fcde4b5b91f7571923a182628d686e43b4d324795e8e63d896255f534eb",
+          "tableSql": "sha256:f71272f51d89913a",
+          "tier": "database",
+          "via": "served_copy"
         },
         "warnings": []
       },
       "query": "a row filter over a materialized source",
-      "servedBy": "live",
-      "servedFrom": null,
+      "servedBy": "materialized",
+      "servedFrom": "database",
       "switch": "on"
     },
     {
@@ -618,8 +402,33 @@
       ],
       "malloy": "run: locked_mat -> { group_by: region; aggregate: n }",
       "path": {
-        "considered": [],
-        "notConsidered": [],
+        "considered": [
+          {
+            "kind": "materialized",
+            "origin": "materialize",
+            "outcome": "used",
+            "sourceName": "locked_mat",
+            "tableId": "eae11fcde4b5b91f7571923a182628d686e43b4d324795e8e63d896255f534eb"
+          }
+        ],
+        "notConsidered": [
+          {
+            "built": true,
+            "kind": "rollup",
+            "origin": "rollup",
+            "relationship": "sibling",
+            "sourceName": "by_column",
+            "tableId": "39eda9310e4be81c33824b2ad31f408ba67139cd58a825e6023c8abbd56e0d60"
+          },
+          {
+            "built": true,
+            "kind": "rollup",
+            "origin": "rollup",
+            "relationship": "sibling",
+            "sourceName": "by_lock",
+            "tableId": "938641dc81f1620e036cdeb2408fe5eb9c87bb833bf074a38a84d1ae3406ec20"
+          }
+        ],
         "query": {
           "filteredBy": [],
           "groupedBy": [
@@ -631,13 +440,21 @@
           "sourceName": "locked_mat"
         },
         "servedBy": {
-          "kind": "live"
+          "dataAsOf": "<timestamp>",
+          "kind": "materialized",
+          "measuredOn": "table",
+          "mode": "local",
+          "origin": "materialize",
+          "tableId": "eae11fcde4b5b91f7571923a182628d686e43b4d324795e8e63d896255f534eb",
+          "tableSql": "sha256:6d63e0ff97b20744",
+          "tier": "database",
+          "via": "served_copy"
         },
         "warnings": []
       },
       "query": "a lock over a materialized source",
-      "servedBy": "live",
-      "servedFrom": null,
+      "servedBy": "materialized",
+      "servedFrom": "database",
       "switch": "on"
     }
   ]

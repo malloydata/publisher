@@ -59,7 +59,7 @@ const CELL = "run: gated_products -> spotlight";
 // control for it: a report shows controls only for the givens its tiles read,
 // and a gate's own givens are otherwise the host's to supply.
 const NOTEBOOK_SOURCE = `##! experimental.givens
-## artifact { layout=linear tiles=["gated_tiles -> spotlight_for_role"] }
+## artifact { layout="linear" tiles=["gated_tiles -> spotlight_for_role"] }
 import "authz_gate.malloy"
 
 source: gated_tiles is gated_products extend {

@@ -1,4 +1,4 @@
-<!-- Sampling, the flip-count bar, the A/A band, reading the disagreement set, and targeted fixes. Read this before quoting any number. -->
+<!-- Sampling, the flip-count bar, the A/A band, reading the disagreement set, sorting a question that changes result between tries, and targeted fixes. Read this before quoting any number. -->
 
 # Measurement
 
@@ -69,7 +69,11 @@ The variance WAS the finding. Averaging the five would have hidden it, and
 reading them took a day of manual transcript work that the table now does --
 `flip_table.py` prints the two final queries side by side for every flipped
 case, and `diagnose.py --compare-run <other arm>` hands the pair to the
-diagnosing agent.
+diagnosing agent. Add `--both-arms` when the two runs are of the same model
+(the two runs of a baseline): it also diagnoses the dev cases that failed only
+in the other run, from that run's evidence, and the dev cases that were
+`near_match` in both runs. A `near_match` in both is a finding; in one run
+only, it is the judge hedging.
 
 Some flips really are noise, and a set with no band cannot tell an improvement
 from a wobble, so keep the band. What changes is which you do first, and what
@@ -103,6 +107,166 @@ An A/A is not a repeat in the sense the sampling rule forbids. It is a one-off
 calibration of the instrument, and the loop's whole acceptance rule rests on
 the constant it produces.
 
+## A question that changes result between tries
+
+An unstable question passes on one run and fails on the next, with the model
+unchanged. It is never noise until you have sorted it. Each one is one of
+three cases, and each case has its own owner:
+
+| Case | How you know | What to do |
+|---|---|---|
+| The key is wrong | flip triage says `key_wrong`, or the judge doubts the key | start the repair agent (`repair-agent.md`) |
+| The judge grades it inconsistently | the judge check split on it: the same answer got different verdicts across its 3 judgements | fix the rubric with evidence (`repair-agent.md`, "The rubric") |
+| The model is ambiguous | the two answers took different readings: two measures both fit, an undocumented convention, an open period or population | a quality problem: diagnose it and make it a target |
+
+The third case is the common one, and the one most often written off. Two
+runs that disagree hand you a matched pair: the same question, one answer
+right, one wrong. The difference between their queries usually names the
+reading the model left open ("Read the disagreement set", above).
+
+### Who sorts it
+
+You, the conductor. `R` does the first pass for you:
+
+1. `R check` runs flip triage on the two runs of the baseline. Each changed
+   question gets a class (`key_wrong`, `model_ambiguous`,
+   `question_or_rubric`, `run_failed`, `answerer_slip`) and the reading it
+   turned on (period, population, measure, grain, and others).
+2. `R judge-check` judges every answer 3 times. After it, `R` prints one line
+   per unstable question, naming its case and the next step.
+
+The order `R` applies, first match wins:
+
+1. A holdout or test question: never diagnosed. Go to "Held-out questions"
+   below.
+2. `key_wrong`: the key is wrong. Repair it.
+3. The judge check split on it: the rubric is graded inconsistently. Fix the
+   rubric, then `R judge-check --again`.
+4. `run_failed`: a timeout or an error. It says nothing about the model;
+   "Voided answers" below says how it is answered again.
+5. `model_ambiguous` or `question_or_rubric`, or any class whose reading is
+   period, population, measure or grain: the model is ambiguous. Hand it to
+   diagnose as a target.
+6. `answerer_slip` on another reading (rounding, tie order, unit): diagnose
+   both runs (`eval.py diagnose --both-arms`) before you call it noise.
+
+Triage often says `answerer_slip` when the two answers took different
+populations or measures. The FeederWatch baseline of 2026-12-10 had two:
+a site count that could use either of two measures, and a species count that
+counted an empty species level as a species. Both were the model's to settle,
+so rule 5 sends a slip on a reading to diagnose.
+
+### The judge grades it inconsistently
+
+A split judge check means the rubric, not the answer, is the problem: the
+judge read one answer three times and could not agree with itself. Fix the
+rubric the way `repair-agent.md` says, with evidence:
+
+- read the answer the judge split on, the rubric and the key;
+- name the clause the judge read two ways;
+- rewrite that clause so one reading is plainly right, keeping the key's
+  value;
+- name the wrong answers the new rubric must still fail (`--still-wrong`).
+
+Never fix it by rewording the question.
+
+### The model is ambiguous
+
+Do not drop the question, reword it or lower its weight. Two readings that
+both look right to an agent will look right to a user too. Diagnose it like
+any failure. The usual fixes are a model change: a doc that names the default
+("site count means sites that counted, not sites that described themselves"),
+or a measure that settles the convention.
+
+### Held-out questions
+
+A holdout or test question that changes result is never diagnosed: the loop
+must not read its answer, its key or why it failed. Its coverage is still
+checked, from tags only. After every check, `R check` prints, for each
+holdout or test question that failed on either run:
+
+- the working questions that share its patterns, most shared first;
+- each pair of its patterns that no working question has, with the fix "add
+  a working question on A + B".
+
+A pair with no working question is a combination the loop could not learn.
+Add working questions on it, in new families (`sizing-a-set.md`, "Growing a
+set from the model's surface"). The set audit refuses a set with such a pair
+before the next run (`sizing-a-set.md`, "The set audit").
+
+## Voided answers
+
+A voided answer has no verdict because the harness, not the model, stopped
+it. There are three kinds:
+
+- **failed**: the answering agent errored, or found the server down;
+- **out of turns**: it hit the turn limit in the middle of its answer;
+- **contaminated**: it had something it should not have, such as an extra
+  tool or a path into the answer key.
+
+An answer that finished and was judged is never voided, however wrong it
+is. Flip triage reads `run_failed` from the run's own record, never from its
+agent: on 2026-12-10 the agent called a holdout flip `run_failed` when both
+runs had finished, and that one reply made the check INVALID.
+
+Voided answers are answered again, never written off:
+
+1. `R measure` asks the harness to answer each voided answer once more, in
+   the same run. One out of turns gets double the turn limit. The first
+   attempt is kept in the run's `voided/` folder and the answer is marked
+   recovered. Once run b is measured, `R measure` also answers again any
+   voided answer either run still holds, before you run `R check`: you do
+   not run `R check --recover` yourself for those.
+2. A check whose runs still hold a voided answer is INVALID (test
+   `voided`). When that is its only problem, `R check --recover` answers
+   each one again in place, then checks the same two runs again. A finished
+   check is taken again as the next check number; the earlier one stays
+   INVALID.
+3. Each answer gets one second attempt, ever. If it is voided again, the
+   check stays INVALID: find the cause in the harness.
+4. A run with more than half its answers voided is refused. That is a broken
+   harness, not a measurement.
+
+**What a run may spend.** `R measure` caps each run at its number of
+questions times the measured cost of one answer (the mean over the set's
+earlier runs, or $0.25 before any), times 1.5, and at least $2. A flag
+after `--` (`R measure -- --max-cost-usd 30`) still sets it by hand. When
+`R begin` or `eval.py optimize` set a budget for the whole run, `R measure`
+refuses a run whose estimate would pass what is left, and says to end the
+run as stopped, `budget_reached`. Answering voided answers again (`R
+measure` does it itself, and `R check --recover`) is not checked against
+the cap or the budget first. It is bounded: each voided answer is answered
+once more, and a run with more than half its answers voided is not
+recovered. Its cost counts toward the run's spend afterwards.
+
+`R check --recover` reads nothing in the set. The harness scores each answer
+it gives again, a holdout answer included, the same way it scored the first.
+
+## The check does this part
+
+`eval.py accept` applies the per-case half of all this by itself. It looks for
+a second run of the baseline: another complete run with the baseline's exact
+pins, the model's included. Two nights with no edit between them are one, so a
+set that runs every night usually has it for nothing. `--aa <run>` names one,
+and `--aa none` uses none.
+
+A case whose verdict differs between those two runs is **unstable**. Both
+runs are the baseline side, and the check counts failures out of attempts on
+each side (acceptance-check.md has the rule).
+
+- An unstable failure stays a target: the pass rate pools it with the
+  others, and it needs 3 tries on each side like any target.
+- A case that passed in every baseline run and fails once on the candidate is
+  rerun, not counted. Failing twice, it is a regression.
+
+With no second run the check says so: a fix on a case that fails now and then
+needs more runs than one baseline gives. This is why the first thing to do on
+a new set, or after any change to the judge or the answerer, is to run the
+baseline twice.
+
+The flip-count table above is still yours to read for a broad change. The
+check does not apply it.
+
 ## What CALIBRATION.md holds
 
 The file lives with the set, beside `cases.jsonl`, and holds one block per
@@ -115,7 +279,8 @@ python3 scripts/flip_table.py --a runs/aa-1 --b runs/aa-2 --calibration   >> <se
 
 Each block names the flip count and the pins the number is a property of:
 `datasetVersion`, `datasetSha`, `judgeVersion`, `rubricSha`, `answererModel`,
-`judgeModel`, `answererManifest`, `retrievalMode`. A band is quotable only for a
+`judgeModel`, `answererManifest`, `retrievalMode`, `retrievalModel`,
+`retrievalJudgeModel`, `target`. A band is quotable only for a
 run whose pins all match a block. That is not bookkeeping. A band measured with
 a bare-model answerer says nothing about a skills-loaded one, and a band
 measured under semantic retrieval says nothing about a lexical run, so a block
@@ -143,13 +308,46 @@ misses, so `flip_table.py` refuses a pair with such an arm. Wait for the index t
 re-run the arm.
 
 `flip_table.py` refuses a pair whose arms disagree, or where either is
-`mixed`, unless `--allow-retrieval-mismatch` says to report anyway.
+`mixed`, unless `--allow-retrieval-mismatch` says to report anyway. It also
+refuses a pair that differs in `retrievalModel` (the embedding model and width
+`get_context` reported), `retrievalJudgeModel` (its judge) or `target`
+(`local`, `local-proxied` or `platform`): the same mode with another model is
+another retriever.
 Two lexical arms are a valid pair; the band they produce is a band for lexical
 retrieval and for nothing else, and the block records that.
 
 `unreported` on both sides is reported and allowed, because refusing every run
 written before the harness recorded this would make the gate unusable rather
 than safe. It is not evidence that the arms matched.
+
+## Timings have a band too
+
+A query replay (`query-performance.md`) times queries rather than scoring
+answers, and timings move with nothing changed: a warm cache, a busy warehouse,
+another tenant. Two replays of one version, back to back, measure how far. Set
+`[performance] latency_band` in `eval.toml` from that, not from the 20% default,
+before you call a 25% speedup real. The floor (`--min-delta-ms`) keeps a 2 ms
+query that took 4 ms out of the count. Changed rows are never noise: they block,
+whatever the band.
+
+## A band belongs to the cases it was measured on
+
+A noise band measured on the whole set says nothing about a 15-case slice, and
+one measured on one slice says nothing about another. So:
+
+- A targeted run is judged by the per-case rules below: name the cases first,
+  then they flip, in two post-edit arms.
+- Quote an aggregate band for a slice only when it was measured on that same
+  slice (`flip_table.py --set <set> --slice <name> --calibration` records the
+  slice in the `CALIBRATION.md` block).
+
+**Comparison is per case.** `flip_table.py` sets a case aside, and lists it,
+when its `question_sha` or `golden_revision` differs between the two runs: that
+case was not the same case, and a flip across the edit is the edit. Every other
+case stays comparable, so a stored full run survives one case's key being
+fixed. This loosens nothing about the judge: the run-level pins (judge model,
+`rubricSha`, `judgePromptSha`, answerer model, retrieval mode) must still match
+for a band to be quoted.
 
 ## A targeted fix needs a targeted test
 
@@ -198,8 +396,9 @@ delivered means returned as a ranked entity, under a sibling source, or named
 in a returned source's documentation). It is measured on the agent's real
 search text against real questions, so it needs no hand-written terms. Read
 it within an arm, to attribute a failure; it moves with the answerer, so a
-cross-arm comparison of retrieval *itself* is not this loop's job -- that is
-the engine-side `eval-retrieval` skill, which ships to no customer.
+cross-arm comparison of retrieval *itself* is not what an answer run is for.
+To compare retrieval on fixed requests, with no answerer, replay them:
+`retrieval-replay.md`, beside this file.
 Coverage (can the model answer this at all) is a property of the model and its
 data and is never reported under a retrieval heading.
 

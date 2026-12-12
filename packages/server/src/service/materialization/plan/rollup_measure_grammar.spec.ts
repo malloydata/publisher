@@ -2,12 +2,8 @@
 // SPDX-License-Identifier: MIT
 
 import { describe, expect, it } from "bun:test";
-import {
-   decomposeMeasure,
-   emitMeasureExpr,
-   isMeasureRefusal,
-   parseMeasureExpression,
-} from "./rollup_measure_grammar";
+import { decomposeMeasure, isMeasureRefusal } from "./rollup_measure_grammar";
+import { emitMeasureExpr } from "../text/read_text";
 
 /** A scope over a fixed set of measures. */
 function scope(measures: Record<string, string>) {
@@ -22,15 +18,19 @@ function render(measures: Record<string, string>, name = "m") {
    const d = decomposeMeasure(name, scope(measures));
    if (isMeasureRefusal(d)) return d;
    const columns = d.leaves.map((_, i) => `p${i}`);
+   // A distinct count's field, read from the grain column `g_<field>`.
+   const counted = d.leaves.map((l) =>
+      l.counted ? `g_${l.counted.join("_")}` : undefined,
+   );
    return {
       partials: d.leaves.map(
          (l) => `${l.aggregate}: ${emitMeasureExpr(l.expr)}`,
       ),
-      merged: emitMeasureExpr(d.merged(columns)),
+      merged: emitMeasureExpr(d.merged(columns, counted)),
    };
 }
 
-describe("the #(preaggregate) measure grammar", () => {
+describe("the #(rollup) measure grammar", () => {
    it("stores one partial per aggregate and merges count with sum", () => {
       expect(render({ m: "count()" })).toEqual({
          partials: ["count: count()"],
@@ -87,12 +87,41 @@ describe("the #(preaggregate) measure grammar", () => {
       for (const code of [
          "amount.avg()",
          "avg(amount)",
-         "count(customer_id)",
+         "count(upper(customer_id))",
+         "count(customer_id, region)",
          "all(amount.sum())",
          "stddev(amount)",
          "sum(amount.sum())",
       ]) {
          expect(render({ m: code })).toMatchObject({ kind: "not_mergeable" });
+      }
+   });
+
+   it("reads a distinct count of a field as a count of its grain column over the groups its partial counted", () => {
+      expect(render({ m: "count(customer_id)" })).toEqual({
+         partials: ["distinct: count(customer_id)"],
+         merged: "count(g_customer_id) { where: p0 > 0 }",
+      });
+      // Through a join, filtered, and beside a sum in a ratio.
+      expect(
+         render({
+            m: "amount.sum() / count(carriers.code) { where: paid }",
+         }),
+      ).toEqual({
+         partials: [
+            "sum: amount.sum()",
+            "distinct: count(carriers.code) { where: paid }",
+         ],
+         merged: "p0.sum() / count(g_carriers_code) { where: p1 > 0 }",
+      });
+      const d = decomposeMeasure("m", scope({ m: "count(carriers.code)" }));
+      expect(isMeasureRefusal(d)).toBe(false);
+      if (!isMeasureRefusal(d)) {
+         expect(d.leaves[0]).toMatchObject({
+            aggregate: "distinct",
+            counted: ["carriers", "code"],
+            joinPath: [],
+         });
       }
    });
 
@@ -140,20 +169,14 @@ describe("the #(preaggregate) measure grammar", () => {
    });
 
    it("re-emits names through malloy_text, quoting a keyword", () => {
-      const parsed = parseMeasureExpression(
-         "`count`.sum() { where: `date` = 'x' }",
-      );
-      expect(parsed && emitMeasureExpr(parsed)).toBe(
-         "`count`.sum() { where: `date` = 'x' }",
-      );
       expect(
-         parseMeasureExpression("x.sum() { where: s = 'o\\'brien' }") &&
-            emitMeasureExpr(
-               parseMeasureExpression(
-                  "x.sum() { where: s = 'o\\'brien' }",
-               ) as never,
-            ),
-      ).toBe("x.sum() { where: s = 'o\\'brien' }");
+         render({ m: "`count`.sum() { where: `date` = 'x' }" }),
+      ).toMatchObject({
+         partials: ["sum: `count`.sum() { where: `date` = 'x' }"],
+      });
+      expect(render({ m: "x.sum() { where: s = 'o\\'brien' }" })).toMatchObject(
+         { partials: ["sum: x.sum() { where: s = 'o\\'brien' }"] },
+      );
    });
 
    it("never emits two minus signs together, which Malloy reads as a comment", () => {

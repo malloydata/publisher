@@ -21,7 +21,7 @@ import { openDocument } from "./testing/fixtures";
  * the controls handed over as state and stable actions, and drawn by the host
  * (here with the SDK's own BuilderBar).
  */
-const GRID = `## artifact { layout=grid title="Storefront" tiles=["a -> by_cat"] } dashboard { columns=12 }
+const GRID = `## artifact { layout="grid" title="Storefront" tiles=["a -> by_cat"] } dashboard { columns=12 }
 import "../data_app.malloy"
 
 source: a is scoped_orders extend {

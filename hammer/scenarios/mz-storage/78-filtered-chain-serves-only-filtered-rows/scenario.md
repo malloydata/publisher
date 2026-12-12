@@ -10,7 +10,7 @@ SPDX-License-Identifier: MIT
 
 # A filtered source built ON a filtered source serves only the rows both allow
 
-The chained shape of `filtered-source-serves-only-filtered-rows`: a persisted
+The chained shape of `filtered-source-serves-only-filtered-rows-database`: a persisted
 source carrying a `where:`, and a second persisted source extending IT with a
 `where:` of its own. Both filters have to reach the answer — the child's own, and
 the parent's, which the child inherits by extending it.
@@ -22,16 +22,14 @@ rebound parents rather than over the raw source.
 
 What the answers below rest on, stated because they cannot show it: a filter is
 not part of what gets BUILT, so once their filters are set aside these two
-sources are the same relation. They content-address identically and share ONE
-physical table — pinned below — and it holds every row, including the ones both
-filters exclude. The artifact is deliberately wider than the source, and every
-reader of it owes the filter. That is why the read side is guarded as closely as
+sources are the same relation. They compile to one build, and, each having its own
+`name=`, get a table each — pinned below — and each holds every row, including the
+ones both filters exclude. The artifact is deliberately wider than the source, and
+every reader of it owes the filter. That is why the read side is guarded as closely as
 it is in `filter-survives-the-serve-shape-ladder`: the rows to be excluded are
 sitting in the table.
 
 ## Publisher
-
-- PERSIST_STORAGE_MODE: on
 
 ## Data orders_pg.fch_deals
 
@@ -49,12 +47,12 @@ sitting in the table.
 
 source: all_deals is orders_pg.sql('SELECT deal_id, amount, is_deleted, is_open FROM public.fch_deals')
 
-#@ persist name="fch_deals_tbl" storage=lake
+#@ persist name="fch_deals_tbl"
 source: deals is all_deals extend {
   where: not is_deleted
 }
 
-#@ persist name="fch_open_tbl" storage=lake
+#@ persist name="fch_open_tbl"
 source: pipeline_now is deals extend {
   where: is_open
 }
@@ -62,7 +60,7 @@ source: pipeline_now is deals extend {
 
 ## Publish
 
-expect binding: deals -> lake
+expect binding: deals -> orders_pg
 
 ## SQL what the filters select
 
@@ -106,12 +104,13 @@ Expect:
 | --------- |
 | 125       |
 
-## Connection lake_probe
+## Connection orders_pg
 
-Two declared `name=` values, ONE physical table: with their filters set aside the
-two sources are the same relation, so the build content-addresses them together.
-A second table here would mean the filter had entered the build, which would make
-the read-side filter a double application rather than the only one.
+Two declared `name=` values, two physical tables: a different `name=` is a
+different table, though with their filters set aside the two sources are the same
+relation (one build). The answers above, read through each source's own filter
+from a table that holds every row, are what show the filter stayed out of the
+build.
 
 ```sql
 SELECT count(*) AS n FROM information_schema.tables
@@ -122,4 +121,4 @@ Expect:
 
 | n:num |
 | ----- |
-| 1     |
+| 2     |

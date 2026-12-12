@@ -3,6 +3,14 @@
 
 import type * as Malloy from "@malloydata/malloy-interfaces";
 import { parseAnnotation } from "@malloydata/malloy-tag";
+import {
+   payloadOfNote,
+   readProseNote,
+   routeOfNote,
+} from "../../utils/annotationRoute";
+
+/** The routes a doc is written on: `#"` and `#(doc)`. */
+const DOC_ROUTES = new Set(['"', "doc"]);
 
 /**
  * Extract human-readable documentation from a list of Malloy annotations.
@@ -30,17 +38,19 @@ export function getDocParts(
    const parts: string[] = [];
    for (const annotation of annotations) {
       const text = annotation.value?.trim();
-      if (!text) continue;
-
-      if (text.startsWith('#"')) {
-         parts.push(text.slice(2).trim());
-      } else if (text.startsWith("#(doc)")) {
-         let body = text.slice("#(doc)".length).trim();
-         if (body.length >= 2 && body.startsWith('"') && body.endsWith('"')) {
-            body = body.slice(1, -1);
-         }
-         parts.push(body);
+      if (!text || text.startsWith("##")) continue;
+      const note = readProseNote(text);
+      if (!note || !DOC_ROUTES.has(note.route)) continue;
+      let body = note.payload.trim();
+      if (
+         note.route === "doc" &&
+         body.length >= 2 &&
+         body.startsWith('"') &&
+         body.endsWith('"')
+      ) {
+         body = body.slice(1, -1);
       }
+      parts.push(body);
    }
    return parts.filter((p) => p.trim() !== "");
 }
@@ -55,7 +65,11 @@ export function getModelDocString(
 ): string | undefined {
    const single = (annotations ?? [])
       .map((a) => ({ ...a, value: a.value?.trim() ?? "" }))
-      .filter((a) => a.value.startsWith('##"') || a.value.startsWith("##(doc)"))
+      .filter(
+         (a) =>
+            a.value.startsWith("##") &&
+            DOC_ROUTES.has(readProseNote(a.value)?.route ?? ""),
+      )
       .map((a) => ({ ...a, value: a.value.slice(1) }));
    return getDocString(single);
 }
@@ -101,12 +115,14 @@ export function getTagLines(
    for (const annotation of annotations) {
       const text = annotation.value?.trim();
       if (!text) continue;
-      if (text.startsWith('#"') || text.startsWith("#(doc)")) continue;
-      const stripped = text.replace(/^#+@?\s*/, "").trim();
-      // Namespaced tags — `#(malloy) drill_filters=…`, `#(index)` — are
-      // compiler/system metadata, not author-facing renderer tags; they read
-      // as noise on a chip, so only plain `# bar_chart`-style tags surface.
-      if (stripped && !stripped.startsWith("(")) tags.push(stripped);
+      // Only plain `# bar_chart`-style tags and the `#@` directives surface:
+      // a doc, a namespaced route (`#(malloy) drill_filters=…`, `#[index]`,
+      // a block `#|(doc) … |#`) or a prefix Malloy cannot route is not an
+      // author-facing renderer tag, and reads as noise on a chip.
+      const route = routeOfNote(text);
+      if (route !== "" && route !== "@") continue;
+      const stripped = payloadOfNote(text).trim();
+      if (stripped) tags.push(stripped);
    }
    return tags;
 }
@@ -143,20 +159,24 @@ export function tagNames(tagLines: string[]): string[] {
 }
 
 /**
- * Whether a source's annotations carry a Malloy Persistence `persist` tag
- * (`#@ persist …`) — the marker that this source is served from a
- * materialized table rather than computed live.
+ * Whether a source's annotations declare it materialized — `#(materialize) …`,
+ * or the legacy v1 `#@ persist …` — the marker that this source is served
+ * from a materialized table rather than computed live.
  */
 export function hasPersistTag(
    annotations: Malloy.Annotation[] | undefined,
 ): boolean {
-   return hasPersistenceTag(annotations, "persist");
+   return (
+      hasRouteTag(annotations, "materialize") ||
+      hasPersistenceTag(annotations, "persist")
+   );
 }
 
 /**
- * Whether a measure's annotations carry a Malloy Persistence `preaggregate` tag
- * (`#@ preaggregate grain="…"`) — the marker that this measure is rolled up
- * into a table grouped at that grain.
+ * Whether a measure's annotations declare a rollup — `#(rollup) grain=[…]`,
+ * or a retired spelling an older server still reads (`#(preaggregate)`,
+ * `#@ preaggregate`) — the marker that this measure is rolled up into
+ * a table grouped at that grain.
  *
  * <p>The measure-level counterpart to {@link hasPersistTag}. Like it, this
  * reports what the model DECLARES, which is true whether or not a rollup has
@@ -166,16 +186,40 @@ export function hasPersistTag(
 export function hasPreaggregateTag(
    annotations: Malloy.Annotation[] | undefined,
 ): boolean {
-   return hasPersistenceTag(annotations, "preaggregate");
+   return (
+      hasRouteTag(annotations, "rollup") ||
+      // Retired spellings, read by servers before the one that retired them.
+      hasRouteTag(annotations, "preaggregate") ||
+      hasPersistenceTag(annotations, "preaggregate")
+   );
 }
 
-/** Shared matcher for the `#@ <verb>` persistence annotations. */
+/**
+ * Whether a note is on `route` as Malloy routes it: every bracket pair and a
+ * block note count, and a glued `#(materialize){…}`, which declares nothing,
+ * does not.
+ */
+function hasRouteTag(
+   annotations: Malloy.Annotation[] | undefined,
+   route: string,
+): boolean {
+   return (annotations ?? []).some((a) => routeOfNote(a.value ?? "") === route);
+}
+
+/**
+ * Whether the `#@` route, read whole as Malloy merges it, sets `verb`: a
+ * later `#@ -persist` deletes it, and `# persist` (no `@`) is not on it.
+ */
 function hasPersistenceTag(
    annotations: Malloy.Annotation[] | undefined,
    verb: string,
 ): boolean {
-   const re = new RegExp(`^#@?\\s*${verb}\\b`);
-   return (annotations ?? []).some((a) => re.test(a.value?.trim() ?? ""));
+   const payloads = (annotations ?? [])
+      .map((a) => a.value ?? "")
+      .filter((text) => routeOfNote(text) === "@")
+      .map((text) => `# ${payloadOfNote(text)}`);
+   if (payloads.length === 0) return false;
+   return parseAnnotation(payloads).tag.has(verb);
 }
 
 /**
@@ -222,14 +266,15 @@ export function recordFieldsTip(
 
 /**
  * A field's author-facing tags (`# label="Revenue"`, `# currency`, `# percent`,
- * `# number="0.0%"`) as `getTagLines` reads them, less the persistence
- * tags (`#@ preaggregate …`), which the row states as its own pill.
+ * `# number="0.0%"`) as `getTagLines` reads them, less the `#@` persistence
+ * tags, which the row states as its own pill (`#(rollup)`, like every
+ * namespaced tag, `getTagLines` already leaves out).
  */
 export function getFieldTagLines(
    annotations: Malloy.Annotation[] | undefined,
 ): string[] {
-   const persistence = (annotations ?? []).filter((a) =>
-      /^#@/.test(a.value?.trim() ?? ""),
+   const persistence = (annotations ?? []).filter(
+      (a) => routeOfNote(a.value ?? "") === "@",
    );
    return getTagLines(
       (annotations ?? []).filter((a) => !persistence.includes(a)),

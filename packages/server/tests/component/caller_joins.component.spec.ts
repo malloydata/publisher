@@ -378,8 +378,9 @@ describe("a caller join into an #(access_filter) row gate", () => {
          { r_region: "US", a_region: "US" },
       ]);
       // The caller join carries the gate; the author join's ON is its own key only.
+      // Since Malloy 0.0.439 (malloydata/malloy#3251) the `1=1` may come parenthesised.
       expect(sql).toMatch(
-         /JOIN t AS r_0\s+ON 1=1 AND \(+r_0\."region" IN \('US'\)/,
+         /JOIN t AS r_0\s+ON \(?1=1\)? AND \(+r_0\."region" IN \('US'\)/,
       );
       expect(sql).toMatch(
          /JOIN t AS author_rg_0\s+ON base\."id"=author_rg_0\."id"\s*\n/,
@@ -585,11 +586,10 @@ describe("a caller join into an #(access_filter) row gate", () => {
 
 describe("the query boundary reaches caller joins", () => {
    it("control: the hidden source is not queryable as a run target", async () => {
-      await expectNotQueryable(
-         boundaryModel,
-         "run: helper -> { group_by: name }",
-         ADMIT,
-      );
+      // A run target is refused by name, before the joins are read.
+      await expect(
+         run(boundaryModel, "run: helper -> { group_by: name }", ADMIT),
+      ).rejects.toThrow(/^No published source named 'helper' in m\.malloy\. /);
    });
 
    it("a join into a hidden source is 404", async () => {

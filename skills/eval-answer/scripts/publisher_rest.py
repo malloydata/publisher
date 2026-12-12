@@ -45,8 +45,12 @@ swallow.
 """
 from __future__ import annotations
 
+import datetime as dt
 import json
+import os
 import pathlib
+import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -57,6 +61,29 @@ from typing import Any
 # scalars while always naming the value key.
 SCALAR_KEYS = ("number_value", "string_value", "boolean_value", "date_value",
                "timestamp_value", "json_value")
+
+
+_WARNED_PLAIN_HTTP: set[str] = set()
+
+
+def auth_headers(url: str | None = None) -> dict[str, str]:
+    """A bearer token for a hosted Publisher, from EVAL_PUBLISHER_TOKEN.
+
+    A local Publisher takes none, so it is unset there. A hosted one answers
+    401 without it; your host's setup says how to get one and export it. The
+    token is read from the environment and never printed or written. Sent
+    over plain http to a host other than this machine, it can be read on the
+    way: that is warned once per host, and still sent."""
+    tok = os.environ.get("EVAL_PUBLISHER_TOKEN")
+    if tok and url:
+        u = urllib.parse.urlsplit(url)
+        host = u.hostname or ""
+        if u.scheme == "http" and host not in ("localhost", "127.0.0.1", "::1") \
+                and host not in _WARNED_PLAIN_HTTP:
+            _WARNED_PLAIN_HTTP.add(host)
+            print(f"warning: EVAL_PUBLISHER_TOKEN is sent to {host} over plain http, where it can be read "
+                  f"on the way. Fix: name the server with https:// in [model] publisher", file=sys.stderr)
+    return {"Authorization": f"Bearer {tok}"} if tok else {}
 
 
 def _query_url(base: str, environment: str, package: str, model: str) -> str:
@@ -104,48 +131,442 @@ def rows_from_result(body: Any) -> list[dict[str, Any]]:
     return result if isinstance(result, list) else []
 
 
+class RowCapped(ValueError):
+    """The server's default row limit cut a result off: the query set no
+    `limit:` and got exactly that many rows back, so rows were probably left
+    behind and the result cannot be checked against anything. `rows` are the
+    rows that came back and `cap` the limit, for a reader told they are cut."""
+
+    def __init__(self, message: str, rows: list[Any] | None = None, cap: int | None = None):
+        super().__init__(message)
+        self.rows, self.cap = rows or [], cap
+
+
+def row_cap(payload: Any, rows: list[Any]) -> int | None:
+    """The default row limit that cut this result off, or None. Only a limit
+    the server applied (`queryRowLimitSource: server_default`) counts: a
+    query's own `limit:` returning that many rows is a complete answer."""
+    if not isinstance(payload, dict) or payload.get("queryRowLimitSource") != "server_default":
+        return None
+    n = payload.get("queryRowLimit")
+    return n if isinstance(n, int) and not isinstance(n, bool) and len(rows) >= n else None
+
+
+def capped_said(n: int) -> str:
+    return (f"the result stopped at {n} rows, the server's default row limit for a query with no "
+            f"`limit:`, so rows were probably left out and it cannot be checked. Fix: give the "
+            f"query a `limit:` above its row count, or start the server with a higher "
+            f"--query-default-row-limit")
+
+
 def query(base: str, environment: str, package: str, model: str, malloy: str,
-          timeout: int = 180, givens: dict[str, Any] | None = None
-          ) -> list[dict[str, Any]]:
+          timeout: int = 180, givens: dict[str, Any] | None = None,
+          version: str | None = None) -> list[dict[str, Any]]:
     """Run a Malloy query. Raises on transport, HTTP or parse failure.
 
     `givens` are the model's runtime parameters, sent as the request's own
-    `givens` field. A query written against a given and run without it returns
+    `givens` field. `version` pins a published package version. A query written against a given and run without it returns
     unfiltered rows, so a caller re-running someone else's query passes theirs.
+
+    A result the server's default row limit cut off raises RowCapped: a
+    truncated result compared with a key or a hash would pass or fail on
+    rows nobody saw.
     """
     body: dict[str, Any] = {"query": malloy, "compactJson": True}
     if givens:
         body["givens"] = givens
+    if version:
+        body["versionId"] = version
+    url = _query_url(base, environment, package, model)
     req = urllib.request.Request(
-        _query_url(base, environment, package, model),
-        data=json.dumps(body).encode(),
-        headers={"Content-Type": "application/json"})
+        url, data=json.dumps(body).encode(),
+        headers={"Content-Type": "application/json", **auth_headers(url)})
     with urllib.request.urlopen(req, timeout=timeout) as r:
-        return rows_from_result(json.loads(r.read().decode()))
+        payload = json.loads(r.read().decode())
+    rows = rows_from_result(payload)
+    cap = row_cap(payload, rows)
+    if cap is not None:
+        raise RowCapped(capped_said(cap), rows, cap)
+    return rows
 
 
 def try_query(base: str, environment: str, package: str, model: str,
               malloy: str, timeout: int = 120,
-              givens: dict[str, Any] | None = None
+              givens: dict[str, Any] | None = None,
+              version: str | None = None
               ) -> tuple[list[dict[str, Any]], str | None]:
     """Run a Malloy query. Returns (rows, error); never raises.
 
     The error string is for a human and a judge to read, so it carries the
-    server's own words rather than a class name.
+    server's own words rather than a class name. A result the default row
+    limit cut off is an error here: a key or a check needs every row.
     """
+    rows, err, cap = try_query_cut(base, environment, package, model, malloy, timeout=timeout,
+                                   givens=givens, version=version)
+    return ([], capped_said(cap)) if cap is not None else (rows, err)
+
+
+def try_query_cut(base: str, environment: str, package: str, model: str,
+                  malloy: str, timeout: int = 120,
+                  givens: dict[str, Any] | None = None,
+                  version: str | None = None
+                  ) -> tuple[list[dict[str, Any]], str | None, int | None]:
+    """try_query for a reader that can use the first rows of a cut result:
+    (rows, error, the default row limit that cut it or None)."""
     try:
         return query(base, environment, package, model, malloy,
-                     timeout=timeout, givens=givens), None
+                     timeout=timeout, givens=givens, version=version), None, None
+    except RowCapped as exc:
+        return exc.rows, None, exc.cap
     except urllib.error.HTTPError as exc:
-        return [], f"HTTP {exc.code}: {exc.read().decode()[:300]}"
+        return [], f"HTTP {exc.code}: {exc.read().decode()[:300]}", None
     except Exception as exc:                        # noqa: BLE001
-        return [], f"{exc}"[:300] or exc.__class__.__name__
+        return [], f"{exc}"[:300] or exc.__class__.__name__, None
+
+
+def timed_query(base: str, environment: str, package: str, model: str,
+                malloy: str, timeout: int = 180,
+                givens: dict[str, Any] | None = None,
+                version: str | None = None) -> dict[str, Any]:
+    """Run a Malloy query and keep what the server says about how it ran. Never raises.
+
+    `{"rows", "error", "executionTimeMs", "servedFrom", "queryCostBytes",
+    "path", "queryCorrelationId", "roundTripMs", "rowsCapped"}`. `rowsCapped`
+    is the server's default row limit when it cut the result off (row_cap),
+    else None: the time is real, and the rows are not the whole answer. `executionTimeMs` is the server's own figure:
+    compile, authorize, routing and the warehouse round trip, without
+    serialization or transport. `roundTripMs` is what this caller waited, so it
+    reads higher. `path` is the server's path report (0.13 and later): which
+    table answered (`servedBy`, kind `live` for none), each table it passed
+    over and why (`considered`), and the query's shape (`query`: source,
+    grouped-by and filtered-by fields, measures). It is the only per-query
+    proof that a table answered; `servedFrom` names only the tier (`database`,
+    `extract`, `live_fallback`; `storage` on an older server), and is null
+    for a live answer. `queryCorrelationId` is the id Publisher gives the
+    query; on BigQuery it is the job's `query_id` label, which ties the call
+    to its job in INFORMATION_SCHEMA.JOBS.
+
+    `version` pins a published package version (`versionId` on the request),
+    which REST can do and the MCP tools cannot.
+
+    A refused query also carries `httpStatus` and, when the error body names
+    one, its `errorReason` (`EXTRACT_AWAITING_BUILD`, ...): a caller branches
+    on that, never on the message.
+    """
+    body: dict[str, Any] = {"query": malloy, "compactJson": True}
+    if givens:
+        body["givens"] = givens
+    if version:
+        body["versionId"] = version
+    url = _query_url(base, environment, package, model)
+    req = urllib.request.Request(
+        url, data=json.dumps(body).encode(),
+        headers={"Content-Type": "application/json", **auth_headers(url)})
+    out: dict[str, Any] = {"rows": [], "error": None, "executionTimeMs": None,
+                           "servedFrom": None, "queryCostBytes": None, "path": None,
+                           "queryCorrelationId": None, "roundTripMs": None, "rowsCapped": None}
+    t0 = time.perf_counter()
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            payload = json.loads(r.read().decode())
+    except urllib.error.HTTPError as exc:
+        text = exc.read().decode(errors="replace")
+        out["error"] = f"HTTP {exc.code}: {text[:300]}"
+        out["httpStatus"] = exc.code
+        try:
+            reason = json.loads(text).get("reason")
+        except (ValueError, AttributeError):
+            reason = None
+        if isinstance(reason, str) and reason:
+            out["errorReason"] = reason
+        return out
+    except Exception as exc:                        # noqa: BLE001
+        out["error"] = f"{exc}"[:300] or exc.__class__.__name__
+        return out
+    out["roundTripMs"] = round((time.perf_counter() - t0) * 1000, 1)
+    try:
+        out["rows"] = rows_from_result(payload)
+    except (ValueError, TypeError) as exc:
+        out["error"] = f"unreadable result: {exc}"[:300]
+    if isinstance(payload, dict):
+        for k in ("executionTimeMs", "servedFrom", "queryCostBytes", "path", "queryCorrelationId"):
+            out[k] = payload.get(k)
+    out["rowsCapped"] = row_cap(payload, out["rows"])
+    return out
+
+
+def server_version(base: str) -> str | None:
+    """The Publisher release answering at `base`, from `GET /api/v0/status`.
+    None when the server does not say or cannot be reached. Never raises.
+    Kept beside a replay so a byte count the server left null can be traced
+    to a server too old to report it."""
+    try:
+        v = get_json(base, "api/v0/status").get("version")
+    except Exception:                                   # noqa: BLE001
+        return None
+    return v if isinstance(v, str) else None
+
+
+def materialization_state(base: str, environment: str, package: str,
+                          version: str | None = None) -> dict[str, Any]:
+    """What the package persists and whether its tables are bound. Never raises.
+
+    Read from `GET …/build-plan` (the persist sources a build makes, and the
+    ones it refuses), `GET …/status` (`manifestBindingStatus`,
+    `manifestEntryCount`, `storageServeBindings`) and the newest
+    `GET …/materializations` entry, whose manifest gives `builds`: what each
+    built table cost (`build_costs`). A key the server could not answer is absent.
+
+    `persistSources` with `bound` false is the state to warn about: the model
+    declares persisted tables, and queries still compute live, because no build
+    ran since the last load or reload. `extractSources` are the extracts among
+    them: an extract is never live, so before its build its readers fail
+    (`EXTRACT_AWAITING_BUILD`).
+    """
+    pkg_path = (f"api/v0/environments/{urllib.parse.quote(environment)}"
+                f"/packages/{urllib.parse.quote(package)}")
+    q = f"?versionId={urllib.parse.quote(version)}" if version else ""
+    out: dict[str, Any] = {}
+    try:
+        plan = get_json(base, f"{pkg_path}/build-plan{q}")
+        if isinstance(plan, dict):
+            out["persistSources"] = sorted(str(k).split("@")[0]
+                                           for k in (plan.get("sources") or {}))
+            out["refusedSources"] = sorted(str(k).split("@")[0]
+                                           for k in (plan.get("refusedSources") or {}))
+            # The plan's extracts, among persistSources: an extract is never
+            # live, so before its build its readers fail, not compute live.
+            out["extractSources"] = sorted(str(k).split("@")[0]
+                                           for k, s in (plan.get("sources") or {}).items()
+                                           if isinstance(s, dict) and s.get("extract"))
+    except Exception:                                   # noqa: BLE001
+        pass
+    try:
+        st = get_json(base, f"{pkg_path}/status{q}")
+        if isinstance(st, dict):
+            for k in ("manifestBindingStatus", "manifestEntryCount"):
+                if k in st:
+                    out[k] = st[k]
+            ssb = st.get("storageServeBindings")
+            if isinstance(ssb, list):
+                out["storageServeBindings"] = len(ssb)
+            digest = st.get("materializationDigest")
+            if isinstance(digest, dict) and digest.get("mode"):
+                # `simulated` on a server simulating materialization.
+                out["mode"] = digest["mode"]
+            verdicts = serve_verdicts(st.get("serveVerdicts"))
+            if verdicts:
+                out["serveVerdicts"] = verdicts
+                out["notServing"] = sorted(v["source"] for v in verdicts
+                                           if v["verdict"] != "serves")
+    except Exception:                                   # noqa: BLE001
+        pass
+    try:
+        runs = get_json(base, f"{pkg_path}/materializations?limit=1"
+                        + (f"&versionId={urllib.parse.quote(version)}" if version else ""))
+        if isinstance(runs, list) and runs and isinstance(runs[0], dict):
+            m = runs[0]
+            out["latestMaterialization"] = {k: m.get(k) for k in
+                                            ("id", "status", "completedAt")}
+            if not isinstance(m.get("manifest"), dict) and m.get("id"):
+                # A listing may leave the manifest out; the record itself has it.
+                full = get_json(base, f"{pkg_path}/materializations/"
+                                      f"{urllib.parse.quote(str(m['id']))}{q}")
+                m = full if isinstance(full, dict) else m
+            builds = build_costs(m.get("manifest"))
+            if "persistSources" in out:
+                # The newest run may predate the model now served: a replay of
+                # the model before a candidate, after the candidate's build,
+                # would otherwise report the candidate's tables as its own.
+                planned = {*out["persistSources"], *out.get("refusedSources", [])}
+                builds = [b for b in builds if b.get("source") in planned]
+            for b in builds:
+                if b.get("error") or not b.get("table") or not b.get("connection"):
+                    continue
+                if b.get("rows") is None or b.get("storedBytes") is None:
+                    size = table_size(base, environment, package, b["connection"], b["table"], version)
+                    if b.get("rows") is None and size.get("rows") is not None:
+                        b["rows"] = size["rows"]
+                    b["storedBytes"] = size.get("bytes")
+            if builds:
+                out["builds"] = builds
+    except Exception:                                   # noqa: BLE001
+        pass
+    if out.get("extractSources"):
+        # Each extract's own state is on the server's /status, never on the
+        # package's binding fields, which stay `unbound` on a standalone
+        # server after an extract binds.
+        ext = extract_states(base, environment, package)
+        if ext is not None:
+            out["extracts"] = ext
+    if "serveVerdicts" in out:
+        # Per table, and it covers v2 tables, which the package-wide binding
+        # status does not.
+        out["bound"] = not out["notServing"]
+    elif out.get("extractSources") and set(out["persistSources"]) <= set(out["extractSources"]) \
+            and "extracts" in out:
+        out["bound"] = bool(out["extracts"]) and all(x.get("state") == "bound" for x in out["extracts"])
+    elif "persistSources" in out:
+        out["bound"] = (out.get("manifestBindingStatus") == "bound"
+                        or bool(out.get("storageServeBindings")))
+    return out
+
+
+def table_size(base: str, environment: str, package: str, connection: str, table: str,
+               version: str | None = None) -> dict[str, Any]:
+    """A built table's `rows` and `bytes`, from the package's table stats
+    route (`GET …/packages/{pkg}/connections/{conn}/schemas/{schema}/tables/
+    {table}/stats`). One metadata read: on DuckDB it counts the table, on a
+    warehouse it reads the catalog. A row count the route gives only as an
+    estimate (`rowCountBand`) is left out: a stored row count is exact or
+    absent. `{}` when the route cannot say, the table is gone, or the server
+    is older than the route. Never raises. A table named `schema.table` is
+    read in that schema; a bare name in `main`."""
+    schema, _, name = str(table).rpartition(".")
+    path = (f"api/v0/environments/{urllib.parse.quote(environment)}/packages/{urllib.parse.quote(package)}"
+            f"/connections/{urllib.parse.quote(connection)}/schemas/{urllib.parse.quote(schema or 'main')}"
+            f"/tables/{urllib.parse.quote(name)}/stats{version_query(version)}")
+    try:
+        st = get_json(base, path)
+    except Exception:                                   # noqa: BLE001
+        return {}
+    if not isinstance(st, dict) or st.get("status") != "answered":
+        return {}
+    rows = st.get("rowCount") if not st.get("rowCountBand") else None
+    return {k: v for k, v in (("rows", rows), ("bytes", st.get("bytes")))
+            if isinstance(v, int) and not isinstance(v, bool)}
+
+
+def extract_states(base: str, environment: str, package: str) -> list[dict[str, Any]] | None:
+    """Each extract of the package as the server reports it (`GET
+    /api/v0/status`, the package's `extracts`): `source`, `state` (`bound`,
+    `awaiting_build`, `refused`, `expired`), and while bound its
+    `generation` and `dataAsOf`. None when the server could not say."""
+    try:
+        st = get_json(base, "api/v0/status")
+    except Exception:                                   # noqa: BLE001
+        return None
+    entries = [pkg for env in ((st or {}).get("environments") or [] if isinstance(st, dict) else [])
+               if isinstance(env, dict) and env.get("name") == environment
+               for pkg in env.get("packages") or [] if isinstance(pkg, dict) and pkg.get("name") == package]
+    if not entries:
+        return None
+    # One entry per loaded version: the latest one's is what a query reads.
+    pkg = next((e for e in entries if e.get("versionId") and e.get("versionId") == e.get("latestVersion")),
+               entries[0])
+    return [{"source": x.get("sourceName") or x.get("queryName") or x.get("target"),
+             **{k: x.get(k) for k in ("state", "generation", "dataAsOf", "problem") if x.get(k) is not None},
+             **({"finding": (x.get("finding") or {}).get("code")} if x.get("finding") else {})}
+            for x in pkg.get("extracts") or [] if isinstance(x, dict)]
+
+
+def serve_verdicts(raw: Any) -> list[dict[str, Any]]:
+    """Whether each table the package declares serves queries, from `…/status`
+    (or a dry-run publish): one row per table with `source`, `origin`
+    (`persist`, `materialize`, `rollup`, `view`, `query`), `tier`, `verdict`
+    (`serves`, `awaiting_build`, `live`), `reason` when it is live, and the
+    server's `message`. A `serves` table can still be passed over for one
+    query; only the path report says which table answered a query."""
+    out = []
+    for v in raw if isinstance(raw, list) else []:
+        if not isinstance(v, dict):
+            continue
+        row = {"source": v.get("sourceName"), "origin": v.get("origin"),
+               "tier": v.get("tier"), "verdict": v.get("verdict"),
+               "message": v.get("message")}
+        for k in ("reason", "notServedIn", "fixes"):
+            if v.get(k):
+                row[k] = v[k]
+        out.append(row)
+    return sorted(out, key=lambda r: str(r["source"]))
+
+
+def build_costs(manifest: Any) -> list[dict[str, Any]]:
+    """What each built table cost, from a materialization's manifest.
+
+    One row per source the build made a table for: `rows`, `buildMs` (wall
+    clock for that one table) and `scannedBytes` (warehouse bytes the build
+    read, which is the recurring cost of keeping the source materialized).
+    Each is null when the server did not report it: a reused table was not
+    built again, and DuckDB reports no bytes. Null is not zero. The server
+    reports no size on disk in the manifest: `materialization_state` reads
+    each built table's rows and bytes from the table stats route when the
+    manifest left them out (`table_size`). Each row names its table
+    (`table`, the physicalTableName, and `tableId`) and its `connection`:
+    two tables of one source are two rows.
+    """
+    entries = (manifest or {}).get("entries") if isinstance(manifest, dict) else None
+    out = []
+    for e in (entries or {}).values() if isinstance(entries, dict) else []:
+        if not isinstance(e, dict):
+            continue
+        if e.get("error"):
+            # A table that failed to build costs a build and serves nothing:
+            # kept, so a failed candidate is never read as free.
+            out.append({"source": e.get("sourceName"), "origin": e.get("origin") or "persist",
+                        "table": e.get("physicalTableName"), "tableId": e.get("materializedTableId"),
+                        "error": str(e.get("error"))[:300]})
+            continue
+        ex = e.get("extract") if isinstance(e.get("extract"), dict) else None
+        out.append({"source": e.get("sourceName"),
+                    # An extract's entry says `origin: persist`; its `extract`
+                    # block is what makes it one (docs/extracts.md, "Manifest
+                    # entries"), and it names its destination `destination`.
+                    "origin": "extract" if ex else e.get("origin") or "persist",
+                    "table": e.get("physicalTableName"),
+                    "tableId": e.get("materializedTableId"),
+                    "storage": e.get("storageDestinationName") or e.get("destination"),
+                    "connection": e.get("connectionName"),
+                    **({"generation": ex.get("generation"), "target": ex.get("target")} if ex else {}),
+                    "rows": e.get("rowCount"),
+                    "buildMs": e.get("buildDurationMs"),
+                    "scannedBytes": e.get("queryCostBytes"),
+                    "dataAsOf": e.get("dataAsOf"),
+                    "builtAt": e.get("builtAt"),
+                    "mode": e.get("mode")})
+    return sorted(out, key=lambda b: (str(b["source"]), str(b.get("table"))))
 
 
 def get_json(base: str, path: str, timeout: int = 30) -> Any:
-    with urllib.request.urlopen(f"{base.rstrip('/')}/{path.lstrip('/')}",
+    with urllib.request.urlopen(urllib.request.Request(
+            f"{base.rstrip('/')}/{path.lstrip('/')}", headers=auth_headers(base)),
                                 timeout=timeout) as resp:
         return json.loads(resp.read())
+
+
+def package_names(base: str, environment: str) -> list[str]:
+    """Every package a Publisher serves in an environment."""
+    root = f"api/v0/environments/{urllib.parse.quote(environment)}/packages"
+    return [p["name"] for p in get_json(base, root) or [] if isinstance(p, dict) and p.get("name")]
+
+
+def version_query(version: str | None) -> str:
+    """`?versionId=<v>` for a pinned published version; "" for `latest`."""
+    return f"?versionId={urllib.parse.quote(version)}" if version else ""
+
+
+def model_paths(base: str, environment: str, package: str,
+                version: str | None = None) -> list[str]:
+    """The path of every model a Publisher serves for a package (of the
+    published `version` when one is named, else of `latest`)."""
+    root = (f"api/v0/environments/{urllib.parse.quote(environment)}/packages/"
+            f"{urllib.parse.quote(package)}/models")
+    return [m["path"] for m in get_json(base, root + version_query(version)) or []
+            if isinstance(m, dict) and m.get("path")]
+
+
+def package_models(base: str, environment: str, package: str,
+                   paths: list[str] | None = None,
+                   version: str | None = None) -> dict[str, str]:
+    """A package's models as a Publisher serves them: path -> text. Every
+    model, or only `paths`; of the published `version` when one is named."""
+    root = (f"api/v0/environments/{urllib.parse.quote(environment)}/packages/"
+            f"{urllib.parse.quote(package)}/models")
+    out = {}
+    for path in model_paths(base, environment, package, version) if paths is None else paths:
+        d = get_json(base, f"{root}/{urllib.parse.quote(path, safe='')}{version_query(version)}")
+        out[path] = (d or {}).get("sourceText") or ""
+    return out
 
 
 def served_package_dir(base: str, environment: str,
@@ -153,13 +574,28 @@ def served_package_dir(base: str, environment: str,
     """The directory the running Publisher serves this package FROM, or None.
 
     A host commonly serves a copy rather than your working tree, so this is the
-    only path whose bytes are the ones answering queries.
+    only path whose bytes are the ones answering queries. A published version
+    lives one level down, in `<package>/<version>/`, and the version answering
+    a request that names none is `latest`: that directory is the one returned,
+    or None when it is not there. Without it a versioned package's model was
+    never found, and a run lost its snapshot and its re-execution with nothing
+    said.
     """
     try:
         for proj in get_json(base, "api/v0/projects"):
             if proj.get("name") == environment and proj.get("location"):
                 p = pathlib.Path(proj["location"]) / package
-                return p if p.is_dir() else None
+                if not p.is_dir():
+                    return None
+                vid = package_version(base, environment, package).get("id")
+                if not vid:
+                    return p
+                # The server's `versionDirName` (semver.ts): a version's
+                # folder is its id with every `+` made `_`. A missing folder
+                # is None, not the package root, whose bytes are not the
+                # version answering queries.
+                v = p / vid.replace("+", "_")
+                return v if v.is_dir() else None
     except (OSError, ValueError):   # unreachable or non-JSON: absence is reported
         return None
     return None
@@ -195,13 +631,57 @@ def served_model_path(base: str, environment: str, package: str,
     judge shown the working tree may be reading a model the run never used.
     """
     try:
-        for proj in get_json(base, "api/v0/projects"):
-            if proj.get("name") == environment and proj.get("location"):
-                p = pathlib.Path(proj["location"]) / package / model_path
-                return p if p.exists() else None
+        root = served_package_dir(base, environment, package)
     except Exception:            # noqa: BLE001 - absence is reported, not fatal
         return None
-    return None
+    if root is None:
+        return None
+    p = root / model_path
+    return p if p.exists() else None
+
+
+def package_version(base: str, environment: str, package: str) -> dict[str, Any]:
+    """The published version answering a request that names none, i.e. `latest`.
+
+    `{"id", "latest", "contentHash", "archived"}`, read from `GET …/packages/{pkg}`
+    (`versionId`, `latestVersion`) and `GET …/versions/{id}` (`contentHash`).
+    `{"id": None}` for a package with no published versions, which is every
+    package unless the server runs with `PUBLISHER_PACKAGE_VERSIONING=on` and
+    the package was published. `{}` when the server cannot be read.
+
+    `contentHash` covers every file in the version except `.git`, so it is the
+    version's identity; `id` is the name a person uses for it.
+    """
+    pkg_path = (f"api/v0/environments/{urllib.parse.quote(environment)}"
+                f"/packages/{urllib.parse.quote(package)}")
+    try:
+        d = get_json(base, pkg_path)
+    except Exception:                                   # noqa: BLE001
+        return {}
+    vid = d.get("versionId") if isinstance(d, dict) else None
+    if not isinstance(vid, str) or not vid:
+        return {"id": None}
+    out: dict[str, Any] = {"id": vid, "latest": vid == d.get("latestVersion"),
+                           "contentHash": None, "archived": None}
+    try:
+        v = get_json(base, f"{pkg_path}/versions/{urllib.parse.quote(vid)}")
+        out["contentHash"] = v.get("contentHash")
+        out["latest"] = bool(v.get("latest", out["latest"]))
+        out["archived"] = v.get("archived") is True
+    except Exception:                                   # noqa: BLE001
+        pass
+    return out
+
+
+def package_versions(base: str, environment: str, package: str) -> list[dict[str, Any]]:
+    """Every version the package holds, highest first, archived ones included
+    (`GET …/packages/{pkg}/versions`). [] when unversioned or unreachable."""
+    try:
+        rows = get_json(base, f"api/v0/environments/{urllib.parse.quote(environment)}"
+                              f"/packages/{urllib.parse.quote(package)}/versions")
+    except Exception:                                   # noqa: BLE001
+        return []
+    return [r for r in rows if isinstance(r, dict)] if isinstance(rows, list) else []
 
 
 def package_identity(base: str, environment: str, package: str) -> dict[str, str]:
@@ -216,8 +696,9 @@ def package_identity(base: str, environment: str, package: str) -> dict[str, str
 
     Measured on a live server: bumping `version` in publisher.json does not move
     `sourceContentSha`, and neither does adding a non-model file to the package
-    directory. So `publisher.json` version pins nothing (nothing reads it) and a
-    set of goldens living inside the package needs its own hash.
+    directory. On an unversioned package `publisher.json`'s version pins
+    nothing; on a published one, `package_version` reads the version and its
+    `contentHash`, which covers every file.
     """
     keys = ("sourceContentSha", "servedRevision")
     pkg_path = (f"api/v0/environments/{urllib.parse.quote(environment)}"
@@ -251,3 +732,97 @@ def package_identity(base: str, environment: str, package: str) -> dict[str, str
     except Exception:                                   # noqa: BLE001
         return {}
     return {k: d[k] for k in keys if isinstance(d.get(k), str)}
+
+
+# A Publisher with the logs store writes each query, tool call and table
+# build it handles to publisher_data/logs/logs.duckdb and serves them as the
+# `logs` package in the `logs` environment. These read it through the
+# ordinary query route. Every row carries the store's own `event_id` and
+# `recorded_at`, so a reader keys its rows on `event_id`, and pulling the
+# same window twice adds nothing twice.
+LOGS_ENVIRONMENT = "logs"
+LOGS_PACKAGE = "logs"
+LOGS_MODEL = "logs.malloy"
+LOGS_PAGE = 1000
+
+
+class LogsStoreMissing(RuntimeError):
+    """The server answered 404 for the logs environment or package."""
+
+
+def logs_missing_said(base: str, fallback: str) -> str:
+    """The one-line fix for a server with no logs package to read."""
+    return (f"{base} has no logs package to read (404 for environment `{LOGS_ENVIRONMENT}`, "
+            f"package `{LOGS_PACKAGE}`): the logs store is off there (PUBLISHER_LOGS_ENABLED or "
+            f"PUBLISHER_LOGS_PACKAGE_ENABLED is false; serve.py turns the store off on the "
+            f"servers it starts), or the release is older than the store. Fix: read its log "
+            f"instead, with {fallback}")
+
+
+def malloy_literal(text: str) -> str:
+    """A Malloy string literal, quotes included.
+
+    Single quotes and backslashes are escaped rather than stripped: an id is an
+    opaque token from a host, and silently rewriting one produces a query for a
+    DIFFERENT row that returns data and looks like a success.
+    """
+    return "'" + text.replace("\\", "\\\\").replace("'", "\\'") + "'"
+
+
+def logs_page_query(source: str, fields: list[str], where: str | None,
+                    after: str | None, page: int) -> str:
+    """One page of a logs `source`: rows after `after` in `event_id` order."""
+    conds = ([f"({where})"] if where else []) + (
+        [f"event_id > {malloy_literal(after)}"] if after is not None else [])
+    return ("run: " + source + " -> {\n"
+            + (f"  where: {' and '.join(conds)}\n" if conds else "")
+            + f"  select: {', '.join(fields)}\n"
+            + "  order_by: event_id\n"
+            + f"  limit: {page}\n}}")
+
+
+def logs_rows(base: str, source: str, fields: list[str], where: str | None = None,
+              fallback: str = "--log", page: int | None = None) -> list[dict[str, Any]]:
+    """Every row of `source` in the server's logs package, in `event_id` order.
+
+    Pages on `event_id` with an explicit `limit:` a page, so a long history is
+    never cut at the server's default row limit. `fields` must include
+    `event_id`. Raises LogsStoreMissing, whose message is the fix and names
+    `fallback`, when the server answers 404."""
+    if "event_id" not in fields:
+        raise ValueError("fields must include event_id: the pages are keyed on it")
+    page = page or LOGS_PAGE
+    out: list[dict[str, Any]] = []
+    after = None
+    while True:
+        try:
+            batch = query(base, LOGS_ENVIRONMENT, LOGS_PACKAGE, LOGS_MODEL,
+                          logs_page_query(source, fields, where, after, page))
+        except urllib.error.HTTPError as exc:
+            if exc.code == 404:
+                raise LogsStoreMissing(logs_missing_said(base, fallback)) from None
+            raise
+        out.extend(batch)
+        if len(batch) < page:
+            return out
+        after = batch[-1]["event_id"]
+
+
+def utc_iso(value: Any) -> str | None:
+    """A stored time (`recorded_at`) as an ISO 8601 time in UTC, or None."""
+    if value in (None, ""):
+        return None
+    t = dt.datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    t = t if t.tzinfo else t.replace(tzinfo=dt.timezone.utc)
+    return t.astimezone(dt.timezone.utc).isoformat()
+
+
+def json_object(value: Any) -> dict[str, Any]:
+    """A stored `json` column as an object: the query route answers it as text."""
+    if isinstance(value, dict):
+        return value
+    try:
+        out = json.loads(value) if isinstance(value, str) else None
+    except ValueError:
+        return {}
+    return out if isinstance(out, dict) else {}

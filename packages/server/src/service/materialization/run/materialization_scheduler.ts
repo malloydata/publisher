@@ -1,10 +1,27 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+/**
+ * The standalone materialization scheduler ({@link MaterializationScheduler}):
+ * fires each loaded package's declared `materialization.schedule` cron as an
+ * auto-run through the materialization service, for a Publisher with no
+ * control plane. Constructed by main_server.ts only when the local scheduler
+ * is configured; exported through index.ts.
+ *
+ * Arming state is in memory, re-anchored after a restart from the newest
+ * recorded scheduler fire. Counts each fire, and logs each step as a
+ * `materialization.schedule.*` event (`started`, `fired`, `skipped` with its
+ * `reason`, `failed`, `sweep_failed` with its `stage`, `armed_from_now`).
+ */
+
+import { errorCodeOf } from "../../../error_code";
 import type { MaterializationSchedulerConfig } from "../../../config";
 import { MaterializationConflictError } from "../../../errors";
 import { logger } from "../../../logger";
-import { recordScheduledFire } from "../../../materialization_metrics";
+import {
+   recordScheduledFire,
+   recordSchedulerFireSkipped,
+} from "./run_telemetry";
 import { CronEvaluator } from "./cron_evaluator";
 import type { MaterializationEnvironment, MaterializationHost } from "../host";
 import type { MaterializationService } from "./materialization_service";
@@ -25,6 +42,12 @@ interface ScheduleState {
    /** Epoch ms of the last fire attempt, or null if never fired. */
    lastFiredAtMs: number | null;
 }
+
+/**
+ * Most packages one tick fires, a stampede guard: a burst of due packages
+ * fires over several ticks, and a capped package fires on a later one.
+ */
+const MAX_FIRES_PER_TICK = 10;
 
 /**
  * Standalone materialization scheduler: fires a loaded package's
@@ -49,7 +72,7 @@ interface ScheduleState {
  * loads (through the memory governor) only when its cron comes due. Archiving a
  * version takes it out of the sweep; unarchiving arms it again. Only packages
  * whose persistence policy is valid fire (the publish rule). Arming state is in
- * memory, re-anchored after a restart from the newest recorded `SCHEDULER` fire
+ * memory, re-anchored after a restart from the newest recorded `scheduler` fire
  * (see {@link arm}).
  */
 export class MaterializationScheduler {
@@ -58,6 +81,16 @@ export class MaterializationScheduler {
    private readonly state = new Map<string, ScheduleState>();
    /** Versions whose unreadable publisher.json was already warned about. */
    private readonly unreadableVersions = new Set<string>();
+   private readonly maxFiresPerTick: number;
+   /**
+    * Fires running now, by schedule key, with when each began and how many
+    * times its schedule came due again meanwhile: a schedule whose fire has
+    * not returned is skipped, not fired again (see sweepOne).
+    */
+   private readonly firing = new Map<
+      string,
+      { startedAtMs: number; skipped: number }
+   >();
 
    constructor(
       private readonly host: Pick<MaterializationHost, "getLoadedEnvironments">,
@@ -66,6 +99,7 @@ export class MaterializationScheduler {
       cron?: CronEvaluator,
    ) {
       this.cron = cron ?? new CronEvaluator();
+      this.maxFiresPerTick = config.maxFiresPerTick ?? MAX_FIRES_PER_TICK;
    }
 
    /** Begin the periodic sweep. Idempotent; the interval is `unref`'d. */
@@ -77,9 +111,9 @@ export class MaterializationScheduler {
       (
          this.timer as ReturnType<typeof setInterval> & { unref?: () => void }
       ).unref?.();
-      logger.info(
-         `MaterializationScheduler started (interval=${this.config.tickIntervalMs}ms, maxFiresPerTick=${this.config.maxFiresPerTick})`,
-      );
+      logger.info("materialization.schedule.started", {
+         intervalMs: this.config.tickIntervalMs,
+      });
    }
 
    /** Stop the periodic sweep. Idempotent. */
@@ -94,8 +128,19 @@ export class MaterializationScheduler {
     * One sweep: arm newly-seen schedules, fire due ones (capped per tick), and
     * prune state for packages no longer loaded/scheduled. Exposed so tests can
     * drive it synchronously. Never throws — per-package errors are isolated.
+    *
+    * A sweep can outlast the interval (a version due to fire compiles first,
+    * and up to `maxFiresPerTick` fire in turn), so the next tick can start
+    * beside it. A schedule's next fire time moves only once its fire returns,
+    * so each schedule is guarded on its own: one still firing is skipped and
+    * counted (sweepOne), never fired twice, and a fire that never returns
+    * stalls only its own schedule.
     */
    public async tick(nowMs: number = Date.now()): Promise<void> {
+      await this.sweep(nowMs);
+   }
+
+   private async sweep(nowMs: number): Promise<void> {
       const seen = new Set<string>();
       const sweep = { fired: 0 };
 
@@ -117,9 +162,10 @@ export class MaterializationScheduler {
          try {
             active = await versions.activeVersions();
          } catch (err) {
-            logger.warn("MaterializationScheduler: could not list versions", {
+            logger.warn("materialization.schedule.sweep_failed", {
+               stage: "list_versions",
                environmentName,
-               error: err instanceof Error ? err.message : String(err),
+               code: errorCodeOf(err),
             });
             continue;
          }
@@ -183,11 +229,53 @@ export class MaterializationScheduler {
          );
          if (nowMs < armed.nextFireAtMs) return; // not due yet
 
-         if (sweep.fired >= this.config.maxFiresPerTick) {
+         if (sweep.fired >= this.maxFiresPerTick) {
             // Stampede guard: leave it due; it fires on a later tick.
             return;
          }
-         await this.fire(environmentName, packageName, versionId);
+         // Checked and set with no await between, so two sweeps never both
+         // fire one schedule.
+         const running = this.firing.get(key);
+         if (running) {
+            recordSchedulerFireSkipped();
+            running.skipped += 1;
+            const runningForMs = Date.now() - running.startedAtMs;
+            if (running.skipped === 1) {
+               // Never cleared by a timeout: the fire may still be running,
+               // and a second beside it would build the same thing twice. A
+               // fire that never returns therefore stops its own schedule
+               // (only), so the first skip says so at warn.
+               logger.warn(
+                  "MaterializationScheduler: skipped a due schedule; its previous fire is still running. If this repeats, that fire is stuck and this schedule does not fire again until it returns or the server restarts; other schedules are not affected",
+                  { environmentName, packageName, versionId, runningForMs },
+               );
+            } else {
+               logger.debug(
+                  "MaterializationScheduler: skipped a due schedule; its previous fire is still running",
+                  { environmentName, packageName, versionId, runningForMs },
+               );
+            }
+            return;
+         }
+         const entry = { startedAtMs: Date.now(), skipped: 0 };
+         this.firing.set(key, entry);
+         try {
+            await this.fire(environmentName, packageName, versionId);
+         } finally {
+            this.firing.delete(key);
+            if (entry.skipped > 0) {
+               logger.warn(
+                  "MaterializationScheduler: the fire that caused skipped schedules has finished; it fires again on its cron",
+                  {
+                     environmentName,
+                     packageName,
+                     versionId,
+                     skippedFires: entry.skipped,
+                     ranForMs: Date.now() - entry.startedAtMs,
+                  },
+               );
+            }
+         }
          sweep.fired++;
          // Advance regardless of outcome so a persistent failure retries on
          // the next cron occurrence (cron cadence), never every tick.
@@ -196,11 +284,12 @@ export class MaterializationScheduler {
             .getTime();
          armed.lastFiredAtMs = nowMs;
       } catch (err) {
-         logger.warn("MaterializationScheduler: package sweep failed", {
+         logger.warn("materialization.schedule.sweep_failed", {
+            stage: "package",
             environmentName,
             packageName,
             versionId,
-            error: err instanceof Error ? err.message : String(err),
+            code: errorCodeOf(err),
          });
       }
    }
@@ -209,7 +298,8 @@ export class MaterializationScheduler {
     * A published version's schedulable cron, or null. Read from the loaded
     * version when it is in memory (as for a package), otherwise from its
     * publisher.json, without loading it. A version bound to a host's
-    * manifest is the host's to build (Guard 2). Publishing refuses an invalid
+    * manifest, or bound by one before (`hostOwned`), is the host's to build
+    * (Guard 2). Publishing refuses an invalid
     * persistence policy, so an unloaded version needs only the schedule's own
     * conditions: `scope: version`, and a cron that parses.
     */
@@ -217,7 +307,7 @@ export class MaterializationScheduler {
       env: MaterializationEnvironment,
       version: Version,
    ): Promise<string | null> {
-      if (version.manifestPath) return null;
+      if (version.manifestPath || version.hostOwned) return null;
       const loaded = env.peekVersion(version.packageName, version.versionId);
       if (loaded) return this.schedulableCron(loaded);
       const manifest = await env
@@ -231,14 +321,14 @@ export class MaterializationScheduler {
       if (!manifest) {
          if (!this.unreadableVersions.has(unreadableKey)) {
             this.unreadableVersions.add(unreadableKey);
-            logger.warn(
-               "MaterializationScheduler: a published version's publisher.json cannot be read, so its schedule is skipped until it loads; a read of the version fetches its tree again from where it was published",
-               {
-                  environmentName: env.getEnvironmentName(),
-                  packageName: version.packageName,
-                  versionId: version.versionId,
-               },
-            );
+            // Skipped until it loads; a read of the version fetches its
+            // tree again from where it was published.
+            logger.warn("materialization.schedule.skipped", {
+               reason: "publisher_json_unreadable",
+               environmentName: env.getEnvironmentName(),
+               packageName: version.packageName,
+               versionId: version.versionId,
+            });
          }
          return null;
       }
@@ -280,14 +370,15 @@ export class MaterializationScheduler {
       if (!schedule) return null;
       if (metadata.manifestLocation) return null; // orchestrated — CP fires it
       if (pkg.persistencePolicyWarnings().length > 0) {
-         logger.debug(
-            "MaterializationScheduler: skipping package with invalid persistence policy",
-            { packageName: pkg.getPackageName() },
-         );
+         logger.debug("materialization.schedule.skipped", {
+            reason: "invalid_policy",
+            packageName: pkg.getPackageName(),
+         });
          return null;
       }
       if (!this.cron.isValid(schedule)) {
-         logger.debug("MaterializationScheduler: skipping invalid cron", {
+         logger.debug("materialization.schedule.skipped", {
+            reason: "invalid_cron",
             packageName: pkg.getPackageName(),
             schedule,
          });
@@ -345,7 +436,7 @@ export class MaterializationScheduler {
 
    /**
     * The instant to compute the first `nextFireAt` from after a (re)start: the
-    * newest recorded `SCHEDULER` fire if any, else `now`. Any lookup failure
+    * newest recorded `scheduler` fire if any, else `now`. Any lookup failure
     * degrades to `now` (no catch-up) so arming always succeeds.
     */
    private async recoveryAnchor(
@@ -364,14 +455,12 @@ export class MaterializationScheduler {
             );
          return last ?? new Date(nowMs);
       } catch (err) {
-         logger.warn(
-            "MaterializationScheduler: could not read last scheduled fire; arming from now",
-            {
-               environmentName,
-               packageName,
-               error: err instanceof Error ? err.message : String(err),
-            },
-         );
+         logger.warn("materialization.schedule.armed_from_now", {
+            reason: "last_fire_unread",
+            environmentName,
+            packageName,
+            code: errorCodeOf(err),
+         });
          return new Date(nowMs);
       }
    }
@@ -397,14 +486,14 @@ export class MaterializationScheduler {
             packageName,
             {
                forceRefresh: true,
-               trigger: "SCHEDULER",
+               trigger: "scheduler",
                ...(versionId !== undefined
                   ? { versionId: VersionRef.parse(versionId) }
                   : {}),
             },
          );
          recordScheduledFire("fired");
-         logger.info("MaterializationScheduler: fired scheduled rebuild", {
+         logger.info("materialization.schedule.fired", {
             environmentName,
             packageName,
             ...(versionId !== undefined ? { versionId } : {}),
@@ -414,18 +503,20 @@ export class MaterializationScheduler {
             recordScheduledFire("conflict");
             // Warn, not debug: a conflict that persists across fires is a
             // stuck run, and this is the only place it shows.
-            logger.warn(
-               "MaterializationScheduler: skipped fire; a materialization is already active",
-               { environmentName, packageName, versionId },
-            );
+            logger.warn("materialization.schedule.skipped", {
+               reason: "run_active",
+               environmentName,
+               packageName,
+               versionId,
+            });
             return;
          }
          recordScheduledFire("error");
-         logger.warn("MaterializationScheduler: scheduled fire failed", {
+         logger.warn("materialization.schedule.failed", {
             environmentName,
             packageName,
             versionId,
-            error: err instanceof Error ? err.message : String(err),
+            code: errorCodeOf(err),
          });
       }
    }

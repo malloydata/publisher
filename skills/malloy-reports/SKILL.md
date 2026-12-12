@@ -1,6 +1,6 @@
 ---
 name: malloy-reports
-description: "Build or modify a Malloy Publisher report: a .malloy file with an ## artifact tag, written at the package root unless asked otherwise, laid out as a grid (a dashboard, scanned at a glance) or linear (a notebook or data story, read top to bottom), with filter controls rendered from givens and # drill click-through. Use when the user asks for a dashboard, a notebook, a report, a data story, a filterable view, or drill-through between views, and no code is wanted. Legacy .malloynb files are read, not authored."
+description: "Build or modify a Malloy Publisher report: a .malloy file with an ## artifact tag, written at the package root unless asked otherwise, laid out as a grid (a dashboard, scanned at a glance) or linear (a notebook or data story, read top to bottom), with filter controls rendered from givens and # drill click-through. Use when the user asks for a dashboard, a notebook, a report, a data story, a filterable view, or drill-through between views, and no code is wanted."
 ---
 
 <!--
@@ -14,16 +14,16 @@ SPDX-License-Identifier: MIT
 
 What other tools call a dashboard and a notebook are both reports here. The **layout** is the only difference:
 
-- **`layout=grid`**: tiles across a grid behind one filter row, scanned at a glance (a dashboard). Read `reference/grid.md` before you lay one out.
-- **`layout=linear`**: tiles and prose top to bottom, read in order (a notebook, a data story). Read `reference/linear.md` before you write one.
+- **`layout="grid"`**: tiles across a grid behind one filter row, scanned at a glance (a dashboard). Read `reference/grid.md` before you lay one out.
+- **`layout="linear"`**: tiles and prose top to bottom, read in order (a notebook, a data story). Read `reference/linear.md` before you write one.
 
 Everything else (filters, text tiles, drill, the builder, the lint, the write path) is the same for both, and switching layout later is a one-property edit.
 
 ## Where the file goes
 
 - **Write a new report at the package root**, as `<slug>.malloy`, unless the author asks for another location. No directory is required, and none is a convention: a report can live anywhere in the package except `public/`, and the root `index.malloy` is never a report. Do not create a `dashboards/` or `notebooks/` directory for it.
-- **Always write `layout=grid` or `layout=linear`** in the tag. A tag without one is read by a fallback rule, and a linear report that lists tiles without `layout=linear` is read as a grid. `kind=` is no longer read: a tag that sets it makes no report (`report-kind-removed`), so replace it with `layout=`.
-- **The package path is the report's identity.** `sales/q3.malloy` is the report `sales/q3`: its URL, its `GET …/reports/{path}` address, and its `# drill` target. Two reports may share a basename in different directories.
+- **Always write `layout="grid"` or `layout="linear"`** in the tag. A tag without one is read by a fallback rule, and a linear report that lists tiles without `layout="linear"` is read as a grid. `kind=` is no longer read: a tag that sets it makes no report (`report-kind-removed`), so replace it with `layout=`.
+- **The package path is the report's identity.** `sales/q3.malloy` is the report `sales/q3`: its URL and its `# drill` target. Its `GET …/reports/{path}` address keeps the extension, `…/reports/sales/q3.malloy`, which is the `path` the listing returns; `…/reports/sales/q3` answers 404. Two reports may share a basename in different directories.
 - **Imports are relative to the report's own location.** At the root: `import { order_items } from "storefront.malloy"`. In a subdirectory: `"../storefront.malloy"`.
 - **An untagged `.malloy` file is an ordinary model**, wherever it lives. Shared definitions several reports import go in one.
 
@@ -31,8 +31,8 @@ Everything else (filters, text tiles, drill, the builder, the lint, the write pa
 
 | The user wants                                       | Use                                                          |
 | ---------------------------------------------------- | ------------------------------------------------------------ |
-| A recurring, at-a-glance view behind shared filters  | this skill, `layout=grid`                                    |
-| A narrative, with prose between the numbers          | this skill, `layout=linear`                                  |
+| A recurring, at-a-glance view behind shared filters  | this skill, `layout="grid"`                                    |
+| A narrative, with prose between the numbers          | this skill, `layout="linear"`                                  |
 | A quick write-up of queries you already ran          | `skill:malloy-analysis-report`, which writes a linear report |
 | Custom design, branding, or interactions beyond tags | an HTML data app                                             |
 | The model itself: sources, measures, joins           | `malloy-model`                                               |
@@ -47,8 +47,8 @@ Tool names below are bare (`get_context`); match each against the tools you actu
 2. **PICK THE LAYOUT AND THE TILES.** Which views, in what order, and on a grid how wide each sits. A query tile is a `view:` you declare in the report, named as `"source -> view"`.
 3. **DECLARE THE GIVENS** the report will filter by, in the report file itself, with their control tags (see "Filter controls"). A report holds its own filters: the builder edits the report file and nothing else, so a filter it can add, change or remove is a declaration in that file. A given the model already declares and reads is imported by name, never declared again; if it is only a reader's filter, move it into the report instead (see "Givens that stay in the model").
 4. **COMPOSE THE FILE** at its path (the package root unless asked otherwise), following the template below, but do not save it yet. Name the sources you need in the import. Each tile binds its controls with a refinement, `view: t is v + { where: category ~ $CATEGORY }`, one clause per given it answers to; a `filter<...>` binds with `~`, a plain `date` or `number` given is a value and binds with `>=`, `<=` or `=`. Only the givens some tile references become controls. Then import every source or query any referenced given names in a `suggest`; **a `suggest` naming a `query=` needs that query's own source imported as well**, because an import is not transitive.
-5. **COMPILE IT** with your compile tool (`POST …/models/<path>/compile` over REST) at the path the file will have, with **`"scope": "file"`**: a report opens with an `import`, which the default `append` scope refuses, and an existing file compiled at `append` collides with itself. **`"scope": "file"` does not check tiles, drills or suggest queries.** To see those before you save, compile the same text at `"scope": "package"` with `modelPath` set to the report's path: it runs the lint step 6 reads and returns its findings with code `dashboard-lint` (or `render-tag`). Editing an untagged model several reports import also wants `"scope": "package"`, which recompiles every file as saved.
-6. **SAVE IT, RELOAD, AND READ THE MANIFEST AND THE WARNINGS.** Save by writing the file, or with `PUT …/models/<path>` over REST (omit `expectedHash` to create; it creates at any new path and replaces only a file the package already serves as a report). Then your reload tool, or `GET …/packages/<pkg>?reload=true`. A 424 means the package did not load and your edit is not live. **This works only in a watched environment (`--watch-env`).** Everywhere else the package is, by default, a published version, which is immutable: the `PUT` answers 409 `PACKAGE_IS_VERSIONED`, and a reload answers `mode: unchanged` without reading your file. There, add the report to the package's source, bump `version` in its `publisher.json`, and publish it again. **The `warnings` key is absent when there are none.** Then read `GET …/packages/<pkg>/reports/<path>`: its `givens` are exactly the controls that will render, and its `layout` is the layout Publisher read. See "Read the lint".
+5. **COMPILE IT** with your compile tool (`POST …/models/<path>/compile` over REST) at the path the file will have, with **`"scope": "file"`**: a report opens with an `import`, which the default `append` scope refuses, and an existing file compiled at `append` collides with itself. **`"scope": "file"` does not check tiles, drills or suggest queries.** To see those before you save, compile the same text at `"scope": "package"` with `modelPath` set to the report's path: it runs the lint step 6 reads and returns its findings, each under its own `report-…` code (or `render-tag`). Editing an untagged model several reports import also wants `"scope": "package"`, which recompiles every file as saved.
+6. **SAVE IT, RELOAD, AND READ THE MANIFEST AND THE WARNINGS.** Save by writing the file, or with `PUT …/models/<path>` over REST (omit `expectedHash` to create; it creates at any new path and replaces only a file the package already serves as a report). Then your reload tool, or `GET …/packages/<pkg>?reload=true`. A 424 means the package did not load and your edit is not live. **This works only in a watched environment (`--watch-env`).** Everywhere else the package is, by default, a published version, which is immutable: the `PUT` answers 409 `PACKAGE_IS_VERSIONED`, and a reload answers `mode: unchanged` without reading your file. There, add the report to the package's source, bump `version` in its `publisher.json`, and publish it again. **The `warnings` key is absent when there are none.** Then read `GET …/packages/<pkg>/reports/<path>`, with `.malloy` on the path: its `givens` are exactly the controls that will render, and its `layout` is the layout Publisher read. See "Read the lint".
 7. **OPEN IT AND LOOK.** Not optional; see "What done means".
 
 ## The form
@@ -56,9 +56,9 @@ Tool names below are bare (`get_context`); match each against the tools you actu
 ```malloy
 ##! experimental.givens
 ##" One line saying what this report is for.
-##| artifact { layout=grid title="Storefront overview"
+##| artifact { layout="grid" title="Storefront overview"
   tiles=[
-    intro { kind=text colspan=12 },
+    "intro" { kind="text" colspan=12 },
     "overview -> kpis",
     "overview -> revenue_trend",
     "overview -> revenue_by_state"
@@ -67,7 +67,7 @@ Tool names below are bare (`get_context`); match each against the tools you actu
 |##
 import { order_items, products } from "storefront.malloy"
 
-# label="Category" control=select suggest { source=products dimension=category }
+# label="Category" control="select" suggest { source="products" dimension="category" }
 given: CATEGORY :: filter<string> is f''
 # label="Ordered since"
 given: SINCE :: date is @2023-01-01
@@ -93,15 +93,15 @@ source: overview is order_items extend {
 }
 ```
 
-The same file with `layout=linear` and no `dashboard { … }` or `colspan` is a linear report.
+The same file with `layout="linear"` and no `dashboard { … }` or `colspan` is a linear report.
 
 - **The tag is model-level**, one line (`## artifact { … }`) or a `##|` … `|##` block with the same text inside, the form to use once the list is long: one tile per line, `}` on its own line, `|##` closing at the opener's column. A one-line `##` tag must stay on one line: wrapping it is a compile error, or worse, compiles clean and quietly stops being a report.
 - **The header** above the tag holds only `##!` flags, `//` comments and the unnamed `"` notes that are the report's description. Keep statements and `#` tags below `## artifact`: nothing refuses one above it, but the header is where readers and the builder look.
-- **Quote every query entry.** `"overview -> kpis"` is a string; unquoted, the tag does not parse (`notebook-artifact-unparsed`). A bare quoted name (`"top_products"`) names a model-level `query:` in the file.
+- **Quote every query entry.** `"overview -> kpis"` is a string; unquoted, the tag does not parse (`report-artifact-unparsed`). A bare quoted name (`"top_products"`) names a model-level `query:` in the file.
 - **A query tile is a thin `view:` on an extension the report declares** (`source: overview is order_items extend { … }`): the modelled view keeps its chart tag, the wrapper carries the tile's `# label` and its binding. On a grid its width, row break and height can go on its entry instead, `"overview -> kpis" { colspan=12 rowspan=2 }`, which wins over the view's tags; `rowspan=N` is rows of 80px, and `row=N col=N` place the tile at a grid cell (a report with any `row` is placed: fixed rows, tiles where they say, empty cells allowed).
-- **A text tile is a `##|(markdown) name` block** listed as `name { kind=text }`. The name is one bare word on the opener line, the body starts on the next line (a heading goes inside the block), and `|##` closes it at the opener's column. A bare `intro` without `{ kind=text }` is the query-tile form for a `query:`, so the block is not shown. On a grid the entry also takes `colspan`, `break` and `rowspan`, and nothing else.
+- **A text tile is a `##|(markdown) name` block** listed as `"name" { kind="text" }`. The name is one bare word on the opener line, the body starts on the next line (a heading goes inside the block), and `|##` closes it at the opener's column. A bare `intro` without `{ kind="text" }` is the query-tile form for a `query:`, so the block is not shown. On a grid the entry also takes `colspan`, `break` and `rowspan`, and nothing else.
 - **File order:** header, imports and givens, the prose blocks in tile order, then the extension that defines the tile views. That is the order the builder writes.
-- **A `run:` in a report that lists `tiles` is never shown** (`notebook-layout-run`). Define a view, list it, delete the `run:`.
+- **A `run:` in a report that lists `tiles` is never shown** (`report-layout-run`). Define a view, list it, delete the `run:`.
 - **A tile expression is a string, so the compiler never checks it.** Rename a view and the file still compiles; the tile fails at package load, where the lint names it.
 - **Chart tags go on the view** (`# line_chart`, `# bar_chart`, `# big_value`, `# label="…"`). `skill:malloy-charts` covers choosing them.
 
@@ -112,10 +112,10 @@ Controls come from the `given:` declarations the tiles reference. The tags on th
 ```malloy
 ##! experimental.givens
 
-# label="Category" control=select suggest { source=products dimension=category }
+# label="Category" control="select" suggest { source="products" dimension="category" }
 given: CATEGORY :: filter<string> is f''
 
-# label="Brand" control=multiselect suggest { query=brand_suggest dimension=brand }
+# label="Brand" control="multiselect" suggest { query="brand_suggest" dimension="brand" }
 given: BRAND :: filter<string> is f''
 
 # label="Minimum line total" range_min=0 range_max=250
@@ -125,12 +125,12 @@ given: MIN_SALE :: filter<number> is f''
 given: SINCE :: date is @2023-01-01
 ```
 
-`control=select`/`multiselect` with a `suggest` renders a picker filled from the data; `range_min`/`range_max` on a `filter<number>` renders a two-handled range slider; a `filter<date>` or `filter<timestamp>` renders a time-range control with preset windows and a custom day range; a bare `date` or `timestamp` renders a date picker; a `filter<string>` with no tag renders a text box taking filter syntax. Which controls appear is per report, decided by which givens its tiles reference.
+`control="select"`/`multiselect` with a `suggest` renders a picker filled from the data; `range_min`/`range_max` on a `filter<number>` renders a two-handled range slider; a `filter<date>` or `filter<timestamp>` renders a time-range control with preset windows and a custom day range; a bare `date` or `timestamp` renders a date picker; a `filter<string>` with no tag renders a text box taking filter syntax. Which controls appear is per report, decided by which givens its tiles reference.
 
 - `#(description="…")` renders as helper text under the control and draws a cosmetic "not a well-formed route" compile diagnostic for a multi-word value; `# description="…"` publishes to the API but the UI does not render it.
-- `dimension=` can name a field of a directly joined source, quoted: `suggest { source=sales dimension="products.department" }`. On the `query=` form, `dimension` names a column of that query's output; match it to the query's `group_by`.
+- `dimension=` can name a field of a directly joined source, quoted: `suggest { source="sales" dimension="products.department" }`. On the `query=` form, `dimension` names a column of that query's output; match it to the query's `group_by`.
 - **A suggest's source or query has to resolve in the report file**, so import it there. Getting it wrong does not error: the control still looks like a picker and says "Could not load the options for this control"; the package warnings name it.
-- Two options on the artifact tag, either layout: `autorun=false` batches control changes behind an Apply button; `givens { CATEGORY=f'Outerwear' }` sets starting values (a URL parameter wins). A file-level `## autorun=false` does nothing on a `.malloy` report.
+- Two options on the artifact tag, either layout: `autorun=@false` batches control changes behind an Apply button; `givens { CATEGORY=f'Outerwear' }` sets starting values (a URL parameter wins). A file-level `## autorun=@false` does nothing on a `.malloy` report.
 
 ### Binding, and givens that stay in the model
 
@@ -140,6 +140,8 @@ A given stays in the model, declared once there, when a model source, view or me
 
 - **Import a name and also declare it: a compile error.** Drop the local declaration.
 - **Declare a name the model already reads, without importing it: no error at all.** The control renders and moves, and the model's own `where:` or gate never sees the value.
+- **A report over a gated source must import the givens its gate reads, even when no tile filters by them.** `import { gated_obs } from "gated.malloy"` alone fails the whole package load (424): `` `$SEASON_PERIOD` references a given named `SEASON_PERIOD`, which is not declared in this model``. Import the given from the file that declares it. When `gated.malloy` declares it, write `import { gated_obs, SEASON_PERIOD } from "gated.malloy"` or import the file whole. When `gated.malloy` itself imports it from `givens.malloy`, add `import { SEASON_PERIOD } from "givens.malloy"` to the report, or have `gated.malloy` export it (`export { gated_obs, SEASON_PERIOD }`) and add it to the report's import (`import { gated_obs, SEASON_PERIOD } from "gated.malloy"`). Exporting it alone changes nothing for a report that imports only `gated_obs`.
+- **Who sets a gate's givens decides whether the gate protects anything.** A plain given is whatever the caller sends, so a gate on one is a filter the reader can change, not access control. That is fine on a local server, or for trying the report as different personas. In a deployment, declare the givens a gate reads `#(secure)`: that marks them for the gateway in front of Publisher, which sets them from the reader's verified identity and replaces any value a client sent. Readers supply ordinary filter givens; they never supply a `#(secure)` one. `docs/authorize.md` has the security model.
 
 **A model that already scopes a source by an optional filter given** (`where: Manufacturer ~ $manufacturer_filter` in the model) needs a decision:
 
@@ -170,13 +172,13 @@ After: the model declares no givens and `recalls` has no `where:`; the report de
 
 ```malloy
 ##! experimental.givens
-##| artifact { layout=grid title="Recalls"
+##| artifact { layout="grid" title="Recalls"
   tiles=["recalls_tiles -> recalls_by_year", "recalls_tiles -> recalls_by_manufacturer"]
 } dashboard { columns=12 }
 |##
 import { recalls } from "auto_recalls.malloy"
 
-# label="Manufacturer" control=multiselect suggest { source=recalls dimension=Manufacturer }
+# label="Manufacturer" control="multiselect" suggest { source="recalls" dimension="Manufacturer" }
 given: manufacturer_filter :: filter<string> is f''
 # label="Subject"
 given: subject_filter :: filter<string> is f''
@@ -204,7 +206,7 @@ source: recalls_tiles is recalls extend {
 }
 ```
 
-A tile view takes a name of its own: `view: by_year is by_year + { … }` is "Cannot redefine 'by_year'". Each tile binds only the givens it should answer to: `recalls_by_manufacturer` leaves the manufacturer filter off, since it is the breakdown by manufacturer. Every given here is a `filter<…>`, so each binds with `~`; a plain `date` or `number` given binds with `>=`, `<=` or `=` (step 4).
+A tile view takes a name of its own: `view: by_year is by_year + { … }` is "Cannot redefine 'by_year'". A source has one namespace for its joins, dimensions, measures and views, so name a view for what it shows (`top_species`, `by_state`), never the bare name of a join or field the source already has: a view `species` beside a join `species` fails the same way. Each tile binds only the givens it should answer to: `recalls_by_manufacturer` leaves the manufacturer filter off, since it is the breakdown by manufacturer. Every given here is a `filter<…>`, so each binds with `~`; a plain `date` or `number` given binds with `>=`, `<=` or `=` (step 4).
 
 A given has to be in the report file's own scope to be bindable: declared there or imported. Never add a `#(filter)` annotation: it is deprecated, a report renders no control for it, and every use has a `given:` form (`malloy-model` covers the migration). `malloy-model` and `docs/givens.md` cover givens themselves.
 
@@ -213,17 +215,17 @@ A given has to be in the report file's own scope to be bindable: declared there 
 `# drill` goes on a model **dimension**, never on a report:
 
 ```malloy
-# drill { to=["category", "self"] given=CATEGORY }
+# drill { to=["category", "self"] given="CATEGORY" }
 dimension: category is products.category
 
-# drill { to="regions/west" given=REGION }
+# drill { to="regions/west" given="REGION" }
 dimension: region is regions.region
 ```
 
 - **`to=<path>`** navigates to a report, of either layout, by its package path without `.malloy`, read from the package root: `to=category` is `category.malloy` at the root, `to="regions/west"` is `regions/west.malloy`. Quote a path with a `/`. **Always write the path from the package root**: a bare name is a root file, never a report of that name elsewhere.
-- **`to=self`** filters in place.
-- **A click always opens a menu that says what it will do**, even with one entry, each entry naming the field (as its column header reads) and value: `Filter to Region: EU` (`to=self`), `Open <report title> (Region: EU)` (each `to=<path>`; the file name when the report has no title), then `Show rows (Region: EU, Month: 2025-12)` (every value of the row). A tag adds entries; it never replaces the rows.
-- **Always write `given=`.** Without it the given is the dimension name verbatim, so `dimension: category` seeds `category`, not `CATEGORY`. `to=self` survives that (it folds case); `to=<path>` does not, and lands on an unfiltered page with nothing erroring.
+- **`to="self"`** filters in place.
+- **A click always opens a menu that says what it will do**, even with one entry, each entry naming the field (as its column header reads) and value: `Filter to Region: EU` (`to="self"`), `Open <report title> (Region: EU)` (each `to=<path>`; the file name when the report has no title), then `Show rows (Region: EU, Month: 2025-12)` (every value of the row). A tag adds entries; it never replaces the rows.
+- **Always write `given=`.** Without it the given is the dimension name verbatim, so `dimension: category` seeds `category`, not `CATEGORY`. `to="self"` survives that (it folds case); `to=<path>` does not, and lands on an unfiltered page with nothing erroring.
 - **The destination needs a control for the given**, declared as `filter<T>`. No lint checks that half, so click it and look.
 - **Only table cells are marked drillable.** A report meant to be drilled wants at least one untagged (table) tile, grouped by the tagged dimension. A column whose rendered header another, non-drillable tile also shows loses its marking: give the two different `# label=`s.
 - **Every value offers `Show rows`**, tagged or not: the tile's source, filtered by the tile's own `where:` (its control bindings included) and every dimension of the clicked row. That works for every one-stage tile: `"source -> view"`, a refined view, a tile naming a `query:`, an inline query, a view grouped by a joined field, a null value. **A view of more than one stage (`{ … } -> { … }`) opens no rows**, and its cells are not marked: a later stage's dimension is an earlier output the source cannot be filtered by. Keep a table tile meant to show its rows to one stage, and put the second stage in its own tile. A source with parameters opens no rows either. Neither does an unnamed time truncation inside a view (`group_by: created_at.month`), because the result loses which truncation it was: name it (`group_by: order_month is created_at.month`) in a view meant to show its rows.
@@ -239,17 +241,16 @@ Package warnings after a reload are the report's test suite. Fix all of them, an
 | `given "X" suggests options from source "y", which this file does not define`                           | Import `y` into the report                                                                                                        |
 | `filters by given "X", which this file does not import`                                                 | No control is shown for it. Import the given                                                                                      |
 | A tile that does not resolve to a real view                                                             | Fix the view name, or declare the view                                                                                            |
-| `notebook-artifact-unparsed`                                                                            | The tag does not parse, usually an unquoted `source -> view` entry                                                                |
-| `notebook-layout-run`                                                                                   | A `run:` beside `tiles`. Make it a view, list it, delete the `run:`                                                               |
-| `notebook-tile-layout-ignored`                                                                          | `colspan` or `break` on a linear report. Remove them, or switch to `layout=grid`                                                  |
+| `report-artifact-unparsed`                                                                            | The tag does not parse, usually an unquoted `source -> view` entry                                                                |
+| `report-layout-run`                                                                                   | A `run:` beside `tiles`. Make it a view, list it, delete the `run:`                                                               |
+| `report-tile-layout-ignored`                                                                          | `colspan` or `break` on a linear report. Remove them, or switch to `layout="grid"`                                                  |
 | `report-kind-removed`                                                                                   | The tag sets `kind=`, which is no longer read, so the file is no report. Write the `layout=` the finding gives                    |
 | `report-cells-removed`                                                                                  | A linear tag with no `tiles`, the retired cell format, so the file is no report. List its tiles (`reference/linear.md`)           |
 | `report-on-surface`                                                                                     | A model `index.malloy` imports (or `explores` lists) is tagged, so its sources left the surface. Untag it, or move the report out |
 | `index-is-not-a-report`                                                                                 | The root `index.malloy` carries a tag. Remove it; put the report in its own file                                                  |
-| `report-name-ambiguous`                                                                                 | Two grid reports share a file name, so the deprecated by-name dashboards route answers 409 for it. Rename one of the files        |
 | `Tile … reads <source>, which index.malloy doesn't export`                                              | Add the source to the `export { ... }` in `index.malloy`. Never add an `explores` to `publisher.json`                             |
 | A grid's `columns`, `colspan`, or `dashboard_columns=` findings                                         | `reference/grid.md`                                                                                                               |
-| Prose the reader cannot place (`notebook-markdown-attached-nowhere`, `notebook-markdown-block-unnamed`) | `reference/linear.md`                                                                                                             |
+| Prose the reader cannot place (`report-markdown-attached-nowhere`, `report-markdown-block-unnamed`) | `reference/linear.md`                                                                                                             |
 
 **Read the status the reload itself returns, not the listing.** One report that fails to compile fails the whole package load (424), and a package already serving keeps its previous version, so the listing still looks healthy. `GET /api/v0/status` still knows: a package serving an older model than its files appears in `loadErrors` with `stale: true`. If the reload is 200 and your report is not listed, first check that the package is not a published version: a version (its resource carries a `versionId`; the reload tool says `mode: unchanged`) answers a reload with 200 and never reads your file. Otherwise discovery skipped it: usually a missing or misspelled artifact tag, or a file under `public/`.
 
@@ -260,9 +261,9 @@ Package warnings after a reload are the report's test suite. Fix all of them, an
 ```malloy
 ##! experimental.givens
 ##" [One-line description of the report.]
-##| artifact { layout=linear title="[Title]"
+##| artifact { layout="linear" title="[Title]"
   tiles=[
-    intro { kind=text },
+    "intro" { kind="text" },
     "main_source_tiles -> broad_tile",
     "main_source_tiles -> drill_tile"
   ]
@@ -280,7 +281,7 @@ source: main_source_tiles is main_source extend {
 }
 ```
 
-For a grid, write `layout=grid`, add `dashboard { columns=12 }` after the tag's closing `}`, and give every tile view a `# colspan` (`reference/grid.md`).
+For a grid, write `layout="grid"`, add `dashboard { columns=12 }` after the tag's closing `}`, and give every tile view a `# colspan` (`reference/grid.md`).
 
 ## Editing in the Console
 
@@ -299,6 +300,6 @@ A person can open any report in the Console's builder (**Edit** on the report pa
 ## Reference
 
 - `reference/grid.md`: the grid recipe, its traps, and one query as the whole page.
-- `reference/linear.md`: linear reports, rewriting a retired `run:`-cell file, legacy `.malloynb`, style, and common mistakes.
+- `reference/linear.md`: linear reports, rewriting a retired `run:`-cell file or a `.malloynb`, style, and common mistakes.
 - `docs/reports.md`: the full guide this skill condenses.
 - `docs/givens.md`: the givens the controls are generated from.

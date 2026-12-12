@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import * as fs from "node:fs";
+import * as os from "node:os";
 import * as path from "node:path";
 import {
    addPackage,
@@ -31,7 +32,15 @@ import { installSkills, isWithinDirectory } from "@malloy-publisher/skills";
 import { assertSkillsAvailable } from "./skills";
 import { renderTemplate, templatesDir } from "./templates";
 
-export type Host = "claude-code" | "cursor";
+/**
+ * The agent client the workspace is wired for: the value of --client. `none`
+ * wires none at all. It writes the package and what runs it (package.json,
+ * publisher.config.json, .gitignore) and no agent file: no MCP config, no
+ * AGENTS.md, no CLAUDE.md, no skills. That is for a folder inside a repository
+ * that already sets agents up, where a second set would be loaded beside the
+ * first by any session working under it.
+ */
+export type Host = "claude-code" | "cursor" | "none";
 
 /**
  * A `start` or `reset` script already in the workspace's package.json that this
@@ -94,6 +103,35 @@ export interface DeclinedScript {
 const INDEX_MODEL_NAME = "index.malloy";
 
 const MALLOY_AGENTS_FILE = "AGENTS.malloy.md";
+
+/**
+ * Every agent file this tool knows, as the output names them (a directory
+ * ends in `/`), and the one list the others are cut from.
+ * - `written`: a default run writes it, so a `--client none` run leaves it out.
+ * - `readAbove`: a session started in a folder below also loads it, so one in
+ *   a folder above is a second set beside this run's. An MCP config is not:
+ *   a session reads it only from the folder it started in.
+ */
+const AGENT_FILES: { name: string; written: boolean; readAbove: boolean }[] = [
+   { name: ".mcp.json", written: true, readAbove: false },
+   { name: ".cursor/mcp.json", written: false, readAbove: false },
+   { name: "AGENTS.md", written: true, readAbove: true },
+   { name: MALLOY_AGENTS_FILE, written: false, readAbove: false },
+   { name: "CLAUDE.md", written: true, readAbove: true },
+   { name: ".claude/skills/", written: true, readAbove: true },
+];
+
+/** The agent files a --client none run leaves out, as the output names them. */
+export const AGENT_FILES_LEFT_OUT = AGENT_FILES.filter((f) => f.written).map(
+   (f) => f.name,
+);
+
+/** Whether `name` (a directory when it ends in `/`) is in `dir`. */
+function agentFileIn(dir: string, name: string): boolean {
+   return name.endsWith("/")
+      ? isDirectory(path.join(dir, name))
+      : fs.existsSync(path.join(dir, name));
+}
 
 /**
  * The line every generated briefing carries, in AGENTS.md and in
@@ -199,6 +237,12 @@ export interface ScaffoldResult {
     * says about the endpoint being private would then be wrong.
     */
    hasStartScript: boolean;
+   /**
+    * False when the adopted `start` script boots a server from before the
+    * derived setting names (it pins one below 0.15.0, or still spells
+    * `--server_root`), so a flag added to it is spelled `--mcp_port`.
+    */
+   startScriptReadsDerivedFlags: boolean;
    /** The command that boots Publisher, for when `npm start` is not available. */
    startCommand: string;
    /**
@@ -215,11 +259,16 @@ export interface ScaffoldResult {
    declinedStartScript?: DeclinedScript;
    /** True when `npm run reset` will boot that same loopback server with --init. */
    hasResetScript: boolean;
+   /** The same as startScriptReadsDerivedFlags, for the adopted `reset` script. */
+   resetScriptReadsDerivedFlags: boolean;
    /** The same boot, told to rebuild its state from publisher.config.json. */
    resetCommand: string;
    /** The `reset` script that was there and was not adopted, and why. */
    declinedResetScript?: DeclinedScript;
-   /** The host's MCP config, workspace-relative. */
+   /**
+    * The host's MCP config, workspace-relative. For `none` nothing is written
+    * there; it is the path a Claude Code run would have used.
+    */
    mcpConfigPath: string;
    /** True when that file now holds a `malloy` server pointing at this endpoint. */
    mcpWired: boolean;
@@ -242,6 +291,28 @@ export interface ScaffoldResult {
    /** The JSON to paste when we could not write the MCP config ourselves. */
    mcpPasteBlock?: string;
    skillsInstalled: number;
+   /**
+    * A directory above this one that already sets agents up (it has an
+    * `AGENTS.md`, a `CLAUDE.md` or `.claude/skills/`), with what was found there. Looked
+    * for only when this run wrote agent files, because that is when a session
+    * under that directory loads two sets. The run does not change course on it:
+    * the caller warns, and `--client none` is how the user opts out.
+    */
+   parentAgentWorkspace?: ParentAgentWorkspace;
+   /**
+    * Agent files already in cwd that a `--client none` run left as they were:
+    * an earlier run's, or the user's own. An agent session started here still
+    * reads them, and an MCP config among them may name other ports. Empty for
+    * any other client, which writes or merges these files itself.
+    */
+   agentFilesHere: string[];
+}
+
+export interface ParentAgentWorkspace {
+   /** Absolute path of the nearest such directory. */
+   dir: string;
+   /** What it holds: `AGENTS.md`, `CLAUDE.md`, `.claude/skills/`. */
+   found: string[];
 }
 
 const ENV_NAME = "default";
@@ -293,23 +364,35 @@ const BIND_HOST = "127.0.0.1";
  * ago boots today, and what happens the day `--host` moves.
  *
  * THE VALUE BELOW IS A DEV DEFAULT, NOT PUBLISHED TRUTH. What a `bun run` from a
- * clone boots, and nothing more. create-malloy-package-npm.yml's "Resolve
- * SERVER_VERSION for publishing" step substitutes npm's current
- * @malloy-publisher/server `latest` into this line in the runner's working tree
- * at publish time, the same way it de-workspaces the skills dependency, so the
- * published scaffolder always pins the server that release just shipped. There is
- * nothing to bump by hand any more, and a stale value here cannot reach a user;
- * that workflow also re-reads the line back and confirms the published server
- * still documents --host. A generated workspace can move itself off the pin by
- * editing the scripts in its own package.json.
+ * clone boots, and nothing more. At publish time, scripts/release/pin-scaffolder.mjs
+ * writes the server version of the commit being published into this line in the
+ * runner's working tree, and the scaffolder is released with every Publisher
+ * release, so the published scaffolder always pins the server released beside it.
+ * There is nothing to bump by hand, and a stale value here cannot reach a user. A
+ * generated workspace can move itself off the pin by editing the scripts in its
+ * own package.json.
  */
-export const SERVER_VERSION = "0.0.250";
+export const SERVER_VERSION = "0.18.7";
 
-function startCommandFor(envName: string): string {
+/**
+ * The workspace's own boot. `--materialize-simulate` beside `--watch-env` makes
+ * `npm start` an authoring server: every materialized source of the watched
+ * package is planned, its build simulated and bound, and its queries answered
+ * live, so an author sees each plan, verdict and path report before publishing,
+ * with no table written (docs/materialization.md#simulated-materialization).
+ * The server refuses simulation without a watched environment, which this
+ * command always carries. A pinned server older than the setting reads the
+ * flag as unknown, warns, and boots as before, so the flag is safe on every pin.
+ * `npm start -- --no-materialize-simulate` turns it off: the last flag wins.
+ */
+function startCommandFor(envName: string, host: Host): string {
    return (
-      `npx -y @malloy-publisher/server@${SERVER_VERSION} --server_root . ` +
+      `npx -y @malloy-publisher/server@${SERVER_VERSION} --root . ` +
       `--config ./publisher.config.json --host ${BIND_HOST} ` +
-      `--watch-env ${envName}`
+      `--watch-env ${envName} --materialize-simulate` +
+      // A --client none workspace has no agent files, and the server would
+      // otherwise write a .mcp.json of its own outside a git repository.
+      (host === "none" ? " --no-mcp-config-file-enabled" : "")
    );
 }
 
@@ -321,8 +404,8 @@ function startCommandFor(envName: string): string {
  * with nothing in the log to say why. --init is deliberately not in `start`,
  * because it also clears runtime state on every boot.
  */
-function resetCommandFor(envName: string): string {
-   return `${startCommandFor(envName)} --init`;
+function resetCommandFor(envName: string, host: Host): string {
+   return `${startCommandFor(envName, host)} --init`;
 }
 
 /**
@@ -330,16 +413,18 @@ function resetCommandFor(envName: string): string {
  * taken. Shared by AGENTS.md and the closing output so the two cannot drift.
  * It has to be the same boot as the primary one with two flags added:
  * hardcoding `npm start -- --port ...` ran the workspace's own start script
- * (`vite --port 4100 --mcp_port 4140`) whenever that script was not ours, and
+ * (`vite --port 4100 --mcp-port 4140`) whenever that script was not ours, and
  * npm's `--` separator only belongs on the `npm start` form in the first place.
  */
 export function portOverrideCommandFor(result: {
    hasStartScript: boolean;
    startCommand: string;
+   startScriptReadsDerivedFlags?: boolean;
 }): string {
    return withAlternatePorts(
       result.hasStartScript ? "npm start" : result.startCommand,
       result.hasStartScript,
+      !result.hasStartScript || result.startScriptReadsDerivedFlags !== false,
    );
 }
 
@@ -353,19 +438,65 @@ export function portOverrideCommandFor(result: {
 export function resetPortOverrideCommandFor(result: {
    hasResetScript: boolean;
    resetCommand: string;
+   resetScriptReadsDerivedFlags?: boolean;
 }): string {
    return withAlternatePorts(
       result.hasResetScript ? "npm run reset" : result.resetCommand,
       result.hasResetScript,
+      !result.hasResetScript || result.resetScriptReadsDerivedFlags !== false,
    );
 }
 
-/** npm's `--` separator belongs on the npm-script form only. */
-function withAlternatePorts(command: string, viaNpmScript: boolean): string {
+/**
+ * npm's `--` separator belongs on the npm-script form only. The MCP port flag
+ * is spelled for the server the boot runs: an adopted script that boots a
+ * server from before the derived names reads `--mcp_port` and ignores
+ * `--mcp-port`.
+ */
+function withAlternatePorts(
+   command: string,
+   viaNpmScript: boolean,
+   readsDerivedFlags: boolean,
+): string {
+   const mcpPortFlag = readsDerivedFlags ? "--mcp-port" : "--mcp_port";
    return (
       `${command}${viaNpmScript ? " --" : ""} ` +
-      `--port ${ALT_PUBLISHER_PORT} --mcp_port ${ALT_MCP_PORT}`
+      `--port ${ALT_PUBLISHER_PORT} ${mcpPortFlag} ${ALT_MCP_PORT}`
    );
+}
+
+/** The first server release that reads the derived setting names (#1481). */
+const FIRST_DERIVED_NAMES_VERSION: readonly [number, number] = [0, 15];
+
+/**
+ * Whether the server an adopted script boots reads the derived flags
+ * (`--mcp-port`). Not when the script pins a release before 0.15.0, and not
+ * when it still spells `--server_root`, the mark of a workspace an earlier
+ * scaffolder wrote. An unpinned or tag-pinned server is a current one, which
+ * does.
+ */
+export function scriptReadsDerivedFlags(script: string | undefined): boolean {
+   if (script === undefined) {
+      return true;
+   }
+   const tokens = splitOnShellWhitespace(script).map(unquote);
+   if (tokens.includes("--server_root")) {
+      return false;
+   }
+   const prefix = "@malloy-publisher/server@";
+   const command = tokens.find((token) => token.startsWith(prefix));
+   // A caret, tilde, `=` or `v` in front still names that version's line; a
+   // `>=` range may resolve to a current server, so it reads as one.
+   const version = command
+      ?.slice(prefix.length)
+      .replace(/^[\^~=v]*/, "")
+      .match(/^(\d+)\.(\d+)(?:\.(?:\d+|[xX*]))?(?![\w.])/);
+   if (!version) {
+      return true;
+   }
+   const [major, minor] = [Number(version[1]), Number(version[2])];
+   const [firstMajor, firstMinor] = FIRST_DERIVED_NAMES_VERSION;
+   return major > firstMajor || (major === firstMajor && minor >= firstMinor);
 }
 
 /**
@@ -448,7 +579,10 @@ export function scaffold(options: ScaffoldOptions): ScaffoldResult {
    // Everything below writes files, so the reasons a finished scaffold could not
    // work go first.
    assertServablePath(options.cwd);
-   assertSkillsAvailable();
+   // A none run installs no skills, so a missing bundle is no reason to stop it.
+   if (options.host !== "none") {
+      assertSkillsAvailable();
+   }
    if (options.name === undefined && options.dataFile !== undefined) {
       throw new ScaffoldError(
          `--data seeds a new package, so it needs a package name: ` +
@@ -482,15 +616,18 @@ export function scaffold(options: ScaffoldOptions): ScaffoldResult {
       configExtended: false,
       needsReset: false,
       hasStartScript: false,
-      startCommand: startCommandFor(ENV_NAME),
+      startScriptReadsDerivedFlags: true,
+      startCommand: startCommandFor(ENV_NAME, options.host),
       hasResetScript: false,
-      resetCommand: resetCommandFor(ENV_NAME),
+      resetScriptReadsDerivedFlags: true,
+      resetCommand: resetCommandFor(ENV_NAME, options.host),
       mcpConfigPath,
       mcpWired: false,
       mcpMerged: false,
       mcpOtherServers: 0,
       mcpEntryReplaced: false,
       skillsInstalled: 0,
+      agentFilesHere: [],
    };
 
    const configPath = path.join(options.cwd, "publisher.config.json");
@@ -534,7 +671,79 @@ export function scaffold(options: ScaffoldOptions): ScaffoldResult {
    // Read off the config as it now stands, so it counts the package this run
    // registered and the ones that were already there alike.
    result.envPackageCount = environmentPackageCount(config, ENV_NAME);
+   if (options.host !== "none") {
+      result.parentAgentWorkspace = findParentAgentWorkspace(options.cwd);
+   } else {
+      result.agentFilesHere = AGENT_FILES.map((f) => f.name).filter((name) =>
+         agentFileIn(options.cwd, name),
+      );
+   }
    return result;
+}
+
+/**
+ * The nearest directory above cwd that already sets agents up: it has an
+ * agent file a session below it also loads (`AGENTS.md`, `CLAUDE.md` or
+ * `.claude/skills/`). The walk stops at the git root, which is checked, or at
+ * the filesystem root. cwd itself is not checked, because this run already
+ * handles its own AGENTS.md.
+ *
+ * The home directory is never counted. `~/.claude/skills/` is where Claude Code
+ * keeps a user's own skills, which every session loads wherever it starts, and
+ * a user's own `CLAUDE.md` there is the same, so reading either as a project's
+ * agent setup would warn on nearly every run outside a repository. Home is
+ * compared by real path, as the server's own home check is: cwd comes back
+ * fully resolved, so a symlinked HOME would otherwise never match.
+ */
+export function findParentAgentWorkspace(
+   cwd: string,
+   home: string | undefined = homeDirectory(),
+): ParentAgentWorkspace | undefined {
+   let dir = path.resolve(cwd);
+   const homeDir = home === undefined ? undefined : realPath(home);
+   while (!fs.existsSync(path.join(dir, ".git"))) {
+      const parent = path.dirname(dir);
+      if (parent === dir) {
+         return undefined;
+      }
+      dir = parent;
+      if (homeDir !== undefined && realPath(dir) === homeDir) {
+         continue;
+      }
+      const found = AGENT_FILES.filter(
+         (f) => f.readAbove && agentFileIn(dir, f.name),
+      ).map((f) => f.name);
+      if (found.length > 0) {
+         return { dir, found };
+      }
+   }
+   return undefined;
+}
+
+/** The user's home directory, or undefined where there is none to read. */
+function homeDirectory(): string | undefined {
+   try {
+      return os.homedir();
+   } catch {
+      return undefined;
+   }
+}
+
+/** A path with every symlink resolved, or as given when it cannot be. */
+function realPath(target: string): string {
+   try {
+      return fs.realpathSync.native(target);
+   } catch {
+      return path.resolve(target);
+   }
+}
+
+function isDirectory(target: string): boolean {
+   try {
+      return fs.statSync(target).isDirectory();
+   } catch {
+      return false;
+   }
 }
 
 /** Create the package directory: publisher.json, the sample data, the model. */
@@ -706,15 +915,28 @@ function createPackage(options: ScaffoldOptions, result: ScaffoldResult): void {
  * lose nothing and be surprised, or keep a backup they never needed.
  */
 function forceDescription(name: string, modelFile: string, host: Host): string {
-   const agentFiles =
-      host === "cursor" ? "AGENTS.md" : "AGENTS.md and CLAUDE.md";
-   const mcpPath = mcpConfigPathFor(host);
-   return (
+   const packagePart =
       `--force does not empty the directory. It rewrites ${name}/publisher.json, ` +
       `${name}/malloy-config.json, ${name}/${modelFile}, ` +
       (modelFile === INDEX_MODEL_NAME ? `` : `${name}/${INDEX_MODEL_NAME} `) +
       `and the data file it ` +
-      `copies into ${name}/data/, and leaves anything else in there alone. ` +
+      `copies into ${name}/data/, and leaves anything else in there alone. `;
+   if (host === "none") {
+      // No agent file is written with --client none, so none is replaced.
+      return (
+         packagePart +
+         `Outside the package, in package.json it sets only the "start" and ` +
+         `"reset" scripts and keeps the rest of the file as it is. ` +
+         `publisher.config.json is extended, never rewritten, and .gitignore ` +
+         `only gains the lines it is missing. With --client none it writes no ` +
+         `agent files, so none are replaced.`
+      );
+   }
+   const agentFiles =
+      host === "cursor" ? "AGENTS.md" : "AGENTS.md and CLAUDE.md";
+   const mcpPath = mcpConfigPathFor(host);
+   return (
+      packagePart +
       `It also refreshes .claude/skills/ ` +
       `from the bundled copies, as every run does. Outside the package it ` +
       `replaces ${agentFiles}; in package.json it sets only the "start" and ` +
@@ -790,8 +1012,8 @@ function wireWorkspace(
 
    // Every URL, the watch flag, and the agent instructions have to name the
    // environment the package actually landed in.
-   result.startCommand = startCommandFor(result.envName);
-   result.resetCommand = resetCommandFor(result.envName);
+   result.startCommand = startCommandFor(result.envName, options.host);
+   result.resetCommand = resetCommandFor(result.envName, options.host);
 
    writeWorkspacePackageJson(cwd, options, result);
 
@@ -811,9 +1033,21 @@ function wireWorkspace(
    result.hasStartScript =
       typeof scripts?.start === "string" && declinedStart === undefined;
    result.declinedStartScript = declinedStart;
+   result.startScriptReadsDerivedFlags =
+      !result.hasStartScript ||
+      scriptReadsDerivedFlags(scripts?.start as string);
    result.hasResetScript =
       typeof scripts?.reset === "string" && declinedReset === undefined;
    result.declinedResetScript = declinedReset;
+   result.resetScriptReadsDerivedFlags =
+      !result.hasResetScript ||
+      scriptReadsDerivedFlags(scripts?.reset as string);
+
+   if (options.host === "none") {
+      // The package and what runs it, and no agent file of any kind.
+      mergeGitignore(cwd, result);
+      return;
+   }
 
    // Before AGENTS.md, which tells the agent whether the endpoint is wired.
    writeMcpConfig(cwd, result.mcpConfigPath, result);
@@ -1068,18 +1302,18 @@ function assertWorkspacePathsContained(
    options: ScaffoldOptions,
    mcpConfigPath: string,
 ): void {
-   const relatives = [
-      "publisher.config.json",
-      "package.json",
-      ".gitignore",
-      "AGENTS.md",
-      // Written only when AGENTS.md is left alone, but checked always: a refusal
-      // here costs nothing, and finding out mid-run costs a half-written
-      // workspace.
-      MALLOY_AGENTS_FILE,
-      mcpConfigPath,
-   ];
-   if (options.host !== "cursor") {
+   const relatives = ["publisher.config.json", "package.json", ".gitignore"];
+   if (options.host !== "none") {
+      relatives.push(
+         "AGENTS.md",
+         // Written only when AGENTS.md is left alone, but checked always: a
+         // refusal here costs nothing, and finding out mid-run costs a
+         // half-written workspace.
+         MALLOY_AGENTS_FILE,
+         mcpConfigPath,
+      );
+   }
+   if (options.host === "claude-code") {
       relatives.push("CLAUDE.md");
    }
    if (options.name !== undefined) {
@@ -1267,7 +1501,7 @@ function declineReasonFor(
    // adopted script: AGENTS.md says "http://localhost:4000 ... MCP endpoint on
    // http://localhost:4040/mcp, and mounts this workspace's packages in watch
    // mode", .mcp.json is written with that url, and the CLI prints both curls
-   // against 4000. A script carrying `--port 4100 --mcp_port 4140` (which this
+   // against 4000. A script carrying `--port 4100 --mcp-port 4140` (which this
    // tool's own AGENTS.md tells the reader to add, on the documented
    // second-package path) satisfies every check above, so all of it was false and
    // every command printed answered connection-refused, or worse, answered from
@@ -1297,7 +1531,7 @@ const GENERATED_FLAGS: Record<
 > = {
    // Relative to the workspace root, which is where npm runs the script from.
    // Any other root mounts someone else's packages under this workspace's name.
-   "--server_root": (value) => value === "." || value === "./",
+   "--root": (value) => value === "." || value === "./",
    "--config": (value) =>
       value === "./publisher.config.json" || value === "publisher.config.json",
    // Already checked above, and checked again here so this function stands on
@@ -1308,8 +1542,27 @@ const GENERATED_FLAGS: Record<
    "--watch-env": (value, envName) => value === envName,
 };
 
-/** Flags that take no value in a generated boot. */
-const GENERATED_BOOLEAN_FLAGS = new Set(["--init"]);
+/**
+ * Flags that take no value in a generated boot. None is required:
+ * `--materialize-simulate` is absent from a workspace generated before it was
+ * written, which is still a boot this tool wrote, and
+ * `--no-mcp-config-file-enabled` is only in a `--client none` workspace's.
+ */
+const GENERATED_BOOLEAN_FLAGS = new Set([
+   "--init",
+   "--materialize-simulate",
+   "--no-mcp-config-file-enabled",
+]);
+
+/**
+ * Spellings an earlier scaffolder wrote, read as the flag GENERATED_FLAGS names.
+ * A workspace generated before the derived names carries `--server_root .`,
+ * which the server still reads (deprecated), so it is still a boot this tool
+ * wrote.
+ */
+const GENERATED_FLAG_SPELLINGS: Record<string, string> = {
+   "--server_root": "--root",
+};
 
 /**
  * Whether the script is, token for token, a boot this tool could have written:
@@ -1345,7 +1598,7 @@ function matchesGeneratedInvocation(
    let init = false;
    const rest = tokens.slice(index + 1).map(unquote);
    for (let i = 0; i < rest.length; i++) {
-      const flag = rest[i];
+      const flag = GENERATED_FLAG_SPELLINGS[rest[i]] ?? rest[i];
       if (GENERATED_BOOLEAN_FLAGS.has(flag)) {
          init = init || flag === "--init";
          continue;
@@ -1586,21 +1839,109 @@ function isSingleServerInvocation(script: string): boolean {
 /**
  * The server flags that consume the following argv entry, mirroring
  * `flagsTakingAValue()` in `packages/server/src/settings/settings.ts`: every
- * setting's flag but a boolean's. `--init` and `--help` take no value and so
- * are deliberately absent.
+ * setting's flag but a boolean's, plus each retired flag that took a value
+ * (the server still consumes the argument after one). `--init` and `--help`
+ * take no value and so are deliberately absent.
+ *
+ * This is the in-tree server's list, so it also holds the derived names
+ * (`--mcp-port`) that a SERVER_VERSION from before them does not read. That
+ * direction is the safe one: a flag listed here that the pinned server skips
+ * can only hide a --host it would bind, which warns about an exposure there is
+ * not, while a flag missing here could take the --host it swallows for a bind.
  */
 export const SERVER_VALUE_FLAGS = new Set([
    "--port",
    "--host",
+   "--rate-limit",
+   "--frame-ancestors",
+   "--caller-header",
+   "--version-promotion",
+   "--root",
    "--server_root",
    "--config",
-   "--mcp_port",
-   "--mcp_host",
-   "--admin_port",
-   "--admin_host",
-   "--shutdown_drain_duration_seconds",
-   "--shutdown_graceful_close_timeout_seconds",
+   "--watch-environments",
    "--watch-env",
+   "--mcp-port",
+   "--mcp_port",
+   "--mcp-host",
+   "--mcp_host",
+   "--mcp-cors-origins",
+   "--mcp-trace",
+   "--admin-port",
+   "--admin_port",
+   "--admin-host",
+   "--admin_host",
+   "--admin-allowed-hosts",
+   "--admin-request-timeout-ms",
+   "--admin-load-slots",
+   "--admin-memory-limit",
+   "--admin-max-temp-directory-size",
+   "--admin-storage-provider",
+   "--admin-storage-key-id",
+   "--admin-storage-region",
+   "--admin-storage-endpoint",
+   "--query-max-rows",
+   "--query-max-response-bytes",
+   "--query-default-row-limit",
+   "--query-timeout-ms",
+   "--query-max-concurrent",
+   "--postgres-pool-max",
+   "--memory-max-bytes",
+   "--memory-high-water-fraction",
+   "--memory-low-water-fraction",
+   "--memory-check-interval-ms",
+   "--package-load-workers",
+   "--package-load-job-timeout-ms",
+   "--package-load-schema-cache-bytes",
+   "--duckdb-extension-fetch-policy",
+   "--duckdb-memory-limit",
+   "--duckdb-temp-directory",
+   "--ducklake-row-group-size-bytes",
+   "--ducklake-target-file-size-bytes",
+   "--store-on-unusable",
+   "--materialization-scheduler-interval-ms",
+   "--allow-s3-credential-chain",
+   "--logging-level",
+   "--shutdown-drain-duration-seconds",
+   "--shutdown_drain_duration_seconds",
+   "--shutdown-graceful-close-timeout-seconds",
+   "--shutdown_graceful_close_timeout_seconds",
+   "--retrieval-embedding-model",
+   "--retrieval-embedding-base-url",
+   "--retrieval-embedding-dimensions",
+   "--retrieval-embedding-min-similarity",
+   "--retrieval-llm-provider",
+   "--retrieval-llm-model",
+   "--retrieval-llm-base-url",
+   "--retrieval-llm-project-id",
+   "--retrieval-llm-location",
+   "--retrieval-llm-timeout-ms",
+   "--retrieval-llm-concurrency",
+   "--retrieval-llm-max-calls-per-sync",
+   "--retrieval-llm-max-calls-per-request",
+   "--retrieval-embedding-provider",
+   "--retrieval-embedding-project-id",
+   "--retrieval-embedding-location",
+   "--retrieval-embedding-query-prefix",
+   "--retrieval-embedding-document-prefix",
+   "--retrieval-embedding-credential-file",
+   "--retrieval-llm-credential-file",
+   "--mcp-app-origin",
+   "--logs-retention-days",
+   "--duckdb-threads",
+   "--duckdb-sessions-per-destination",
+   "--duckdb-destination-memory-limit",
+   "--duckdb-destination-threads",
+   "--duckdb-destination-cache-validation",
+   "--duckdb-bulk-deallocation-flush-threshold",
+   "--duckdb-stream-stall-timeout-ms",
+   // Retired, but the server still takes the argument after each as its value.
+   "--persist-storage-mode",
+   "--materialization-scheduler-max-fires-per-tick",
+   "--retrieval-egress-preset",
+   "--workload-log-store",
+   "--workload-log-retention-days",
+   "--workload-log-max-rows",
 ]);
 
 /** True when a quote is left open, which sh refuses to run at all. */
@@ -1665,7 +2006,7 @@ function hostFlagOf(script: string): string | undefined {
    // A positional walk rather than a scan, because that is what the server
    // does. Every value-taking flag consumes the NEXT token, so a flag whose own
    // value is missing swallows `--host` as that value and the server never sees
-   // a host at all. A scan reads `--server_root --host 127.0.0.1` as loopback;
+   // a host at all. A scan reads `--root --host 127.0.0.1` as loopback;
    // the server binds 0.0.0.0. This is what decides whether the exposure
    // warning is suppressed, so it has to agree with the server rather than with
    // the text.
@@ -2000,6 +2341,11 @@ function renderAgentsFile(
          : "A Malloy Publisher workspace",
       startCommand,
       portOverrideCommand,
+      // Spelled the way the server that boot runs reads it.
+      mcpPortFlag:
+         !result.hasStartScript || result.startScriptReadsDerivedFlags
+            ? "--mcp-port"
+            : "--mcp_port",
       // A second package is in the config but not in the already-persisted state,
       // so the reset command is the one that makes the server serve it.
       resetCommand: result.hasResetScript
@@ -2143,7 +2489,7 @@ function workspacePackageJson(cwd: string, result: ScaffoldResult): string {
             name: toNpmName(path.basename(path.resolve(cwd))),
             version: "0.1.0",
             private: true,
-            // Publisher needs Node 20 or newer. Recorded here so the
+            // Publisher needs Node 24 or newer. Recorded here so the
             // requirement travels with the workspace rather than living only in
             // whatever shell scaffolded it. npm warns on a mismatch rather than
             // refusing, so this documents the floor; the server's own boot check
@@ -2178,6 +2524,9 @@ function workspaceGitignoreEntries(): string[] {
       // machine, which reads as every table failing to resolve rather than as a
       // missing file.
       "malloy-config.json",
+      // docs/configuration.md tells users to keep API keys and passwords here.
+      ".env",
+      "*.env",
    ];
 }
 

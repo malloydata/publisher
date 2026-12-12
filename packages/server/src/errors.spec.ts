@@ -7,22 +7,29 @@ import { describe, expect, it } from "bun:test";
 import * as net from "net";
 import {
    AccessDeniedError,
-   AgentNotFoundError,
+   SkillSetNotFoundError,
+   WorkflowNotFoundError,
    BadRequestError,
    ConnectionAuthError,
    ConnectionError,
    ConnectionFailedError,
    ConnectionPoolExhaustedError,
+   DatabaseBusyError,
+   databaseBusyMarker,
+   databaseRefusedRead,
+   noFreeDatabaseSessionMessage,
    InvalidArgumentError,
+   MaterializationEligibilityError,
+   TableOwnershipError,
    databaseAccessFailure,
    isConnectionFailure,
    isCredentialRejection,
+   snowflakeObjectMissing,
    statementRejection,
    UnconfiguredConnectionError,
    TableNotFoundError,
    internalErrorToHttpError,
    ModelCompilationError,
-   NotImplementedError,
    NotQueryableError,
    PackageVersionError,
    PayloadTooLargeError,
@@ -32,6 +39,7 @@ import {
    ServiceUnavailableError,
    SkillNotFoundError,
 } from "./errors";
+import { snowflakeServerError } from "./test_helpers/fake_snowflake";
 
 describe("internalErrorToHttpError", () => {
    it("maps ConnectionAuthError to 424 with a fixed message and no driver text", () => {
@@ -49,10 +57,11 @@ describe("internalErrorToHttpError", () => {
       });
    });
 
-   it("maps SkillNotFoundError and AgentNotFoundError to 404", () => {
+   it("maps SkillNotFoundError, WorkflowNotFoundError and SkillSetNotFoundError to 404", () => {
       for (const error of [
          new SkillNotFoundError("no skill"),
-         new AgentNotFoundError("no agent"),
+         new WorkflowNotFoundError("no workflow"),
+         new SkillSetNotFoundError("no skill set"),
       ]) {
          const { status, json } = internalErrorToHttpError(error);
          expect(status).toBe(404);
@@ -76,6 +85,55 @@ describe("internalErrorToHttpError", () => {
       expect(json).toEqual({
          code: 403,
          message: 'Access denied for source "gated".',
+         reason: "ACCESS_DENIED",
+      });
+   });
+
+   it("answers every gate 403 alike, a lock's and a row filter's", () => {
+      const lock = internalErrorToHttpError(
+         AccessDeniedError.forSource("gated", "lock"),
+      );
+      const filter = internalErrorToHttpError(
+         AccessDeniedError.forSource("gated", "row_filter"),
+      );
+      expect(lock).toEqual(filter);
+      expect(lock.json.reason).toBe("ACCESS_DENIED");
+   });
+
+   it("names a materialization refusal and its bounded reason on the 422", () => {
+      const { status, json } = internalErrorToHttpError(
+         new MaterializationEligibilityError({
+            message: "refused",
+            reason: "reads_given",
+         }),
+      );
+      expect(status).toBe(422);
+      expect(json).toEqual({
+         code: 422,
+         message: "refused",
+         reason: "MATERIALIZATION_REFUSED",
+         refusalReason: "reads_given",
+      });
+   });
+
+   it("answers a build's table-ownership refusal 409, naming which", () => {
+      expect(
+         internalErrorToHttpError(
+            new TableOwnershipError("table_owned_elsewhere", "held"),
+         ).json,
+      ).toEqual({
+         code: 409,
+         message: "held",
+         reason: "TABLE_OWNED_ELSEWHERE",
+      });
+      expect(
+         internalErrorToHttpError(
+            new TableOwnershipError("table_ownership_unverified", "unknown"),
+         ).json,
+      ).toEqual({
+         code: 409,
+         message: "unknown",
+         reason: "TABLE_OWNERSHIP_UNVERIFIED",
       });
    });
 
@@ -179,14 +237,42 @@ describe("internalErrorToHttpError", () => {
       expect(json.message).not.toContain("upstream broken");
    });
 
-   it("maps ConnectionPoolExhaustedError to 502 with its own message", () => {
+   it("maps ConnectionPoolExhaustedError to 503 CONNECTION_POOL_EXHAUSTED, never the server-wide ADMISSION_REFUSED", () => {
       const message =
          "Connection 'pg' has no free database session: this server opens at most 5 at a time for it, and none came free within 30 s. Retry once fewer queries are running on this connection.";
-      const { status, json } = internalErrorToHttpError(
+      const { status, json, headers } = internalErrorToHttpError(
          new ConnectionPoolExhaustedError(message),
       );
-      expect(status).toBe(502);
-      expect(json).toEqual({ code: 502, message });
+      expect(status).toBe(503);
+      expect(json).toEqual({
+         code: 503,
+         message,
+         reason: "CONNECTION_POOL_EXHAUSTED",
+      });
+      expect(headers).toEqual({ "Retry-After": "5" });
+   });
+
+   it("maps a load stopped by this server's session cap to CONNECTION_POOL_EXHAUSTED, and by the database's own room to DATABASE_BUSY", () => {
+      const reasonOf = (detail: string) => {
+         const { status, json, headers } = internalErrorToHttpError(
+            new DatabaseBusyError("pg", detail),
+         );
+         return [status, json.reason, headers];
+      };
+      const retry = { "Retry-After": "5" };
+      expect(
+         reasonOf(
+            "Error fetching schema for public.t: Connection 'pg' has no free database session: this server opens at most 5 at a time for it, and none came free within 30 s. Retry once fewer queries are running on this connection.",
+         ),
+      ).toEqual([503, "CONNECTION_POOL_EXHAUSTED", retry]);
+      expect(
+         reasonOf("Error fetching schema for public.t: out of shared memory"),
+      ).toEqual([503, "DATABASE_BUSY", retry]);
+      expect(reasonOf("sorry, too many clients already")).toEqual([
+         503,
+         "DATABASE_BUSY",
+         retry,
+      ]);
    });
 
    it("falls through to 500 for unrecognized errors with a generic body", () => {
@@ -242,20 +328,7 @@ describe("internalErrorToHttpError", () => {
       expect(json).toEqual({
          code: 503,
          message: "Pod at max concurrent queries (32); retry later.",
-      });
-   });
-
-   it("maps NotImplementedError to 501, not the 500 default", () => {
-      // The only thrower is the versionId guard, and every route declaring that
-      // parameter documents 501. Without a branch here it fell through to 500,
-      // reporting an unbuilt feature as an internal failure.
-      const { status, json } = internalErrorToHttpError(
-         new NotImplementedError("Version IDs not implemented."),
-      );
-      expect(status).toBe(501);
-      expect(json).toEqual({
-         code: 501,
-         message: "Version IDs not implemented.",
+         reason: "ADMISSION_REFUSED",
       });
    });
 
@@ -298,6 +371,19 @@ describe("connection failure vs a rejected query", () => {
          message: 'No connection named "bq_demo" found in config',
          reason: "CONNECTION_NOT_FOUND",
       });
+   });
+
+   it("keeps the environment's connection names out of a query caller's 424", () => {
+      const error = new UnconfiguredConnectionError("bq_demo", {
+         known: ["warehouse", "finance_pg"],
+      });
+      // The author reads the list at the model line.
+      expect(error.message).toContain('"warehouse", "finance_pg"');
+      const { status, json } = internalErrorToHttpError(error);
+      expect(status).toBe(424);
+      expect(json.message).toBe(
+         'No connection named "bq_demo" found in config',
+      );
    });
 
    it("keeps a plain ConnectionError's 502 free of a reason", () => {
@@ -661,6 +747,32 @@ describe("isCredentialRejection", () => {
       expect(isCredentialRejection(bigquery)).toBe(true);
    });
 
+   it("recognizes a refused Microsoft Entra sign-in from SQL Server", () => {
+      // As mssql produces it against a Fabric endpoint with a wrong client
+      // secret: no code on the ConnectionError, and tedious's AggregateError
+      // on originalError holding EFEDAUTH and the identity platform's error.
+      const entra = Object.assign(
+         new Error("Security token could not be authenticated or authorized."),
+         { name: "ConnectionError" },
+      );
+      Object.defineProperty(entra, "originalError", {
+         enumerable: true,
+         value: new AggregateError([
+            Object.assign(
+               new Error(
+                  "Security token could not be authenticated or authorized.",
+               ),
+               { code: "EFEDAUTH" },
+            ),
+            Object.assign(new Error("AADSTS7000215: Invalid client secret"), {
+               name: "AuthenticationRequiredError",
+            }),
+         ]),
+      });
+      expect(isCredentialRejection(entra)).toBe(true);
+      expect(isConnectionFailure(entra)).toBe(false);
+   });
+
    it("follows the cause chain that schema listing wraps it in", () => {
       // db_utils rethrows "Failed to get schemas ..." with the driver error as
       // cause; the Snowflake 500 on staging was this shape without the cause.
@@ -698,8 +810,8 @@ describe("isCredentialRejection", () => {
 describe("PackageVersionError", () => {
    it("answers each reason with its status and carries the reason", () => {
       const expected = {
-         MANIFEST_VERSION_MISSING: 400,
-         MANIFEST_VERSION_INVALID: 400,
+         PACKAGE_VERSION_MISSING: 400,
+         PACKAGE_VERSION_INVALID: 400,
          VERSION_ID_INVALID: 400,
          VERSION_NOT_FOUND: 404,
          VERSION_CONFLICT: 409,
@@ -707,7 +819,7 @@ describe("PackageVersionError", () => {
          VERSION_IS_LATEST: 409,
          VERSION_IS_LAST_ACTIVE: 409,
          VERSION_BUILDING: 409,
-         VERSION_NOT_LATEST: 400,
+         VERSION_NOT_LATEST: 409,
          VERSION_ARCHIVED: 410,
       } as const;
       for (const [name, status] of Object.entries(expected)) {
@@ -843,6 +955,39 @@ describe("statementRejection", () => {
       );
    });
 
+   it("#18: answers a statement BigQuery rejected (reason invalidQuery) as a 400 with its message, a reserved word as an alias included", () => {
+      // The shape @google-cloud/bigquery raises: an ApiError with `code` 400
+      // and the job's `errors`, each with a `reason`.
+      const bigQuery = (message: string, reason: string, code = 400) =>
+         Object.assign(new Error(message), {
+            code,
+            errors: [{ reason, message, location: "query" }],
+         });
+      for (const message of [
+         "Syntax error: Expected end of input but got keyword FORM at [1:10]",
+         "Syntax error: Unexpected keyword ALL at [1:20]",
+         "Unrecognized name: nope at [1:8]",
+      ]) {
+         const classified = statementRejection(
+            new Error("Failed to run SQL", {
+               cause: bigQuery(message, "invalidQuery"),
+            }),
+         );
+         expect(classified).toBeInstanceOf(InvalidArgumentError);
+         expect(internalErrorToHttpError(classified!)).toEqual({
+            status: 400,
+            json: { code: 400, message },
+         });
+      }
+      // Its other reasons are the connection's or the project's: they keep
+      // their status.
+      for (const reason of ["accessDenied", "notFound", "quotaExceeded"]) {
+         expect(
+            statementRejection(bigQuery("refused", reason, 403)),
+         ).toBeUndefined();
+      }
+   });
+
    it("leaves the connection's failures, and anything without a SQLSTATE, alone", () => {
       // Login (class 28) and transport (class 08) are the connection's, and
       // are answered by databaseAccessFailure. A codeless error and a code that
@@ -862,5 +1007,234 @@ describe("statementRejection", () => {
       ]) {
          expect(statementRejection(error)).toBeUndefined();
       }
+   });
+});
+
+describe("snowflakeObjectMissing", () => {
+   // Built by the Snowflake SDK's own constructor, from the code, sqlState and
+   // wording a role without USAGE on a schema gets back from DESCRIBE TABLE.
+   const missingSchema = () =>
+      snowflakeServerError(
+         "002003",
+         "02000",
+         "SQL compilation error:\nSchema 'SALES_DB.FINANCE' does not exist or not authorized.",
+      );
+
+   it("answers 404 TABLE_NOT_FOUND, naming the object but not the role", () => {
+      const classified = snowflakeObjectMissing(missingSchema());
+      expect(classified).toBeInstanceOf(TableNotFoundError);
+      expect(internalErrorToHttpError(classified!)).toEqual({
+         status: 404,
+         json: {
+            code: 404,
+            message:
+               "Schema 'SALES_DB.FINANCE' does not exist, or the connection's role is not authorized to use it.",
+            reason: "TABLE_NOT_FOUND",
+         },
+      });
+   });
+
+   it("never passes on Snowflake's own text, which can name the role", () => {
+      const error = snowflakeServerError(
+         "002003",
+         "02000",
+         "SQL compilation error:\nSchema 'SALES_DB.FINANCE' does not exist or not authorized. Your primary role ANALYST_RO must have USAGE on it.",
+      );
+      const message = snowflakeObjectMissing(error)?.message;
+      expect(message).toBe(
+         "Schema 'SALES_DB.FINANCE' does not exist, or the connection's role is not authorized to use it.",
+      );
+      expect(message).not.toContain("ANALYST_RO");
+   });
+
+   it("follows the cause chain a wrapper puts it behind", () => {
+      const wrapped = new Error("Failed to get tables", {
+         cause: missingSchema(),
+      });
+      expect(snowflakeObjectMissing(wrapped)).toBeInstanceOf(
+         TableNotFoundError,
+      );
+   });
+
+   it("leaves the connection's own database or schema to the 5xx that pages", () => {
+      const missingDatabase = snowflakeServerError(
+         "002003",
+         "02000",
+         "SQL compilation error:\nDatabase 'SALES_DB' does not exist or not authorized.",
+      );
+      const bareSchema = snowflakeServerError(
+         "002003",
+         "02000",
+         "SQL compilation error:\nSchema 'FINANCE' does not exist or not authorized.",
+      );
+      // Compared without case: an unquoted name in the config resolves upper.
+      const home = { database: "sales_db", schema: "finance" };
+      expect(snowflakeObjectMissing(missingDatabase, home)).toBeUndefined();
+      expect(snowflakeObjectMissing(missingSchema(), home)).toBeUndefined();
+      expect(snowflakeObjectMissing(bareSchema, home)).toBeUndefined();
+   });
+
+   it("keeps a dot inside a quoted schema name as part of the name", () => {
+      const quoted = snowflakeServerError(
+         "002003",
+         "02000",
+         "SQL compilation error:\nSchema 'SALES_DB.\"FINANCE.EU\"' does not exist or not authorized.",
+      );
+      expect(
+         snowflakeObjectMissing(quoted, {
+            database: "SALES_DB",
+            schema: '"FINANCE.EU"',
+         }),
+      ).toBeUndefined();
+      expect(
+         snowflakeObjectMissing(quoted, { database: "SALES_DB", schema: "EU" }),
+      ).toBeInstanceOf(TableNotFoundError);
+   });
+
+   it("still answers 404 for a schema other than the connection's own", () => {
+      for (const home of [
+         undefined,
+         { database: "SALES_DB", schema: "MARKETING" },
+         { database: "OTHER_DB", schema: "FINANCE" },
+         // A connection that names no schema reads Snowflake's implicit
+         // PUBLIC, which is not treated as home.
+         { database: "SALES_DB" },
+         { database: null, schema: null },
+      ]) {
+         expect(snowflakeObjectMissing(missingSchema(), home)).toBeInstanceOf(
+            TableNotFoundError,
+         );
+      }
+   });
+
+   it("leaves Snowflake's other compilation errors alone", () => {
+      // 001003 is a syntax error: the same type and family, but nothing is
+      // missing.
+      const syntax = snowflakeServerError(
+         "001003",
+         "42000",
+         "SQL compilation error:\nsyntax error line 1 at position 7 unexpected 'FORM'.",
+      );
+      expect(snowflakeObjectMissing(syntax)).toBeUndefined();
+   });
+});
+
+describe("databaseBusyMarker", () => {
+   it("names a database that had no room for a read, in each form a driver reports it", () => {
+      for (const message of [
+         "Connection 'pg' has no free database session: this server opens at most 10 at a time for it, and none came free within 30 s. Retry once fewer queries are running on this connection.",
+         "out of shared memory",
+         "canceling statement due to statement timeout",
+         "sorry, too many clients already",
+         "remaining connection slots are reserved for non-replication superuser connections",
+         "Too many connections",
+      ]) {
+         expect(databaseBusyMarker(message)).toBeDefined();
+      }
+   });
+
+   it("leaves a fault the package or the connection must fix to fail the load as before", () => {
+      for (const message of [
+         'relation "etl.persons" does not exist',
+         'password authentication failed for user "reader"',
+         'syntax error at or near "selec"',
+         "Not found: Table proj:dataset.table was not found in location US",
+         undefined,
+         "",
+      ]) {
+         expect(databaseBusyMarker(message)).toBeUndefined();
+      }
+   });
+
+   it("reads a busy database inside the wrappers a schema read puts around the driver's message", () => {
+      for (const message of [
+         // Postgres's table read returns its error under this prefix.
+         "Error fetching schema for etl.persons: out of shared memory",
+         // A .sql() source's read, as a Postgres role at its connection limit answers it.
+         'Invalid SQL, too many connections for role "reader"',
+         'too many connections for role "reader"',
+         'too many connections for database "warehouse"',
+         "the database system is starting up",
+         "the database system is in recovery mode",
+         "Error fetching schema for etl.persons: no more connections allowed (max_client_conn)",
+         "User 'reader'@'%' already has more than 'max_user_connections' active connections",
+         // Postgres's other 57P03 texts: shutting down, and a hot standby
+         // that has not reached consistency yet.
+         "the database system is shutting down",
+         "the database system is not yet accepting connections",
+         "the database system is not accepting connections",
+         // MySQL 1226: a user at its max_user_connections resource limit
+         // (the GRANT … WITH MAX_USER_CONNECTIONS form).
+         "User 'reader' has exceeded the 'max_user_connections' resource (current value: 10)",
+         // This server's session cap, built by the code the connection uses.
+         `Error fetching schema for etl.persons: ${noFreeDatabaseSessionMessage("pg", 10, 30)}`,
+         // An error's string form, as a driver that keeps only the text gives it.
+         "Error: Too many connections",
+         "Error fetching schema for etl.persons: Error: out of shared memory",
+      ]) {
+         expect(databaseBusyMarker(message)).toBeDefined();
+      }
+   });
+
+   it("does not read a busy database into a name or SQL a deterministic error quotes", () => {
+      for (const message of [
+         'relation "out of shared memory" does not exist',
+         'column "sorry, too many clients already" does not exist',
+         'syntax error at or near "Too many connections"',
+         "You have an error in your SQL syntax; check the manual near 'Too many connections' at line 1",
+         'Error fetching schema for "out of shared memory".t: relation does not exist',
+      ]) {
+         expect(databaseBusyMarker(message)).toBeUndefined();
+      }
+   });
+});
+
+describe("databaseRefusedRead", () => {
+   it("reads again what the database refused at once, or a session it dropped", () => {
+      for (const message of [
+         "sorry, too many clients already",
+         "remaining connection slots are reserved for non-replication superuser connections",
+         "Too many connections",
+         'too many connections for role "reader"',
+         'too many connections for database "warehouse"',
+         "the database system is starting up",
+         "no more connections allowed (max_client_conn)",
+         "User 'reader'@'%' already has more than 'max_user_connections' active connections",
+         "(EMAXCONNSESSION) max clients reached in session mode - max clients are limited to pool_size: 15",
+         "Error fetching schema for etl.persons: (EMAXCONNSESSION) max clients reached",
+         "Connection terminated unexpectedly",
+         "Error: sorry, too many clients already",
+      ]) {
+         expect(databaseRefusedRead(message)).toBe(true);
+      }
+   });
+
+   it("does not read again what already waited, what would fail the same way, or what the package must fix", () => {
+      for (const message of [
+         noFreeDatabaseSessionMessage("pg", 10, 30),
+         "canceling statement due to statement timeout",
+         "(ECHECKOUTTIMEOUT) checkout timeout",
+         // The same read takes the same locks again.
+         "out of shared memory",
+         'relation "Too many connections" does not exist',
+         'relation "etl.persons" does not exist',
+         'password authentication failed for user "reader"',
+         undefined,
+         "",
+      ]) {
+         expect(databaseRefusedRead(message)).toBe(false);
+      }
+   });
+
+   it("calls a pooler's refusals busy, and a dropped session not", () => {
+      expect(databaseBusyMarker("(EMAXCONNSESSION) max clients")).toBe(
+         "(EMAXCONNSESSION)",
+      );
+      expect(databaseBusyMarker("(ECHECKOUTTIMEOUT) checkout timeout")).toBe(
+         "(ECHECKOUTTIMEOUT)",
+      );
+      expect(
+         databaseBusyMarker("Connection terminated unexpectedly"),
+      ).toBeUndefined();
    });
 });

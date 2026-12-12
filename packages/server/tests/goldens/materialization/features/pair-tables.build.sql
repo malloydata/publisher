@@ -211,13 +211,17 @@ ORDER BY 1 ASC NULLS LAST
 import { customers_blocks__mat__base is customers_blocks } from 'm.malloy'
 import { customers_blocks__mat__pair_key__source is customers_blocks } from 'm.malloy'
 import { customers_blocks__mat__pair_key__orders__source is orders_with_lines } from 'm.malloy'
+import { customers_blocks__mat__pair_leaf_key__orders__lines__source is lines } from 'm.malloy'
+import { customers_blocks__mat__pair_leaf_key__big_orders__source is orders_raw } from 'raw.malloy'
 import { customers_path__mat__base is customers_path } from 'm.malloy'
 import { customers_path__mat__pair_key__source is customers_path } from 'm.malloy'
 import { customers_path__mat__pair_key__orders__source is orders_with_lines } from 'm.malloy'
+import { customers_path__mat__pair_leaf_key__orders__lines__source is lines } from 'm.malloy'
 import { orders_pair__mat__base is orders_pair } from 'm.malloy'
 import { orders_pair__mat__pair_key__source is orders_pair } from 'm.malloy'
+import { orders_pair__mat__pair_leaf_key__lines__source is lines } from 'm.malloy'
 
-#@ persist name="customers_blocks" storage="lake"
+#@ persist name="customers_blocks"
 source: customers_blocks__mat is duckdb.sql("""
 SELECT * FROM (%{ customers_blocks__mat__base -> {
   group_by:
@@ -292,6 +296,16 @@ SELECT * FROM (%{ customers_blocks__mat__base -> {
 } }) AS __pair_lane_1
 """)
 
+query: customers_blocks__mat__key_types is customers_blocks__mat__base -> {
+  select:
+    k0_joined is `orders`.`customer_id`
+    k0_joining is `id`
+    k1_joined is `orders`.`lines`.`order_id`
+    k1_joining is `orders`.`id`
+    k2_joined is `big_orders`.`customer_id`
+    k2_joining is `id`
+}
+
 query: customers_blocks__mat__pair_key is customers_blocks__mat__pair_key__source -> {
   group_by: id
   aggregate: matches is count()
@@ -310,7 +324,25 @@ query: customers_blocks__mat__pair_key__orders is customers_blocks__mat__pair_ke
   limit: 1
 }
 
-#@ persist name="customers_path" storage="lake"
+query: customers_blocks__mat__pair_leaf_key__orders__lines is customers_blocks__mat__pair_leaf_key__orders__lines__source -> {
+  group_by: line_id
+  aggregate: matches is count()
+} -> {
+  where: matches > 1 or line_id is null
+  select: line_id
+  limit: 1
+}
+
+query: customers_blocks__mat__pair_leaf_key__big_orders is customers_blocks__mat__pair_leaf_key__big_orders__source -> {
+  group_by: id
+  aggregate: matches is count()
+} -> {
+  where: matches > 1 or id is null
+  select: id
+  limit: 1
+}
+
+#@ persist name="customers_path"
 source: customers_path__mat is customers_path__mat__base -> {
   group_by:
     id,
@@ -337,6 +369,14 @@ source: customers_path__mat is customers_path__mat__base -> {
   order_by: id
 }
 
+query: customers_path__mat__key_types is customers_path__mat__base -> {
+  select:
+    k0_joined is `orders`.`customer_id`
+    k0_joining is `id`
+    k1_joined is `orders`.`lines`.`order_id`
+    k1_joining is `orders`.`id`
+}
+
 query: customers_path__mat__pair_key is customers_path__mat__pair_key__source -> {
   group_by: id
   aggregate: matches is count()
@@ -355,7 +395,16 @@ query: customers_path__mat__pair_key__orders is customers_path__mat__pair_key__o
   limit: 1
 }
 
-#@ persist name="orders_pair" storage="lake"
+query: customers_path__mat__pair_leaf_key__orders__lines is customers_path__mat__pair_leaf_key__orders__lines__source -> {
+  group_by: line_id
+  aggregate: matches is count()
+} -> {
+  where: matches > 1 or line_id is null
+  select: line_id
+  limit: 1
+}
+
+#@ persist name="orders_pair"
 source: orders_pair__mat is orders_pair__mat__base -> {
   group_by:
     id,
@@ -376,11 +425,26 @@ source: orders_pair__mat is orders_pair__mat__base -> {
   order_by: id
 }
 
+query: orders_pair__mat__key_types is orders_pair__mat__base -> {
+  select:
+    k0_joined is `lines`.`order_id`
+    k0_joining is `id`
+}
+
 query: orders_pair__mat__pair_key is orders_pair__mat__pair_key__source -> {
   group_by: id
   aggregate: matches is count()
 } -> {
   where: matches > 1 or id is null
   select: id
+  limit: 1
+}
+
+query: orders_pair__mat__pair_leaf_key__lines is orders_pair__mat__pair_leaf_key__lines__source -> {
+  group_by: line_id
+  aggregate: matches is count()
+} -> {
+  where: matches > 1 or line_id is null
+  select: line_id
   limit: 1
 }

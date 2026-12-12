@@ -32,7 +32,7 @@
  *   once ANY field in the package carries a class (`classificationWarnings`
  *   in ./classification_report.ts). Self-declaring: a package that
  *   classifies nothing is not warned about. A malformed annotation warns
- *   `classification-malformed` naming the field and the fix.
+ *   `classification-unread` naming the field and the fix.
  * - **Ceiling.** `#(carries)` on a source lists the classes a caller may
  *   reach from it. A field reachable from that source (own, inherited,
  *   inferred, or through a join) with any class off the list, or no class at
@@ -49,15 +49,17 @@
  * `#(doc)` and the gates, the other annotations an agent reads for meaning
  * and policy, and Malloy claims no interpretation of it. The one rule a route
  * imposes is that the tokens follow the closing parenthesis, since Malloy
- * ends a route at the first whitespace: `#(classification phi)` warns
- * `malformed-route` at compile; `#(classification) "phi"` is the form.
+ * ends a route at the first whitespace: `#(classification phi)` is
+ * Malloy's `malformed-route` at compile and the package's
+ * `annotation-malformed-route` warning at load, and declares nothing;
+ * `#(classification) "phi"` is the form.
  */
 
 import type { ModelDef, SourceDef } from "@malloydata/malloy";
 import {
    byCodepoint,
-   isOnRoute,
-   payloadsOnRoute,
+   governanceRouteOf,
+   governancePayloads,
    readRouteList,
    tokenSet,
 } from "./annotation_reader";
@@ -72,6 +74,7 @@ import {
    resolveCompositeResolvedBase,
    resolveQuerySourceBase,
 } from "./governance/ir/source_graph";
+import { forEachFieldPath } from "./governance/ir/array_query";
 
 export type ApiPackageWarning = NonNullable<
    components["schemas"]["Package"]["warnings"]
@@ -80,7 +83,7 @@ export type ApiPackageWarning = NonNullable<
 /** `PackageWarning.code` of a published source with unclassified fields. */
 export const CLASSIFICATION_COVERAGE = "classification-coverage";
 /** `PackageWarning.code` of a `#(classification)` or `#(carries)` annotation that names nothing usable. */
-export const CLASSIFICATION_MALFORMED = "classification-malformed";
+export const CLASSIFICATION_UNREAD = "classification-unread";
 /** `PackageWarning.code` of a computed field that declares a lower class than the fields it reads. */
 export const CLASSIFICATION_DOWNGRADE = "classification-downgrade";
 
@@ -91,9 +94,10 @@ function annotationText(a: AnnotationText): string {
    return typeof a === "string" ? a : a.value;
 }
 
-/** Whether an annotation line is a `#(classification)` or `#(carries)` note. */
+/** Whether an annotation line is a `#(classification)` or `#(carries)` note, read wide (`governanceRouteOf`). */
 export function isClassificationLine(text: string): boolean {
-   return isOnRoute(text, "classification") || isOnRoute(text, "carries");
+   const route = governanceRouteOf(text);
+   return route === "classification" || route === "carries";
 }
 
 /** Codepoint order, so two servers on identical bytes agree (see annotation_reader.ts). */
@@ -109,7 +113,7 @@ export function readClassification(
    annotations: ReadonlyArray<AnnotationText> | undefined,
 ): { values: string[]; malformed?: string } {
    if (!annotations || annotations.length === 0) return { values: [] };
-   const contents = payloadsOnRoute(
+   const contents = governancePayloads(
       annotations.map(annotationText),
       "classification",
    );
@@ -150,7 +154,7 @@ export function readCarries(annotations: AnnotationsDef | undefined): {
             malformed: `has an annotation chain deeper than ${MAX_CARRIES_HOPS} levels, past which its #(carries) cannot be read`,
          };
       }
-      const contents = payloadsOnRoute(ownTexts(node), "carries");
+      const contents = governancePayloads(ownTexts(node), "carries");
       if (contents.length > 0) {
          const classes = new Set<string>();
          for (const content of contents) {
@@ -333,33 +337,22 @@ function isPassthrough(e: unknown): boolean {
    return false;
 }
 
-/** Every `{node: "field", path}` or `{type: "fieldref", path}` a tree reads. */
+/**
+ * Every `{node: "field", path}` or `{type: "fieldref", path}` a tree reads,
+ * a read inside an array query re-rooted under its array
+ * ({@link forEachFieldPath}).
+ */
 function fieldReferences(e: unknown): string[][] {
    const out: string[][] = [];
-   const seen = new Set<object>();
-   const visit = (node: unknown): void => {
-      if (!node || typeof node !== "object" || seen.has(node)) return;
-      seen.add(node);
-      if (Array.isArray(node)) {
-         for (const item of node) visit(item);
-         return;
-      }
-      const obj = node as Record<string, unknown>;
-      if (
-         (obj.node === "field" || obj.type === "fieldref") &&
-         Array.isArray(obj.path)
-      ) {
-         out.push(obj.path.map(String));
-      }
-      for (const [key, value] of Object.entries(obj)) {
-         // Positions are not expressions, and nothing a reference hides in.
-         if (key === "at" || key === "location") continue;
-         visit(value);
-      }
-   };
-   visit(e);
+   // Positions are not expressions, and nothing a reference hides in.
+   forEachFieldPath(e, (path) => out.push(path), {
+      skipKeys: FIELD_REFERENCE_SKIPPED_KEYS,
+      fieldrefs: true,
+   });
    return out;
 }
+
+const FIELD_REFERENCE_SKIPPED_KEYS = new Set(["at", "location"]);
 
 /**
  * The structs a query runs on: the source it names and, for a composite, the
@@ -639,8 +632,10 @@ function walkForCarries(
          const notes = obj[key];
          if (
             Array.isArray(notes) &&
-            notes.some((n) =>
-               isOnRoute(String((n as { text?: unknown })?.text), "carries"),
+            notes.some(
+               (n) =>
+                  governanceRouteOf(String((n as { text?: unknown })?.text)) ===
+                  "carries",
             )
          ) {
             return true;
@@ -1047,6 +1042,8 @@ function walkSourceClassifications(
    );
 
    const visiting = new Set<string>();
+   // Parts whose only classes are those of a column around them.
+   const inheritedOnly = new Set<string>();
    const resolve = (path: string): FieldClassification | undefined => {
       const done = resolved.get(path);
       if (done) return done;
@@ -1088,6 +1085,13 @@ function walkSourceClassifications(
            });
       const inputs: ClassifiedInput[] = [];
       const seenInput = new Set<string>();
+      // A part of a record or array column (`purchases.ssn`) is a piece of
+      // that column's value, so with no class of its own it carries the
+      // classes of the nearest column around it that declares some.
+      const enclosing =
+         own.values.length === 0 && !out && !partOf && !literal
+            ? enclosingColumnClasses(entry, byPath)
+            : [];
       const unresolved: string[] = [];
       const unresolvedRead = (refPath: string): void => {
          if (!unresolved.includes(refPath)) unresolved.push(refPath);
@@ -1152,7 +1156,17 @@ function walkSourceClassifications(
          filters.push(...input.filtered);
       };
       read(reads.value);
-      for (const p of partOf ? [partOf] : parts) readInput(p, resolve(p));
+      for (const p of partOf ? [partOf] : parts) {
+         const part = resolve(p);
+         // A part that only carries the class of a column around it adds
+         // nothing to that column, so the column does not list it as read.
+         readInput(
+            p,
+            part && !partOf && inheritedOnly.has(p)
+               ? { ...part, classifications: [] }
+               : part,
+         );
+      }
       const valueInputs = inputs.length;
       read(reads.filter);
       take(filters);
@@ -1160,7 +1174,7 @@ function walkSourceClassifications(
       visiting.delete(path);
       const classesOf = (list: ClassifiedInput[]): string[] =>
          tokenSet(list.flatMap((i) => i.classifications));
-      const wouldBe = classesOf(inputs);
+      const wouldBe = tokenSet([...enclosing, ...classesOf(inputs)]);
       const result: FieldClassification = {
          declared: own.values,
          inferred: own.values.length > 0 ? [] : wouldBe,
@@ -1184,11 +1198,38 @@ function walkSourceClassifications(
          ceilings,
          ceilingUnresolved,
       };
+      if (enclosing.length > 0 && inputs.length === 0) inheritedOnly.add(path);
       resolved.set(path, result);
       return result;
    };
    for (const path of byPath.keys()) resolve(path);
    return resolved;
+}
+
+/**
+ * The classes declared on the nearest record or array column that holds
+ * `entry` as a part (directly, or through columns that declare none), or
+ * none when a join to a source, a computed value or nothing encloses it.
+ * Read off the column's own note, never its lineage: a column reads its
+ * parts, so resolving it from a part would go round in a circle.
+ */
+function enclosingColumnClasses(
+   entry: { owner: string },
+   byPath: ReadonlyMap<
+      string,
+      { field: IrField; owner: string; out?: OutputScope; record?: string }
+   >,
+): string[] {
+   for (let at = byPath.get(entry.owner); at; at = byPath.get(at.owner)) {
+      const { field } = at;
+      if (!isRecordField(field) || at.out || at.record !== undefined) break;
+      if (field.e !== undefined) break;
+      const declared = readClassification(
+         annotationTexts(field.annotations),
+      ).values;
+      if (declared.length > 0) return declared;
+   }
+   return [];
 }
 
 /** What the outputs of one `->` query read, and the lineage they read it from. */

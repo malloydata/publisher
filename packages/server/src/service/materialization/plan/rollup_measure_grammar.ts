@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * The measure grammar for `#(preaggregate)` (materialization v2, phase 4, A2):
+ * The measure grammar for `#(rollup)`:
  * whether a measure's partials can be stored per grain group and merged, read
  * from the measure's own text rather than from the compiled IR.
  *
@@ -10,7 +10,8 @@
  * arithmetic over them:
  *
  *  - an aggregate leaf: `count()`, `x.sum()` or `sum(x)`, `x.min()`/`min(x)`,
- *    `x.max()`/`max(x)`, `j.count()` through a join, each optionally filtered
+ *    `x.max()`/`max(x)`, `j.count()` through a join, and a distinct count
+ *    of a field (`count(x)`, `count(j.x)`), each optionally filtered
  *    (`amount.sum() { where: paid, region = 'x' }`);
  *  - a reference to another measure of the source, read through its own text
  *    (a filter on a reference applies to every aggregate inside it, as Malloy
@@ -25,14 +26,22 @@
  * ratio of totals and `coalesce(x.max(), 0)` applies after the merge, exactly
  * as live computes it.
  *
+ * A distinct count `count(x)` merges only when `x` is in the rollup's grain:
+ * the grain column then holds each value of `x`, and the merge counts that
+ * column's distinct values over the rows whose partial counted one. Whether
+ * `x` is in the grain is the planner's question (`rollup_plan.ts`), since one
+ * measure may be rolled up at several grains; the grammar records the field.
+ * A distinct count of an expression (`count(upper(x))`) is refused.
+ *
  * A measure that cannot be merged is refused (`not_mergeable`): `avg`, a
- * distinct count (`count(x)`), an ungrouped aggregate (`all`, `exclude`), or
- * any other aggregate of a row-level field. Text outside this grammar
+ * distinct count of an expression, an ungrouped aggregate (`all`,
+ * `exclude`), or any other aggregate of a row-level field. Text outside this grammar
  * (`pick`, a cast, a date literal, a `?` or `|` condition) is `unreadable`: it
  * may well be mergeable, but nothing here can prove it, so it is not stored.
  *
  * Every piece of generated text is re-emitted from the parse through
- * `malloy_text`: the author's expression is never spliced as a string.
+ * `malloy_text` (`text/read_text.ts`'s `emitMeasureExpr`): the author's
+ * expression is never spliced as a string.
  *
  * **Why text, and how it fails closed.** The build has to write each leaf
  * back as Malloy (`aggregate: total__partial is amount.sum() { where: … }`),
@@ -44,76 +53,30 @@
  * compiled expression's aggregates (`governance/ir/measure_aggregates.ts`)
  * and stores nothing on any disagreement. Where the text is outside what is
  * read here, the measure is `unreadable` (served live), never refused at
- * publish; only a reading that is certain (`avg`, `count(x)`, `all`) is
+ * publish; only a reading that is certain (`avg`, `count(upper(x))`, `all`) is
  * `not_mergeable`.
  */
 
-import { lexAll, type Token as LexToken } from "../malloy_lexer";
-import {
-   functionName,
-   identifier,
-   numberLiteral,
-   stringLiteral,
-} from "../../malloy_text";
-
-/** The aggregates whose partials merge. */
-export type MergeableAggregate = "sum" | "count" | "min" | "max";
-
-/** The aggregate applied to a stored partial to merge it. */
-export type Reaggregate = "sum" | "min" | "max";
-
-/** One node of a measure expression. */
-export type MeasureExpr =
-   | { kind: "number"; text: string }
-   | { kind: "string"; value: string }
-   | { kind: "literal"; value: "true" | "false" | "null" }
-   | { kind: "path"; path: string[] }
-   | { kind: "call"; name: string; args: MeasureExpr[] }
-   | { kind: "method"; path: string[]; fn: string; args: MeasureExpr[] }
-   | { kind: "filtered"; expr: MeasureExpr; where: MeasureExpr[] }
-   | { kind: "unary"; op: "-" | "not"; expr: MeasureExpr }
-   | { kind: "binary"; op: BinaryOp; left: MeasureExpr; right: MeasureExpr }
-   | { kind: "paren"; expr: MeasureExpr }
-   /** A stored partial, merged: only in a decomposed measure's `merged`. */
-   | { kind: "partial"; column: string; reaggregate: Reaggregate };
-
-type BinaryOp =
-   | "+"
-   | "-"
-   | "*"
-   | "/"
-   | "%"
-   | "="
-   | "!="
-   | "<"
-   | "<="
-   | ">"
-   | ">="
-   | "~"
-   | "!~"
-   | "and"
-   | "or";
-
-/** One aggregate leaf of a measure: what the build stores as one partial. */
-export interface AggregateLeaf {
-   aggregate: MergeableAggregate;
-   /** The leaf as written, with every filter that applies to it. */
-   expr: MeasureExpr;
-   /**
-    * The field paths the leaf reads: the method's path (`carriers.fleet` in
-    * `carriers.fleet.sum()`), the argument's and the filters'. The planner
-    * reads join locality from their heads.
-    */
-   reads: string[][];
-   /** A join path the aggregate is taken at (`carriers` in `carriers.count()`). */
-   joinPath: string[];
-}
+import { lexAll, type Token as LexToken } from "../../malloy_lexer_core";
+import type {
+   AggregateLeaf,
+   MeasureExpr,
+   MergeableAggregate,
+   Reaggregate,
+} from "../domain/rollup_measures";
 
 /** A measure, decomposed into partials and the merge that recombines them. */
 export interface DecomposedMeasure {
    leaves: AggregateLeaf[];
-   /** The measure with leaf `i` replaced by `{kind: "partial", column: columns[i]}`. */
-   merged(columns: readonly string[]): MeasureExpr;
+   /**
+    * The measure with leaf `i` replaced by its partial `columns[i]`, merged.
+    * A `distinct` leaf's merge counts `counted[i]`, the stored grain column
+    * that holds its field.
+    */
+   merged(
+      columns: readonly string[],
+      counted?: readonly (string | undefined)[],
+   ): MeasureExpr;
 }
 
 /** Why a measure cannot be pre-aggregated. */
@@ -450,16 +413,6 @@ function parse(text: string): MeasureExpr {
    return new Parser(tokenize(text)).parseAll();
 }
 
-/** Parse `text` as a measure expression; undefined when it is outside the grammar. */
-export function parseMeasureExpression(text: string): MeasureExpr | undefined {
-   try {
-      return parse(text);
-   } catch (error) {
-      if (error instanceof Unreadable) return undefined;
-      throw error;
-   }
-}
-
 // ---------------------------------------------------------------------------
 // Decomposition
 // ---------------------------------------------------------------------------
@@ -477,7 +430,10 @@ const NOT_MERGEABLE_AGGREGATES = new Set([
    "median",
 ]);
 
-const REAGGREGATE: Record<MergeableAggregate, Reaggregate> = {
+const REAGGREGATE: Record<
+   Exclude<MergeableAggregate, "distinct">,
+   Reaggregate
+> = {
    sum: "sum",
    count: "sum",
    min: "min",
@@ -485,7 +441,7 @@ const REAGGREGATE: Record<MergeableAggregate, Reaggregate> = {
 };
 
 /** What a measure's text resolves against: the source's own measures. */
-export interface MeasureScope {
+interface MeasureScope {
    /** The source's measures, by name, with their text (the compiler's `code`). */
    measureCode(name: string): string | undefined;
    /** Whether a name is one of the source's joins. */
@@ -534,7 +490,12 @@ function aggregateOf(
    e: MeasureExpr,
    isJoin: (name: string) => boolean = () => false,
 ):
-   | { mergeable: MergeableAggregate; joinPath: string[]; arg?: MeasureExpr }
+   | {
+        mergeable: MergeableAggregate;
+        joinPath: string[];
+        arg?: MeasureExpr;
+        counted?: string[];
+     }
    | { notMergeable: string }
    | undefined {
    if (e.kind === "method") {
@@ -567,9 +528,16 @@ function aggregateOf(
    if (e.kind === "call") {
       const fn = e.name.toLowerCase();
       if (fn === "count") {
-         return e.args.length === 0
-            ? { mergeable: "count", joinPath: [] }
-            : { notMergeable: "a distinct count (`count(x)`)" };
+         if (e.args.length === 0) return { mergeable: "count", joinPath: [] };
+         const arg = e.args.length === 1 ? e.args[0] : undefined;
+         // `count(x)` of a field: stored when `x` is in the grain, which the
+         // planner judges. Of anything else, nothing a grain can hold.
+         return arg?.kind === "path"
+            ? { mergeable: "distinct", joinPath: [], counted: arg.path }
+            : {
+                 notMergeable:
+                    "a distinct count of an expression (`count(…)`); define it as a dimension, put the dimension in the grain, and count that",
+              };
       }
       if (fn === "sum" || fn === "min" || fn === "max") {
          if (e.args.length !== 1) throw new Unreadable(`\`${e.name}(…)\``);
@@ -658,6 +626,7 @@ export function decomposeMeasure(
                   expr: leafExpr,
                   reads: pathsOf(leafExpr),
                   joinPath: agg.joinPath,
+                  ...(agg.counted ? { counted: agg.counted } : {}),
                });
                const slot: MeasureExpr = { kind: "literal", value: "null" };
                leafSlots.set(slot, leaves.length - 1);
@@ -684,6 +653,7 @@ export function decomposeMeasure(
                right: walk(e.right, filters, expanding),
             };
          case "partial":
+         case "distinct_partial":
             throw new Unreadable("a partial");
       }
    };
@@ -709,11 +679,24 @@ export function decomposeMeasure(
    }
    return {
       leaves,
-      merged(columns) {
+      merged(columns, counted = []) {
          const fill = (e: MeasureExpr): MeasureExpr => {
             const slot = leafSlots.get(e);
             if (slot !== undefined) {
                const leaf = leaves[slot] as AggregateLeaf;
+               if (leaf.aggregate === "distinct") {
+                  const column = counted[slot];
+                  if (column === undefined) {
+                     throw new Error(
+                        "a distinct count's merge needs the grain column that holds its field",
+                     );
+                  }
+                  return {
+                     kind: "distinct_partial",
+                     column: columns[slot] as string,
+                     counted: column,
+                  };
+               }
                return {
                   kind: "partial",
                   column: columns[slot] as string,
@@ -761,117 +744,4 @@ export function isMeasureRefusal(
    d: DecomposedMeasure | MeasureRefusal,
 ): d is MeasureRefusal {
    return "kind" in d;
-}
-
-// ---------------------------------------------------------------------------
-// Emission, through malloy_text
-// ---------------------------------------------------------------------------
-
-function binaryOpText(op: BinaryOp): string {
-   switch (op) {
-      case "+":
-         return "+";
-      case "-":
-         return "-";
-      case "*":
-         return "*";
-      case "/":
-         return "/";
-      case "%":
-         return "%";
-      case "=":
-         return "=";
-      case "!=":
-         return "!=";
-      case "<":
-         return "<";
-      case "<=":
-         return "<=";
-      case ">":
-         return ">";
-      case ">=":
-         return ">=";
-      case "~":
-         return "~";
-      case "!~":
-         return "!~";
-      case "and":
-         return "and";
-      case "or":
-         return "or";
-   }
-}
-
-function literalText(value: "true" | "false" | "null"): string {
-   switch (value) {
-      case "true":
-         return "true";
-      case "false":
-         return "false";
-      case "null":
-         return "null";
-   }
-}
-
-function aggregateMethodText(fn: string): string {
-   switch (fn.toLowerCase()) {
-      case "sum":
-         return "sum";
-      case "count":
-         return "count";
-      case "min":
-         return "min";
-      case "max":
-         return "max";
-      default:
-         throw new Error(`not an aggregate the grammar emits: ${fn}`);
-   }
-}
-
-function reaggregateText(r: Reaggregate): string {
-   switch (r) {
-      case "sum":
-         return "sum";
-      case "min":
-         return "min";
-      case "max":
-         return "max";
-   }
-}
-
-/** A field path, each segment through `identifier`. */
-function pathText(path: readonly string[]): string {
-   return path.map((segment) => identifier(segment)).join(".");
-}
-
-/** Malloy text for `e`, every name and value through `malloy_text`. */
-export function emitMeasureExpr(e: MeasureExpr): string {
-   switch (e.kind) {
-      case "number":
-         return numberLiteral(e.text);
-      case "string":
-         return stringLiteral(e.value);
-      case "literal":
-         return literalText(e.value);
-      case "path":
-         return pathText(e.path);
-      case "call":
-         return `${functionName(e.name)}(${e.args.map((a) => emitMeasureExpr(a)).join(", ")})`;
-      case "method":
-         return `${pathText(e.path)}.${aggregateMethodText(e.fn)}(${e.args.map((a) => emitMeasureExpr(a)).join(", ")})`;
-      case "filtered":
-         return `${emitMeasureExpr(e.expr)} { where: ${e.where.map((w) => emitMeasureExpr(w)).join(", ")} }`;
-      case "unary": {
-         const operand = emitMeasureExpr(e.expr);
-         if (e.op === "not") return `not ${operand}`;
-         // `--` starts a Malloy comment: keep two minus signs apart.
-         return operand.startsWith("-") ? `- ${operand}` : `-${operand}`;
-      }
-      case "binary":
-         return `${emitMeasureExpr(e.left)} ${binaryOpText(e.op)} ${emitMeasureExpr(e.right)}`;
-      case "paren":
-         return `(${emitMeasureExpr(e.expr)})`;
-      case "partial":
-         return `${identifier(e.column)}.${reaggregateText(e.reaggregate)}()`;
-   }
 }

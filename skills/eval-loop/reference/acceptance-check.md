@@ -11,7 +11,17 @@ an entity means can have moved goldens for cases nobody was working on, and a
 rerun against a stale key measures nothing -- it reads as a win or a regression
 with equal confidence and neither is real. `skill:eval-improve` Step 4 reports
 these as `golden_suspect` on the candidate; the judge reports its own doubts as
-`gold_status`. **Any unadjudicated one halts the acceptance check.** Settle
+`gold_status`. **An unadjudicated one counts as the edit's loss where it was
+lost, and halts the acceptance check when the decision hinges on it** (net
+above 0 only without it, or a holdout drop only on it). When the edit is kept
+anyway, the question is held for repair (`heldForRepair`, reason "doubted only
+with the edit"). Two exceptions. A judge's doubt on a golden that a candidate run matched: the
+key was reachable, so the doubt is the model's ambiguity, and the case counts
+by its results (`doubtedButMatched` in the result). A baseline run's match
+does not clear it, since an edit can change what a golden means. And a doubt
+the judge also raised on a baseline run: it came before the edit, so the
+question is held for repair (`heldForRepair`), left out of every rule, and
+blocks only itself. Settle
 each through the golden side door -- repair and bump `goldenRevision`, or
 dismiss it explicitly -- and only then re-answer. Do not net a suspect golden
 against the flip count; an uncertain key is not noise you can average out.
@@ -19,26 +29,72 @@ against the flip count; an uncertain key is not noise you can average out.
 Cheap and deterministic, every edit:
 
 1. A compile check (scope `file` for an edit, `package` if importers must
-   survive).
-2. Save, then reload the package. Confirm it is not serving a stale model.
+   survive). Where a check at `append` answers 403
+   `INHERITED_FILTER_UNVERIFIED` (a Publisher bug on a source imported from a
+   file whose base has a `where:`), check at `file` instead, and say so.
+2. Save, then `eval.py publish` (or `eval.py experiment start <name>` to serve
+   it beside the main package). It publishes, confirms the package is not
+   serving a stale model, and builds anything persisted.
 3. Replay stored final queries from previously-passing cases. They must still
-   execute, and a judge must still call them a match.
+   execute, and a judge must still call them a match. `eval.py query-replay
+   --from <stored replay> --baseline <stored replay>` does it: a query whose
+   rows are unchanged needs no judge, and the ones it lists as changed or
+   erroring go to the judge against their goldens. Build the package's
+   materializations first if it persists anything, since a reload unbinds
+   them (`query-performance.md`).
 4. A *fresh* blind re-answer of the affected question. The fix must be
    discoverable, not merely possible. The improver writing the query it
    already knows proves only that the edit exists.
 
-Acceptance rules (replacing any vague "results improve"):
+Acceptance rules (replacing any vague "results improve"). `eval.py accept --run
+<a> --run <b>` checks the ones a script can decide, against `--baseline record`
+by default, and prints the checkpoint message. The rule is
+`keep-rule.md`: gains and losses over every dev question decide,
+net must be above 0, the holdout must not drop, and a lot of movement, a lost
+stable pass or a lost critical question asks you for judgement (`explain` in
+the result). Exit 4 asks for reruns (`rerun`); with `--final`, too few
+tries is `inconclusive` (exit 5), not a rejection. The `test` split decides
+nothing. The judge's doubts about a key stay yours.
 
-- **Per-case, not aggregate.** No previously-passing case may regress: diff the
-  new run's verdicts against the baseline, case by case (`jq` over the two
-  `events.jsonl` files). `regressions` on the acceptance check event must be
-  empty to accept, and the regressed qids go in the checkpoint commit message
-  if you proceed anyway after a human call.
+The result names every question it read, with its role, its failures of
+attempts on each side, and whether it was gained or lost. `R decide` stores
+each round as a `decision` row and a `decision_question` row per question.
+The history app shows those rows; it never works the rule out again.
+
+Every check that decides (accepted, rejected or inconclusive) is appended to `<set>/attempts.jsonl`: the
+edit (`--what`, `--patch`), the issue (`--issue`), the cases it aimed at, the
+rule it failed and a one-line `--lesson`. The improve step reads that file, so
+give it the patch and a lesson. A rejected edit that nobody recorded is an
+edit somebody will pay to reject again.
+
+"Nothing but the model changed" covers the judge, its prompt, the answerer, the
+turn cap and the effort: a run at `--max-turns 40` against a record made at 30
+is two changes. The two runs must be two runs of one edit: the same label
+named twice, the baseline named as a candidate, or candidates whose model
+content differs (`packageVersion.contentHash`, `packageSha` or `modelSha` in
+run.json), is refused. So is any named run, candidate, baseline or `--aa`, that
+is not `complete`. A target case whose question or key changed since the
+baseline is set aside and listed, not counted as fixed. It exits 0 when every
+rule holds, 1 when one does not, 3 when it could not check at all, 4 when it
+needs more runs and 5 when it is inconclusive.
+
+- **Per case.** Read `lost` and `regressions`, not only the net. Name the
+  lost qids, and any explanation, in the checkpoint commit message.
 - **Confident verdicts only.** `needs_human` and null verdicts are neither
   passes nor failures; the delta is computed without them.
 - **Both splits.** The acceptance check runs the affected dev cases AND the holdout
   slice. Diagnose and improve never saw holdout; that is what makes its delta
-  evidence rather than memorization.
+  evidence rather than memorization. Name the affected cases as a slice in
+  `slices.json` before the run (`skill:eval-diagnose` proposes one per
+  cluster), and pass `--slice` to `run_baseline.py` and `flip_table.py`, so
+  the cases are fixed in writing before any verdict exists.
+- **Against the stored baseline.** The affected cases need not be re-run
+  before the edit when a full run of the parent model already scored them
+  (`--baseline record`, the newest, pulled from the team's store when there is
+  one). A set edit since then does not void it: the changed cases are set
+  aside and the rest compare:
+  `flip_table.py --a <full-run> --b <post-edit> --set <set> --slice <name>`.
+  A case whose question or key changed since is set aside, not compared.
 - **Twice.** An improvement must survive a second independent run with fresh
   blind answerers before acceptance. A delta that appears once and vanishes
   on re-run was answerer or judge variance, not a fix.
@@ -47,6 +103,12 @@ Acceptance rules (replacing any vague "results improve"):
   regresses. Measure, join, or definition edits need the full rules above,
   including the flip-count bar in Measurement, which means enough affected
   cases to clear it.
+- **Speed edits** (`#(rollup)`, `#(materialize)`, `#(extract)`, or `#@ persist`
+  on a view or named query, made only after the user approves each one) accept on a query replay instead of an answer run: build,
+  replay every stored query that reads the changed source, no rows change, the
+  targeted queries are faster than the latency band and none is slower.
+  `query-performance.md` has the steps. A speed edit that also renames a field
+  or changes a doc is two edits, and the second takes the rules above.
 - Independent deterministic justification (a probed-wrong definition
   corrected) may accept without a measured win. Record that as the acceptance check
   `reason`.

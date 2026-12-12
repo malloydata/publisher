@@ -11,12 +11,12 @@
  */
 
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
-import { installSettings } from "../../../src/test_helpers/settings_env";
 import {
    buildScenario,
    disposeScenarios,
    rowDifference,
    type R4Fixture,
+   itLeavesNoServedCopyProblem,
 } from "./harness";
 
 const seedSql = [
@@ -51,7 +51,7 @@ const baseModel = `source: orders is duckdb.table('ev') extend {
 
 const model = `import "base.malloy"
 
-#(materialize) storage="lake"
+#(materialize)
 source: stored is orders extend {
   dimension:
     order_year is d.year
@@ -72,7 +72,7 @@ source: stored_ext is stored extend {
 const persistModel = `##! experimental { persistence }
 source: ev is duckdb.table('ev')
 
-#@ persist name="monthly" storage="lake"
+#@ persist
 source: monthly is ev -> {
   group_by: m is d.month, h is ts.hour
   aggregate: total is amt.sum()
@@ -90,13 +90,9 @@ function timeframes(fields: { name: string; type: unknown }[]) {
 }
 
 describe("R4: a stored timeframe truncation keeps its timeframe in the served copy", () => {
-   let restore: () => void;
    let fixture: R4Fixture;
    let persisted: R4Fixture;
    beforeAll(async () => {
-      restore = installSettings({
-         env: { PERSIST_STORAGE_MODE: "on", PUBLISHER_MATERIALIZE: "true" },
-      }).restore;
       fixture = await buildScenario({
          files: { "m.malloy": model, "base.malloy": baseModel },
          seedSql,
@@ -108,7 +104,6 @@ describe("R4: a stored timeframe truncation keeps its timeframe in the served co
       });
    });
    afterAll(async () => {
-      restore();
       await disposeScenarios();
    });
 
@@ -150,7 +145,7 @@ describe("R4: a stored timeframe truncation keeps its timeframe in the served co
       it(name, async () => {
          const run = await fixture.run({ name, malloy });
          expect(run.servedVia).toBe("served_copy");
-         expect(run.servedFrom).toBe("storage");
+         expect(run.servedFrom).toBe("database");
          expect(rowDifference(run.live, run.served)).toBeUndefined();
          expect(timeframes(run.servedFields)).toEqual(
             timeframes(run.liveFields),
@@ -176,20 +171,32 @@ describe("R4: a stored timeframe truncation keeps its timeframe in the served co
       });
    });
 
-   it("answers a query that sets a timezone live, since the build truncated in the default one", async () => {
+   it("answers a query that reads a stored truncation in another zone live, since the build truncated in the default one", async () => {
       const run = await fixture.run({
          name: "timezone",
          malloy:
-            "run: stored -> { timezone: 'America/New_York'; group_by: ts_day; aggregate: total }",
+            "run: stored -> { timezone: 'America/New_York'; group_by: inherited_day; aggregate: total }",
       });
       expect(run.servedVia).toBeUndefined();
+      expect(rowDifference(run.live, run.served)).toBeUndefined();
+   });
+
+   it("serves a query in another zone that reads only what the copy computes at read", async () => {
+      // `ts_day` is declared in the source's own block, which the copy keeps
+      // and evaluates at read, in the query's zone, as live does.
+      const run = await fixture.run({
+         name: "timezone, computed at read",
+         malloy:
+            "run: stored -> { timezone: 'America/New_York'; group_by: ts_day; aggregate: total }",
+      });
+      expect(run.servedVia).toBe("served_copy");
       expect(rowDifference(run.live, run.served)).toBeUndefined();
    });
 
    it("places the table on the queried source's chain in the path report, whether or not it answered", async () => {
       fixture.setBindings(fixture.bindings);
       const declined = await fixture.runAsIs(
-         "run: stored -> { timezone: 'America/New_York'; group_by: ts_day }",
+         "run: stored -> { timezone: 'America/New_York'; group_by: inherited_day }",
       );
       const answered = await fixture.runAsIs(
          "run: stored -> { group_by: ts_day }",
@@ -207,7 +214,7 @@ describe("R4: a stored timeframe truncation keeps its timeframe in the served co
       expect(declined.path?.servedBy.kind).toBe("live");
       expect(tables(answered.path)).toEqual([["materialized", "used"]]);
       const ext = await fixture.runAsIs(
-         "run: stored_ext -> { timezone: 'UTC'; group_by: is_march }",
+         "run: stored_ext -> { timezone: 'America/New_York'; group_by: inherited_day }",
       );
       // The extension declares no #(materialize), so it has no table of its
       // own: `stored`'s table answers it. Malloy records no `extends` on an
@@ -243,9 +250,7 @@ describe("R4: a stored timeframe truncation keeps its timeframe in the served co
       ).rejects.toThrow();
    });
 
-   it("leaves no served-copy problem", async () => {
-      expect(await fixture.servedCopyProblems()).toEqual([]);
-   });
+   itLeavesNoServedCopyProblem(() => fixture);
 
    it("restores the timeframe of a #@ persist query's output column", async () => {
       const run = await persisted.run({

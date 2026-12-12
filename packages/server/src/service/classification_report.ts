@@ -14,7 +14,7 @@
 import type { ModelDef } from "@malloydata/malloy";
 import {
    CLASSIFICATION_DOWNGRADE,
-   CLASSIFICATION_MALFORMED,
+   CLASSIFICATION_UNREAD,
    ceilingRefusal,
    findIrSource,
    isDeniedToAll,
@@ -169,7 +169,7 @@ export function classificationWarnings(
       warnings.push({
          model: s.modelPath,
          subject: s.source,
-         code: CLASSIFICATION_MALFORMED,
+         code: CLASSIFICATION_UNREAD,
          severity: "warn",
          message:
             malformed.length === 1
