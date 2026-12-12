@@ -59,6 +59,10 @@ it. It never changes your own work.
 git clone --depth 1 https://github.com/malloydata/publisher ~/publisher-tour && cd ~/publisher-tour && claude
 ```
 
+Start Claude Code in the clone's folder, as this command does. A session started anywhere else
+does not find the tour or the agent's Malloy tools. Then type "Run the intro to Publisher." If
+Claude Code does not recognize it, type "Read skills/intro-to-publisher/SKILL.md and follow it."
+
 The clone goes to `~/publisher-tour` wherever you run it. `--depth 1` downloads only the latest version of the files, not the repository's
 history, which is much faster.
 
@@ -107,10 +111,13 @@ The agent does all of this, and shows each command before it runs it:
   data files and the tour bar:
   ```bash
   mkdir -p examples/intro-to-publisher/work && cd examples/intro-to-publisher/work
-  npm create @malloy-publisher/malloy-package@latest feederwatch -- --data ../../feederwatch/data/observations.parquet
+  npm create --yes @malloy-publisher/malloy-package@latest feederwatch -- --data ../../feederwatch/data/observations.parquet
   cp ../../feederwatch/data/sites.parquet ../../feederwatch/data/species.parquet feederwatch/data/
   mkdir -p feederwatch/public && cp ../board/* feederwatch/public/
   ```
+  `--yes` is npm's own flag and goes before the package name: it stops npm asking whether to
+  install the generator. Everything after the lone `--` goes to the generator, which takes only
+  its own flags.
 - Changes two settings before the first start. It adds `"modelPage": "viewer"` to
   `work/publisher.config.json`, so Publisher shows each source as a page that lists its fields,
   their descriptions and its access rules. And it turns on Publisher's log of the agent's tool
@@ -283,6 +290,9 @@ The steps:
 - You see it in your app: its **Viewing as** menu picks who you are. Pick an analyst role, and
   the rows change to that state's. The app is the same for everyone; the rows differ because the
   rule is in the model.
+- Your report from step 3 now reads "Access denied" in Publisher. That is the rule working: the
+  values that say who you are must come from a login system, there is none on your laptop, and
+  the report page has no menu to stand in for it. The app's **Viewing as** menu does.
 - The agent shows the few lines of Malloy that enforce the rule, including the `#(secure)` mark
   on the values that say who you are: the ones a login system must always set. The menu is
   testing them, and every app, report and agent gets the same rule.
@@ -350,7 +360,8 @@ Type in Claude Code: "Review it and wrap up." The agent reviews your model, then
 steps** page, where you can click back through every step. The agent and lists what you built, with the page to open for
 each. It leaves the server running so the links work, and tells you how to stop
 it and how to start it again (`npm start` in `examples/intro-to-publisher/work/`). Your package
-stays in `work/` for next time. If you want a copy that can no longer change, ask "Publish
+stays in `work/` as long as the clone does. If the clone is in a temporary folder, the agent says
+so and offers to copy the package somewhere you name. If you want a copy that can no longer change, ask "Publish
 version 1.0" first (malloy-publish).
 
 ## Credit

@@ -1,6 +1,6 @@
 {
   "name": "feederwatch-quality",
-  "description": "Eighty-eight questions over the FeederWatch reference model, in two groups: 63 working and 25 holdout. Counts, ranks, ratios, maxima and distinct counts by season, month, state and species; joins to the site descriptions; subspecies rolled up to their species; the dates the data covers; and fifteen the default data cannot answer (seasons before 2020-21, and bird families). Every value key is derived on the raw truth package two different ways.",
+  "description": "Eighty-eight questions over the FeederWatch reference model, in two groups: 63 working and 25 holdout. Counts, ranks, ratios, maxima and distinct counts by season, month, state and species; joins to the site descriptions; subspecies rolled up to their species; the dates the data covers; and fourteen the default data cannot answer (seasons before 2020-21, and bird families). Every value key is derived on the raw truth package two different ways.",
   "conventions": [
     "A FeederWatch \"season\" runs November to April and is named by its first year: the 2023-24 season is season 2023.",
     "Only rows FeederWatch marks valid count.",

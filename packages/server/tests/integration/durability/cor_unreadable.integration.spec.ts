@@ -7,9 +7,14 @@
  * A store is built (one configured package, one published over the API) and
  * stopped. Each case damages a copy of it, restarts without
  * `--initialize-storage`, and checks the boot refuses with DuckDB's own
- * reason instead of rebuilding over the file: PUBLISHER_INIT_FAILED, the
- * reason in /status `initError`, readiness 503, liveness 200, the process
- * still up, and publisher.db and its WAL byte-identical afterwards.
+ * reason instead of rebuilding over the file: PUBLISHER_INIT_FAILED with the
+ * reason and the ways to recover, the reason in /status `initError`,
+ * readiness 503, liveness 200, the process still up, and publisher.db and its
+ * WAL byte-identical afterwards.
+ *
+ * With `store.onUnusable: recreate` the same damage is set aside whole under
+ * `.unusable/` and the boot reaches ready on an empty store, loaded from the
+ * config as a first boot is.
  *
  * A missing or torn (truncated) WAL is not a case here, because it is not
  * refused: the boot applies the migrations again and reaches ready on an
@@ -187,6 +192,10 @@ describe.skipIf(process.platform === "win32")(
                expect(outcome.state).toBe("init-failed");
                const line = (outcome as { line: string }).line;
                expect(line).toMatch(damage.reason);
+               expect(line).toContain("DuckDB cannot read it");
+               expect(line).toContain(
+                  "To recover: restore the whole backup set",
+               );
 
                const status = await get(server, "/api/v0/status");
                expect(status.status).toBe(200);
@@ -202,6 +211,78 @@ describe.skipIf(process.platform === "win32")(
             }
             // Not repaired, not reset, not replaced.
             expect(snapshot(root)).toEqual(damaged);
+         }, 200_000);
+      }
+
+      for (const damage of DAMAGES) {
+         it(`with store.onUnusable=recreate, says why, sets it aside and boots on an empty store: ${damage.name}`, async () => {
+            fs.rmSync(root, { recursive: true, force: true });
+            fs.cpSync(pristine, root, { recursive: true });
+            const db = path.join(root, "publisher.db");
+            await damage.prepare?.(db);
+            damage.apply(db);
+            const damagedDb = sha(db);
+            // The case that damages the log is only proven kept if the log is.
+            const damagedWal = fs.existsSync(wal(db))
+               ? sha(wal(db))
+               : undefined;
+
+            const server = await boot(root, {
+               env: { PUBLISHER_STORE_ON_UNUSABLE: "recreate" },
+            });
+            try {
+               expect((await settle(server)).state).toBe("ready");
+               const status = await get(server, "/api/v0/status");
+               expect(status.body.initError ?? null).toBeNull();
+               expect(server.output()).toContain("store_recreated");
+               expect(server.output()).toContain("DuckDB cannot read it");
+               expect(server.output()).toContain("Recreating it: set aside in");
+               // An empty store boots from the config: the configured package
+               // serves again, the one published over the API is gone.
+               expect(
+                  (
+                     await query(
+                        server,
+                        ENV,
+                        "cfgpkg",
+                        "model.malloy",
+                        "run: base -> { select: n }",
+                     )
+                  ).body,
+               ).toEqual([{ n: 1 }]);
+               const listing = await get(
+                  server,
+                  `/api/v0/environments/${ENV}/packages`,
+               );
+               expect(
+                  listing.body.map((p: { name: string }) => p.name),
+               ).toEqual(["cfgpkg"]);
+            } finally {
+               await server.stop();
+            }
+            // The damaged store is kept, whole, for an operator to look at.
+            const [moved] = fs.readdirSync(path.join(root, ".unusable"));
+            expect(
+               sha(path.join(root, ".unusable", moved, "publisher.db")),
+            ).toBe(damagedDb);
+            if (damagedWal !== undefined) {
+               expect(
+                  sha(path.join(root, ".unusable", moved, "publisher.db.wal")),
+               ).toBe(damagedWal);
+            }
+            // The package published over the API went with it, files and all.
+            expect(
+               fs.existsSync(
+                  path.join(
+                     root,
+                     ".unusable",
+                     moved,
+                     "publisher_data",
+                     ENV,
+                     "apipkg",
+                  ),
+               ),
+            ).toBe(true);
          }, 200_000);
       }
    },

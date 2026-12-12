@@ -230,6 +230,7 @@ const ENTRY_EXPORTS = [
    "./run/materialization_service:MaterializationService",
    "./run/reclaimer:Reclaimer",
    "./run/reclaimer:keptTablesResolverFor",
+   "./run/table_mark_sql:parseOwnedTableComment",
    "./run/table_metadata_read:ColumnCollations",
    "./run/table_metadata_read:TableStats",
    "./run/table_metadata_read:readColumnCollations",

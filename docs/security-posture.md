@@ -132,6 +132,18 @@ Concretely:
   Anyone who can reach the port can list packages, compile Malloy, and run queries against every
   connected database. This is deliberate and documented — network isolation or an authenticating
   gateway is the intended control, not anything in the process.
+- **The admin listener refuses a page that reaches it by a name or an origin that is not its own.** It
+  answers only a `Host` that is loopback or in `PUBLISHER_ADMIN_ALLOWED_HOSTS`, and refuses a request
+  whose `Origin` is another origin or whose `Sec-Fetch-Site` is not `same-origin` or `none`, so a
+  DNS-rebinding page and a cross-origin page cannot drive it from a browser on the same machine or
+  network. A request with neither header (a script, `curl`, the control plane) passes: this is not
+  authentication. What stays readable to a request with neither header is `/health*`, with strict
+  readiness's package names, and, on an admin-only process, `/metrics`, but only on an IP-literal
+  `Host` (a probe or scrape by pod IP); on a name, loopback and listed names included, and on any
+  request with one of the headers, the listener's checks apply, because a rebinding page served
+  over plain http sends neither header and its `Host` is a name. The main API and MCP have no Host check, so a
+  rebinding page can still reach them. A proxy that rewrites `Host` owns the host check, and a
+  browser behind one is refused ([ducklake.md](ducklake.md#managing-ducklake-catalogs-the-admin-api)).
 - **A query reaches the host, not just the warehouse.** DuckDB runs in-process with its own
   defaults, so a model can read and write local files and open network connections. That is what
   lets a package read the Parquet beside it, and on a single-tenant deployment it is ordinary. It
@@ -646,6 +658,16 @@ without serving it, leave the store off and send the events to a collector with
 `OTEL_EXPORTER_OTLP_ENDPOINT`: every event goes there whether the store is on or off, and with
 the store off a tool call's record carries no arguments. `PUBLISHER_LOGS_TOOL_ARGUMENTS_ENABLED=false`
 drops tool arguments only.
+
+**9. The main listener has no Host or Origin check, and still serves deprecated copies of admin
+operations.** The admin listener refuses a rebinding or cross-origin page (see [the trust
+boundary](#the-trust-boundary)); the main API and MCP do not, and the main API still serves
+`POST /watch-mode/start` and `/stop` (`routes/api.ts`) and a storage destination's `fileCleanups`
+(`routes/storage_destinations.ts`), both deprecated in favor of the admin API's resources. A page
+that rebinds a name to the main port can therefore reach them. The main listener is deliberately
+not guarded today: it serves a cross-origin development Console (`routes/main_app.ts`). The target
+is the same guard on every listener, each with its own allowed list, and those deprecated copies
+removed in v1, so the operations an operator uses exist only where the guard already is.
 
 ## If isolation gets built
 
