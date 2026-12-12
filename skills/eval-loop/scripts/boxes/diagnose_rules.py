@@ -31,6 +31,11 @@ SKILL_MD = pathlib.Path(__file__).resolve().parents[3] / "eval-diagnose" / "SKIL
 #   dataset        the question, its key or its rubric
 #   publisher      Publisher's query serving (a speed finding no edit here fixes)
 OWNERS = ("model", "package-skill", "retrieval", "agent-skill", "dataset", "publisher")
+# Who fixes a finding of each owner, in the words a person reads (the
+# history app shows them, through rules.json).
+OWNER_WORDS = {"model": "The model", "package-skill": "The package’s guide, in the model’s repository",
+               "retrieval": "The search tool", "agent-skill": "The agent’s guidance (a skill)",
+               "dataset": "A person: the question, its key or its rubric", "publisher": "Publisher itself"}
 # The owners a finding of each kind may carry.
 OWNERS_BY_KIND = {
     "quality": ("model", "package-skill", "retrieval", "agent-skill", "dataset"),

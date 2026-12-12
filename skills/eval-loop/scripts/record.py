@@ -188,7 +188,7 @@ csv.field_size_limit(sys.maxsize)
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE.parent.parent / "eval-answer" / "scripts"))
-from boxes import diagnose_rules, propose_rules, score_rules  # noqa: E402
+from boxes import diagnose_rules, key_rules, propose_rules, score_rules  # noqa: E402
 from boxes import decide_rules  # noqa: E402  (the keep rules, their numbers and words)
 EVAL_PY = HERE / "eval.py"
 
@@ -314,8 +314,8 @@ GATE_WORDS = {"no_judge_check": "no judge check of this set version",
               "mixed_target": "a target the judge check gave mixed verdicts",
               "not_actionable": "a target in no open finding owned by the model or a package skill",
               "leaked_key": "an edit that states a working question's answer",
-              "repeated_edit": "an edit that repeats one already rejected",
-              "max_repairs": "more than 2 repairs in one workflow run",
+              "repeated_edit": "an edit that repeats one already dropped",
+              "max_repairs": f"more than {key_rules.MAX_REPAIRS_PER_RUN} repairs in one workflow run",
               "repeat_repair": "a second repair of the same question in one workflow run"}
 # Reruns (concepts.md, "The keep rule"): each round reruns the asked
 # questions at most RERUNS times on each model it names, and a candidate gets

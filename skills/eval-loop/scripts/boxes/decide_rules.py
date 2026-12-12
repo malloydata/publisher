@@ -325,6 +325,19 @@ def _key_rules() -> dict[str, Any]:
     return {"scored": list(key_rules.SCORED), "needs_review_because": dict(key_rules.NEEDS_REVIEW_BECAUSE)}
 
 
+def _owner_words() -> dict[str, str]:
+    """Who fixes a finding, in words, for each of Diagnose's owners."""
+    from boxes import diagnose_rules
+    return {k: diagnose_rules.OWNER_WORDS[k] for k in diagnose_rules.OWNERS}
+
+
+def _gate_words() -> dict[str, str]:
+    """Each gate R candidate or R repair goes past with a reason, in words
+    (record.py GATE_WORDS, where the gates are)."""
+    import record  # here: record imports this module
+    return dict(record.GATE_WORDS)
+
+
 def _loop_numbers() -> dict[str, Any]:
     from boxes import loop_rules  # here: loop_rules imports this module
     return {"max_candidates": loop_rules.MAX_CANDIDATES}
@@ -344,6 +357,8 @@ def app_rules() -> dict[str, Any]:
         "reasons": {k: {"result": r, "words": w} for k, (r, w) in REASONS.items()},
         "triggers": dict(TRIGGER_WORDS),
         "keys": _key_rules(),
+        "owners": _owner_words(),
+        "gates": _gate_words(),
         "numbers": {"latency_band": LATENCY_BAND, "min_delta_ms": MIN_DELTA_MS,
                     "min_tries": MIN_TRIES, "min_tries_one_target": MIN_TRIES_ONE_TARGET,
                     "stable_base_tries": compare_rules.STABLE_BASE_TRIES,

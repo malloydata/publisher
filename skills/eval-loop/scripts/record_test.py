@@ -837,7 +837,7 @@ class CandidateChecksTest(ModelRepoBase):
         attempts.append(self.set, attempts.row(what="the same doc line", outcome="dropped", baseline="b",
                                                candidates=["c"], targets=["q1"], failed={}, effect={}, diff=diff))
         msg = self.refused("candidate", "--targets", "q1", "--title", "t")
-        self.assertIn("the same edit was rejected on", msg)
+        self.assertIn("the same edit was dropped on", msg)
         self.assertIn("(the same doc line)", msg)
 
 

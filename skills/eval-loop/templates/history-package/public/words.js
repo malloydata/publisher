@@ -312,8 +312,8 @@ export const isTrue = (v) => v === true || v === 'true'
 export const hitUnmatched = (h) => (h?.matched === null || h?.matched === undefined || h?.matched === ''
   ? Number(h?.target_index) === 0 : !isTrue(h.matched))
 
-// The gates R candidate went past (record.py's CANDIDATE_GATES), in words.
-export const GATE_WORDS = { no_judge_check: 'no judge check of this set version', get judge_mixed() { return `more than ${share(rule('judge_mixed_max'))} of answers got mixed verdicts in the judge check` }, get max_tries() { return `more than ${rule('max_candidates')} candidates in one run` }, doubted_target: 'a target whose key the judge doubted', mixed_target: 'a target the judge check gave mixed verdicts', not_actionable: 'a target in no finding owned by the model or a package guide', leaked_key: 'an edit that states a working question’s answer', repeated_edit: 'an edit that repeats one already rejected' }
+// The gates R candidate went past (record.py's CANDIDATE_GATES), in words, as rules.json says them (record.py GATE_WORDS).
+export const GATE_WORDS = new Proxy({}, { get: (_, k) => RULES?.gates?.[k] })
 export const gateWords = (gates) => cap1(String(gates || '').split(',').filter(Boolean).map((g) => GATE_WORDS[g] || g).join('; ') || 'a gate')
 /**
  * What a measurement answered, in words: "Focus: the targets of a candidate, … (17 questions)", "Every question in
@@ -901,11 +901,8 @@ export function measuredOnLatency({ queries = 0, runs = 0, sources = 0 } = {}) {
 }
 /** The "Why not all of them" block's title: "Why not 40 of 40". */
 export const whyNotTitle = () => 'Why not all right'
-/** Who fixes a finding, in words, by the owner Diagnose stored: its one list of owners (boxes/diagnose_rules.py OWNERS). */
-export const OWNER = {
-  model: 'The model', 'package-skill': 'The package’s guide, in the model’s repository', retrieval: 'The search tool',
-  'agent-skill': 'The agent’s guidance (a skill)', dataset: 'A person: the question, its key or its rubric', publisher: 'Publisher itself'
-}
+/** Who fixes a finding, in words, by the owner Diagnose stored, as rules.json says it (boxes/diagnose_rules.py OWNER_WORDS). */
+export const OWNER = new Proxy({}, { get: (_, k) => RULES?.owners?.[k] })
 /**
  * One question a measurement did not get right, in words: what went wrong (the judge's first sentence), who owns the
  * fix, and whether the loop can act on it. `a` is an answers -> misses row; `issues` the diagnosis's rows for its qid

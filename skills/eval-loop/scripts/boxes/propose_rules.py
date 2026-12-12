@@ -9,7 +9,7 @@ or a conductor in an agent session running `R candidate`):
   not_actionable  every target is in an open finding owned by the model or a
                   package skill
   leaked_key      the edit states no question's key
-  repeated_edit   the edit is not one already rejected
+  repeated_edit   the edit is not one already dropped
   key_read        the candidate's author read no sealed key
 
 `check_candidate` runs them and returns each refusal. The key-read check is
@@ -251,9 +251,9 @@ def check_candidate(*, targets: list[str], splits: dict[str, Any], findings: lis
                                passable=not x.get("heldOut"), qid=x.get("qid")))
         again = attempts.same_edit(list(rejected), diff)
         if again:
-            out.append(refusal("repeated_edit", f"the same edit was rejected on {again.get('at')} "
+            out.append(refusal("repeated_edit", f"the same edit was dropped on {again.get('at')} "
                                f"({again.get('what') or 'no title'}).",
-                               "read why it was rejected before paying to reject it again; or say what "
+                               "read why it was dropped before paying to drop it again; or say what "
                                "differs this time", passable=True))
     if key_read is not None:
         hits = key_read()

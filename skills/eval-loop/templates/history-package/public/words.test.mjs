@@ -313,7 +313,7 @@ test('a candidate rejected on the score says what it gained and lost', () => {
     'Not kept: the dev questions did not pass more often with it: it gained 2, lost 4, net -2.')
 })
 test('the gates a candidate went past read as words', () => {
-  assert.equal(gateWords('max_tries,doubted_target'), 'More than 3 candidates in one run; a target whose key the judge doubted')
+  assert.equal(gateWords('max_tries,doubted_target'), 'More than 3 candidates in one workflow run; a target whose key the judge doubted in the baseline check')
   assert.equal(gateWords(''), 'A gate')
 })
 test('a list cut to its newest rows says so, with the total', () => {
@@ -1554,4 +1554,10 @@ test('the app retypes no rule number: each comes from rules.json', async () => {
   setRules({ ...JSON.parse(readFileSync(new URL('./rules.json', import.meta.url), 'utf8')), numbers: { ...JSON.parse(readFileSync(new URL('./rules.json', import.meta.url), 'utf8')).numbers, latency_band: 0.3 } })
   assert.match(GLOSSARY.find((g) => g.term === 'Noise band').plain, /30% of its old time/)
   setRules(JSON.parse(readFileSync(new URL('./rules.json', import.meta.url), 'utf8')))
+  // Owner words and gate words are data too: Diagnose's and R's, through rules.json.
+  const { OWNER, GATE_WORDS } = await import('./words.js')
+  const rules = JSON.parse(readFileSync(new URL('./rules.json', import.meta.url), 'utf8'))
+  assert.equal(OWNER['package-skill'], rules.owners['package-skill'])
+  assert.equal(GATE_WORDS.max_tries, rules.gates.max_tries)
+  assert.doesNotMatch(src, /The search tool|states a working question/, 'words.js retypes an owner or gate word')
 })
