@@ -190,6 +190,15 @@ class Store:
             "conditions_json": j(d.conditions), "aims_json": j(d.aims)}])
         return d.id
 
+    def write_findings(self, sc_id: str, findings: list[values.Finding]) -> list[str]:
+        """Every Finding of one Scorecard, as one batch named by the Scorecard."""
+        self.put("finding", sc_id, [{
+            "finding_id": f.id, "target": self.target, "scorecard_id": f.scorecard_id,
+            "measurement_id": f.measurement_id, "instrument": f.instrument, "need": f.need, "cause": f.cause,
+            "code": f.code, "owner": f.owner, "items": len(f.items), "qids": ",".join(i["qid"] for i in f.items),
+            "items_json": j(f.items), "model_json": j(f.model), "at": f.at} for f in findings])
+        return [f.id for f in findings]
+
     # ------------------------------------------------------------ read
     def workload(self, wid: str) -> values.Workload:
         r = self.one("workload", "workload", workload_id=wid)
@@ -258,3 +267,11 @@ class Store:
             rule=json.loads(r["rule_json"]), aims=json.loads(r["aims_json"]),
             conditions=json.loads(r["conditions_json"]),
             lost=[q for q in r["regressions"].split(",") if q], reason=r["explanation"], at=r["at"])
+
+    def findings(self, scorecard_id: str) -> list[values.Finding]:
+        """The Findings Diagnose stored for a Scorecard, in the order it wrote them. Empty when it has not run."""
+        return [values.Finding(instrument=r["instrument"], scorecard_id=r["scorecard_id"],
+                               measurement_id=r["measurement_id"], need=r["need"], cause=r["cause"], code=r["code"],
+                               owner=r["owner"], items=json.loads(r["items_json"]), model=json.loads(r["model_json"]),
+                               at=r["at"])
+                for r in self.rows("finding", scorecard_id=scorecard_id)]

@@ -34,6 +34,10 @@ class RoundTrip(unittest.TestCase):
             self.assertEqual(st.decision(d.id).id, d.id)
             # "dropped" is stored in the decision table's own word.
             self.assertEqual(st.rows("decision", decision_id=d.id)[0]["result"], "rejected")
+            from boxes import diagnose_search
+            fs = diagnose_search.diagnose(sc, m, at="2026-12-11T00:00:00Z")
+            st.write_findings(sc.id, fs)
+            self.assertEqual(st.findings(sc.id), fs)
 
     def test_two_scorecards_of_one_measurement_keep_their_own_needs(self):
         """retrieval_need is keyed by run, so a second Scorecard of a Measurement overwrote the first's needs."""

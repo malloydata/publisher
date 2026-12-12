@@ -9,6 +9,7 @@
                            [--aim <qid> ...] [--title "..."]
   python3 box.py compare   --record <dir> --base <scorecard-id> --candidate <scorecard-id>
   python3 box.py decide    --record <dir> --comparison <id> --candidate <candidate-id>
+  python3 box.py diagnose  --record <dir> --scorecard <id>
 
 Each step prints one line: what it wrote and its id. There is no workflow
 state: the record (`--record`, a folder of record.py's CSV batches) is the
@@ -32,6 +33,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from boxes import compare as compare_box  # noqa: E402
 from boxes import decide as decide_box  # noqa: E402
 from boxes import measure_search, pin, score_search, values  # noqa: E402
+from boxes import diagnose_search  # noqa: E402
 from boxes.store import Store  # noqa: E402
 
 import ledger  # noqa: E402
@@ -39,6 +41,7 @@ import run_baseline as rb  # noqa: E402
 
 MEASURES = {"search": measure_search}
 SCORERS = {"search": score_search}
+DIAGNOSES = {"search": diagnose_search}
 
 
 def short(x: str | None) -> str:
@@ -159,6 +162,23 @@ def cmd_decide(a: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_diagnose(a: argparse.Namespace) -> int:
+    st = store_for(a)
+    sc = st.scorecard(a.scorecard)
+    st.target = st.subject(sc.subject_id).package
+    box = DIAGNOSES.get(sc.instrument)
+    if box is None:
+        print(f"Refused: no Diagnose for the {sc.instrument} instrument yet.")
+        return 1
+    found = box.diagnose(sc, st.measurement(sc.measurement_id), at=ledger.now())
+    st.write_findings(sc.id, found)
+    items = {i["qid"] for f in found for i in f.items}
+    print(f"diagnosed {sc.id}: {len(found)} finding(s) over {len(items)} item(s)")
+    for f in found:
+        print("\n".join(box.lines(f)))
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -191,10 +211,12 @@ def main(argv: list[str] | None = None) -> int:
     x = p("decide")
     x.add_argument("--comparison", required=True)
     x.add_argument("--candidate", required=True)
+    x = p("diagnose")
+    x.add_argument("--scorecard", required=True)
     a = ap.parse_args(argv)
     try:
         return {"pin": cmd_pin, "measure": cmd_measure, "score": cmd_score, "candidate": cmd_candidate,
-                "compare": cmd_compare, "decide": cmd_decide}[a.cmd](a)
+                "compare": cmd_compare, "decide": cmd_decide, "diagnose": cmd_diagnose}[a.cmd](a)
     except SystemExit as e:
         if isinstance(e.code, str):
             print(e.code)

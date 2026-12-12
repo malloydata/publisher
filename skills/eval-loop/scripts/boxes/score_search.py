@@ -78,7 +78,8 @@ def target_outcome(t: dict[str, Any]) -> dict[str, Any]:
     what was searched, its first hit and whether that was needed, and the
     needed fields it did not return."""
     return {"index": t["index"], "target_type": t["target_type"], "search_text": t["search_text"],
-            "best_pick": t["best_pick"], "best_pick_ok": t["best_pick_ok"], "missing": t["missing"],
+            "best_pick": t["best_pick"], "best_pick_ok": t["best_pick_ok"], "found": t["found"],
+            "missing": t["missing"],
             "absent": t["absent"], "not_found_ok": t["not_found_ok"]}
 
 
