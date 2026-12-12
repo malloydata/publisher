@@ -585,14 +585,17 @@ export class SessionBroker {
     */
    private standingRefusals<S>(db: Database<S>): RefusedAttach[] {
       const cap = this.attachCap(db);
+      // Read against the attaches held now: one whose room came free (its
+      // neighbour removed) needs only another load, not a larger cap.
+      const attachesNow = db.longLived + 1;
       return [...db.refusedAttaches.entries()]
          .filter(([, r]) =>
             r.build
                ? cap < FEDERATED_BUILD_MIN_CAP
-               : r.attaches > longLivedAttachesAllowed(cap),
+               : attachesNow > longLivedAttachesAllowed(cap),
          )
          .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
-         .map(([, r]) => r);
+         .map(([, r]) => (r.build ? r : { ...r, attaches: attachesNow }));
    }
 
    private finding(r: RefusedAttach, cap: number): DatabaseFinding {
@@ -637,8 +640,10 @@ export class SessionBroker {
     * is gone, so /status no longer reports them.
     */
    forgetRefusedAttaches(connectionName: string, environment?: string): void {
-      for (const db of this.databases.values()) {
+      for (const db of [...this.databases.values()]) {
          db.refusedAttaches.delete(refusalKey(environment, connectionName));
+         // Kept only for its refusals: gone with them.
+         this.forget(db);
       }
    }
 
@@ -979,13 +984,10 @@ export class SessionBroker {
             // other builds, or other statements of this one.
             const ownGrantFull =
                waiter.grant !== undefined && outcome === "lane";
-            if (
-               outcome !== "total" &&
-               outcome !== "login_rate" &&
-               !ownGrantFull
-            ) {
-               break;
-            }
+            // Strictly first in, first out otherwise: a waiter held for the
+            // login rate or the server's total keeps its place, and the
+            // token's timer or a session coming free wakes it.
+            if (!ownGrantFull) break;
             i++;
          }
       }
@@ -1105,6 +1107,16 @@ export class SessionBroker {
          return "served";
       }
       if (!waiter.grant && !this.statementRoom(waiter)) return "statements";
+      // A build's own catalog read is held to the catalog lane's ceiling of
+      // concurrent statements too; only sessions.statementsPerDatabase
+      // exempts it.
+      if (
+         waiter.grant &&
+         lane === "metadata" &&
+         db.metadataStatements >= METADATA_STATEMENT_LIMIT
+      ) {
+         return "statements";
+      }
       let idle = waiter.group.idle.pop();
       // One the database ended while it sat idle is closed, never lent.
       while (idle && waiter.group.driver.broken(idle.session)) {
@@ -1288,6 +1300,9 @@ export class SessionBroker {
       group.open++;
       let session: S;
       waiter.loggingIn = true;
+      // Its own login, not a wait for a session: a deadline that falls now
+      // is the database's slowness, not a full pool.
+      if (waiter.observer) waiter.observer.waitingForSession = false;
       try {
          session = await this.bounded(
             group.driver.open(),
@@ -1689,6 +1704,7 @@ export class SessionBroker {
    private forget<S>(db: Database<S>): void {
       if (
          db.members.size === 0 &&
+         db.refusedAttaches.size === 0 &&
          db.open === 0 &&
          db.opening === 0 &&
          LANES.every((l) => db.queues[l].length === 0)
