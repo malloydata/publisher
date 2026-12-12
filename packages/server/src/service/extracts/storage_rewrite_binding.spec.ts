@@ -197,6 +197,7 @@ const readerAnswer = async (
    dir: string,
    file: string,
    source: string,
+   body = "select: id",
 ) => {
    const runtime = new Runtime({
       urlReader: {
@@ -215,7 +216,7 @@ const readerAnswer = async (
    });
    return runtime
       .loadModel(pathToFileURL(path.join(dir, file)))
-      .loadQuery(`run: ${source} -> { select: id }`)
+      .loadQuery(`run: ${source} -> { ${body} }`)
       .run()
       .then(
          () => "answered",
@@ -1995,5 +1996,73 @@ source: b is q
       expect(
          (await bound.statuses()).map((st) => [st.state, st.finding?.code]),
       ).toEqual([["refused", "extract-origin-unreachable"]]);
+   });
+});
+
+describe("an extract its origin cannot describe, beside one it can", () => {
+   it("F-58: compiles a file with one extract its origin cannot describe beside a good one: the good one serves, the other answers 409 EXTRACT_REFUSED in full", async () => {
+      const dir = packageDir({
+         "m.malloy": `#(extract) into="credible.f58_good"
+query: f58_good is pg.table('main.src_orders_r') -> { select: id }
+
+#(extract) into="credible.f58_gone"
+query: f58_gone is pg.table('main.f58_no_such_table') -> { select: id }
+
+source: good is f58_good extend { }
+source: gone is f58_gone extend { }
+`,
+      });
+      const binder = binderFor(dir, { describe: describeExtractColumns });
+      const refused = await refusedAlone(binder);
+      expect(refused).toEqual([
+         [
+            "extract-origin-incompatible",
+            expect.stringContaining("pg could not describe f58_gone: "),
+         ],
+      ]);
+      const bound = (await binder.lookup("credible")) as ExtractBoundConnection;
+      const good = (await bound.statuses()).find(
+         (st) => st.target === "credible.f58_good",
+      );
+      expect(good?.state).toBe("awaiting_build");
+      // The file compiles: the good extract's readers reach its copy (not
+      // built yet here, so 409 EXTRACT_AWAITING_BUILD, never a compile
+      // error), and the refused one's readers answer its refusal in full.
+      expect(await readerAnswer(binder, dir, "m.malloy", "good")).toBe(
+         "409 EXTRACT_AWAITING_BUILD",
+      );
+      const error = await failureOf(
+         new Runtime({
+            urlReader: {
+               readURL: async (url) =>
+                  binder.rerootedText(
+                     path.relative(dir, fileURLToPath(url)),
+                     fs.readFileSync(fileURLToPath(url), "utf8"),
+                  ),
+            },
+            connections: {
+               lookupConnection: async (n) =>
+                  n === "credible"
+                     ? (await binder.lookup("credible"))!
+                     : origin,
+            },
+         })
+            .loadModel(pathToFileURL(path.join(dir, "m.malloy")))
+            .loadQuery("run: gone -> { aggregate: n is count() }")
+            .run(),
+      );
+      expect(error).toContain(
+         "extract-origin-incompatible: pg could not describe f58_gone: ",
+      );
+      expect(error).toContain("f58_no_such_table");
+      expect(
+         await readerAnswer(
+            binder,
+            dir,
+            "m.malloy",
+            "gone",
+            "aggregate: n is count()",
+         ),
+      ).toBe("409 EXTRACT_REFUSED");
    });
 });

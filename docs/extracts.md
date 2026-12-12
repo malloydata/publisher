@@ -1328,18 +1328,22 @@ hand-written extract and a generated one alike:
 | the origin's state: `extract-origin-unreachable`, `extract-origin-incompatible`, `extract-type-unmapped`, `extract-numeric-unconstrained`, `extract-collation-unacknowledged`, `extract-collation-unsupported`, `extract-watermark-unsupported` | that extract alone is refused: its readers fail `EXTRACT_REFUSED`, `/status` reports it `refused` with its `finding`, and the rest of the package serves | it holds: it stays `bound` and keeps serving that generation, with `finding` set and a package warning naming the finding. What its next build does depends on the finding. One its load's column prediction makes (from Malloy's own result types, or its incremental settings: `extract-type-unmapped`, `extract-watermark-unsupported`) marks it refused in the build plan, so no build is attempted: a standalone run skips it, and a host's run whose instructions name it is refused when created (400 `build_instructions_invalid`). Any other leaves its build to run, and one whose origin still cannot be reached or described fails. Under a host's run, whose manifest keeps naming that generation, neither changes what serves. A standalone run of every source that does not build it (it skips it, or its build fails) writes a manifest with no entry for the extract, so once that manifest binds it has no generation bound (a run that wrote no entry at all and failed a build fails instead, and the manifest bound before stays): it is refused (409 `EXTRACT_REFUSED`) while a load still finds the finding, and awaits its build (409 `EXTRACT_AWAITING_BUILD`) once a reload no longer does. A standalone run of named sources carries forward the entry of each extract it does not build, so the extract keeps serving that generation (until its `freshness.max=`, if any, passes) unless the run attempts to build it and that build fails |
 | `extract-upstream-refused` | that extract alone is refused, as above | that extract alone is refused: it reads a stored table the build plan refused, and is never built from the origin's raw rows |
 
-**A query that cannot compile against its origin fails the load.** An origin-state finding
+**A query that cannot compile against its origin is refused alone too.** An origin-state finding
 refuses only its extract while the extract's columns can still be predicted: its query compiles,
 so its readers compile against stand-in columns and fail `EXTRACT_REFUSED` when they run. When
 the query cannot compile against its origin (a table it reads is missing, or a column it selects)
-and no generation is bound at its address, there is nothing to predict its columns from, so a
-file that reads its target's columns does not compile: the declaring file of a source target, a
-file that reads `<connection>.table('<name>')`, and any file that imports one of them. The load
-or publish fails with that file's compile error, a 424, and every other extract in the package
-goes unpublished with it. The error names the extract and the read that failed:
+and no generation is bound at its address, there is nothing to predict its columns from, so its
+readers compile against one stand-in column, `extract_refused`: the declaring file still compiles,
+the file's other extracts publish and serve, and each query that reads this one fails 409
+`EXTRACT_REFUSED` with its finding in full,
 `<target>: extract-origin-incompatible: <origin> could not describe <q>: <the warehouse's error>`,
 as `credible.orders: extract-origin-incompatible: pg could not describe orders: … no_such_table
-…`. Create the table, or fix the query, and publish or reload again.
+…`. This is an interim isolation: a definition that names one of that extract's own columns (a
+source over it with `dimension: big is amount > 100`, a query with `select: id`) does not compile
+against the stand-in, so a file holding one still fails the load or publish with that compile error,
+a 424. Isolating each such definition, so it alone is refused, is the inputs design's refusal
+provider and load surfaces ([inputs.md](inputs.md), I7 and I9). Create the table, or fix the query,
+and publish or reload again.
 
 An extract refused alone by a finding about what its origin holds (every origin-state code but
 `extract-origin-unreachable` and `extract-origin-incompatible`) carries that finding as its plan

@@ -711,6 +711,12 @@ export async function recordingExtractReads<T>(
 }
 
 /** The extract tables whose predictions the current compile is inside. */
+/**
+ * The one column a refused extract's readers compile against when its query
+ * cannot be described: they compile, and fail `EXTRACT_REFUSED` when run.
+ */
+export const REFUSED_STAND_IN_COLUMN = "extract_refused";
+
 const predictingNow = new AsyncLocalStorage<ReadonlySet<string>>();
 
 /**
@@ -1811,16 +1817,21 @@ export class ExtractBoundConnection implements Connection {
          );
          this.predictions.set(target.address, predicted);
       }
-      const prediction = await predicted;
+      let prediction = await predicted;
       if ("error" in prediction) {
          this.predictions.delete(target.address);
-         // A refused extract whose query cannot even be described says why
-         // it is refused, the cause its compile failure most often shares.
          const refusal = target.unaddressable ?? target.originState;
-         return {
-            error: refusal
-               ? `${target.declared}: ${refusal.code}: ${refusal.message}${refusal.why ? ` (${refusal.why})` : ""}`
-               : prediction.error,
+         if (!refusal) return { error: prediction.error };
+         // A refused extract whose query cannot even be described (its
+         // origin cannot describe the table it reads) has no columns to
+         // predict. Its readers compile against one stand-in column, so its
+         // file compiles and the file's other extracts serve; each reader
+         // fails EXTRACT_REFUSED with the refusal when it runs. A reader
+         // that names one of its columns still fails its own statement's
+         // compile (full isolation is docs/inputs.md I7/I9).
+         prediction = {
+            columns: [{ name: REFUSED_STAND_IN_COLUMN, duckdbType: "VARCHAR" }],
+            refused: refusal,
          };
       }
       if (target.unaddressable) {
