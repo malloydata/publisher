@@ -9266,7 +9266,8 @@ components:
             result that nests), `NO_STORED_COLUMNS` (nothing to store) and `GENERATED_BUILD_FAILED` (its build does
             not compile on its own). A `#(materialize)` source: `INHERITED_PERSIST` (whether its own statement or a source it is built on
             wrote its `#@ persist` cannot be told; a source that only inherits `#@ persist` is planned as an ordinary
-            extension, and `#(materialize)` on it gives it a table over its base's),
+            extension, and `#(materialize)` on it gives it a table over its base's, unless it inherits a given-reading
+            `where:` from its base, which is refused as `INHERITED_WHERE_WITH_GIVEN`),
             `INLINE_UNSUPPORTED` (an `inline=` join or pair-table layout the build cannot store), `NO_STORED_COLUMNS`,
             `TIME_ZONE` (the source sets its own time zone, which its stored columns cannot follow) and
             `GENERATED_BUILD_FAILED`. A rollup: `HIDDEN_FIELD` (a measure or grain dimension the published surface
