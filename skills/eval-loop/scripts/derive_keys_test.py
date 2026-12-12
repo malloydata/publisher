@@ -63,6 +63,8 @@ class ToCase(unittest.TestCase):
 
     def test_the_prompt_asks_for_matching_columns(self):
         self.assertIn("SAME column names", derive_keys.PROMPT)
+        # One hop to the rules, not a SKILL.md section that only points on.
+        self.assertIn("Follow the `eval-import` skill's `reference/deriving-a-golden.md`", derive_keys.PROMPT)
         self.assertIn('{{"wins": 91}}', derive_keys.PROMPT)
 
     def test_a_new_case_is_selected_and_split_by_its_qid(self):

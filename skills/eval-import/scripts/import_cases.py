@@ -287,7 +287,7 @@ def check_case(case: dict[str, Any], where: str) -> tuple[list[str], list[str]]:
     golden = case.get("golden")
     if golden is None:
         review.append(f"{qid}: no golden. A run does not answer it until it has a verified one; "
-                      "derive one (SKILL.md, Deriving a golden yourself), or leave it to count what was asked")
+                      "derive one (eval-import reference/deriving-a-golden.md), or leave it to count what was asked")
         return findings, review
     if not isinstance(golden, dict):
         findings.append(f"{where} {qid}: `golden` is not an object")

@@ -82,8 +82,8 @@ at a time, with exactly:
 It prints the rows as JSON. Use the source and field names in the model text."""
 
 PROMPT = """You derive the golden for one question people asked of a
-Malloy model. Follow the `eval-import` skill's section "Deriving a golden yourself, when
-nothing arrived with the question", exactly.
+Malloy model. Follow the `eval-import` skill's `reference/deriving-a-golden.md`
+exactly.
 
 Question: {question}
 

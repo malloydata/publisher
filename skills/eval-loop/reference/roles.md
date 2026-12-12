@@ -14,7 +14,7 @@ does not need it.
 | Blind answerer | `run_baseline.py` | sonnet (`--model`) | answer with `get_context` and `execute_query`; end with the number and the final query | the analysis skills and the package's skills; no eval file |
 | Judge | `run_baseline.py run_judge`; `check_judge.py` | sonnet (`--judge-model`) | the case, the reply format, and follow skill:eval-judge | eval-judge `SKILL.md` and its `reference/` |
 | Flip classifier | `flip_triage.py`, inside `R check` | opus (`--model`), 4 turns | four classes and two tie-breaks, complete in the prompt | eval-judge is installed but not needed |
-| Golden deriver | `derive_keys.py` (`R sample-logs keys`, judge-sample, build-set) | opus (`--model`) | follow eval-import's section "Deriving a golden yourself, when nothing arrived with the question" | eval-import `reference/deriving-a-golden.md` |
+| Golden deriver | `derive_keys.py` (`R sample-logs keys`, judge-sample, build-set) | opus (`--model`) | follow eval-import `reference/deriving-a-golden.md`; reply in one of three shapes | eval-import `reference/deriving-a-golden.md` |
 | Second deriver | the repair agent, with its own agent tool | the repair agent's choice | only the question and the raw tables (`reference/repair-agent.md` step 4.1) | nothing |
 | Repair agent | `optimize.py agent` (role `repair`), asked by `R repair` | `$OPTIMIZE_CLAUDE_FLAGS`, else the CLI's | follow `reference/repair-agent.md`; do not run `R repair`; reply with its JSON | `reference/repair-agent.md`, `workflows/concepts.md` "Who reads which golden", `reference/set-states.md` |
 | Coverage checker | `check_coverage.py` | sonnet (`--agent-model`), 2 turns | its four verdicts, complete in the prompt | nothing (its skill tools are blocked) |
