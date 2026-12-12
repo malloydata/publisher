@@ -371,8 +371,11 @@ no stored table satisfies. The freshness keys follow the annotation pass
   computes the same instant from the same binding record, so expiry needs no report between
   replicas and no retry on another replica.
 
-**A periodic check, standalone.** `POST …/checks` with `mode: refused` ships in 0.25.0; `mode:
-gates` answers 400 there until gate collations are read on a re-check. A crontab
+**A periodic check, standalone.** `POST …/checks` with `mode: refused` ships in 0.25.0. In 0.25.0 a
+re-check loads the version again against its contract: held inputs compile from the contract, not
+the warehouse, and every input is read fresh for the check. A check that reads without
+recompiling is a later follow-up. `mode: gates` is not supported yet: it answers 400 (decided
+2026-12-12). A crontab
 that re-checks refused handles every 15 minutes, and gate collations every hour:
 
 ```
@@ -390,6 +393,14 @@ refusal, until the query-time re-check refuses it. The sweep's cadence bounds th
 paths still read live and are outside the contract: `compile_model`, schema search and the
 connection routes, collation probes, the upstream `DESCRIBE` of a build, the row-level probe of
 `#(authorize)`, the index-reach check, notebook cells, and builds.
+
+**Tables on a managed connection with a storage destination are not checked** (decided
+2026-12-12). Such a connection answers each ordinary table at the path it moves to on its
+destination (`orders` is read as `<destination>.main.orders`). The compiled read names the moved
+path, never the one the model wrote, so it matches no capture: the contract does not hold it, and
+it compiles live and unchecked, as on a release before contracts. An extract's target, which the
+same connection answers at its address, is held by the extract binder instead (`EXTRACT_REFUSED`,
+awaiting build), and its readers' schema is kept in the contract for isolation (F-58).
 
 **A missing table is refused at once, for now.** Whether a `load-table-missing` waits for a short
 confirmation delay, a second check before the refusal, so that a table dropped and recreated by a
