@@ -516,9 +516,11 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         ("qid", "varchar", V), ("attempt", "integer", V),
         ("split", "varchar", ("dev", "holdout", "test", "")), ("verdict", "varchar", V),
         ("passed", "boolean", V),
-        # ANSWER_OUTCOMES, the one reading of a verdict (answer_outcome).
-        # An answer is scored when its outcome is not `none`: a near match is
-        # scored and did not pass.
+        # ANSWER_OUTCOMES, the one reading of a verdict (answer_outcome, by
+        # score_rules). `pass` and `fail` are scored; `near` and `unsure` are
+        # neither, counted on their own and left out of the pass rate;
+        # `not_counted` (the judge says the key is wrong) and `none` are in no
+        # total.
         ("outcome", "varchar", ANSWER_OUTCOMES), ("golden_revision", "varchar", V),
         # The judge doubted this golden in this run: what `R check` needs to
         # count doubts when the run folder is gone.
