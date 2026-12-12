@@ -6,9 +6,10 @@
 // with the Appendix A codes, and refuses nothing.
 import { DuckDBConnection } from "@malloydata/db-duckdb";
 import { MalloyConfig } from "@malloydata/malloy";
-import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import { afterAll, beforeAll, describe, expect, it, spyOn } from "bun:test";
 import * as fs from "fs";
 import * as path from "path";
+import { logger } from "../../logger";
 import { Package } from "../package";
 import {
    usePackageLoadPool,
@@ -177,6 +178,7 @@ describe("a column the table gained after publish", () => {
       // A declared contract names its columns on purpose: a column outside
       // its type is never one.
       await parquet("events", "SELECT 1::INTEGER AS n, 'a' AS s, 2 AS extra");
+      const warn = spyOn(logger, "warn");
       try {
          const pkg = await load({ contract });
          const findings = pkg.getInputFindings();
@@ -193,6 +195,12 @@ describe("a column the table gained after publish", () => {
          ]);
          expect(findings[0].why).toContain("publish a new version to serve it");
          expect(findings[0].why).toContain("note");
+         // Not a mismatch: the load's warning counts no info finding.
+         expect(
+            warn.mock.calls.filter((c) =>
+               String(c[0]).includes("do not match its contract"),
+            ),
+         ).toEqual([]);
          const row = pkg
             .inputsAnswer()
             .inputs?.find((r) => r.handle === ORDERS);
@@ -200,11 +208,65 @@ describe("a column the table gained after publish", () => {
             ["note"],
          ]);
       } finally {
+         warn.mockRestore();
          await parquet(
             "orders",
             "SELECT 1::INTEGER AS id, 2.5::DECIMAL(10,2) AS amount, 'x' AS region, 1.5::DOUBLE AS rate",
          );
          await parquet("events", "SELECT 1::INTEGER AS n, 'a' AS s");
+      }
+   });
+
+   it("is never reported to a source that reads the table through a declared type", async () => {
+      const typed = writeTempPackage(
+         {
+            "t.malloy": `##! experimental.virtual_source
+type: ItemT is { id :: number }
+source: typed is duckdb.table('data/items.parquet')::ItemT
+source: plain is duckdb.table('data/stock.parquet')
+`,
+         },
+         { name: "typed" },
+      );
+      const dir = path.join(typed.dir, "data");
+      fs.mkdirSync(dir, { recursive: true });
+      const write = (name: string, select: string) =>
+         writer.runSQL(
+            `COPY (${select}) TO '${path.join(dir, `${name}.parquet`)}' (FORMAT PARQUET)`,
+         );
+      const create = (inputs?: PackageLoadInputs) =>
+         Package.create(
+            "env",
+            "typed",
+            typed.dir,
+            new MalloyConfig({ connections: {} }),
+            false,
+            { versionId: "1.0.0", ...(inputs ? { inputs } : {}) },
+         ).then((p) => {
+            loaded.push(p);
+            return p;
+         });
+      try {
+         await write("items", "SELECT 1::INTEGER AS id, 'x' AS label");
+         await write("stock", "SELECT 1::INTEGER AS id");
+         const captured = (await create()).getInputContract()!;
+         await write(
+            "items",
+            "SELECT 1::INTEGER AS id, 'x' AS label, 2 AS qty",
+         );
+         await write("stock", "SELECT 1::INTEGER AS id, 2 AS qty");
+         const findings = (
+            await create({ contract: captured })
+         ).getInputFindings();
+         expect(
+            findings.map((f) => [
+               f.code,
+               f.location?.sourceName,
+               f.detail?.columnsAdded,
+            ]),
+         ).toEqual([["load-input-columns-added", "plain", ["qty"]]]);
+      } finally {
+         typed.cleanup();
       }
    });
 

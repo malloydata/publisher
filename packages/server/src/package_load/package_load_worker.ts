@@ -2328,6 +2328,14 @@ async function checkInputs(
          );
          return read ? [...read.sources].sort() : [];
       };
+      // The sources told of a column the table gained: not one that reads
+      // it through a declared type, `table('t')::T`.
+      const untypedSourcesOf = (input: InputContract): string[] => {
+         const typed = jobInputs.reads.inputs.get(
+            inputKey(input.connectionName, input.handle),
+         )?.typedSources;
+         return sourcesOf(input).filter((s) => !typed?.has(s));
+      };
       const findings: FindingDraft[] = [];
       const declared: InputContract[] = [];
       for (const input of contract.inputs) {
@@ -2341,7 +2349,9 @@ async function checkInputs(
             findings.push(...checkDeclaredPrecision(input, relation, sources));
             continue;
          }
-         findings.push(...checkInferred(input, relation, sources));
+         findings.push(
+            ...checkInferred(input, relation, sources, untypedSourcesOf(input)),
+         );
       }
       findings.push(...(await checkDeclared(job, declared, sourcesOf)));
       const large = contractLarge(

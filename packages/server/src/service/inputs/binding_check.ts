@@ -14,7 +14,7 @@
  *   generator (`typeDeclaration`).
  *
  * Only contract columns are compared; the check reads the catalog, not the
- * data. An inferred contract's table that gained a column since capture is
+ * data. An inferred contract's table or query that gained a column since capture is
  * reported too, as `info`: the version keeps the columns it was published
  * with. Each finding (Appendix A) names the source that reads the input.
  *
@@ -137,7 +137,7 @@ function wording(
       case "load-input-columns-added":
          return {
             message: `The input of source ${source} has columns its version was not published with.`,
-            why: "The table the version's contract is bound to gained columns after the version was published. A version's contract is fixed when it is published, so an added column is outside it, and nothing is refused: publish a new version to serve it.",
+            why: "The table or query the version's contract is bound to gained columns after the version was published. A version's contract is fixed when it is published, so an added column is outside it, and nothing is refused: publish a new version to serve it.",
          };
       case "load-table-missing":
          return {
@@ -265,12 +265,16 @@ function drafts(
 
 /**
  * The findings of an inferred contract's input against what the check read
- * of its bound relation, one per source that reads it and code.
+ * of its bound relation, one per source that reads it and code. A column the
+ * relation gained is reported to `addedSources` only (by default every
+ * source): a source that reads a table through a declared type,
+ * `conn.table('t')::T`, names its columns on purpose and is never told.
  */
 export function checkInferred(
    input: InputContract,
    live: LiveRelation,
    sources: readonly string[],
+   addedSources: readonly string[] = sources,
 ): FindingDraft[] {
    if (live.schema === undefined) {
       const code = unreadCode(live.error ?? "");
@@ -363,8 +367,8 @@ export function checkInferred(
               columns: widened,
            })
          : []),
-      ...(added.length
-         ? drafts(input, sources, "load-input-columns-added", "info", {
+      ...(added.length && addedSources.length
+         ? drafts(input, addedSources, "load-input-columns-added", "info", {
               columnsAdded: added,
               why: `${wording("load-input-columns-added", "").why} Added: ${added.join(", ")}.`,
            })
