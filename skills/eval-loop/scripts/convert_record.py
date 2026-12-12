@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Convert a record written by an older eval-loop into the go-forward shape. Stdlib only.
 
-  python3 convert_record.py ROWS [--set SET] [--runs DIR] [--workdir DIR] [--dry-run]
+  python3 convert_record.py [ROWS] [--set SET] [--runs DIR] [--workdir DIR] [--dry-run]
 
 ROWS is a record folder: every `<table>/<order>__<batch>.csv` (local storage)
 and every `opt_<table>__<batch>.csv` (R's out folder) under it is read,
@@ -493,25 +493,31 @@ def convert_routines(workdir: pathlib.Path, dry: bool) -> list[str]:
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("rows", type=pathlib.Path, help="the record folder")
+    ap.add_argument("rows", type=pathlib.Path, nargs="?",
+                    help="the record folder; leave it out to convert only --runs, --set or --workdir")
     ap.add_argument("--set", dest="set_dir", type=pathlib.Path)
     ap.add_argument("--runs", type=pathlib.Path, help="a folder of run folders")
     ap.add_argument("--workdir", type=pathlib.Path)
     ap.add_argument("--dry-run", action="store_true", help="say what would change, write nothing")
     a = ap.parse_args(argv)
-    try:
-        got = convert_rows(a.rows, a.runs, a.dry_run)
-    except SystemExit as e:
-        print(e, file=sys.stderr)
-        return 1
-    verb = "would change" if a.dry_run else "changed"
-    print(f"{got['stale_files']} of {got['files']} file(s) had old columns; rows whose values it {verb}, by table:")
-    for t, n in sorted(got["rows_changed"].items()):
-        print(f"  {t}: {n}")
-    if got["hashes"]:
-        print(f"  {len(got['hashes'])} case or golden content hash(es) computed again; every row naming one follows")
-    targets = {r.get("target") for f in a.rows.rglob("*.csv") if record.table_of(f) == "set_meta"
-               for r in read_csv(f)[1]} - {None, ""}
+    if not (a.rows or a.runs or a.set_dir or a.workdir):
+        ap.error("name a record folder, or --runs, --set or --workdir")
+    got: dict[str, Any] = {"hashes": {}}
+    targets: set = set()
+    if a.rows:
+        try:
+            got = convert_rows(a.rows, a.runs, a.dry_run)
+        except SystemExit as e:
+            print(e, file=sys.stderr)
+            return 1
+        verb = "would change" if a.dry_run else "changed"
+        print(f"{got['stale_files']} of {got['files']} file(s) had old columns; rows whose values it {verb}, by table:")
+        for t, n in sorted(got["rows_changed"].items()):
+            print(f"  {t}: {n}")
+        if got["hashes"]:
+            print(f"  {len(got['hashes'])} case or golden content hash(es) computed again; every row naming one follows")
+        targets = {r.get("target") for f in a.rows.rglob("*.csv") if record.table_of(f) == "set_meta"
+                   for r in read_csv(f)[1]} - {None, ""}
     for run in sorted({p.parent for p in a.runs.rglob("run.json")} if a.runs else []):
         for line in convert_run(run, a.dry_run):
             print(f"  run {run.name}: {line}")
