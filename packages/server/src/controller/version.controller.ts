@@ -1,7 +1,6 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import { requestedVersionId } from "../service/versions/version_service";
 import { requestContractLocation } from "../service/inputs/contract_location";
 import {
    isManifestLocation,
@@ -137,28 +136,14 @@ export class VersionController {
               (body as Record<string, unknown> | null | undefined)
                  ?.contractLocation,
            );
-      // Read and recorded before anything is bound: a location holding no
-      // contract is refused and binds nothing, and the bind's load (a
-      // version not loaded yet) reads the new location, not the old.
       const { versions, environment } = await this.service(environmentName);
-      // A concrete version only: `latest` is refused by the bind below, and
-      // must not record anything first.
-      if (contractLocation && requestedVersionId(version) !== undefined) {
-         const resolved = await versions.resolve(packageName, version);
-         if (resolved) {
-            await environment.readContractLocationFor(contractLocation);
-            await environment.recordVersionContractLocation(
-               packageName,
-               resolved,
-               contractLocation,
-               true,
-            );
-         }
-      }
+      // Read and recorded under the version's write lock, before anything is
+      // bound, and put back if the bind fails (VersionService.setManifest).
       const loaded: Package = await versions.setManifest(
          packageName,
          version,
          location as string | null,
+         contractLocation,
       );
       return environment.describePackage(loaded);
    }

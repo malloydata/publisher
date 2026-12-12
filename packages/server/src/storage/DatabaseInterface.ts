@@ -70,10 +70,6 @@ export interface VersionContractStore {
       /** The version's content hash the location is for; null for any. */
       contentHash: string | null,
    ): Promise<void>;
-   deletePackageContracts(
-      environmentId: string,
-      packageName: string,
-   ): Promise<void>;
    deleteVersionContract(
       environmentId: string,
       packageName: string,

@@ -157,17 +157,22 @@ export interface VersionHost<P> {
     * does. Runs in the background; must not throw.
     */
    onVersionDeleted?(packageName: string, versionId: string): void;
-   /** Record where a host keeps a version's contract, named on a placement of a version already published. */
    /** Forget the contract a publish refused after its load recorded. */
    discardVersionContract?(
       packageName: string,
       versionId: string,
    ): Promise<void>;
+   /**
+    * Record where a host keeps a version's contract, named on a placement of
+    * a version already published or on a manifest bind; read first, so a
+    * location holding no contract is refused and records nothing. Returns
+    * what restores the version's previous location.
+    */
    recordContractLocation?(
       packageName: string,
       version: Version,
       location: string,
-   ): Promise<void>;
+   ): Promise<() => Promise<void>>;
    /**
     * A publish is about to create a version's row: reclaim now what a
     * deleted version of the same id still owes (its own `scope: version`
@@ -1423,6 +1428,8 @@ export class VersionService<P = unknown> {
       packageName: string,
       rawVersion: unknown,
       manifestLocation: string | null,
+      /** Where the version's host keeps its input contract (docs/inputs.md, §2). */
+      contractLocation?: string,
    ): Promise<P> {
       refuseUnderSimulation("binding a version's manifest");
       const versionId = requiredVersionId(rawVersion);
@@ -1435,7 +1442,12 @@ export class VersionService<P = unknown> {
       // so the refusing bind would read it again.
       return this.withVersionWrite(packageName, versionId, () =>
          this.sharingManifestFetches(() =>
-            this.setManifestLocked(packageName, versionId, manifestLocation),
+            this.setManifestLocked(
+               packageName,
+               versionId,
+               manifestLocation,
+               contractLocation,
+            ),
          ),
       );
    }
@@ -1445,12 +1457,25 @@ export class VersionService<P = unknown> {
       packageName: string,
       versionId: string,
       manifestLocation: string | null,
+      contractLocation: string | undefined,
    ): Promise<P> {
       const host = this.requireHost();
       const current = await this.getVersion(packageName, versionId);
       if (current.archived) {
          throw versionArchived(packageName, versionId);
       }
+      // Read and recorded before anything is bound: a location holding no
+      // contract is refused and binds nothing, and the bind's load (a
+      // version not loaded yet) reads the new location, not the old. A bind
+      // that then fails puts the previous location back with the manifest.
+      const restoreContractLocation =
+         contractLocation && host.recordContractLocation
+            ? await host.recordContractLocation(
+                 packageName,
+                 current,
+                 contractLocation,
+              )
+            : undefined;
       await this.registry.setVersionManifestPath(
          this.environmentId,
          packageName,
@@ -1491,6 +1516,12 @@ export class VersionService<P = unknown> {
                   { packageName, versionId, error: restoreError },
                ),
             );
+         await restoreContractLocation?.().catch((restoreError) =>
+            logger.error(
+               "Could not restore a version's contract location after its bind failed",
+               { packageName, versionId, error: restoreError },
+            ),
+         );
          // A copy this request loaded bound the row's new manifest as it
          // loaded. It is cached, and other requests may hold it already (one
          // that joined the load, or read it since), so it is not evicted

@@ -3708,7 +3708,9 @@ export class Environment {
     * Record where a version's host keeps its input contract, named on a bind
     * or a reload (docs/inputs.md, §2): read now, so a location that does not
     * hold a contract is refused, and read in place of capturing at the
-    * version's next load. A server with no store keeps none.
+    * version's next load. A server with no store keeps none. Returns what
+    * puts the version's row back as it was, for a caller whose request fails
+    * after the location is recorded.
     */
    public async recordVersionContractLocation(
       packageName: string,
@@ -3716,13 +3718,18 @@ export class Environment {
       location: string,
       /** Already checked and read by the caller, which need not be again. */
       validated = false,
-   ): Promise<void> {
+   ): Promise<() => Promise<void>> {
       if (!validated) {
          await this.readContractLocationFor(location);
       }
       const store = this.contractStore;
       const environmentId = this.boundEnvironmentId;
-      if (!store || environmentId === null) return;
+      if (!store || environmentId === null) return async () => {};
+      const previous = await store.getVersionContract(
+         environmentId,
+         packageName,
+         version.versionId,
+      );
       await store.setVersionContractLocation(
          environmentId,
          packageName,
@@ -3730,6 +3737,23 @@ export class Environment {
          location,
          version.contentHash,
       );
+      return async () => {
+         if (previous === null) {
+            await store.deleteVersionContract(
+               environmentId,
+               packageName,
+               version.versionId,
+            );
+            return;
+         }
+         await store.setVersionContractLocation(
+            environmentId,
+            packageName,
+            version.versionId,
+            previous.contractLocation,
+            previous.contentHash,
+         );
+      };
    }
 
    /**

@@ -61,6 +61,12 @@ export class VersionContractRepository {
           VALUES (?, ?, ?, ?, ?, ?, ?, ?)
           ON CONFLICT (environment_id, package_name, version_id) DO UPDATE SET
              content_hash = excluded.content_hash,
+             -- A location is tied to the content it was recorded for: a
+             -- capture for other content forgets it.
+             contract_location = CASE
+                WHEN version_contracts.content_hash IS NOT DISTINCT FROM excluded.content_hash
+                THEN version_contracts.contract_location
+             END,
              contract = excluded.contract,
              contracts_malloy = excluded.contracts_malloy,
              captured_at = excluded.captured_at,
@@ -95,17 +101,6 @@ export class VersionContractRepository {
              contract_location = excluded.contract_location,
              updated_at = excluded.updated_at`,
          [environmentId, packageName, versionId, contentHash, location, now],
-      );
-   }
-
-   /** Every version's row of one package. */
-   async deletePackage(
-      environmentId: string,
-      packageName: string,
-   ): Promise<void> {
-      await this.db.run(
-         "DELETE FROM version_contracts WHERE environment_id = ? AND package_name = ?",
-         [environmentId, packageName],
       );
    }
 

@@ -159,7 +159,7 @@ describe("a version's input contract, standalone", () => {
       expect(await store.getVersionContract(ENV_ID, PKG, "1.0.0")).toBeNull();
    });
 
-   it("goes with its package, in the delete's own transaction", async () => {
+   it("goes with its package's last version, in the delete's own transaction", async () => {
       const env = await newEnvironment();
       await publish(env, source("1.0.0"));
       expect(
@@ -167,6 +167,48 @@ describe("a version's input contract, standalone", () => {
       ).not.toBeNull();
       await env.getVersionService()!.deleteVersion(PKG, "1.0.0");
       expect(await store.getVersionContract(ENV_ID, PKG, "1.0.0")).toBeNull();
+   });
+
+   it("goes with its package, in the package delete's own transaction", async () => {
+      // The transaction `DELETE …/packages/{pkg}` runs
+      // (EnvironmentStore.deletePackageFromDatabase).
+      const env = await newEnvironment();
+      await publish(env, source("1.0.0"));
+      await publish(env, source("2.0.0"));
+      const pkg = await repo.getPackageByName(ENV_ID, PKG);
+      await repo.deletePackage(pkg!.id);
+      expect(await store.getVersionContract(ENV_ID, PKG, "1.0.0")).toBeNull();
+      expect(await store.getVersionContract(ENV_ID, PKG, "2.0.0")).toBeNull();
+   });
+
+   it("forgets a recorded location when a capture is stored for other content", async () => {
+      await store.setVersionContractLocation(
+         ENV_ID,
+         PKG,
+         "9.0.0",
+         "/hosted/c.json",
+         "content-a",
+      );
+      const captured = {
+         contract: "{}",
+         contractsMalloy: "",
+         capturedAt: "2026-01-01T00:00:00.000Z",
+      };
+      await store.putCapturedVersionContract(ENV_ID, PKG, "9.0.0", {
+         ...captured,
+         contentHash: "content-a",
+      });
+      expect(
+         (await store.getVersionContract(ENV_ID, PKG, "9.0.0"))
+            ?.contractLocation,
+      ).toBe("/hosted/c.json");
+      await store.putCapturedVersionContract(ENV_ID, PKG, "9.0.0", {
+         ...captured,
+         contentHash: "content-b",
+      });
+      const row = await store.getVersionContract(ENV_ID, PKG, "9.0.0");
+      expect(row?.contentHash).toBe("content-b");
+      expect(row?.contractLocation).toBeNull();
    });
 
    it("goes with its version", async () => {
@@ -216,6 +258,32 @@ describe("a version's input contract, behind a host", () => {
       expect(restarted.getInputContract()?.capturedAt).toBe(
          "2001-01-01T00:00:00.000Z",
       );
+   });
+
+   it("keeps its previous location when the manifest bind naming a new one fails", async () => {
+      const env = await newEnvironment();
+      const first = await publish(env, source("1.0.0"));
+      const hosted = path.join(envPath, "hosted-contract.json");
+      fs.writeFileSync(hosted, JSON.stringify(first.inputsAnswer().contract));
+      await expect(
+         env
+            .getVersionService()!
+            .setManifest(
+               PKG,
+               "1.0.0",
+               path.join(envPath, "absent-manifest.json"),
+               hosted,
+            ),
+      ).rejects.toThrow();
+      const row = await store.getVersionContract(ENV_ID, PKG, "1.0.0");
+      expect(row?.contract).not.toBeNull();
+      expect(row?.contractLocation).toBeNull();
+      // A bind that succeeds (to no manifest: serves live) records it.
+      await env.getVersionService()!.setManifest(PKG, "1.0.0", null, hosted);
+      expect(
+         (await store.getVersionContract(ENV_ID, PKG, "1.0.0"))
+            ?.contractLocation,
+      ).toBe(hosted);
    });
 
    it("refuses, as the caller's, a contractLocation with nothing at it", async () => {

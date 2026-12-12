@@ -426,6 +426,8 @@ export class VersionRepository {
          const byPackage = "WHERE environment_id = ? AND package_name = ?";
          const key = [pkg.environment_id, pkg.name];
          await tx.run(`DELETE FROM incremental_ledger ${byPackage}`, key);
+         // Its versions' input contracts (migration 0022) go in the same commit.
+         await tx.run(`DELETE FROM version_contracts ${byPackage}`, key);
          await tx.run(
             `DELETE FROM materializations ${byPackage} AND NOT (${OWED_RECLAIM_RUN}) AND NOT (${RUNNING_VERSION_RUN})`,
             key,
