@@ -198,11 +198,13 @@ describe("v1 #@ persist over now, through a real package", () => {
       );
       expect(q?.message).toContain("`where: ts < now`");
       for (const s of BUILT) {
+         // Neither as-of-build code: the legacy one would mean the same.
          expect(
             fixture.warnings.some(
                (w) =>
                   w.subject === s &&
-                  w.code === "materialize-reads-current-time",
+                  (w.code === "materialize-reads-current-time" ||
+                     w.code === "persist-reads-current-time"),
             ),
          ).toBe(false);
       }
