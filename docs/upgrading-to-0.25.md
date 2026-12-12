@@ -161,17 +161,25 @@ Publisher opens for a connection, so a 0.24.x server (DuckDB 1.5) opens them aft
 (storage version 68; DuckDB 2.0's own default writes 999, which 1.5.5 refuses). A file an instance
 `ATTACH`es takes the pin too. Not covered:
 
-- **A DuckLake catalog kept in a DuckDB file** (a `ducklake:` path to a local `.ducklake` file): its
-  DuckLake extension writes it in 2.0's format regardless.
+- **A DuckLake catalog kept in a DuckDB file** (a `ducklake:` path to a local `.ducklake` file) that
+  0.25.0 has written to: the DuckLake extension opens the file itself, outside the pin, and once
+  0.25.0 writes to it 0.24.x refuses it (`cannot initialize database with storage version 7 - which
+  is lower than what the database itself uses (69)`). One 0.25.0 has only read stays openable.
 - **A DuckLake catalog 0.25.0 creates** (an admin `POST /catalogs`, or a first build into a
   destination with no catalog yet) is created at DuckLake catalog format 1.1, which 0.24.x's DuckLake
-  (format 1.0) does not attach. A catalog 0.24.x created stays at 1.0: 0.25.0 attaches it as it is
-  and does not migrate it.
+  (format 1.0) does not attach.
+
+**An existing catalog is not upgraded.** A catalog 0.24.x created stays at DuckLake format 1.0 when
+0.25.0 attaches it, reads it and writes to it: 0.25.0 never migrates it, on attach or on write (and
+Publisher never passes `AUTOMATIC_MIGRATION`). Measured with DuckDB 1.5.5 and 2.0.1 on both kinds:
+a Postgres-backed catalog that 0.25.0 wrote to (rows and a new table) still attaches under 0.24.x,
+which reads everything 0.25.0 wrote; a DuckDB-file catalog stays at format 1.0 too, but its file
+falls under the first item above.
 - **A file a `setupSQL` or a `.sql()` creates with its own `STORAGE_VERSION`**, or after
   `SET storage_compatibility_version`.
 
-So before relying on a rollback, keep 0.25.0 from creating DuckLake catalogs, or be ready to recreate
-them. A later release drops the pin and adopts DuckDB's `latest`.
+So before relying on a rollback, keep 0.25.0 from creating DuckLake catalogs and from writing to a
+DuckDB-file catalog, or be ready to recreate them. A later release drops the pin and adopts DuckDB's `latest`.
 
 ## 4. Check before you upgrade
 
