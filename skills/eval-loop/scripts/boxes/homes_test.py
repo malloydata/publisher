@@ -1,0 +1,96 @@
+"""Each rule has one home (boxes/<box>_rules.py). This fails when any other
+Python file of the eval skills (skills/eval-*) defines a name a home owns: a `def` or `class`, or a
+top-level assignment. Importing the name is fine, and so is an assignment
+whose value reads the home module (a re-export, or a value built from the
+home's, like flip_triage's OWNERS). A name another file uses for an unrelated
+thing (`counts`, `moved`, `outcome`) is left out of the table rather than
+excused: the table lists the names that mean the rule."""
+import ast
+import pathlib
+import unittest
+
+SKILLS = pathlib.Path(__file__).resolve().parents[3]
+
+HOMES = {
+    "collect_rules": ["GROUPS", "HELD_OUT", "TWO_GROUPS_FROM", "RELIABILITY_FROM", "TWO_GROUP_SHARES",
+                      "THREE_GROUP_SHARES", "MIN_HOLDOUT", "split_for", "may_move", "settled_split",
+                      "question_id", "near_duplicate", "NEAR_DUPLICATE", "family_of", "SAMPLE_SIZE", "WINDOW_DAYS"],
+    "key_rules": ["STATUS_MEANING", "NEEDS_REVIEW_BECAUSE", "JUDGE_KEY_DOUBTS", "status_of", "scorable",
+                  "unscorable_message", "REL_TOLERANCE", "stated_places", "close_enough", "value_columns",
+                  "rows_disagreement", "rows_agree", "MAX_REPAIRS_PER_RUN", "MAX_REPAIRS_PER_QUESTION",
+                  "REPAIR_DERIVATIONS_MANUAL", "REPAIR_DERIVATIONS_AUTOMATIC"],
+    "pin_rules": ["CONFIRMATIONS", "STALL_WINDOW_S", "PROBE_PAUSE_S", "index_reading", "stale_refusal",
+                  "unscorable_reason", "PIN_KEYS", "served_pins", "write_pins"],
+    "measure_rules": ["MAX_TURNS", "ANSWER_TIMEOUT_S", "ABORT_AFTER_IN_A_ROW", "CAP_FLOOR_USD", "cost_cap",
+                      "SEARCH_TIMEOUT_S", "QUERY_TIMEOUT_S", "ROWS_KEPT", "repeats", "weighted_percentile",
+                      "typical_ms", "VOID_KINDS", "TURN_CAP_ERROR", "void_kind", "void_kind_of_score",
+                      "voided_in_run", "VOID_SHARE_LIMIT", "too_void", "run_status"],
+    "score_rules": ["JUDGE_VERDICTS", "NEITHER", "WRONG_KEY", "judge_doubt", "row_outcome", "pass_rate",
+                    "JUDGE_VOTES", "LOW_CONFIDENCE", "UNSURE_CONFIDENCE", "CODE_SCORE_MAX_VALUES", "states_value",
+                    "rejudge_reason", "MAX_UNSCORED_SHARE", "MAX_DOUBTED", "JUDGE_MIXED_MAX", "check_failures",
+                    "delivered", "best_route", "MEASURED_GAPS", "miss_cause", "ROWS_SHA_DIGITS",
+                    "FLOAT_REL_TOL", "rows_close", "canon_coarse"],
+    "diagnose_rules": ["OWNERS", "OWNER_WORDS", "OWNERS_BY_KIND", "COMPONENTS", "STORED_CODES", "owner_for",
+                       "finding_key", "FLIP_CLASSES", "FLIP_OWNER", "FLIP_DIMENSIONS", "flip_owner", "flip_class",
+                       "table_miss", "TABLE_MISS_ORDER"],
+    "propose_rules": ["ACTIONABLE_OWNERS", "NO_EDIT_CODES", "WORKING_SPLITS", "is_open", "open_findings",
+                      "golden_keys", "sealed_leaks", "HELD_OUT_LEAK", "key_reads", "not_working", "check_candidate"],
+    "compare_rules": ["STABLE_BASE_TRIES", "REGRESSION_FAILS", "REGRESSION_TRIES", "stable_pass",
+                      "passed_every_try", "regression", "went_neither", "set_aside"],
+    "decide_rules": ["LATENCY_BAND", "MIN_DELTA_MS", "MIN_TRIES", "MIN_TRIES_ONE_TARGET", "CHURN_LOST_PER_NET",
+                     "FLIP_FAILS", "RERUNS", "MAX_RERUN_ROUNDS", "EXPLANATION_MIN_CHARS", "QUALITY_NUMBERS",
+                     "rerun_plan", "REASONS", "REASON_WORDS", "TRIGGER_WORDS", "RULE_RESULT", "OUTCOME_WORDS",
+                     "decide_quality", "latency_keep", "latency_event", "app_rules"],
+    "loop_rules": ["MAX_CANDIDATES", "ROUTINE_MAX_EDITS", "ROUTINE_MAX_DROPPED_IN_A_ROW", "dropped_in_a_row",
+                   "open_owned"],
+}
+
+# A function that keeps a home's name and calls the home, in a shape its own
+# callers need. Each says what it adds.
+ADAPTERS = {
+    ("eval-answer/scripts/verify_definitions.py", "close_enough"): "both sides are query results (written=False)",
+    ("eval-answer/scripts/verify_goldens.py", "rows_agree"): "returns the disagreement as a note too",
+    ("eval-loop/scripts/run_baseline.py", "run_status"): "counts this run's void answers first",
+    ("eval-loop/scripts/improve_mode.py", "run_status"): "reads the status a run stored; decides nothing",
+    ("eval-loop/scripts/query_replay.py", "stale_refusal"): "names this script's override flag",
+    ("eval-loop/scripts/accept.py", "tally"): "reads accept's run rows",
+}
+
+
+def defined(tree: ast.Module, homes: set[str]) -> list[tuple[str, int]]:
+    """(name, line) for each top-level def, class or assignment whose value does
+    not read one of the home modules."""
+    out = []
+    for n in tree.body:
+        if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            out.append((n.name, n.lineno))
+        elif isinstance(n, (ast.Assign, ast.AnnAssign)) and n.value is not None:
+            if any(isinstance(x, ast.Name) and x.id in homes for x in ast.walk(n.value)):
+                continue
+            targets = n.targets if isinstance(n, ast.Assign) else [n.target]
+            out += [(t.id, n.lineno) for t in targets if isinstance(t, ast.Name)]
+    return out
+
+
+class Homes(unittest.TestCase):
+    def test_no_file_but_the_home_defines_a_rule(self):
+        owner = {name: home for home, names in HOMES.items() for name in names}
+        found = []
+        for f in sorted(SKILLS.glob("eval-*/**/*.py")):
+            if f.name.endswith("_test.py") or f.stem in HOMES or "node_modules" in f.parts:
+                continue
+            rel = f.relative_to(SKILLS).as_posix()
+            for name, line in defined(ast.parse(f.read_text()), set(HOMES)):
+                if name in owner and (rel, name) not in ADAPTERS:
+                    found.append(f"{rel}:{line} defines {name}, which boxes/{owner[name]}.py owns")
+        self.assertEqual(found, [], "import it from its home instead")
+
+    def test_each_name_is_defined_in_its_home(self):
+        for home, names in HOMES.items():
+            have = {n for n, _ in defined(ast.parse((SKILLS / "eval-loop/scripts/boxes" / f"{home}.py").read_text()),
+                                          set())}
+            self.assertEqual([n for n in names if n not in have], [], home)
+
+
+if __name__ == "__main__":
+    unittest.main()
