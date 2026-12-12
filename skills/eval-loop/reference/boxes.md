@@ -202,8 +202,8 @@ set's own `searchTargets` when those runs hold none for it. With one open, it
 measures the served edit with the same searches, compares it with the loop's
 current Scorecard and decides it by `decide.SEARCH_RULE`. A candidate dropped
 there gets no answer run. One kept is screened, as by `focus`: the confirm
-check of the kept edits is its answer check, and after that check the
-searches are taken again from its runs. R stores each value with its run's
+check of the kept edits is its answer check, and after it come the edits
+that need an answer run (`loop_rules.search_phase`). R stores each value with its run's
 id, and a search decision's `candidate_id` is R's candidate.
 
 Box rows are not quality or latency numbers: the history pages read only R's measurements, and a box

@@ -55,6 +55,16 @@ each candidate and what became of it. The stop rules are in `concepts.md`,
    every question passed both runs of the base's check, or diagnose finds no
    cluster owned by `model` or `package-skill`.
 
+   **Three phases, in order.** `R show` names the phase and what comes next.
+   1. Search: only edits for findings search can test (not returned, low
+      rank, only under a sibling source), each checked by `R measure
+      --search`. It ends at the bar, at the search loop's stop rule, or when
+      no such finding is left untried. Until then `R candidate --skip-search`
+      is refused; `--why "<reason>"` ends the phase early, stored.
+   2. The answer check of the edits kept there (step 3); none kept, none.
+   3. Diagnose again, then the edits that need an answer run (a missing
+      definition, a convention, the agent's skills), each with its own.
+
    An unattended conductor started by `optimize.py` does only the judgement
    in steps 2.1 and 2.3: it reads `R show`, chooses targets, writes the edit
    and replies with its prompt's JSON (not eval-improve's report, and no
@@ -67,11 +77,9 @@ each candidate and what became of it. The stop rules are in `concepts.md`,
         run b> --both-arms` on the two runs of the base's check (`R check`
         printed them). When the base is a candidate screened on `focus`,
         diagnose the baseline check's runs instead.
-      - Route by cause. A search finding in `R show` (not returned, low rank,
-        only under a sibling source) is fixed in the model and checked by
-        search first. A search the agent never asked, or a wrong answer built
-        from every field it needed, is not one: open its candidate with
-        `--skip-search "<why>"`.
+      - Route by cause, by phase (above). A search the agent never asked,
+        or a wrong answer built from every field it needed, waits for the
+        answer phase.
       - Choose from clusters owned by `model` or `package-skill`, and from
         `UNDEFINED-TERM` issues (define the term: a dimension, a filter, or a
         doc that names the default). Diagnose's owner decides, not the flip's
@@ -114,11 +122,10 @@ each candidate and what became of it. The stop rules are in `concepts.md`,
       and check the served model changed. `R measure` waits for the
       retrieval index to be ready and refuses when it stops making progress
       (`../reference/pinning-a-run.md`).
-   4. (person-run) **Measure:** `R measure --search`, free. Dropped: undo
-      the edit and go back to 2.1; no answer run starts. Kept: back to 2.1,
-      until it says the bar is reached; then the answer check of the kept
-      edits (step 3), and `R measure --search` again. A `--skip-search`
-      candidate: `R measure --select focus`, `R measure`, `R check`; use
+   4. (person-run) **Measure:** in the search phase, `R measure --search`,
+      free. Dropped: undo the edit and go back to 2.1; no answer run starts.
+      Kept: back to 2.1, until the phase ends; then step 3. In the answer
+      phase: `R measure --select focus`, `R measure`, `R check`; use
       `all` (no `--select`) when you want every working answer now, for
       example an edit to a default most questions read. Note any fallback
       reason for your reply.
