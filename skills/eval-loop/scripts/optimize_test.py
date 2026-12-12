@@ -613,6 +613,14 @@ class PiecesTest(record_test.Base):
         self.assertIn("held-out/", text)
         self.assertIn("R show", text)
 
+    def test_the_repair_reply_names_the_needs(self):
+        """R decide passes the reply's `needs` on to R repair; an example
+        that left it out let a changed key keep its old needs."""
+        text = optimize.prompt("repair", {"qid": "q1", "why": "x", "set": "s"})
+        reply = text.split("Reply with one JSON object, last: ")[1].split(", or {")[0]
+        self.assertIn('"needs": ', reply)
+        self.assertIn("none", reply)
+
 
 if __name__ == "__main__":
     unittest.main()
