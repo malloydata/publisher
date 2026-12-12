@@ -1921,11 +1921,13 @@ export class CatalogAdmin {
       ) {
          return new CatalogAdminError(409, "LOAD_CONFLICT", mapped.message);
       }
-      // A schema dropped before the load's transaction began fails at DuckDB's bind; once begun, it is the conflict above.
+      // A schema dropped before the load's transaction began fails at DuckDB's bind (DuckDB 2.0's wording, then 1.x's); once begun, it is the conflict above.
       if (
          mapped instanceof Error &&
          !(mapped instanceof CatalogAdminError) &&
-         /Schema ".*" not found in DuckLakeCatalog/.test(mapped.message)
+         /^Catalog Error: Schema with name .* does not exist|Schema ".*" not found in DuckLakeCatalog/.test(
+            mapped.message,
+         )
       ) {
          return new CatalogAdminError(
             404,

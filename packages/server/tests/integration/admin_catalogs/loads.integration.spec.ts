@@ -199,7 +199,7 @@ describe.skipIf(!SUPERUSER)("loads", () => {
          DB,
       )) {
          const [row] = await superuser(
-            `select count(*)::int as n from ${catalog}."${String(table_name)}" where end_snapshot is null`,
+            `select count(*)::int as n from ${catalog}."${String(table_name)}" where _ducklake_end_snapshot is null`,
             DB,
          );
          rows += Number(row.n);
@@ -3392,15 +3392,16 @@ describe.skipIf(!SUPERUSER)("loads", () => {
                await plan(statements.delete),
                await plan(statements.insert),
             );
+            // DuckDB 2.0's operator names, as its plan renders them.
             for (const text of planned) {
-               expect(text).toContain("HASH_JOIN");
-               expect(text).not.toContain("NL_JOIN");
-               expect(text).not.toContain("CROSS_PRODUCT");
+               expect(text).toContain("Hash Join");
+               expect(text).not.toMatch(/Nested Loop Join|NL Join/);
+               expect(text).not.toContain("Cross Product");
             }
             const [keysPass, vPass, wPass, , insert] = planned;
             // A delim join holds every column of its left side; the delete's is over the table's row ids alone.
             for (const text of [keysPass, vPass, wPass, insert]) {
-               expect(text).not.toContain("DELIM_JOIN");
+               expect(text).not.toMatch(/Delim Join/i);
             }
             // A group pass anti joins the changes, hashing their keys, so a key several groups change lands once.
             for (const text of [vPass, wPass]) {
@@ -3934,54 +3935,13 @@ describe.skipIf(!SUPERUSER)("loads", () => {
                ]),
             );
             const above = await snapshotId();
-            // The pinned DuckLake leaves a compaction's file when its reply is lost, so the loss DuckLake issue 1985 makes of a load's is made in the window the fence opens.
-            const gone = spyOn(proxied, "withTableLock");
-            gone.mockImplementation(
-               (catalog, schema, name, fn, arrival) =>
-                  CatalogAdmin.prototype.withTableLock.call(
-                     proxied,
-                     catalog,
-                     schema,
-                     name,
-                     (held) => {
-                        let fences = 0;
-                        return fn({
-                           ...held,
-                           fence: async () => {
-                              if (fences++ === 1) {
-                                 for (const row of await superuser(
-                                    `select f.path from ${CATALOG}.ducklake_data_file f join ${CATALOG}.ducklake_table t on f.table_id = t.table_id ` +
-                                       `where t.table_name = '${table}' and t.end_snapshot is null and f.end_snapshot is null`,
-                                    DB,
-                                 )) {
-                                    rmSync(
-                                       join(
-                                          dataPath,
-                                          "s",
-                                          table,
-                                          String(row.path),
-                                       ),
-                                    );
-                                 }
-                              }
-                              return held.fence();
-                           },
-                        });
-                     },
-                     arrival,
-                  ) as ReturnType<typeof fn>,
-            );
+            // DuckDB 2.0's DuckLake removes a compaction's new file when its COMMIT reply is lost, as it does a load's (DuckLake issue 1985), so nothing here removes one.
             proxy.arm({ action: "lose-reply" });
-            let error: CatalogAdminError;
-            try {
-               error = lost(
-                  await failure(
-                     proxied.compactTable(CATALOG, "s", table, undefined),
-                  ),
-               );
-            } finally {
-               gone.mockRestore();
-            }
+            const error = lost(
+               await failure(
+                  proxied.compactTable(CATALOG, "s", table, undefined),
+               ),
+            );
             // The merge committed, in the one snapshot after the loads.
             expect(await changesSince(above)).toEqual(["merge_adjacent"]);
             const snapshot = await snapshotId();
@@ -4010,33 +3970,6 @@ describe.skipIf(!SUPERUSER)("loads", () => {
                   ),
                ),
             );
-         }, 60_000);
-
-         it("a compaction whose COMMIT reply was lost, with its files present, stays a plain 500, and a retry compacts nothing more", async () => {
-            const table = "lc_compact_kept";
-            await seeded(table);
-            await admin.loadTable(
-               CATALOG,
-               "s",
-               table,
-               body([
-                  await parquet(
-                     "SELECT * FROM (VALUES (4, 'd'), (5, 'e')) t(id, v)",
-                  ),
-               ]),
-            );
-            const above = await snapshotId();
-            proxy.arm({ action: "lose-reply" });
-            const error = await failure(
-               proxied.compactTable(CATALOG, "s", table, undefined),
-            );
-            expect(error).toBeInstanceOf(Error);
-            expect(error).not.toBeInstanceOf(CatalogAdminError);
-            expect(await changesSince(above)).toEqual(["merge_adjacent"]);
-            expect(await rowsOf(table)).toEqual(ALL);
-            expect(
-               await admin.compactTable(CATALOG, "s", table, undefined),
-            ).toEqual({ filesRewritten: 0, filesMerged: 0, snapshotIds: [] });
          }, 60_000);
 
          it("b: answers a plain 500 for a COMMIT that never arrived, and leaves the table as it was", async () => {

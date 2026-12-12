@@ -96,7 +96,7 @@ async function writtenEncrypted(
       `select table_name from ${catalog}.ducklake_inlined_data_tables where table_id = ${tableId}`,
    )) {
       const counted = await superuserQuery(
-         `select count(*)::int as n from ${catalog}."${String(row.table_name)}" where end_snapshot is null`,
+         `select count(*)::int as n from ${catalog}."${String(row.table_name)}" where _ducklake_end_snapshot is null`,
       );
       inlined += Number(counted[0]?.n ?? 0);
    }
