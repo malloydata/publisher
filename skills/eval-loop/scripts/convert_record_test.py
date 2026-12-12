@@ -1,0 +1,216 @@
+"""convert_record.py on real old rows: the FeederWatch recording's (testdata/convert_record/rows)
+and run-folder lines from origin/main's test fixtures (testdata/convert_record/runs)."""
+from __future__ import annotations
+
+import contextlib
+import csv
+import io
+import json
+import pathlib
+import shutil
+import sys
+import tempfile
+import unittest
+
+HERE = pathlib.Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+import convert_record  # noqa: E402
+import record  # noqa: E402
+from boxes import diagnose_rules  # noqa: E402
+
+FIXTURE = HERE / "testdata" / "convert_record"
+
+
+def rows(d: pathlib.Path, table: str) -> list[dict]:
+    out = []
+    for f in sorted((d / table).glob("*.csv")):
+        with f.open(newline="") as fh:
+            out += list(csv.DictReader(fh))
+    return out
+
+
+class Convert(unittest.TestCase):
+    def setUp(self):
+        self.root = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.root, True)
+        shutil.copytree(FIXTURE, self.root, dirs_exist_ok=True)
+        self.rows, self.runs = self.root / "rows", self.root / "runs"
+        self.out = io.StringIO()
+        with contextlib.redirect_stdout(self.out):
+            self.assertEqual(convert_record.main([str(self.rows), "--runs", str(self.runs)]), 0)
+
+    def test_every_file_has_todays_columns(self):
+        for f in self.rows.rglob("*.csv"):
+            with f.open(newline="") as fh:
+                self.assertEqual(next(csv.reader(fh)), record.columns(record.table_of(f)), f.name)
+
+    def test_decisions_and_candidate_events_say_three_words_and_a_reason(self):
+        self.assertEqual(sorted((r["result"], r["reason"]) for r in rows(self.rows, "decision")),
+                         [("kept", ""), ("undecided", "more_runs")])
+        got = sorted((r["candidate_id"], r["event"], r["reason"], r["key"]) for r in rows(self.rows, "candidate_event"))
+        self.assertEqual([g[1:3] for g in got], [("dropped", "slower"), ("kept", ""), ("open", ""), ("predicted", ""),
+                                                 ("dropped", "other")])
+        self.assertEqual(got[-1][3], "t_2612100000_c2|dropped")
+
+    def test_an_answer_becomes_a_verdict_as_the_judge_scored_it(self):
+        details = [json.loads(r["detail_json"]) for r in rows(self.rows, "verdict")]
+        got = {d["verdict"]: (d["outcome"], d["counts"]) for d in details}
+        self.assertEqual(got, {"needs_human": ("unsure", True), "near_match": ("near", True), "match": ("pass", True)})
+        cards = rows(self.rows, "scorecard")  # one a run
+        self.assertEqual({r["scorecard_id"] for r in rows(self.rows, "verdict")}, {c["scorecard_id"] for c in cards})
+        self.assertEqual(len(cards), 2)
+        self.assertEqual(len([i for i in rows(self.rows, "measurement_item") if "answer_text" in i["event_json"]]), 3)
+        self.assertFalse((self.rows / "answer").exists())
+
+    def test_a_replay_s_timings_become_its_measurement_and_read_back_the_same(self):
+        """The old timing and timing_call rows (a real replay's) are gone; the
+        history model's timing views over the Measurement give their facts."""
+        import subprocess
+        import history_model
+        self.assertFalse((self.rows / "timing").exists() or (self.rows / "timing_call").exists())
+        (m,) = rows(self.rows, "measurement")
+        self.assertEqual(m["instrument"], "replay")
+        self.assertTrue(m["measurement_id"].startswith("ms-"))
+        items = rows(self.rows, "measurement_item")
+        replay = [json.loads(i["event_json"]) for i in items if i["run_id"] == m["run_id"]]
+        self.assertEqual([len(e["call_log"]) for e in replay], [4, 4])
+        if not shutil.which("duckdb"):
+            self.skipTest("no DuckDB CLI")
+        old = {}
+        for t in ("timing", "timing_call"):
+            with (FIXTURE / "rows" / t / f"1__{m['run_id']}.csv").open(newline="") as fh:
+                old[t] = list(csv.DictReader(fh))
+        src = history_model.sources({t: [history_model.local_part(self.rows / t)] if (self.rows / t).is_dir() else []
+                                     for t in record.SCHEMA}, None)
+        for t, key in (("timing", ("query_id",)), ("timing_call", ("query_id", "seq"))):
+            r = subprocess.run(["duckdb", "-csv", "-nullvalue", "", "-c", f"select * from ({src[t]}) x"],
+                               capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stderr[:500])
+            now = {tuple(x[k] for k in key): x for x in csv.DictReader(io.StringIO(r.stdout))}
+            for o in old[t]:
+                n = now[tuple(o[k] for k in key)]
+                for c, v in o.items():
+                    if c != "key" and v != n[c]:
+                        self.assertEqual(float(v), float(n[c]), (t, c))
+
+    def test_a_decision_s_questions_become_its_comparison_and_read_back_the_same(self):
+        """The old decision_question rows are gone; each decision names a
+        Comparison and holds its reading of each question, and the history
+        model's decision_question view gives the old rows back. An old row
+        with no fails reads its failed tries as fails, as the old app did."""
+        import subprocess
+        import history_model
+        self.assertFalse((self.rows / "decision_question").exists())
+        ds = {r["round"]: r for r in rows(self.rows, "decision")}
+        self.assertTrue(all(d["comparison_id"].startswith("cp-") for d in ds.values()))
+        self.assertEqual({c["comparison_id"] for c in rows(self.rows, "comparison")},
+                         {d["comparison_id"] for d in ds.values()})
+        self.assertEqual(sorted((i["qid"], i["moved"]) for i in rows(self.rows, "comparison_item")
+                                if i["comparison_id"] == ds["1"]["comparison_id"]),
+                         [("q-mallard", "gained"), ("q-sparrow", "lost")])
+        if not shutil.which("duckdb"):
+            self.skipTest("no DuckDB CLI")
+        with (FIXTURE / "rows" / "decision_question" / "1000000000000001__fixture.csv").open(newline="") as fh:
+            old = list(csv.DictReader(fh))
+        src = history_model.sources({t: [history_model.local_part(self.rows / t)] if (self.rows / t).is_dir() else []
+                                     for t in record.SCHEMA}, None)
+        r = subprocess.run(["duckdb", "-csv", "-nullvalue", "", "-c", f"select * from ({src['decision_question']}) x"],
+                           capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr[:500])
+        now = {x["key"]: x for x in csv.DictReader(io.StringIO(r.stdout))}
+        self.assertEqual(sorted(now), sorted(o["key"] for o in old))
+        for o in old:
+            for side in ("base", "candidate"):
+                o[f"{side}_fails"] = o[f"{side}_fails"] or o[f"{side}_failed"]
+            self.assertEqual(o, now[o["key"]])
+
+    def test_a_check_and_its_flips_become_values_and_read_back_the_same(self):
+        """The old check, check_run, check_split and flip rows become the
+        stored Check and the flip Findings, and the history model's views give
+        the old rows back field for field. An old flip's owner (stored then) is
+        read again from its cause."""
+        import subprocess
+        import history_model
+        for t in ("check_run", "check_split", "flip"):
+            self.assertFalse((self.rows / t).exists(), t)
+        (k,) = rows(self.rows, "check")
+        self.assertEqual((k["check_id"][:3], k["comparison_id"], k["result"]), ("ck-", "", "valid"))
+        flips = [f for f in rows(self.rows, "finding") if f["code"] == "flip"]
+        self.assertEqual({(f["cause"], f["owner"]) for f in flips}, {("answerer_slip", diagnose_rules.flip_owner("answerer_slip"))})
+        if not shutil.which("duckdb"):
+            self.skipTest("no DuckDB CLI")
+        src = history_model.sources({t: [history_model.local_part(self.rows / t)] if (self.rows / t).is_dir() else []
+                                     for t in record.SCHEMA}, None)
+        for table, view in (("check", "check_stored"), ("check_run", "check_run"), ("check_split", "check_split"),
+                            ("flip", "flip")):
+            old = []
+            for f in sorted((FIXTURE / "rows" / table).glob("*.csv")):
+                with f.open(newline="") as fh:
+                    old += [{c: v for c, v in r.items() if c != "owner"} for r in csv.DictReader(fh)]
+            r = subprocess.run(["duckdb", "-csv", "-nullvalue", "", "-c", f"select * from ({src[view]}) x"],
+                               capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stderr[:500])
+            now = {x["key"]: x for x in csv.DictReader(io.StringIO(r.stdout))}
+            self.assertEqual(sorted(now), sorted(o["key"] for o in old), table)
+            for o in old:
+                for c, v in o.items():
+                    got = now[o["key"]][c]
+                    if c == "at":
+                        self.assertEqual(got[:16], v.replace("T", " ")[:16], c)
+                    elif v and got and v.replace(".", "").isdigit():
+                        self.assertEqual(float(got), float(v), f"{table}.{c}")
+                    else:
+                        self.assertEqual(got, v, f"{table}.{c}")
+
+    def test_a_golden_s_new_hash_is_followed_by_the_rows_that_name_it(self):
+        (g,) = rows(self.rows, "golden")
+        (m,) = rows(self.rows, "set_member")
+        self.assertEqual(g["content_sha"], record.content_sha({k: g[k] for k in record.columns("golden")[1:]}))
+        self.assertEqual(m["golden_sha"], g["content_sha"])
+        self.assertTrue(g["key"].endswith(g["content_sha"][:16]))
+        self.assertIn("case or golden content hash(es) computed again", self.out.getvalue())
+
+    def test_findings_flips_and_simulations_store_what_they_mean(self):
+        for r in rows(self.rows, "issue"):
+            self.assertEqual((r["kind"], r["status"]), ("quality", "open"))
+            self.assertEqual(r["issue_key"], diagnose_rules.finding_key(r["target"], r["code"], r["component"], r["subject"]))
+        with_code, without = rows(self.rows, "option_query")
+        self.assertEqual(with_code["missed_code"], with_code["missed_because"].split(":")[0])
+        self.assertEqual(without["missed_code"], "")
+        (d,) = rows(self.rows, "domain_result")
+        self.assertTrue(d["target_missed_because"].startswith("domain "))
+
+    def test_a_run_folder_s_findings_leave_its_events(self):
+        run = self.runs / "r1"
+        kinds = [json.loads(l)["kind"] for l in (run / "events.jsonl").read_text().splitlines()]
+        self.assertEqual(kinds, ["attempt"])
+        self.assertIs(json.loads((run / "events.jsonl").read_text())["contaminated"], False)
+        found = [json.loads(l) for l in (run / "findings.jsonl").read_text().splitlines()]
+        self.assertEqual([e["kind"] for e in found], ["issue", "diagnoser"])
+        self.assertEqual(found[1]["cost_usd"], 1.8)
+        self.assertNotIn("diagnoseCostUsd", json.loads((run / "run.json").read_text()))
+
+    def test_a_converted_folder_is_refused_and_left_alone(self):
+        before = {f: f.read_bytes() for f in self.rows.rglob("*.csv")}
+        err = io.StringIO()
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
+            self.assertEqual(convert_record.main([str(self.rows)]), 1)
+        self.assertIn("is already in the go-forward shape", err.getvalue())
+        self.assertEqual({f: f.read_bytes() for f in self.rows.rglob("*.csv")}, before)
+
+
+class ConvertSet(unittest.TestCase):
+    def test_only_a_stamp_that_changed_is_written_again(self):
+        d = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, d, True)
+        moved = json.dumps({"qid": "a", "goldenSha": "old"})
+        kept = '{"qid":"b","goldenSha":"other"}'
+        (d / "cases.jsonl").write_text(moved + "\n" + kept + "\n")
+        said = convert_record.convert_set(d, {"old": "new"}, "", False)
+        self.assertEqual(said, ["cases.jsonl: 1 stamp(s) pointed at the new hashes"])
+        self.assertEqual((d / "cases.jsonl").read_text().splitlines(),
+                         [json.dumps({"qid": "a", "goldenSha": "new"}), kept])
+
+
+if __name__ == "__main__":
+    unittest.main()

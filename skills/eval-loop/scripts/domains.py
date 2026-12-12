@@ -268,18 +268,9 @@ def check(rows: list[dict[str, Any]], preds: list[dict[str, Any]], builds: list[
 
 
 def _p95(pairs: list[tuple[float, int]]) -> float | None:
-    """The weighted p95 (rules.weighted_percentile's rule, kept here so
-    this module needs no other)."""
-    xs = sorted(pairs)
-    total = sum(c for _, c in xs)
-    if not total:
-        return None
-    seen = 0
-    for v, c in xs:
-        seen += c
-        if seen >= 0.95 * total:
-            return v
-    return xs[-1][0]
+    """The weighted p95: Measure's rule (boxes/measure_rules.weighted_percentile)."""
+    from boxes.measure_rules import weighted_percentile
+    return weighted_percentile(pairs, 0.95)
 
 
 def misses(results: list[dict[str, Any]]) -> list[str]:

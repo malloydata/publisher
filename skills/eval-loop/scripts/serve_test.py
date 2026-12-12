@@ -14,6 +14,7 @@ take without it. Both halves are pinned here.
 """
 import io
 import contextlib
+import itertools
 import json
 import pathlib
 import sys
@@ -116,28 +117,6 @@ class WarmArguments(unittest.TestCase):
             self.assertNotIn(key, self.args()["scopes"][0])
 
 
-class IndexStatus(unittest.TestCase):
-    def test_it_reads_the_status(self):
-        self.assertEqual(
-            serve.index_status({"embeddingIndex": {"status": "ready"}}), "ready")
-
-    def test_a_package_without_an_index_is_not_indexing(self):
-        # No provider configured is a different fact from "still working", and
-        # waiting on it would hang until the deadline for no reason.
-        self.assertIsNone(serve.index_status({}))
-        self.assertIsNone(serve.index_status({"embeddingIndex": None}))
-
-    def test_only_indexing_is_non_terminal(self):
-        self.assertEqual(serve.TERMINAL_INDEX_STATES,
-                         frozenset({"ready", "lexical", "error"}))
-        self.assertNotIn("indexing", serve.TERMINAL_INDEX_STATES)
-
-    def test_the_retired_values_are_not_terminal_states_any_more(self):
-        # They are now `error` reasons, not statuses.
-        for old in ("cooldown", "oversize", "too-many-entities"):
-            self.assertNotIn(old, serve.TERMINAL_INDEX_STATES)
-
-
 class WarmRetrievalSeparatesFailureFromAbsence(unittest.TestCase):
     """A transport failure is not a verdict on the server's capability.
 
@@ -185,22 +164,25 @@ class WarmRetrievalSeparatesFailureFromAbsence(unittest.TestCase):
                                                    None, None)
             return Resp(r)
 
+        # The clock moves ten seconds a read, so a build that stops moving
+        # meets pin_rules' stall window in a few reads, not two real minutes.
         with mock.patch.object(serve, "_mcp_call", lambda *a, **k: None), \
              mock.patch.object(serve.urllib.request, "urlopen", urlopen), \
-             mock.patch.object(serve.time, "sleep", lambda _s: None):
-            return serve.warm_retrieval(4811, 4040, "e", "p", wait=wait)
+             mock.patch.object(serve.time, "sleep", lambda _s: None), \
+             mock.patch.object(serve.time, "monotonic", side_effect=itertools.count(0, 10)):
+            return serve.warm_retrieval(4811, 4040, "e", "p")
 
     def test_an_early_failure_is_retried_rather_than_ending_the_warm_up(self):
         # The expected case at startup, not the exotic one: a 503, then the
         # server answers. Returning on the first one ended the warm-up.
         status, line = self.warm([OSError("connection refused"),
+                                  {"embeddingIndex": {"status": "ready"}},
                                   {"embeddingIndex": {"status": "ready"}}])
         self.assertEqual(status, "ready")
         self.assertIn("semantic", line)
 
     def test_a_failure_that_never_clears_is_not_a_capability_verdict(self):
-        status, line = self.warm([OSError("HTTP Error 404: Not Found")] * 4000,
-                                 wait=0.2)
+        status, line = self.warm([OSError("HTTP Error 404: Not Found")] * 4000)
         self.assertIsNone(status)
         self.assertNotIn("no embedding provider", line)
         self.assertIn("could not read", line)
@@ -208,15 +190,17 @@ class WarmRetrievalSeparatesFailureFromAbsence(unittest.TestCase):
         self.assertIn("environment and package names", line)
 
     def test_a_parsed_payload_with_no_index_still_reports_absence(self):
-        # An older server: no `embeddingIndex` field at all. Not waited on.
+        # An older server: no `embeddingIndex` field at all. Not waited on:
+        # no embedding provider, ready as lexical (pin_rules' one meaning).
         status, line = self.warm([{"someOtherField": 1}])
-        self.assertIsNone(status)
+        self.assertEqual(status, "lexical")
         self.assertIn("no embedding provider or predates the status field",
                       line)
         self.assertIn("LEXICAL", line)
 
     def test_ready_is_the_only_state_that_licenses_semantic_findings(self):
-        status, line = self.warm([{"embeddingIndex": {"status": "ready"}}])
+        # Two ready reads in a row (pin_rules.CONFIRMATIONS).
+        status, line = self.warm([{"embeddingIndex": {"status": "ready"}}] * 2)
         self.assertEqual(status, "ready")
         self.assertEqual(line, "retrieval index ready: rankings are semantic")
 
@@ -224,6 +208,7 @@ class WarmRetrievalSeparatesFailureFromAbsence(unittest.TestCase):
         status, line = self.warm([
             {"embeddingIndex": {"status": "indexing"}},
             {"embeddingIndex": {"status": "indexing"}},
+            {"embeddingIndex": {"status": "ready"}},
             {"embeddingIndex": {"status": "ready"}}])
         self.assertEqual(status, "ready")
         self.assertIn("semantic", line)
@@ -242,7 +227,7 @@ class WarmRetrievalSeparatesFailureFromAbsence(unittest.TestCase):
             "status": "lexical", "reason": "credential-withheld"}}])
         self.assertEqual(status, "lexical")
         self.assertNotIn("no embedding provider", line)
-        self.assertIn("holds no key for now", line)
+        self.assertIn("holds no golden for now", line)
         self.assertIn("re-run", line)
 
     def test_lexical_after_a_failed_rebuild_names_the_failure_and_the_retry(self):
@@ -279,9 +264,9 @@ class WarmRetrievalSeparatesFailureFromAbsence(unittest.TestCase):
 
     def test_indexing_that_never_settles_is_reported_as_not_an_answer(self):
         status, line = self.warm(
-            [{"embeddingIndex": {"status": "indexing"}}] * 4000, wait=0.2)
+            [{"embeddingIndex": {"status": "indexing"}}] * 4000)
         self.assertEqual(status, "indexing")
-        self.assertIn("still indexing after", line)
+        self.assertIn("still indexing: no progress for 120s", line)
         self.assertIn("nothing measured now is semantic", line)
 
 
@@ -409,7 +394,7 @@ class Roles(unittest.TestCase):
         (t,) = serve.role_config(serve.config.load(d), "truth")["environments"]
         self.assertEqual(t["connections"], [])
         self.assertNotIn("storageDestinations", t)
-        # A key it does not know is refused, not dropped.
+        # A golden it does not know is refused, not dropped.
         (d / "env.json").write_text(json.dumps({"storageDestination": []}))
         with self.assertRaises(SystemExit) as e:
             serve.role_config(serve.config.load(d), "model")
@@ -604,7 +589,6 @@ class Roles(unittest.TestCase):
         self.assertEqual(seen.get("PUBLISHER_ROOT"), str(root.resolve()))
 
 
-
 class WatchNote(unittest.TestCase):
     """--watch-env mounts in place only on a start that seeds the store."""
 
@@ -634,8 +618,6 @@ class WarmByDefault(unittest.TestCase):
     def test_the_truth_server_is_never_warmed(self):
         """Nothing ranks on it; the answerer never reaches it."""
         self.assertFalse(serve.warm_by_default("truth", False, {"EMBEDDING_API_KEY": "k"}))
-
-
 
 
 class EmbeddingKeyNames(unittest.TestCase):

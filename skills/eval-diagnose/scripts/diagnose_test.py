@@ -22,6 +22,7 @@ from unittest import mock
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import diagnose  # noqa: E402
+from boxes import diagnose_rules  # noqa: E402
 
 CLUSTER_REPLY = {
     "clusters": [{
@@ -60,9 +61,10 @@ class SalvageClusterShape(unittest.TestCase):
         out = diagnose.salvage_cluster_shape(CLUSTER_REPLY)
         self.assertEqual(out["sufficiency"], "unknown")
 
-    def test_a_salvaged_object_still_fails_validation_on_probes(self):
-        # Salvage must not launder a diagnosis into looking probed. The
-        # vocabulary checks pass; "no probes recorded" must still fire.
+    def test_a_salvaged_object_is_valid_and_unprobed(self):
+        # Salvage must not launder a diagnosis into looking probed. Its
+        # vocabulary passes, so it is grouped; with no probe, its sufficiency
+        # is `unknown` whatever it said.
         #
         # The codes come from the skill's own table rather than being typed
         # here. A typed code made a rename fail this test for the wrong reason,
@@ -72,11 +74,8 @@ class SalvageClusterShape(unittest.TestCase):
         reply = {**CLUSTER_REPLY, "clusters": [
             {**CLUSTER_REPLY["clusters"][0], "codes": [primary, contributing]}]}
         out = diagnose.salvage_cluster_shape(reply)
-        bad = diagnose.validate(out, codes)
-        self.assertEqual(bad, ["no probes recorded"],
-                         "the vocabulary fields should all pass after salvage, "
-                         "and the missing probe record should be the only "
-                         "finding left")
+        self.assertEqual(diagnose.validate(out), [])
+        self.assertEqual(diagnose_rules.unprobed({**out, "sufficiency": "sufficient"})["sufficiency"], "unknown")
 
     def test_says_it_was_salvaged(self):
         out = diagnose.salvage_cluster_shape(CLUSTER_REPLY)
@@ -115,10 +114,15 @@ class ClusterIdNamesTheDefect(unittest.TestCase):
     so the rule can only be carried in the prompt and the contract. If either
     stops saying it, the next run starts prescribing fixes again."""
 
-    def test_the_rule_is_in_the_clustering_prompt(self):
-        self.assertIn("names the DEFECT", diagnose.CLUSTER_PROMPT)
-        for word in ("missing", "should", "add", "fix"):
-            self.assertIn(word, diagnose.CLUSTER_PROMPT)
+    CONTRACT = pathlib.Path(diagnose.__file__).resolve().parent.parent / "reference" / "output-contract.md"
+
+    def test_the_rule_is_in_the_contract_and_not_repeated_in_the_prompt(self):
+        # One home: the contract the clustering prompt points at.
+        text = " ".join(self.CONTRACT.read_text().split())
+        self.assertIn("`cluster_id` names the DEFECT, never the remedy", text)
+        for word in ("`missing`", "`should`", "`add`", "`fix`"):
+            self.assertIn(word, text)
+        self.assertNotIn("names the DEFECT", diagnose.CLUSTER_PROMPT)
 
     def test_both_prompts_name_their_own_contract_section(self):
         # The ambiguous pointer that caused the 11 of 28. Each prompt must name
@@ -127,6 +131,15 @@ class ClusterIdNamesTheDefect(unittest.TestCase):
         self.assertIn("## Per run", diagnose.DIAGNOSE_PROMPT)
         self.assertIn("## Per run, clustering", diagnose.CLUSTER_PROMPT)
         self.assertIn("## Per case", diagnose.CLUSTER_PROMPT)
+
+    def test_the_prompts_carry_no_incident_story_and_no_rule_the_skill_holds(self):
+        for gone in ("On one real set", "Not hypothetical", "Read `scopes` before you blame",
+                     "matched pair", "not noise"):
+            self.assertNotIn(gone, diagnose.DIAGNOSE_PROMPT)
+        skill = " ".join((self.CONTRACT.parent.parent / "SKILL.md").read_text().split())
+        self.assertIn("When the evidence has `passedInAnotherArm`, another run of the same model "
+                      "answered right: start there.", skill)
+        self.assertIn("A flip is not noise", skill)
 
 
 class SufficiencyReachesImprove(unittest.TestCase):
@@ -318,23 +331,18 @@ class ControlsBlock(unittest.TestCase):
         # rates against an empty list invites it to read [] as evidence.
         b = self.block(0)
         self.assertIn("CONTROLS: none", b)
-        self.assertIn("unfalsified", b)
-        self.assertIn("Do NOT read the absence of controls", b)
-        # A model-fact cluster is not affected by having no controls, and the
-        # block has to say so or every cluster gets downgraded.
-        self.assertIn("unaffected", b)
+        self.assertIn("Step 5's case for a run with no controls applies", b)
 
     def test_one_or_two_controls_is_not_a_rate(self):
         for n in (1, 2):
             with self.subTest(n=n):
                 b = self.block(n)
-                self.assertIn("is NOT a rate", b)
-                self.assertIn("Do not compute a percentage", b)
+                self.assertIn("Step 5's case for one or two passes applies", b)
 
     def test_three_or_more_gets_the_real_comparison(self):
         b = self.block(3)
-        self.assertIn("similar rate in the passes", b)
-        self.assertNotIn("is NOT a rate", b)
+        self.assertIn("Step 5's test of a behavioural cluster against the passes applies", b)
+        self.assertNotIn("one or two passes", b)
 
     def test_the_prompt_renders_at_every_size(self):
         # The failure this guards: an unrendered {controls} shipping to the
@@ -662,13 +670,10 @@ class MatchedPair(unittest.TestCase):
         e = diagnose.evidence_for("q1", case, [], None, set_dir)
         self.assertEqual(e["golden"]["value"], [{"region": "West", "n": 3}])
 
-    def test_the_prompt_tells_the_agent_what_to_do_with_it(self):
-        self.assertIn("passedInAnotherArm", diagnose.DIAGNOSE_PROMPT)
-        self.assertIn("matched pair", diagnose.DIAGNOSE_PROMPT)
-
-    def test_the_prompt_says_a_flip_is_not_noise(self):
-        # The doctrine change, pinned: a flip is a model-quality finding.
-        self.assertIn("not noise", diagnose.DIAGNOSE_PROMPT)
+    def test_the_prompt_names_the_field(self):
+        # What to do with it is Step 1's (pinned in ClusterIdNamesTheDefect).
+        self.assertIn("`passedInAnotherArm`, when present, is a run of the same model",
+                      " ".join(diagnose.DIAGNOSE_PROMPT.split()))
 
 class NothingToDiagnose(unittest.TestCase):
     """A run where everything passed is diagnosed: the report must not refuse it."""
@@ -703,6 +708,146 @@ class NothingToDiagnose(unittest.TestCase):
         self.main()
         self.assertEqual((self.run / "clusters.jsonl").read_text(),
                          '{"clusterId": "c1"}\n')
+
+
+class CostCap(unittest.TestCase):
+    """--max-cost-usd: no new diagnosing agent starts once the spend reaches
+    it, the questions not diagnosed are named, and the command exits 1."""
+
+    def setUp(self):
+        root = pathlib.Path(tempfile.mkdtemp()).resolve()
+        self.addCleanup(shutil.rmtree, root, True)
+        self.set_dir, self.run = root / "set", root / "run"
+        self.set_dir.mkdir()
+        self.run.mkdir()
+        (self.set_dir / "set.json").write_text('{"name": "s"}')
+        (self.set_dir / "cases.jsonl").write_text("".join(
+            json.dumps({"qid": q, "question": "?", "split": "dev"}) + "\n" for q in ("q1", "q2", "q3")))
+        (self.set_dir / "eval.toml").write_text('[model]\nenvironment = "e"\npackage = "p"\n')
+        (self.run / "events.jsonl").write_text("".join(json.dumps(e) + "\n" for q in ("q1", "q2", "q3") for e in (
+            {"kind": "attempt", "qid": q, "answer_text": "a"},
+            {"kind": "score", "qid": q, "verdict": "no_match", "reason": "r"})))
+
+    def test_it_stops_starting_agents_at_the_cap(self):
+        import contextlib
+        import io
+        started = []
+
+        def one(q, *a, **k):   # a fake diagnosing agent that reports what it cost
+            started.append(q)
+            return {"qid": q, "cost_usd": 0.3, "component": "get_context/model", "primary_code": "OTHER",
+                    "owner": "model"}
+        said = io.StringIO()
+        with mock.patch.object(diagnose, "diagnose_one", one), \
+                mock.patch.object(diagnose, "cluster", lambda *a, **k: self.fail("clustered past the cap")), \
+                contextlib.redirect_stdout(said):
+            rc = diagnose.main(["--run", str(self.run), "--set", str(self.set_dir), "--no-role-skills",
+                                "--parallel", "1", "--max-cost-usd", "0.5"])
+        self.assertEqual((rc, started), (1, ["q1", "q2"]))
+        # Its spend is recorded; no finding or cluster is written from a part of a diagnosis.
+        self.assertEqual([json.loads(l)["kind"] for l in (self.run / "findings.jsonl").read_text().splitlines()],
+                         ["diagnoser"])
+        self.assertFalse((self.run / "clusters.jsonl").exists())
+        self.assertIn("stopped at the cost cap: the diagnosing agents have cost $0.60, at or over "
+                      "--max-cost-usd 0.5, so 1 question(s) were not diagnosed (q3) and the diagnoses were not "
+                      "grouped. Fix: eval.py diagnose again with a larger --max-cost-usd; a question already "
+                      "diagnosed is read back, not paid for again", said.getvalue())
+
+    def test_its_default_cap_is_measure_rules(self):
+        from boxes import measure_rules
+        self.assertEqual(diagnose.default_cap(3), measure_rules.calls_cap(4))
+
+
+class VocabularyAndSetDenial(unittest.TestCase):
+    """Two fixes that had no test: a reply outside the skill's vocabulary is not
+    grouped, and every diagnosing agent is denied Read on the set's folder."""
+
+    setUp = CostCap.setUp
+
+    def test_a_reply_off_the_vocabulary_is_not_grouped(self):
+        import contextlib
+        import io
+        code = sorted(c for c, k in diagnose_rules.CODES.items() if k == "quality")[0]
+        ok = {"component": "get_context/model", "primary_code": code, "owner": "model",
+              "sufficiency": "sufficient", "probes": ["get_context"], "cost_usd": 0}
+        replies = {"q1": ok, "q2": {**ok, "owner": "platform"}, "q3": {**ok, "primary_code": "MADE-UP"}}
+        grouped = []
+
+        def clustered(issues, *a, **k):
+            grouped.extend(i["qid"] for i in issues)
+            return {"clusters": []}
+        with mock.patch.object(diagnose, "diagnose_one", lambda q, *a, **k: {"qid": q, **replies[q]}), \
+                mock.patch.object(diagnose, "cluster", clustered), contextlib.redirect_stdout(io.StringIO()):
+            diagnose.main(["--run", str(self.run), "--set", str(self.set_dir), "--no-role-skills",
+                           "--parallel", "1"])
+        self.assertEqual(grouped, ["q1"])
+
+    def test_the_issue_carries_the_cluster_standing(self):
+        import contextlib
+        import io
+        code = sorted(c for c, k in diagnose_rules.CODES.items() if k == "quality")[0]
+        ok = {"component": "get_context/model", "primary_code": code, "owner": "model",
+              "sufficiency": "sufficient", "probes": ["get_context"], "cost_usd": 0}
+        clusters = {"clusters": [
+            {"cluster_id": "a", "qids": ["q1"], "owner": "model", "standing": "contributing"},
+            {"cluster_id": "b", "qids": ["q2"], "owner": "model"},
+            {"cluster_id": "c", "qids": ["q3"], "owner": "model", "standing": "unfalsified"}]}
+        with mock.patch.object(diagnose, "diagnose_one", lambda q, *a, **k: {"qid": q, **ok}), \
+                mock.patch.object(diagnose, "cluster", lambda *a, **k: clusters), \
+                contextlib.redirect_stdout(io.StringIO()):
+            diagnose.main(["--run", str(self.run), "--set", str(self.set_dir), "--no-role-skills",
+                           "--parallel", "1"])
+        issues = [json.loads(l) for l in (self.run / "findings.jsonl").read_text().splitlines()]
+        self.assertEqual({i["issue_id"].split(":")[-1]: i["standing"] for i in issues if i["kind"] == "issue"},
+                         {"a": "contributing", "b": "primary", "c": "unfalsified"})
+
+    def test_every_diagnosing_agent_is_denied_read_on_the_set(self):
+        # The command line that is built, from the real spawn path; no agent starts.
+        import argparse
+        import agent_harness as ah
+        cmds = []
+
+        installed = []
+
+        def fake_cli(cmd, **k):
+            cmds.append(cmd)
+            root = pathlib.Path(k["env"]["CLAUDE_PROJECT_DIR"]) / ".claude" / "skills"
+            installed.append(sorted(str(f.relative_to(root)) for f in root.rglob("*.md")
+                                    if f.name == "SKILL.md" or f.relative_to(root).parts[0].startswith("eval-")))
+            return [], "", "", 1, 0.0
+        a = argparse.Namespace(force=True, target="local", scope=None, environment="e", package="p",
+                               role_skills=[], roots=[diagnose.SKILLS_ROOT], model="m", cluster_model="m",
+                               mcp_url=None, hosted_mcp_server="publisher", set_dir=self.set_dir,
+                               model_dir=self.run, max_turns=3, timeout=5, retries=0)
+        with mock.patch.object(ah, "run_cli", fake_cli):
+            diagnose.diagnose_one("q1", {"qid": "q1", "question": "?"}, [], a, self.run / "art")
+            diagnose.cluster([{"qid": "q1"}], a, self.run)
+        rule = f"Read(/{self.set_dir.resolve()}/**)"
+        self.assertEqual(len(cmds), 2)
+        # Each holds its role's files (agent_harness.ROLE_FILES), not eval-loop
+        # and eval-answer whole as a `skill:` name used to pull in.
+        diagnoser, cluster = installed
+        self.assertEqual([n for n in diagnoser if n.startswith("eval-")],
+                         ["eval-diagnose/SKILL.md", "eval-diagnose/reference/output-contract.md",
+                          "eval-loop/reference/query-performance.md"])
+        self.assertIn("malloy-gotchas-modeling/SKILL.md", diagnoser)
+        self.assertEqual(cluster, ["eval-diagnose/SKILL.md", "eval-diagnose/reference/output-contract.md"])
+        for cmd in cmds:
+            denied = cmd[cmd.index("--disallowedTools") + 1:]
+            self.assertIn(rule, denied[:denied.index(next(x for x in denied if x.startswith("--")))]
+                          if any(x.startswith("--") for x in denied) else denied)
+
+
+class Help(unittest.TestCase):
+    def test_the_help_names_the_label_the_readmes_pass(self):
+        # The storefront tour's README runs `eval.py diagnose --label baseline-01`; --help named only --run.
+        import contextlib
+        import io
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), self.assertRaises(SystemExit):
+            diagnose.main(["--help"])
+        self.assertIn("eval.py diagnose takes --label L instead, for <workdir>/runs/L",
+                      " ".join(out.getvalue().split()))
 
 
 class ModelGaps(unittest.TestCase):
@@ -745,9 +890,11 @@ class ModelGaps(unittest.TestCase):
         with mock.patch("builtins.print"):
             self.assertEqual(diagnose.main(["--run", str(run), "--set", str(set_dir),
                                             "--no-role-skills"]), 0)
-        kinds = [json.loads(l)["kind"] for l in (run / "events.jsonl").read_text().splitlines()]
-        self.assertEqual(kinds.count("issue"), 1)
-        self.assertEqual(kinds.count("issue_status"), 1)
+        kinds = [json.loads(l)["kind"] for l in (run / "findings.jsonl").read_text().splitlines()]
+        self.assertEqual(kinds, ["issue", "issue_status"])
+        # The run's own ledger keeps only what Measure and Score wrote.
+        self.assertEqual([json.loads(l)["kind"] for l in (run / "events.jsonl").read_text().splitlines()],
+                         ["score"])
 
 
 class Effort(unittest.TestCase):
@@ -798,7 +945,7 @@ class GoldenValuesAreRedacted(unittest.TestCase):
         self.assertEqual(set(got), set(diag))  # keys are kept
 
     def test_tool_names_and_components_are_not_rewritten(self):
-        # A key that holds tool names as values, as a key over agent logs can.
+        # A golden that holds tool names as values, as a golden over agent logs can.
         cases = [{"qid": "q3", "golden": {"kind": "rows", "value": [
             {"tool": "get_context", "calls": 4120}, {"tool": "model", "calls": 880}]}}]
         diag = {"component": "get_context/model",

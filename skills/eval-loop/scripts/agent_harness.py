@@ -71,7 +71,7 @@ SKILL_REF = re.compile(r"skill:([a-z0-9][a-z0-9-]*)")
 # spawns is confined by nothing at all.
 #
 # This list, not a two-name one, is what every spawned agent gets. It used to
-# hold only the network pair while `run_baseline.BLOCKED_TOOLS` held the real
+# hold only the network pair while `BLOCKED_TOOLS` (below) held the real
 # fence, so the answerer was confined and the judge, the clustering agent and
 # the improver were not: measured 2026-09-08, the clustering agent was offered
 # `Bash`, `Task` and `ReportFindings` among 25 built-ins, which made its own
@@ -109,6 +109,50 @@ NO_SHELL = ("Bash",)
 
 HERE_SKILLS = pathlib.Path(__file__).resolve().parent.parent.parent
 HERE_REPO = HERE_SKILLS.parent
+
+# Each spawned role's workspace: the files reference/roles.md says it reads,
+# and nothing else. An entry is a whole skill (`malloy-queries`) or one file of
+# one (`eval-diagnose/reference/output-contract.md`); a `skill:` name inside a
+# file listed here installs nothing more. The `malloy-*` skills are the
+# modeling doctrine the role works with, taken from the modeling group the
+# diagnoser and the improver held before (a diagnoser needs a good model's
+# vocabulary to call a doc ambiguous or a measure missing). `optimize.py`'s
+# roles also read workflow files by path, through SKILLS_DIR. The judge's list
+# is run_baseline.JUDGE_SKILLS.
+ROLE_FILES: dict[str, tuple[str, ...]] = {
+    "diagnoser": ("eval-diagnose/SKILL.md", "eval-diagnose/reference/output-contract.md",
+                  "eval-loop/reference/query-performance.md",
+                  "malloy-model", "malloy-gotchas-modeling", "malloy-queries", "malloy-analysis"),
+    "cluster": ("eval-diagnose/SKILL.md", "eval-diagnose/reference/output-contract.md"),
+    "improver": ("eval-improve/SKILL.md", "eval-improve/reference/output-contract.md",
+                 "eval-loop/reference/latency-concepts.md", "eval-loop/reference/query-performance.md",
+                 "malloy-model", "malloy-document", "malloy-gotchas-modeling", "malloy-queries",
+                 "malloy-materialization"),
+    "deriver": ("eval-import/reference/deriving-a-golden.md", "malloy-queries"),
+    "reviewer": ("eval-transcript-review/SKILL.md", "malloy-analysis"),
+    "conductor-edit": ("eval-loop/workflows/improve-quality.md", "eval-loop/workflows/concepts.md",
+                       "eval-improve/SKILL.md", "eval-loop/reference/latency-concepts.md",
+                       "malloy-gotchas-modeling", "malloy-queries"),
+    "conductor-explain": ("eval-loop/reference/keep-rule.md", "eval-loop/workflows/concepts.md"),
+    "repair": ("eval-loop/reference/repair-agent.md", "eval-loop/workflows/concepts.md",
+               "eval-loop/reference/set-states.md", "eval-loop/reference/auditing-a-golden.md",
+               "eval-import/reference/deriving-a-golden.md", "malloy-queries"),
+}
+# The CLI's tool for starting a sub-agent, under its old and new names.
+SUBAGENT_TOOLS = ("Task", "Agent")
+# Where a prompt names an installed file: `spawn_agent` puts the workspace's
+# `.claude/skills` path in its place.
+SKILLS_DIR = "{skills_dir}"
+
+
+def role_files(role: str, extra: Iterable[str] = (), eval_only: bool = False) -> tuple[str, ...]:
+    """ROLE_FILES[role], with `extra` whole skills after it (a manifest group a
+    person named), or only its eval-* entries (`--no-role-skills`). A KeyError
+    names the roles there are."""
+    if role not in ROLE_FILES:
+        raise KeyError(f"no files listed for role {role!r}; roles: {', '.join(ROLE_FILES)}")
+    base = [e for e in ROLE_FILES[role] if not eval_only or e.startswith("eval-")]
+    return tuple(dict.fromkeys([*base, *extra]))
 
 
 def skills_roots(external: str | pathlib.Path | None = None) -> list[pathlib.Path]:
@@ -443,7 +487,8 @@ def build_workspace(skills: Iterable[str],
                     mcp_url: str | None, prefix: str = "agent-",
                     depth: int = 1,
                     mcp_server: str = "publisher",
-                    package_skills_dirs: Sequence[pathlib.Path] = ()
+                    package_skills_dirs: Sequence[pathlib.Path] = (),
+                    files: Iterable[str] | None = None
                     ) -> pathlib.Path:
     """A scratch cwd holding `.claude/skills/` and an MCP config.
 
@@ -460,10 +505,16 @@ def build_workspace(skills: Iterable[str],
     -- and for an eval that is the better default anyway: the doctrine a run
     reports applying should be the doctrine it started with, and
     `skillsVersion` already pins it.
+
+    With `files` (a ROLE_FILES list) exactly those entries are installed, and
+    `skills` and the closure are not used.
     """
     work = pathlib.Path(tempfile.mkdtemp(prefix=prefix))
     dest = work / ".claude" / "skills"
     dest.mkdir(parents=True)
+    if files is not None:
+        install_files(files, skills_root, dest)
+        skills = ()
     present, missing = resolve_closure(skills, skills_root, depth)
     if missing:
         raise FileNotFoundError(
@@ -492,6 +543,29 @@ def build_workspace(skills: Iterable[str],
         (work / "mcp.json").write_text(json.dumps(
             {"mcpServers": {mcp_server: {"type": "http", "url": mcp_url}}}))
     return work
+
+
+def install_files(entries: Iterable[str], skills_root: pathlib.Path | Iterable[pathlib.Path],
+                  dest: pathlib.Path) -> None:
+    """Copy each ROLE_FILES entry under `dest`: a whole skill folder, or one
+    file at its path inside its skill. A missing entry is fatal, as a dangling
+    skill reference is."""
+    roots = ([skills_root] if isinstance(skills_root, pathlib.Path) else list(skills_root))
+    for entry in entries:
+        name, _, rel = entry.partition("/")
+        src = find_skill(name, roots)
+        if src is not None and rel:
+            src = src / rel
+        if src is None or not src.exists():
+            raise FileNotFoundError(f"a role's file {entry!r} is not under {', '.join(map(str, roots))}. "
+                                    f"Fix: correct agent_harness.ROLE_FILES")
+        target = dest / name / rel if rel else dest / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if src.is_dir():
+            shutil.copytree(src, target, symlinks=False, dirs_exist_ok=True,
+                            ignore=shutil.ignore_patterns("__pycache__"))
+        else:
+            shutil.copy2(src, target)
 
 
 def last_json_object(text: str) -> dict[str, Any] | None:
@@ -539,18 +613,26 @@ def spawn_agent(prompt: str, *, skills: Iterable[str],
                 retries: int = 2, backoff: float = 20.0,
                 depth: int = 1,
                 save_transcript: pathlib.Path | None = None,
-                mcp_server: str = "publisher") -> AgentResult:
+                mcp_server: str = "publisher",
+                files: Iterable[str] | None = None,
+                subagents: bool = False) -> AgentResult:
     """Run one agent to completion, retrying while it returns no usable text.
 
     The retry and its reasoning live in `run_cli`, which the answerer in
     `run_baseline.py` shares; this adds the workspace, the skills and the
     accounting. `no_text` is the right predicate here because everything
     spawned this way is instrumentation rather than the thing being measured.
+
+    `files` is the role's ROLE_FILES list; with it, SKILLS_DIR in the prompt
+    becomes the workspace's skills folder. `subagents` lets the agent start a
+    sub-agent (`Task`, which ALWAYS_BLOCKED otherwise holds back): only the
+    repair agent, whose second derivation is its own sub-agent.
     """
     # The MCP server's NAME is part of the OAuth cache key and of every tool
     # name (mcp__<server>__<tool>), so a hosted target has to say what it is.
     work = build_workspace(skills, skills_root, mcp_url, depth=depth,
-                           mcp_server=mcp_server)
+                           mcp_server=mcp_server, files=files)
+    prompt = prompt.replace(SKILLS_DIR, str(work / ".claude" / "skills"))
     run_cwd = str(cwd) if cwd else str(work)
     # When cwd is elsewhere (e.g. the model repo) the skills still have to be
     # found, so point the CLI's project settings at the scratch workspace.
@@ -562,7 +644,10 @@ def spawn_agent(prompt: str, *, skills: Iterable[str],
            "--output-format", "stream-json", "--verbose",
            "--max-turns", str(turns),
            "--setting-sources", "project"]
-    blocked_all = tuple(dict.fromkeys((*ALWAYS_BLOCKED, *blocked)))
+    blocked_all = tuple(b for b in dict.fromkeys((*ALWAYS_BLOCKED, *blocked))
+                        if not (subagents and b in SUBAGENT_TOOLS))
+    if subagents:
+        tools = [*tools, *SUBAGENT_TOOLS]
     if blocked_all:
         cmd += ["--disallowedTools", *blocked_all]
     # `--strict-mcp-config` unconditionally, because it is what confines the
@@ -618,3 +703,90 @@ if __name__ == "__main__":
         print(f"wrote {ROLE_SKILLS_FILE}")
     else:
         raise SystemExit("usage: python3 agent_harness.py --write-role-skills")
+
+
+# `--restricted` used to do two jobs at once: hide the settings that load
+# skills, AND strip the host toolset down to nothing. Turning it off to get
+# skills restored the FULL default toolset -- Bash, Task, ToolSearch and the
+# rest -- which was verified on 2026-09-01 by reading an answerer transcript's
+# init event. So the deny-list has to name them: an answerer holding Bash can
+# reach the eval set on disk no matter what its cwd is, and one holding Task
+# can spawn a sub-agent that is confined by nothing at all.
+#
+# The answerer writes nothing and runs nothing, so its fence is the whole of
+# the role-independent core plus both role-dependent groups. Composed rather
+# than retyped: this list and the one above were two hand-kept enumerations,
+# 28 names and 2, and every agent spawned through `spawn_agent` got the short
+# one.
+BLOCKED_TOOLS = (*ALWAYS_BLOCKED, *NO_EDITS, *NO_SHELL)
+
+
+def claude(prompt: str, cwd: str, model: str, *, mcp: str | None,
+           tools: tuple[str, ...] = (), denied: tuple[str, ...] = (),
+           builtins: tuple[str, ...] | None = None,
+           turns: int = 30,
+           effort: str | None = None, timeout: int = 900,
+           skills: bool = True, retry: int = 2,
+           backoff: float = 20.0,
+           retry_when: Any = no_events,
+           resume: str | None = None) -> list[dict[str, Any]]:
+    """One `claude -p` run. `resume` continues that session (a follow-up
+    question after the earlier ones), with every fence below set again. With `skills=True` the workspace's
+    `.claude/skills/` is loaded; see ISOLATION in the module docstring for how
+    the answerer is confined once `--restricted` is off."""
+    cmd = ["claude", "-p", prompt, "--model", model,
+           "--output-format", "stream-json", "--verbose",
+           "--max-turns", str(turns)]
+    if resume:
+        cmd += ["--resume", resume]
+    # `--restricted` and skill loading are mutually exclusive: --restricted
+    # ignores user, project and local settings, and project settings are what
+    # load `.claude/skills/`. With skills on, isolation comes from the
+    # deny-list plus a cwd holding nothing but the skills and an MCP config.
+    cmd += ["--setting-sources", "project"] if skills else ["--restricted"]
+    # Read stays available only when skills are loaded, because a SKILL.md that
+    # points at a reference file is a dead end without it. It reaches the
+    # workspace and nothing else: the eval set is never passed as an --add-dir.
+    blocked = BLOCKED_TOOLS if skills else (*BLOCKED_TOOLS, "Read")
+    # `denied` is how a caller names MCP tools its role must not hold. It can
+    # only add: there is no path here that widens the fence.
+    blocked = tuple(dict.fromkeys((*blocked, *denied)))
+    cmd += ["--disallowedTools", *blocked]
+    # `builtins` names the CLI's own tools the session may hold, and no others
+    # exist in it. The deny-list above can only name tools that were known when
+    # it was written, and the CLI keeps adding them: `Artifact`, the Task*
+    # family and `PublishPlugin` each arrived later and, unlisted, flagged
+    # every attempt of a run contaminated (`PublishPlugin` all 12 of a
+    # storefront run on CLI 2.1.322). An allowlist does not go stale that way.
+    # MCP tools are not built-ins, so this leaves them to `tools`.
+    if builtins is not None:
+        names = [b for b in builtins if skills or b != "Read"]
+        cmd += ["--tools", *(names or [""])]
+    if effort:
+        cmd += ["--effort", effort]
+    # Unconditional, for the reason spelled out in `agent_harness.spawn_agent`:
+    # the judge below is called with `mcp=None`, and without this flag that
+    # granted it the operator's account connectors -- including a live
+    # `execute_query` it could have settled a verdict with.
+    cmd += ["--strict-mcp-config"]
+    if mcp:
+        cmd += ["--mcp-config", mcp]
+    if tools:
+        cmd += ["--allowedTools", *tools]
+    # The subprocess, the stream-json parse and the retry are shared with
+    # `agent_harness.spawn_agent`; only the retry predicate differs. The
+    # DEFAULT is `no_events`, which retries a dead process or a rate limit and
+    # does NOT retry an attempt that came back with events but no text -- that
+    # is a real failed answer, and re-rolling it would put a second sample
+    # where the run records one. That rule is the ANSWERER's, so it is a
+    # default and not a constant: instrumentation callers pass their own, and
+    # the parameter is what reaches `run_cli` -- passing the default literally
+    # here would silently disable every caller's predicate.
+    events, _text, stderr, _attempts, _wall = run_cli(
+        cmd, cwd=cwd, timeout=timeout, retry_when=retry_when,
+        retries=retry, backoff=backoff)
+    if not events:
+        subtype = "timeout" if "timeout after" in (stderr or "") else "no_output"
+        events = [{"type": "result", "subtype": subtype, "is_error": True,
+                   "stderr": (stderr or "")[-500:]}]
+    return events

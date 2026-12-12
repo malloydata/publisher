@@ -1,0 +1,907 @@
+#!/usr/bin/env python3
+"""Convert a record written by an older eval-loop into the go-forward shape. Stdlib only.
+
+  python3 convert_record.py [ROWS] [--set SET] [--runs DIR] [--workdir DIR] [--dry-run]
+
+ROWS is a record folder: every `<table>/<order>__<batch>.csv` (local storage)
+and every `opt_<table>__<batch>.csv` (R's out folder) under it is read,
+converted and written back with the columns record.SCHEMA names today. This is
+the only code that understands the old shapes; nothing else reads them. Run it
+once per folder. A folder already in the go-forward shape is refused, and a
+second run finds nothing to change, so it is safe to run twice.
+
+`--set` also rewrites the set's stamps (each case's caseSha and goldenSha, in
+cases.jsonl and held-out/cases.jsonl) when a stored row's content hash changed,
+the set's set.json truth package name, and its attempts.jsonl outcome words.
+`--runs` converts each run folder under it (findings out of events.jsonl, old
+event shapes, Diagnose's run.json fields, the judge check report).
+`--workdir` converts its routines/*.json outcome words.
+
+WHAT IT CONVERTS, AND HOW IT READS WHAT AN OLD ROW CANNOT SAY
+
+Decisions. decision.result rejected, inconclusive and more_runs become dropped,
+undecided and undecided, with a new `reason`: the first failed rule in the
+keep rule's order (decision.failed_rules held them sorted by name, so the
+order is the rule table's, not the row's), `more_runs`, or "" for an old
+undecided row, which never said why. Old rule names (no_regression,
+targets_fixed) stay as written: they name rules the keep rule no longer has.
+
+Candidate events. confirmed becomes kept; slower becomes dropped (reason
+slower); answers_changed becomes dropped (reason rows_changed: the old event
+covered a changed row, a failed query and, before 2026-12-11, an unchecked
+answer, and cannot say which, so it is read the way the old app read it);
+rejected becomes dropped with its first reason (the old row held several,
+comma-joined; "other" when none); inconclusive becomes undecided with its
+reason; key_read becomes undecided with reason golden_read, and the prose it held
+(which agent read which file) is not kept: it is in the candidate's notes.
+
+Answers. A verdict `wrong` or `refused_wrongly` becomes no_match. outcome is
+read again from the verdict (a needs_human row stored as `near` becomes
+unsure); not_counted stays. `counts` is false only for not_counted.
+`retrieval_recall_exact` cannot be recovered and stays empty. A row with no
+retrieval state gets the one the old history model read from its two entity
+lists: every listed entity needed, so two alternative routes read as short
+when only one came back, as they always did.
+
+Answers as values. The answer and retrieval_need tables are gone: an answer
+run R recorded is its Measurement and Scorecard. Each run's answer rows,
+read as above, become a Measurement (each answer's result as its item), a
+Scorer and a Scorecard (a verdict per answer, with what search delivered and
+each need from retrieval_need), written beside the run's batch, and the
+run's measurement row names the Measurement. The old files are deleted. An
+old row never held the question, the judge's own word on the golden (read
+back from whether the answer counts and was doubted), or the judge's cost
+apart from the answerer's (the row held their sum, kept on the item).
+
+Replays as values. The timing and timing_call tables are gone: a replay R
+recorded is its Measurement. Each replay's timing rows become its items (the
+query's replay row, as Measure records it) with its timing_call rows as each
+row's call log, written beside the run's batch, and the run's measurement row
+names the Measurement. An old row never held the rows a query returned, the
+rest of its path report, or the base replay it was compared with, so a
+converted replay has no Scorecard.
+
+Checks as values. The check_run, check_split and flip tables are gone, and
+a check row is the stored Check: each old check row, with its runs and its
+splits, becomes one (check_values), its verdict in the Check's own words
+(valid, invalid, unverified) and its failed tests as its reasons. An old check
+never named the Scorecards it compared, so it names no Comparison. Each flip
+row becomes the flip classifier's Finding about that pair (code `flip`, its
+owner from its cause), naming no Scorecard.
+
+Keys and cases. golden_json's needsReviewBecause and verifiedBy, and a case's
+family, patterns and tags in extra_json, move to their columns. A golden with
+no status is provisional. Each case and golden row's content hash is
+computed again, and every row that names it (set_member, answer, review) is
+pointed at the new hash. Question ids are not changed: a qid is named in run
+folders, notes and commits this script does not own.
+
+Findings, simulations. issue codes renamed since (COVERAGE, NO-DISAMBIG,
+CONVENTION, PERSIST-NOT-BUILT, PERSIST-REFUSED) take their new names; a code
+no list knows is OTHER. An issue row gets its kind from its component, its
+subject from its run's events when the run folder is under --runs (else
+empty), status `open` (the old reader read every stored finding as open),
+and its issue_key again. An owner outside Diagnose's list is empty. The
+simulation's why_not
+columns are renamed, and option_query.missed_code is read off the reason's
+prefix; an old reason with no prefix has no code.
+
+Other columns. A measurement with no status is complete, as the old reader
+read it; one box.py made, named by its id, gets that id as its measurement_id. A decision question or pooled Comparison item with no fail counts
+gets every try that did not pass as a fail: old rows cannot tell a near
+match from a fail, so they are read as the old app read them. retrieval_need.scorecard_id is dropped. A step with no
+`command` gets the one the old reader guessed (the step before it has the
+same task). A search hit with no `matched` is matched unless its
+target_index is 0. A simulation Scorecard that named its Candidate in key_id
+names it in candidate_id.
+
+Golden, not key. Columns keys_version, key_sha and key_id are goldens_version,
+golden_sha and golden_id, and a replay Scorecard's keys_from is goldens_from;
+the reason codes key_read and doubted_key, the step
+reasons key_audit_skipped and key_audit_failed and the gate leaked_key say
+golden; the codes BAD-REFERENCE and AMBIGUOUS-REFERENCE are BAD-GOLDEN and
+AMBIGUOUS-GOLDEN. In a run folder a score event's gold_status, gold_note and
+gold_status_unknown are judge_doubt, judge_doubt_note and judge_doubt_unknown,
+its key_status is golden_status, and run.json's doubtedGoldens say judge_doubt. A pooled Comparison whose scorecard ids were
+comma-joined gets them as JSON lists, its first id kept in the single
+column. A simulation Candidate whose tables were in its model_edit diff gets
+them in tables_json. A set_meta set.json naming the old per-target history
+package `<target>-opt` names `optimization`, and its truthModel
+`truth/<file>` becomes `truth/<target>/<file>`.
+
+Run folders. issue and issue_status events leave events.jsonl for
+findings.jsonl (renamed codes as above); run.json's diagnoserModel,
+diagnoserManifest and diagnoseCostUsd become one `diagnoser` event there. The
+event kind `gate` becomes acceptance_check; contaminated "true"/"false" become
+booleans. judge_check.json's `stable` becomes `mixed`.
+
+Exit 0 converted, 1 refused (already converted, or nothing to convert).
+"""
+from __future__ import annotations
+
+import argparse
+import csv
+import json
+import pathlib
+import re
+import sys
+from typing import Any
+
+HERE = pathlib.Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+sys.path.insert(0, str(HERE.parent.parent / "eval-answer" / "scripts"))
+import record  # noqa: E402
+import set_store  # noqa: E402
+from boxes import decide_rules, diagnose_rules  # noqa: E402
+
+csv.field_size_limit(sys.maxsize)
+
+# The keep rule's order (reference/keep-rule.md): the first failed rule is the reason.
+RULE_ORDER = ("twice", "one_change", "both_splits", "rows_held", "targets_tried", "regressions",
+              "score_rises", "holdout_held", "no_regression", "targets_fixed")
+DECISION_RESULT = {"rejected": "dropped", "inconclusive": "undecided", "more_runs": "undecided"}
+EVENT = {"confirmed": ("kept", None), "slower": ("dropped", "slower"),
+         "answers_changed": ("dropped", "rows_changed"), "key_read": ("undecided", "golden_read")}
+# Reason codes, gates and step reasons that named the golden a golden.
+OLD_REASONS = {"key_read": "golden_read", "doubted_key": "doubted_golden", "key_audit_skipped": "golden_audit_skipped",
+               "key_audit_failed": "golden_audit_failed"}
+OLD_GATES = {"leaked_key": "leaked_golden"}
+OLD_VERDICTS = {"wrong": "no_match", "refused_wrongly": "no_match"}
+OLD_CODES = {"COVERAGE": "MISSING", "NO-DISAMBIG": "AMBIGUOUS", "CONVENTION": "RULE_UNWRITTEN",
+             "PERSIST-NOT-BUILT": "TABLE-NOT-BUILT", "PERSIST-REFUSED": "TABLE-REFUSED",
+             "BAD-REFERENCE": "BAD-GOLDEN", "AMBIGUOUS-REFERENCE": "AMBIGUOUS-GOLDEN"}
+# A score event's fields that named the golden gold or key (eval-answer's ledger).
+OLD_SCORE_FIELDS = {"gold_status": "judge_doubt", "gold_note": "judge_doubt_note",
+                    "gold_status_unknown": "judge_doubt_unknown", "key_status": "golden_status"}
+OLD_OUTCOMES = {"accepted": "kept", "rejected": "dropped", "inconclusive": "undecided"}
+RENAMED = {"option": {"why_not": "infeasible_because"}, "option_query": {"why_not": "missed_because"},
+           "domain_result": {"why_not": "target_missed_because"},
+           "workload": {"keys_version": "goldens_version"},
+           "workload_item": {"keys_version": "goldens_version", "key_sha": "golden_sha"},
+           "scorecard": {"key_id": "golden_id", "keys_version": "goldens_version"},
+           "verdict": {"key_sha": "golden_sha"}}
+
+
+def first_rule(codes: str) -> str:
+    got = [c for c in str(codes or "").split(",") if c]
+    return min(got, key=lambda c: RULE_ORDER.index(c) if c in RULE_ORDER else len(RULE_ORDER)) if got else ""
+
+
+def code(c: str) -> str:
+    return diagnose_rules.stored_code(OLD_CODES.get(c, c))
+
+
+def flat_retrieval(r: dict) -> dict:
+    """The old history model's reading of an answer with no stored retrieval
+    state and a list of needed entities: every one needed."""
+    req = [x for x in str(r.get("entities_required") or "").split(",") if x]
+    if r.get("retrieval") or not req:
+        return {}
+    got = set(str(r.get("entities_delivered") or "").split(","))
+    found = sum(1 for x in req if x in got)
+    return {"retrieval": "complete" if found == len(req) else "short", "retrieval_recall": str(found / len(req)),
+            "retrieval_needed": str(len(req)), "retrieval_found": str(found)}
+
+
+# ------------------------------------------------------------------ rows
+
+def convert_case(r: dict) -> dict:
+    extra = set_store.loads(r.get("extra_json")) or {}
+    for field in ("family",):
+        if field in extra and not r.get(field):
+            r[field] = extra.pop(field) or ""
+    for field in set_store.CASE_LISTS:
+        if field in extra and not r.get(field):
+            r[field] = set_store.joined(r.get("qid"), field, extra.pop(field))
+    r["extra_json"] = set_store.dumps(extra) if extra else ""
+    return r
+
+
+def convert_golden(r: dict) -> dict:
+    g = set_store.loads(r.get("golden_json")) or {}
+    for field, col in set_store.GOLDEN_COLUMNS.items():
+        if field in g and not r.get(col):
+            r[col] = g.pop(field) or ""
+    r["golden_json"] = set_store.dumps(g) if g else ""
+    r["status"] = r.get("status") or "provisional"
+    return r
+
+
+def convert_answer(r: dict) -> dict:
+    r["verdict"] = OLD_VERDICTS.get(r.get("verdict") or "", r.get("verdict") or "")
+    if r.get("outcome") != "not_counted":
+        r["outcome"] = record.answer_outcome(r["verdict"] or None)
+    r["counts"] = "false" if r["outcome"] == "not_counted" else "true"
+    r.update(flat_retrieval(r))
+    return r
+
+
+def convert_row(table: str, r: dict, ctx: dict) -> dict:
+    for old, new in RENAMED.get(table, {}).items():
+        if old in r:
+            r[new] = r.pop(old)
+    if table in ("decision", "candidate_event", "step") and r.get("reason") in OLD_REASONS:
+        r["reason"] = OLD_REASONS[r["reason"]]
+    if table == "candidate" and r.get("gates"):
+        r["gates"] = ",".join(OLD_GATES.get(g, g) for g in r["gates"].split(","))
+    if table == "decision":
+        res = r.get("result") or ""
+        if res in DECISION_RESULT:
+            r["reason"] = ("more_runs" if res == "more_runs"
+                           else first_rule(r.get("failed_rules")) or "other" if res == "rejected" else "")
+            r["result"] = DECISION_RESULT[res]
+        elif res == "kept":
+            r.setdefault("reason", "")
+        # Its questions are a Comparison and its reading of each (decision_values).
+        made = ctx.get("decided", {}).get((r.get("candidate_id"), str(r.get("round"))))
+        if made and not r.get("questions_json"):
+            r["comparison_id"], r["questions_json"] = made
+    elif table == "candidate_event":
+        ev = r.get("event") or ""
+        if ev in EVENT:
+            r["event"], why = EVENT[ev]
+            r["reason"] = why or ""
+        elif ev == "rejected":
+            r["event"], r["reason"] = "dropped", first_rule(r.get("reason")) or "other"
+        elif ev == "inconclusive":
+            r["event"] = "undecided"
+            r["reason"] = OLD_REASONS.get(r.get("reason") or "", r.get("reason") or "")
+    elif table == "answer_override":
+        if r.get("outcome") == "near" and ctx["unsure"].get((r.get("run_id"), r.get("qid"), r.get("attempt"))):
+            r["outcome"] = "unsure"
+    elif table == "case":
+        r = convert_case(r)
+    elif table == "golden":
+        r = convert_golden(r)
+    elif table == "issue":
+        ev = ctx["issues"].get((r.get("run_id"), r.get("issue_id"))) or {}
+        r["code"] = code(ev.get("primary_code") or r.get("code") or "")
+        r["owner"] = r.get("owner") if r.get("owner") in diagnose_rules.OWNERS else ""
+        r["kind"] = diagnose_rules.kind_of({"component": r.get("component")})
+        r["subject"] = r.get("subject") or diagnose_rules.subject_of(ev)
+        r["status"] = r.get("status") or "open"
+        r["issue_key"] = diagnose_rules.finding_key(r.get("target") or "", r["code"], r.get("component"),
+                                                    r["subject"])
+    elif table == "option_query":
+        r["missed_code"] = r.get("missed_code") or record.miss_code(r.get("missed_because")) or ""
+    elif table == "decision_question":
+        # An old row counted every try that did not pass as failed, and cannot
+        # say which of those were neither: read as fails, as the old app did.
+        for side in ("base", "candidate"):
+            if r.get(f"{side}_fails") in (None, ""):
+                r[f"{side}_fails"] = r.get(f"{side}_failed") or ""
+    elif table == "comparison_item":
+        for side in ("base", "candidate"):
+            if r.get(f"{side}_fails") in (None, "") and r.get(f"{side}_tries") not in (None, ""):
+                r[f"{side}_fails"] = str(int(r[f"{side}_tries"]) - int(r.get(f"{side}_passes") or 0))
+    elif table == "measurement":
+        # The old reader read a measurement with no status as complete.
+        r["status"] = r.get("status") or "complete"
+        # A measurement box.py made was named by its id; an answer run R
+        # recorded is the Measurement its answer rows became (answer_values).
+        if r.get("instrument") and not r.get("measurement_id"):
+            r["measurement_id"] = r.get("run_id") or ""
+        elif r.get("run_id") in ctx.get("answer_runs", {}):
+            r["measurement_id"], r["instrument"] = ctx["answer_runs"][r["run_id"]], "answer"
+        elif r.get("run_id") in ctx.get("replay_runs", {}):
+            r["measurement_id"], r["instrument"] = ctx["replay_runs"][r["run_id"]], "replay"
+    elif table == "search_hit":
+        if r.get("matched") in (None, ""):
+            r["matched"] = "false" if str(r.get("target_index")) == "0" else "true"
+    elif table == "scorecard":
+        if '"keys_from"' in (r.get("totals_json") or ""):
+            r["totals_json"] = r["totals_json"].replace('"keys_from"', '"goldens_from"')
+        if r.get("instrument") == "simulation" and not r.get("candidate_id") and r.get("golden_id"):
+            r["candidate_id"], r["golden_id"] = r["golden_id"], ""
+    elif table == "comparison":
+        for side in ("base", "candidate"):
+            one = str(r.get(f"{side}_scorecard_id") or "")
+            if "," in one and not r.get(f"{side}_scorecard_ids_json"):
+                ids = [x for x in one.split(",") if x]
+                r[f"{side}_scorecard_ids_json"], r[f"{side}_scorecard_id"] = json.dumps(ids), ids[0]
+    elif table == "candidate":
+        diff = ctx["diffs"].get(r.get("candidate_id"))
+        if not r.get("tables_json") and diff:
+            try:
+                tables = json.loads(diff)["tables"]
+                r["tables_json"] = json.dumps(tables, sort_keys=True)
+            except (ValueError, KeyError, TypeError):
+                pass
+    elif table == "set_meta":
+        r["set_json"] = convert_set_json(r.get("set_json"), r.get("target") or "")
+    return r
+
+
+def convert_set_json(text: str | None, target: str) -> str:
+    meta = set_store.loads(text) or {}
+    if not isinstance(meta, dict) or not str(meta.get("truthPackage") or "").endswith("-opt"):
+        return text or ""
+    meta["truthPackage"] = record.HISTORY_PACKAGE
+    model = str(meta.get("truthModel") or "")
+    if model.startswith("truth/") and model.count("/") == 1 and target:
+        meta["truthModel"] = f"truth/{target}/{model[len('truth/'):]}"
+    return json.dumps(meta, ensure_ascii=False)
+
+
+def fill_commands(rows: list[dict]) -> None:
+    """A step with no `command`: a command when the step before it has the same task."""
+    by_seq: dict[tuple, str] = {}
+    for r in rows:
+        by_seq.setdefault((r.get("workflow_run_id"), int(r.get("seq") or 0)), r.get("task") or "")
+    for r in rows:
+        if r.get("command") in (None, ""):
+            before = by_seq.get((r.get("workflow_run_id"), int(r.get("seq") or 0) - 1))
+            r["command"] = "true" if before is not None and before == r.get("task") else "false"
+
+
+def row_key(table: str, r: dict) -> str:
+    keys = record.SCHEMA[table][0]
+    key = "|".join(str(r.get(k) or "") for k in keys)
+    if table in record.CONTENT_TABLES:
+        key += "|" + r["content_sha"][:16]
+    return key
+
+
+# ------------------------------------------------------------------ answers as values
+
+# An answer row's outcome as a verdict's status (score_answer.verdict).
+ANSWER_STATUS = {"pass": "pass", "fail": "fail", "near": "near", "unsure": "near"}
+
+
+def _num(v: str | None, kind=float):
+    return None if v in (None, "") else kind(float(v)) if kind is int else kind(v)
+
+
+def _bool(v: str | None) -> bool | None:
+    return None if v in (None, "") else str(v).lower() == "true"
+
+
+def answer_values(run_id: str, answers: list[dict], needs: list[dict], m: dict) -> dict[str, list[dict]]:
+    """One run's answer and retrieval_need rows as the values that hold them
+    now: a Measurement (each answer's result as its item), a Scorer and a
+    Scorecard (a verdict per answer, with what search delivered and each
+    need). Read back, they give the answer and retrieval_need rows' facts.
+    What an old row never held stays empty: the question, the judge's own
+    word on the golden (read back from whether it counts and was doubted), and
+    the judge's cost apart from the answerer's (the row held their sum)."""
+    from boxes import score_answer, values
+    by_q: dict[str, list[dict]] = {}
+    for n in needs:
+        by_q.setdefault(n.get("qid") or "", []).append(
+            {"need": n.get("need"), "kind": n.get("kind"), "found": _bool(n.get("found")),
+             "delivery": n.get("delivery") or "", "miss_reason": n.get("miss_reason") or "",
+             "unmeasured": bool(_bool(n.get("unmeasured")))})
+    items, verdicts = [], []
+    for a in answers:
+        q = a["qid"]
+        items.append({"qid": q, "request": {"question": None, "settings": {}}, "latency_s": _num(a.get("seconds")),
+                      "error": None, "event": {
+                          "qid": q, "answer_text": a.get("answer_text") or "", "final_query": a.get("final_query") or None,
+                          "wall_seconds": _num(a.get("seconds")), "num_turns": _num(a.get("turns"), int),
+                          "host_tool_uses": _num(a.get("tool_calls"), int), "cost_usd": _num(a.get("cost_usd")),
+                          "input_tokens": _num(a.get("input_tokens"), int),
+                          "output_tokens": _num(a.get("output_tokens"), int)}})
+        outcome, counts, doubted = a.get("outcome") or "none", _bool(a.get("counts")) is not False, bool(_bool(a.get("doubted")))
+        status = ANSWER_STATUS.get(outcome, score_answer.UNDECIDED)
+        verdicts.append({
+            "qid": q, "status": status,
+            "score": None if status == score_answer.UNDECIDED else 1.0 if status == "pass" else 0.0,
+            "verdict": a.get("verdict") or None, "reason": a.get("judge_reason") or None,
+            "judge_doubt": "verified_wrong" if not counts else "suspect" if doubted else None,
+            "doubted": doubted, "must_not_use": [], "split": a.get("split") or None, "tags": [],
+            "judge": {"scorer": a.get("scorer") or "", "judge_votes": a.get("judge_votes") or None,
+                      "judge_agree": _bool(a.get("judge_agree")),
+                      "model_gap": [x for x in (a.get("model_gap") or "").split("; ") if x]},
+            "outcome": outcome, "counts": counts, "golden_revision": a.get("golden_revision") or None,
+            "no_golden": bool(_bool(a.get("no_golden"))),
+            "search": {"entities_required": a.get("entities_required") or None,
+                       "entities_delivered": a.get("entities_delivered") or None,
+                       "retrieval": a.get("retrieval") or None, "retrieval_recall": _num(a.get("retrieval_recall")),
+                       "retrieval_recall_exact": _num(a.get("retrieval_recall_exact")),
+                       "retrieval_needed": _num(a.get("retrieval_needed"), int),
+                       "retrieval_found": _num(a.get("retrieval_found"), int)},
+            "need_rows": by_q.get(q, [])})
+    ms = values.Measurement(instrument="answer", workload_id="", subject_id="",
+                            search_mode=m.get("retrieval_mode") or "", started_at=m.get("started_at") or "",
+                            ended_at=m.get("ended_at") or "", finished=(m.get("status") or "complete") == "complete",
+                            items=items, settings={"run": run_id, "converted": True})
+    by = values.Scorer(instrument="answer", settings={"judgeModel": m.get("judge_model") or None, "converted": True})
+    sc = values.Scorecard(instrument="answer", measurement_id=ms.id, golden_id="", workload_id="",
+                          workload_version=m.get("set_sha") or "", subject_id="", search_mode=ms.search_mode,
+                          statuses=list(score_answer.STATUSES), items=verdicts,
+                          totals=score_answer.totals(verdicts, {}), at=m.get("ended_at") or "", scorer_id=by.id)
+    base = {"workflow_run_id": m.get("workflow_run_id") or "", "target": m.get("target") or ""}
+    j = json.dumps
+    return {
+        "measurement_item": [{**base, "run_id": run_id, "qid": it["qid"], "seq": n, "latency_s": it["latency_s"],
+                              "error": None, "request_json": j(it["request"], sort_keys=True),
+                              "event_json": j(it["event"], sort_keys=True, ensure_ascii=False)}
+                             for n, it in enumerate(items, 1)],
+        "scorer": [{**base, "scorer_id": by.id, "instrument": "answer", "judge_model": m.get("judge_model") or "",
+                    "settings_json": j(by.settings, sort_keys=True), "at": m.get("ended_at") or ""}],
+        "scorecard": [{**base, "scorecard_id": sc.id, "measurement_id": ms.id, "instrument": "answer",
+                       "workload_version": sc.workload_version, "search_mode": sc.search_mode,
+                       "statuses_json": j(sc.statuses), "totals_json": j(sc.totals, sort_keys=True),
+                       "items": len(verdicts), "at": sc.at, "scorer_id": by.id}],
+        "verdict": [{**base, "scorecard_id": sc.id, "measurement_id": ms.id, "instrument": "answer",
+                     "qid": v["qid"], "seq": n, "status": v["status"], "score": v["score"],
+                     "flags": "doubted" if v["doubted"] else "",
+                     "detail_json": j({k: x for k, x in v.items() if k not in ("qid", "status", "score")},
+                                      sort_keys=True, ensure_ascii=False)}
+                    for n, v in enumerate(verdicts, 1)],
+        "search_need": [{**base, "scorecard_id": sc.id, "measurement_id": ms.id, "qid": v["qid"], **n}
+                        for v in verdicts for n in v["need_rows"]],
+        "_measurement_id": [{"id": ms.id}]}
+
+
+def replay_values(run_id: str, timings: list[dict], calls: list[dict], m: dict) -> dict[str, list[dict]]:
+    """One replay's timing and timing_call rows as the Measurement that holds
+    them now: each query's replay row as its item, its calls in order as the
+    row's call log. Read back (history_model's timing views), they give the
+    old rows' facts. What an old row never held stays out: the rows it
+    returned, the rest of the server's path report, and the base replay it
+    was compared with, so no Scorecard is made of it."""
+    from boxes import values
+    by_q: dict[str, list[dict]] = {}
+    for c in sorted(calls, key=lambda c: int(c.get("seq") or 0)):
+        by_q.setdefault(c.get("query_id") or "", []).append({k: v for k, v in {
+            "role": c.get("role") or None, "start": c.get("started_at") or None, "end": c.get("ended_at") or None,
+            "ms": _num(c.get("ms")), "round_trip_ms": _num(c.get("round_trip_ms")),
+            "correlation_id": c.get("correlation_id") or None, "bytes": _num(c.get("bytes"), int),
+            "error": bool(c.get("error")), "error_text": c.get("error") or None,
+            "table_id": c.get("table_id") or None, "tier": c.get("tier") or None}.items()})
+    items = []
+    for t in timings:
+        q = t.get("query_id") or ""
+        sb = {k: t.get(c) for k, c in (("tableId", "table_id"), ("tier", "served_tier"), ("mode", "served_mode"),
+                                       ("measuredOn", "measured_on"), ("dataAsOf", "data_as_of")) if t.get(c)}
+        ev = {"qid": q, "query": t.get("query_text") or None, "source": t.get("source_name") or None,
+              "count": _num(t.get("times_run")), "median_ms": _num(t.get("median_ms")),
+              "max_ms": _num(t.get("max_ms")), "min_ms": _num(t.get("min_ms")),
+              "served_from": [x for x in (t.get("served_from") or "").split(",") if x],
+              "query_cost_bytes": _num(t.get("bytes"), int), "rows_sha": t.get("rows_sha") or None,
+              "error": t.get("error") or None, "served_by": sb, "ran_on": t.get("engine") or None,
+              "tags": [x for x in (t.get("tags") or "").split(",") if x],
+              "served_by_stable": _bool(t.get("served_by_stable")), "as_of_form": t.get("as_of_form") or None,
+              "skipped": json.loads(t["skipped"]) if t.get("skipped") else [],
+              "error_reason": t.get("error_reason") or None, "call_log": by_q.get(q, [])}
+        if _bool(t.get("stable")) is not None:
+            ev["unstable_rows"] = not _bool(t.get("stable"))
+        ms = ev["median_ms"]
+        items.append({"qid": q, "request": {"qid": q, "query": ev["query"], "count": ev["count"]},
+                      "latency_s": None if ms is None else round(ms / 1000, 4), "error": ev["error"], "event": ev})
+    ms_ = values.Measurement(instrument="replay", workload_id="", subject_id="", search_mode="",
+                             started_at=m.get("started_at") or "", ended_at=m.get("ended_at") or "",
+                             finished=(m.get("status") or "complete") == "complete", items=items,
+                             settings={"run": run_id, "converted": True})
+    first = timings[0] if timings else {}
+    base = {"workflow_run_id": m.get("workflow_run_id") or first.get("workflow_run_id") or "",
+            "target": m.get("target") or first.get("target") or ""}
+    j = json.dumps
+    return {
+        "measurement_item": [{**base, "run_id": run_id, "qid": it["qid"], "seq": n, "latency_s": it["latency_s"],
+                              "error": it["error"], "request_json": j(it["request"], sort_keys=True),
+                              "event_json": j(it["event"], sort_keys=True, ensure_ascii=False)}
+                             for n, it in enumerate(items, 1)],
+        "_measurement_id": [{"id": ms_.id}]}
+
+
+def decision_values(rows: list[dict]) -> tuple[str, str, dict[str, list[dict]]]:
+    """One R decision's decision_question rows as what holds them now: a
+    pooled Comparison whose items are the questions' tries on each side, and
+    the decision's reading of each question (role, moved, flip) as JSON.
+    Returns (the comparison's id, that JSON, the rows to write)."""
+    from boxes import compare_rules, values
+
+    def n(x: Any) -> int:
+        return int(float(x)) if x not in (None, "") else 0
+    items, reading = [], []
+    for r in rows:
+        r = convert_row("decision_question", dict(r), {})
+        bt, ct = n(r.get("base_attempts")), n(r.get("candidate_attempts"))
+        bp, cp = bt - n(r.get("base_failed")), ct - n(r.get("candidate_failed"))
+        bf, cf = n(r.get("base_fails")), n(r.get("candidate_fails"))
+        way = ("set_aside" if r.get("role") == "set_aside" else
+               ("same" if not bt and not ct else "undecided") if not bt or not ct else
+               compare_rules.moved((bp, bf, bt), (cp, cf, ct)) or "same")
+        items.append({"qid": r["qid"], "base_status": None, "candidate_status": None,
+                      "base_score": bp / bt if bt else None, "candidate_score": cp / ct if ct else None,
+                      "moved": way, "split": r.get("split") or None, "tags": [],
+                      "base_tries": bt, "base_passes": bp, "base_measured": None, "base_doubted": None,
+                      "candidate_tries": ct, "candidate_passes": cp, "candidate_measured": None,
+                      "candidate_doubted": None, "base_fails": bf, "candidate_fails": cf})
+        reading.append({"qid": r["qid"], "role": r.get("role") or "other", "moved": r.get("moved") or "",
+                        "flip": r.get("flip") or "", "flip_title": r.get("flip_title") or None})
+    c = values.Comparison(instrument="answer", workload_version="", search_mode="", base_scorecard_id="",
+                          candidate_scorecard_id="", base_subject_id="", candidate_subject_id="", items=items,
+                          base_totals={"converted": True}, candidate_totals={"converted": True})
+    base = {"workflow_run_id": rows[0].get("workflow_run_id") or "", "target": rows[0].get("target") or ""}
+    count = {w: sum(1 for i in items if i["moved"] == w) for w in ("gained", "lost", "same", "undecided", "set_aside")}
+    j = json.dumps
+    return c.id, j(reading), {
+        "comparison": [{**base, "comparison_id": c.id, "instrument": "answer", **count,
+                        "base_totals_json": j(c.base_totals), "candidate_totals_json": j(c.candidate_totals)}],
+        "comparison_item": [{**base, "comparison_id": c.id, "seq": k,
+                             **{x: j(v) if isinstance(v, list) else v for x, v in i.items()}}
+                            for k, i in enumerate(items, 1)]}
+
+
+CHECK_INTS = ("cases", "unscored", "no_golden", "doubted", "compared", "flips", "run_failed_flips",
+              "passed_a", "passed_b")
+
+
+def check_values(check: dict, runs: list[dict], splits: list[dict]) -> dict:
+    """One old check row, with its check_run and check_split rows, as the
+    stored Check's row. An old check never held the Scorecards it compared, so
+    it names no Comparison."""
+    from boxes import store, values
+    nums = {**{k: int(float(check[k])) for k in CHECK_INTS if check.get(k) not in (None, "")},
+            **{k: float(check[k]) for k in ("flip_low", "flip_high") if check.get(k) not in (None, "")}}
+    side_runs = {s: [r["run_id"] for r in sorted((x for x in runs if x.get("side") == s),
+                                                 key=lambda x: int(float(x.get("position") or 0)))]
+                 for s in ("a", "b")}
+    sp: dict[str, dict] = {}
+    for r in splits:
+        sp.setdefault(r["side"], {})[r["split"]] = {
+            "passed": _num(r.get("passed"), int), "scored": _num(r.get("scored"), int),
+            "low": _num(r.get("low")), "high": _num(r.get("high"))}
+    k = values.Check(comparison_id="", result=(check.get("verdict") or "").lower(),
+                     reasons=[x for x in (check.get("failed_test") or "").split(",") if x], numbers=nums,
+                     splits=sp, runs=side_runs, at=check.get("at") or "")
+    return {**{c: check.get(c) or "" for c in ("workflow_run_id", "target", "check_n", "role", "candidate_id")},
+            "check_id": k.id, "comparison_id": "", "result": k.result, "reasons": ",".join(k.reasons),
+            "at": k.at, **{n: nums.get(n) for n in store.Store.CHECK_NUMBERS},
+            "splits_json": json.dumps(k.splits, sort_keys=True), "runs_json": json.dumps(k.runs, sort_keys=True)}
+
+
+def flip_value(r: dict) -> dict:
+    """One old flip row as the flip classifier's Finding about that pair. An
+    old row never named the Scorecards of the two tries."""
+    from boxes import values
+    f = values.Finding(instrument="answer", scorecard_id="", measurement_id="", need="", cause=r.get("cause") or "",
+                       code="flip", owner=diagnose_rules.flip_owner(r.get("cause")),
+                       items=[{"qid": r["qid"], "split": r.get("split") or None, "verdict_a": r.get("verdict_a") or None,
+                               "verdict_b": r.get("verdict_b") or None, "run_a": r["run_a"], "run_b": r["run_b"],
+                               "scorecard_a": "", "dimension": r.get("dimension") or "",
+                               "check_n": _num(r.get("check_n"), int)}], model={})
+    return {"finding_id": f.id, "workflow_run_id": r.get("workflow_run_id") or "", "target": r.get("target") or "",
+            "scorecard_id": "", "measurement_id": "", "instrument": "answer", "need": "", "cause": f.cause,
+            "code": "flip", "owner": f.owner, "items": 1, "qids": r["qid"],
+            "items_json": json.dumps(f.items, sort_keys=True, ensure_ascii=False), "model_json": "{}", "at": ""}
+
+
+def sibling(f: pathlib.Path, table: str) -> pathlib.Path:
+    """Where `table`'s file of the same batch goes: beside a flat batch file,
+    or in its own folder of local storage, under the same name."""
+    if f.stem.startswith(record.PREFIX):
+        return f.with_name(record.PREFIX + table + f.stem[len(record.PREFIX) + len(record.table_of(f) or ""):] + ".csv")
+    return f.parent.parent / table / f.name
+
+
+# ------------------------------------------------------------------ the folder
+
+def read_csv(f: pathlib.Path) -> tuple[list[str], list[dict]]:
+    with f.open(newline="") as fh:
+        rd = csv.DictReader(fh)
+        return list(rd.fieldnames or []), list(rd)
+
+
+# Tables the record no longer has: an answer run's answers and needs are its
+# Measurement and Scorecard now (answer_values), a replay's timings and calls
+# its Measurement (replay_values), and the questions a decision read its
+# Comparison and its own reading of each (decision_values).
+DROPPED = ("answer", "retrieval_need", "timing", "timing_call", "decision_question", "check_run", "check_split",
+           "flip")
+
+
+def dropped_table(f: pathlib.Path) -> str | None:
+    """A file of a dropped table: `opt_<table>__<batch>.csv`, or `<table>/<file>.csv` in local storage."""
+    stem = f.stem
+    if stem.startswith(record.PREFIX) and "__" in stem and stem[len(record.PREFIX):].split("__", 1)[0] in DROPPED:
+        return stem[len(record.PREFIX):].split("__", 1)[0]
+    return f.parent.name if f.parent.name in DROPPED and f.suffix == ".csv" else None
+
+
+def convert_rows(folder: pathlib.Path, runs: pathlib.Path | None, dry: bool) -> dict[str, Any]:
+    dropped = sorted(f for f in folder.rglob("*.csv") if not f.name.startswith(".") and dropped_table(f))
+    files = sorted(f for f in folder.rglob("*.csv") if not f.name.startswith(".") and record.table_of(f))
+    data = {f: (record.table_of(f), *read_csv(f)) for f in files}
+    gone = {f: (dropped_table(f), *read_csv(f)) for f in dropped}
+    new_files: dict[pathlib.Path, tuple[str, list[dict]]] = {}
+    # A check row with no check_id is the old check: it and its check_run and
+    # check_split rows become the stored Check (check_values).
+    for f in [f for f, (t, head, _) in data.items() if t == "check" and "check_id" not in head]:
+        gone[f] = data.pop(f)
+        dropped.append(f)
+        new_files[f] = ("check", [])
+    stale = {f for f, (t, head, _) in data.items() if head != record.columns(t)} | set(dropped)
+    if not files and not dropped:
+        raise SystemExit(f"Refused: no record CSV under {folder}. Fix: name the folder that holds "
+                         f"<table>/*.csv or opt_<table>__*.csv.")
+    if not stale:
+        raise SystemExit(f"Refused: {folder} is already in the go-forward shape: every file has the columns "
+                         f"record.SCHEMA names. Nothing to convert.")
+    ctx: dict[str, Any] = {"issues": {}, "unsure": {}, "diffs": {}}
+    for f, (t, _, rows) in [*data.items(), *gone.items()]:
+        for r in rows:
+            if t == "answer" and r.get("verdict") == "needs_human":
+                ctx["unsure"][(r.get("run_id"), r.get("qid"), r.get("attempt"))] = True
+            if t == "model_edit" and r.get("diff"):
+                ctx["diffs"][r.get("candidate_id") or r.get("edit_id")] = r["diff"]
+    if runs and runs.is_dir():
+        for ev in [*runs.rglob("events.jsonl"), *runs.rglob("findings.jsonl")]:
+            for e in read_jsonl(ev):
+                if e.get("kind") == "issue":
+                    ctx["issues"][(ev.parent.name, e.get("issue_id"))] = e
+    # The answer runs measured before their measurements were values: each
+    # becomes a Measurement and a Scorecard (answer_values), written beside it.
+    answer_files: dict[str, list] = {}
+    replay_files: dict[str, list] = {}
+    decided_files: dict[tuple[str, str], list] = {}
+    checked: dict[tuple[str, str], dict[str, list]] = {}
+    for f, (t, _, rows) in gone.items():
+        for r in rows:
+            if t in ("check", "check_run", "check_split", "flip"):
+                checked.setdefault((r.get("workflow_run_id") or "", str(r.get("check_n"))), {}).setdefault(
+                    t, []).append((f, r))
+                continue
+            if t == "decision_question":
+                decided_files.setdefault((r.get("candidate_id") or "", str(r.get("round"))), []).append((f, r))
+                continue
+            (replay_files if t in ("timing", "timing_call") else answer_files).setdefault(
+                r.get("run_id") or "", []).append((f, t, r))
+    framed = {r.get("run_id") for f, (t, _, rows) in data.items() if t == "measurement" for r in rows
+              if r.get("measurement_id")}
+    meas = {r.get("run_id"): r for f, (t, _, rows) in data.items() if t == "measurement" for r in rows}
+    ctx["answer_runs"] = {}
+    for rid, got in answer_files.items():
+        # Converted first: the values hold the answer as the answer table now reads it.
+        answers = [convert_answer({k: v for k, v in r.items() if k != "key"}) for _, t, r in got if t == "answer"]
+        if rid in framed or not answers:
+            continue
+        made = answer_values(rid, answers, [r for _, t, r in got if t == "retrieval_need"], meas.get(rid) or {})
+        ctx["answer_runs"][rid] = made.pop("_measurement_id")[0]["id"]
+        home = next(f for f, t, _ in got if t == "answer")
+        for t, rows in made.items():
+            if rows:
+                # Runs whose answers shared a batch share its files.
+                new_files.setdefault(sibling(home, t), (t, []))[1].extend(rows)
+    # The replays recorded before their measurements were values: each
+    # becomes a Measurement (replay_values), written beside it.
+    ctx["replay_runs"] = {}
+    for rid, got in replay_files.items():
+        timings = [r for _, t, r in got if t == "timing"]
+        if rid in framed or not timings:
+            continue
+        made = replay_values(rid, timings, [r for _, t, r in got if t == "timing_call"], meas.get(rid) or {})
+        ctx["replay_runs"][rid] = made.pop("_measurement_id")[0]["id"]
+        home = next(f for f, t, _ in got if t == "timing")
+        for t, rows in made.items():
+            new_files.setdefault(sibling(home, t), (t, []))[1].extend(rows)
+    # The decisions recorded before their questions were values: each
+    # becomes a Comparison and the decision's reading of each question.
+    ctx["decided"] = {}
+    for k, got in decided_files.items():
+        cid, reading, made = decision_values([r for _, r in got])
+        ctx["decided"][k] = (cid, reading)
+        for t, rows in made.items():
+            new_files.setdefault(sibling(got[0][0], t), (t, []))[1].extend(rows)
+    # The checks recorded before a check was a value: each becomes its Check,
+    # and each flip the classifier's Finding about that pair.
+    for got in checked.values():
+        for f, r in got.get("check", []):
+            new_files.setdefault(f, ("check", []))[1].append(check_values(
+                r, [x for _, x in got.get("check_run", [])], [x for _, x in got.get("check_split", [])]))
+        for f, r in got.get("flip", []):
+            new_files.setdefault(sibling(f, "finding"), ("finding", []))[1].append(flip_value(r))
+    changed: dict[str, int] = {}
+    shas: dict[str, str] = {}
+    # Cases and goldens first: their new hashes are what the other tables name.
+    order = sorted(data, key=lambda f: data[f][0] not in record.CONTENT_TABLES)
+    out = {}
+    for f in order:
+        t, head, rows = data[f]
+        new_rows = []
+        for r in rows:
+            before = dict(r)
+            r = {k: v for k, v in r.items() if k != "key"}
+            r = convert_row(t, r, ctx)
+            if t in record.CONTENT_TABLES:
+                old = r.get("content_sha") or ""
+                r["content_sha"] = record.content_sha({k: r.get(k) for k in record.columns(t)[1:]})
+                if old and old != r["content_sha"]:
+                    shas[old] = r["content_sha"]
+            new_rows.append(r)
+            if {k: v for k, v in r.items() if k in before} != {k: v for k, v in before.items() if k in r}:
+                changed[t] = changed.get(t, 0) + 1
+        if t == "step":
+            fill_commands(new_rows)
+        out[f] = (t, new_rows)
+    for f, (t, rows) in out.items():
+        for r in rows:
+            for col in ("case_sha", "golden_sha"):
+                if r.get(col) in shas:
+                    r[col] = shas[r[col]]
+            r["key"] = row_key(t, r)
+        if not dry:
+            record.write_csv(f, record.columns(t), rows)
+    for f, (t, rows) in new_files.items():
+        for r in rows:
+            r["key"] = row_key(t, r)
+        changed[t] = changed.get(t, 0) + len(rows)
+        if not dry:
+            f.parent.mkdir(parents=True, exist_ok=True)
+            record.write_csv(f, record.columns(t), rows)
+    for f in dropped:
+        name = gone[f][0]
+        changed[f"{name} (dropped)"] = changed.get(f"{name} (dropped)", 0) + len(gone[f][2])
+        if not dry and f not in new_files:  # an old check file is written over by its Check
+            f.unlink()
+            if f.parent.name in DROPPED and not any(f.parent.iterdir()):
+                f.parent.rmdir()
+    return {"files": len(files), "stale_files": len(stale), "rows_changed": changed, "hashes": shas}
+
+
+def read_jsonl(p: pathlib.Path) -> list[dict]:
+    return [json.loads(l) for l in p.read_text().splitlines() if l.strip()]
+
+
+def write_jsonl(p: pathlib.Path, rows: list[dict]) -> None:
+    p.write_text("".join(json.dumps(r) + "\n" for r in rows))
+
+
+def convert_run(run: pathlib.Path, dry: bool) -> list[str]:
+    """One run folder: findings out of events.jsonl, old event shapes, Diagnose's run.json fields."""
+    said = []
+    ev = run / "events.jsonl"
+    events = read_jsonl(ev) if ev.is_file() else []
+    keep, findings = [], []
+    for e in events:
+        if e.get("kind") == "gate":
+            e["kind"] = "acceptance_check"
+            said.append("gate event renamed acceptance_check")
+        for old, new in OLD_SCORE_FIELDS.items():
+            if old in e:
+                e[new] = e.pop(old)
+                said.append(f"{old} renamed {new}")
+        if isinstance(e.get("contaminated"), str) and e["contaminated"] in ("true", "false"):
+            e["contaminated"] = e["contaminated"] == "true"
+            said.append("contaminated string made a bool")
+        if e.get("kind") in ("issue", "issue_status"):
+            if e.get("kind") == "issue":
+                e["primary_code"] = OLD_CODES.get(e.get("primary_code"), e.get("primary_code"))
+                e["contributing_codes"] = [OLD_CODES.get(c, c) for c in e.get("contributing_codes") or []]
+            findings.append(e)
+        else:
+            keep.append(e)
+    meta_p = run / "run.json"
+    meta = json.loads(meta_p.read_text()) if meta_p.is_file() else {}
+    diag = {k: meta.pop(k) for k in ("diagnoserModel", "diagnoserManifest", "diagnoseCostUsd") if k in meta}
+    for d in meta.get("doubtedGoldens") or []:
+        if isinstance(d, dict) and "gold_status" in d:
+            d["judge_doubt"] = d.pop("gold_status")
+            said.append("doubtedGoldens: gold_status renamed judge_doubt")
+    if diag:
+        findings.append({"kind": "diagnoser", "model": diag.get("diagnoserModel") or "",
+                         "manifest": diag.get("diagnoserManifest"), "cost_usd": diag.get("diagnoseCostUsd")})
+    if findings:
+        said.append(f"{len(findings)} finding event(s) moved to findings.jsonl")
+    jc = run / "judge_check.json"
+    report = json.loads(jc.read_text()) if jc.is_file() else None
+    if report and any("stable" in x and "mixed" not in x for x in report.get("rows") or []):
+        for x in report["rows"]:
+            if "stable" in x and "mixed" not in x:
+                x["mixed"] = not x.pop("stable")
+        said.append("judge_check.json: stable read as mixed")
+    if said and not dry:
+        if events:
+            write_jsonl(ev, keep)
+        if findings:
+            fp = run / "findings.jsonl"
+            write_jsonl(fp, (read_jsonl(fp) if fp.is_file() else []) + findings)
+        if diag or any("doubtedGoldens" in x for x in said):
+            meta_p.write_text(json.dumps(meta, indent=2))
+        if report is not None and "judge_check.json: stable read as mixed" in said:
+            jc.write_text(json.dumps(report, indent=1) + "\n")
+    return sorted(set(said))
+
+
+def convert_set(set_dir: pathlib.Path, shas: dict[str, str], target: str, dry: bool) -> list[str]:
+    said = []
+    for p in (set_dir / "cases.jsonl", set_dir / "held-out" / "cases.jsonl"):
+        if not p.is_file():
+            continue
+        lines = p.read_text().splitlines()
+        out, n = [], 0
+        for line in lines:
+            if not line.strip():
+                out.append(line)
+                continue
+            c, was = json.loads(line), n
+            for k in ("caseSha", "goldenSha"):
+                if c.get(k) in shas:
+                    c[k], n = shas[c[k]], n + 1
+            # Only a line whose stamp moved is written again; the rest keep their bytes.
+            out.append(json.dumps(c, ensure_ascii=False) if n > was else line)
+        if n:
+            said.append(f"{p.relative_to(set_dir)}: {n} stamp(s) pointed at the new hashes")
+            if not dry:
+                p.write_text("\n".join(out) + "\n")
+    sj = set_dir / "set.json"
+    if sj.is_file():
+        new = convert_set_json(sj.read_text(), target)
+        if new != sj.read_text():
+            said.append("set.json: the old <target>-opt truth package renamed optimization")
+            if not dry:
+                sj.write_text(json.dumps(json.loads(new), indent=2) + "\n")
+    att = set_dir / "attempts.jsonl"
+    if att.is_file():
+        rows = read_jsonl(att)
+        n = sum(1 for r in rows if r.get("outcome") in OLD_OUTCOMES)
+        if n:
+            said.append(f"attempts.jsonl: {n} outcome(s) said in kept, dropped, undecided")
+            if not dry:
+                write_jsonl(att, [{**r, "outcome": OLD_OUTCOMES.get(r.get("outcome"), r.get("outcome"))} for r in rows])
+    return said
+
+
+def convert_routines(workdir: pathlib.Path, dry: bool) -> list[str]:
+    said = []
+    for p in sorted((workdir / "routines").glob("*.json")):
+        r = json.loads(p.read_text())
+        imp = r.get("improve") or {}
+        edits = imp.get("edits") or []
+        n = sum(1 for e in edits if e.get("outcome") in OLD_OUTCOMES) + ("accepted" in imp)
+        if not n:
+            continue
+        for e in edits:
+            e["outcome"] = OLD_OUTCOMES.get(e.get("outcome"), e.get("outcome"))
+        if "accepted" in imp:
+            imp["kept"] = imp.pop("accepted")
+        said.append(f"routines/{p.name}: {n} outcome word(s)")
+        if not dry:
+            p.write_text(json.dumps(r, indent=1) + "\n")
+    return said
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("rows", type=pathlib.Path, nargs="?",
+                    help="the record folder; leave it out to convert only --runs, --set or --workdir")
+    ap.add_argument("--set", dest="set_dir", type=pathlib.Path)
+    ap.add_argument("--runs", type=pathlib.Path, help="a folder of run folders")
+    ap.add_argument("--workdir", type=pathlib.Path)
+    ap.add_argument("--dry-run", action="store_true", help="say what would change, write nothing")
+    a = ap.parse_args(argv)
+    if not (a.rows or a.runs or a.set_dir or a.workdir):
+        ap.error("name a record folder, or --runs, --set or --workdir")
+    got: dict[str, Any] = {"hashes": {}}
+    targets: set = set()
+    if a.rows:
+        try:
+            got = convert_rows(a.rows, a.runs, a.dry_run)
+        except SystemExit as e:
+            print(e, file=sys.stderr)
+            return 1
+        verb = "would change" if a.dry_run else "changed"
+        print(f"{got['stale_files']} of {got['files']} file(s) had old columns; rows whose values it {verb}, by table:")
+        for t, n in sorted(got["rows_changed"].items()):
+            print(f"  {t}: {n}")
+        if got["hashes"]:
+            print(f"  {len(got['hashes'])} case or golden content hash(es) computed again; every row naming one follows")
+        targets = {r.get("target") for f in a.rows.rglob("*.csv") if record.table_of(f) == "set_meta"
+                   for r in read_csv(f)[1]} - {None, ""}
+    for run in sorted({p.parent for p in a.runs.rglob("run.json")} if a.runs else []):
+        for line in convert_run(run, a.dry_run):
+            print(f"  run {run.name}: {line}")
+    if a.set_dir:
+        for line in convert_set(a.set_dir, got["hashes"], next(iter(targets), ""), a.dry_run):
+            print(f"  set: {line}")
+    if a.workdir:
+        for line in convert_routines(a.workdir, a.dry_run):
+            print(f"  workdir: {line}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

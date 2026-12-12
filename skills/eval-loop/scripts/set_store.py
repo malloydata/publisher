@@ -8,33 +8,34 @@ directory (`cases.jsonl`, `gold/<qid>.json`, `set.json`, `slices.json`). This
 module turns one into the other, so the scripts stay as they are:
 
   rows_from_set(set_dir, target, ...)   a set directory -> rows to store
-  latest(rows)                          the highest revision per key
+  latest(rows)                          the highest revision per golden
   write_set(rows, set_dir)              stored rows -> a set directory
   dangling_hashes(rows)                 the hashes no stored case or golden row has
 
 Rules, each defined here once:
 
 - A row is never changed. A change is a new row with a higher `revision`;
-  readers take the highest revision per key, then the row written later
+  readers take the highest revision per golden, then the row written later
   (`at`). A `case` or `golden` row carries `content_sha` (record.py), so a
   review settles the content it saw (`golden_sha`), not only a number.
-- A case's split is chosen once and never moves: a later revision keeps the
-  split of the first.
+- A case's split is chosen once, and may move only one way: from holdout or
+  test to working (`dev`), as a later revision (collect_rules.settled_split).
+  A later revision that moves it any other way keeps the split it had.
 - Only cases whose state is `selected` are measured. A `retired` case is
   kept and not measured. `record.py review` is the only writer of a change
   of state, as a new case revision.
-- A golden is stored `verified`, `provisional`, `needs_review` or `repaired`
-  (GOLDEN_STATUSES). A run scores it by its effective status
-  (`effective_status`): `verified`; or `needs_review` with an `accept` review
-  of that same revision, which reads as `verified`. `needs_review` with no
-  review is not scored; a `reject` reads as `invalid`, which is not scored
-  either. `invalid` is never stored: the stored row keeps `needs_review`.
-  `repaired` is a key an agent fixed during a run (`record.py repair`): it is
-  scored at once, and a review settles it the same way, `accept` to
-  `verified` and `reject` to `invalid`. `record.py review` is the only writer
-  of a review.
+- A golden carries one of golden_rules.STATUSES, the one list the files, the
+  importer and storage share (GOLDEN_STATUSES is that list). A run scores it
+  by its effective status (`effective_status`) when golden_rules.scorable says
+  so: `verified` or `repaired`. `needs_review` with an `accept` review of
+  that same revision reads as `verified`; a `reject` reads as `invalid`, and
+  the stored row keeps `needs_review`. A `needs_review` key records why in
+  `needsReviewBecause` (golden_rules.NEEDS_REVIEW_BECAUSE). `repaired` is a golden
+  an agent fixed during a run (`record.py repair`): it is scored at once, and
+  a review settles it the same way. `record.py review` is the only writer of
+  a review.
 
-- The keys of the holdout and test questions are not in the working copy.
+- The goldens of the holdout and test questions are not in the working copy.
   `write_set` moves them to `<set>/held-out/` (ledger.seal_set), and
   `rows_from_set` reads them back from there (ledger.read_cases).
 
@@ -60,7 +61,12 @@ import ledger  # noqa: E402
 # The case fields that have a column of their own. Every other field of a case
 # is kept whole in `extra_json`, so a set goes in and comes out the same.
 CASE_COLUMNS = {"qid": "qid", "question": "question", "questionSha": "question_sha",
-                "split": "split", "state": "state", "source": "source"}
+                "split": "split", "state": "state", "source": "source", "family": "family"}
+# The case's lists with a column each, comma-joined: its patterns and tags.
+CASE_LISTS = {"patterns": "patterns", "tags": "tags"}
+# The golden's fields with a column of their own besides its value and queries:
+# why it needs a review (golden_rules.NEEDS_REVIEW_BECAUSE) and how it was verified.
+GOLDEN_COLUMNS = {"needsReviewBecause": "needs_review_because", "verifiedBy": "verified_by"}
 # Never stored on the case: the golden has its own table, and the revisions
 # are columns.
 CASE_SKIP = {"golden", "goldenRevision", "caseRevision", "goldenSha", "caseSha"}
@@ -68,7 +74,13 @@ CASE_SKIP = {"golden", "goldenRevision", "caseRevision", "goldenSha", "caseSha"}
 # golden's own queries. The rest (truthRows, verifyRows) is `record_json`.
 RECORD_SKIP = {"qid", "truthQuery", "verifyQuery", "agreement", "derivedAt", "truthPackage"}
 CASE_STATES = ("selected", "retired")
-GOLDEN_STATUSES = ("verified", "provisional", "needs_review", "repaired")
+# The golden statuses and the split rule are Golden's and Collect's
+# (eval-loop's boxes/golden_rules.py and boxes/collect_rules.py).
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+from boxes import golden_rules  # noqa: E402
+from boxes.collect_rules import settled_split  # noqa: E402
+
+GOLDEN_STATUSES = golden_rules.STATUSES
 # The stored statuses a person's review settles. `repaired` is scored before
 # the review (an agent re-derived it, `record.py repair`); `needs_review` is not.
 REVIEWABLE = ("needs_review", "repaired")
@@ -111,31 +123,51 @@ def read_jsonl(path: pathlib.Path) -> list[dict]:
 
 
 def read_cases(set_dir: pathlib.Path) -> list[dict]:
-    """The set's cases with every key in place, the sealed held-out keys
+    """The set's cases with every golden in place, the sealed held-out goldens
     included (ledger.read_cases)."""
     return ledger.read_cases(set_dir)
 
 
 # ---------------------------------------------------------------- set -> rows
 
+def joined(qid: str, field: str, values: Any) -> str:
+    """A case's list as its column holds it, comma-joined; refused when a value holds a comma."""
+    values = list(values or [])
+    bad = [str(v) for v in values if "," in str(v)]
+    if bad:
+        raise ValueError(f"Invalid {field} on '{qid}': expected values with no comma, got {bad[0]!r}. "
+                         f"Fix: write it without a comma.")
+    return ",".join(str(v) for v in values)
+
+
 def case_row(c: dict, target: str, wf: str, at: str, state: str | None = None) -> dict:
     row = {col: c.get(field) for field, col in CASE_COLUMNS.items()}
+    row.update({col: joined(c.get("qid"), field, c.get(field)) for field, col in CASE_LISTS.items()})
     row["state"] = state or c.get("state") or "selected"
-    extra = {k: v for k, v in c.items() if k not in CASE_COLUMNS and k not in CASE_SKIP}
+    extra = {k: v for k, v in c.items() if k not in CASE_COLUMNS and k not in CASE_LISTS and k not in CASE_SKIP}
     return {**row, "target": target, "workflow_run_id": wf, "at": at,
             "revision": int(c.get("caseRevision") or 1), "extra_json": dumps(extra) if extra else ""}
 
 
 def golden_row(c: dict, record: dict | None, target: str, wf: str, at: str,
-               status: str | None = None) -> dict | None:
+               status: str | None = None, because: str | None = None) -> dict | None:
+    """The golden's row. `status` overrides the one it carries; `because`,
+    with `needs_review`, is why (golden_rules.NEEDS_REVIEW_BECAUSE), kept in
+    its own column so a reader does not have to work it out."""
     g = c.get("golden")
     if not isinstance(g, dict):
         return None
     ver = dict(g.get("verification") or {})
     verify_query = ver.pop("verifyQuery", None)
-    rest = {k: v for k, v in g.items() if k not in ("kind", "status", "value", "canonicalQuery", "verification")}
+    rest = {k: v for k, v in g.items()
+            if k not in ("kind", "status", "value", "canonicalQuery", "verification", *GOLDEN_COLUMNS)}
     if ver:
         rest["verification"] = ver
+    if because and (status or g.get("status")) == "needs_review":
+        if because not in golden_rules.NEEDS_REVIEW_BECAUSE:
+            raise ValueError(f"Invalid needsReviewBecause on '{c.get('qid')}': expected one of "
+                             f"{', '.join(golden_rules.NEEDS_REVIEW_BECAUSE)}, got {because!r}.")
+    because = because if because and (status or g.get("status")) == "needs_review" else g.get("needsReviewBecause")
     rec = record or {}
     agreement = rec.get("agreement") or {}
     rows = {k: v for k, v in rec.items() if k not in RECORD_SKIP}
@@ -149,16 +181,18 @@ def golden_row(c: dict, record: dict | None, target: str, wf: str, at: str,
             "canonical_query": g.get("canonicalQuery") or "", "verify_query": verify_query or "",
             "agree": agreement.get("agree") if agreement else None,
             "agreement_note": agreement.get("note") or "", "derived_at": rec.get("derivedAt") or "",
-            # A key derived from live data is true as of the moment it was derived.
+            # A golden derived from live data is true as of the moment it was derived.
             "data_as_of": rec.get("dataAsOf") or rec.get("derivedAt") or "", "truth_package": rec.get("truthPackage") or "",
+            "needs_review_because": because or "", "verified_by": g.get("verifiedBy") or "",
             "golden_json": dumps(rest) if rest else "", "record_json": dumps(rows) if record else ""}
 
 
 def rows_from_set(set_dir: pathlib.Path, target: str, wf: str, at: str,
                   only: Iterable[str] | None = None, statuses: dict[str, str] | None = None,
-                  meta: bool = True) -> dict[str, list[dict]]:
+                  meta: bool = True, because: dict[str, str] | None = None) -> dict[str, list[dict]]:
     """Rows for every case in the set (or `only` these qids). `statuses` maps
-    a qid to the golden status to store, over the one the case carries."""
+    a qid to the golden status to store, over the one the case carries;
+    `because` a qid stored `needs_review` to why."""
     keep = set(only) if only is not None else None
     out: dict[str, list[dict]] = {"case": [], "golden": [], "set_meta": []}
     for c in read_cases(set_dir):
@@ -167,7 +201,7 @@ def rows_from_set(set_dir: pathlib.Path, target: str, wf: str, at: str,
         out["case"].append(case_row(c, target, wf, at))
         rec_path = ledger.gold_record(set_dir, c["qid"])
         rec = json.loads(rec_path.read_text()) if rec_path.is_file() else None
-        g = golden_row(c, rec, target, wf, at, (statuses or {}).get(c["qid"]))
+        g = golden_row(c, rec, target, wf, at, (statuses or {}).get(c["qid"]), (because or {}).get(c["qid"]))
         if g:
             out["golden"].append(g)
     sj = set_dir / "set.json"
@@ -178,7 +212,7 @@ def rows_from_set(set_dir: pathlib.Path, target: str, wf: str, at: str,
 
 
 # What makes two stored rows of a case or a golden the same row; the rest
-# (when and by which run it was written, its revision, its key) does not.
+# (when and by which run it was written, its revision, its golden) does not.
 ROW_IDENTITY_SKIP = ("at", "workflow_run_id", "revision", "key", "batch", "content_sha")
 
 
@@ -192,7 +226,7 @@ def same_row(x: dict, y: dict) -> bool:
 
 def set_behind(set_dir: pathlib.Path, target: str, stored: dict[str, list[dict]]) -> list[dict]:
     """The questions whose case or golden in the set directory is older than
-    the newest one stored, so a run on it would score against a key a person
+    the newest one stored, so a run on it would score against a golden a person
     or a repair has since replaced.
 
     `stored` maps `case` and `golden` to their stored rows (dicts, as any
@@ -218,7 +252,7 @@ def set_behind(set_dir: pathlib.Path, target: str, stored: dict[str, list[dict]]
         st = (c.get("golden") or {}).get("status") if isinstance(c.get("golden"), dict) else None
         rec_path = ledger.gold_record(set_dir, c["qid"])
         rec = json.loads(rec_path.read_text()) if rec_path.is_file() else None
-        # A pulled set carries a reviewed key's effective status (`invalid`),
+        # A pulled set carries a reviewed golden's effective status (`invalid`),
         # which is never stored: that row is compared by its goldenSha stamp.
         # No status at all is golden_row's own default, as storage wrote it.
         g = golden_row(c, rec, target, "", "", st if st in GOLDEN_STATUSES or not st else "needs_review")
@@ -249,7 +283,7 @@ def set_behind(set_dir: pathlib.Path, target: str, stored: dict[str, list[dict]]
 # ---------------------------------------------------------------- rows -> set
 
 def latest(rows: Iterable[dict], keys: tuple[str, ...] = ("target", "qid")) -> dict[tuple, dict]:
-    """The highest revision per key. On a tie the row written later (`at`,
+    """The highest revision per golden. On a tie the row written later (`at`,
     when both rows carry one) wins, else the row read later, so the order
     rows were loaded in does not decide between two contents
     (history_model.raw_sql reads the same way)."""
@@ -267,13 +301,16 @@ def latest(rows: Iterable[dict], keys: tuple[str, ...] = ("target", "qid")) -> d
 
 
 def first_split(rows: Iterable[dict]) -> dict[tuple, str]:
-    """The split of each case's lowest revision: a split never moves."""
-    first: dict[tuple, dict] = {}
+    """Each case's split: its lowest revision's, then each later revision's
+    move collect_rules.may_move allows (only from holdout or test to
+    working). Any other move is ignored."""
+    by: dict[tuple, list[dict]] = {}
     for r in rows:
         k = (str(r.get("target") or ""), str(r.get("qid") or ""))
-        if r.get("split") and (k not in first or revision(r) < revision(first[k])):
-            first[k] = r
-    return {k: r["split"] for k, r in first.items()}
+        if r.get("split"):
+            by.setdefault(k, []).append(r)
+    return {k: settled_split(r["split"] for r in sorted(rs, key=lambda r: (revision(r), str(r.get("at") or ""))))
+            for k, rs in by.items()}
 
 
 def effective_status(g: dict, reviews: Iterable[dict]) -> str:
@@ -297,9 +334,12 @@ def to_case(c: dict, g: dict | None, reviews: list[dict], split: str | None) -> 
     if c.get("question_sha"):
         case["questionSha"] = c["question_sha"]
     case["split"] = split or c.get("split") or ""
-    for field in ("state", "source"):
+    for field in ("state", "source", "family"):
         if c.get(field):
             case[field] = c[field]
+    for field, col in CASE_LISTS.items():
+        if c.get(col):
+            case[field] = str(c[col]).split(",")
     case.update(loads(c.get("extra_json")) or {})
     case["caseRevision"] = revision(c)
     if c.get("content_sha"):
@@ -307,6 +347,7 @@ def to_case(c: dict, g: dict | None, reviews: list[dict], split: str | None) -> 
     if g:
         golden = {"kind": g.get("kind") or None, "status": effective_status(g, reviews)}
         golden.update(loads(g.get("golden_json")) or {})
+        golden.update({field: g[col] for field, col in GOLDEN_COLUMNS.items() if g.get(col)})
         if g.get("value_json") not in (None, ""):
             golden["value"] = loads(g["value_json"])
         if g.get("canonical_query"):
@@ -352,7 +393,7 @@ def dangling_hashes(rows: dict[str, list[dict]]) -> list[dict]:
     any reader gives them (record.py's CSVs, a DuckDB query); a table left out
     is read as empty. A `case_sha` must match the `content_sha` of a `case` row
     of the same target and qid, a `golden_sha` that of a `golden` row. An empty
-    hash names nothing and is not checked (an answer with no key).
+    hash names nothing and is not checked (an answer with no golden).
 
     Returns one dict per missing reference, sorted by target, qid and table:
     {"table", "column", "target", "qid", "sha", "by"}, where `by` is the
@@ -393,20 +434,6 @@ def halves(qids: list[str]) -> dict[str, dict[str, list[str]]]:
 # The package that holds every target's history and truth model, one per
 # environment. check_contamination.HISTORY_PACKAGE is the same name.
 HISTORY_PACKAGE = "optimization"
-
-
-def moved_truth(target: str, set_json: dict) -> dict:
-    """A set stored when each target had its own history package names
-    `<target>-opt` as its truthPackage, with the truth model under `truth/`.
-    That folder now lives in the one history package as `truth/<target>/`, so
-    read the old names as the new ones. Any other truthPackage is kept."""
-    if set_json.get("truthPackage") != f"{target}-opt":
-        return set_json
-    model = set_json.get("truthModel") or "truth.malloy"
-    rest = model[len("truth/"):] if model.startswith("truth/") else model
-    if not rest.startswith(f"{target}/"):
-        rest = f"{target}/{rest}"
-    return {**set_json, "truthPackage": HISTORY_PACKAGE, "truthModel": f"truth/{rest}"}
 
 
 def write_set(target: str, rows: dict[str, list[dict]], set_dir: pathlib.Path) -> dict[str, int]:
@@ -458,14 +485,14 @@ def write_set(target: str, rows: dict[str, list[dict]], set_dir: pathlib.Path) -
                 (gold / f"{c['qid']}.json").write_text(json.dumps(rec, indent=1, ensure_ascii=False) + "\n")
     (set_dir / "cases.jsonl").write_text("".join(json.dumps(c, ensure_ascii=False) + "\n" for c in out))
     (set_dir / NOT_SELECTED).write_text("".join(json.dumps(c, ensure_ascii=False) + "\n" for c in rest))
-    set_json = moved_truth(target, loads(next(iter(meta.values()))["set_json"]))
+    set_json = loads(next(iter(meta.values()))["set_json"])
     (set_dir / "set.json").write_text(json.dumps(set_json, indent=2, ensure_ascii=False) + "\n")
     # The set's own slices are not in storage, so they are kept: replacing them
     # with the hash halves lost every slice a person or run_store had named.
     # The halves are written only when the set has no slices.json yet.
     if not (set_dir / "slices.json").exists():
         (set_dir / "slices.json").write_text(json.dumps(halves([c["qid"] for c in out]), indent=1) + "\n")
-    # The holdout and test keys go to the sealed folder: the conductor reads
+    # The holdout and test goldens go to the sealed folder: the conductor reads
     # the working copy, and never those.
     ledger.seal_set(set_dir)
     return counts

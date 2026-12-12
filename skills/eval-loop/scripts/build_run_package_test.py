@@ -294,7 +294,7 @@ class RefusalsAndServing(unittest.TestCase):
 
     def test_with_no_truth_section_it_registers_nowhere(self):
         # Not a guessed truth port, and not the model server: the package
-        # holds the answer key, and the model server is the answerer's.
+        # holds the golden, and the model server is the answerer's.
         (self.run / "clusters.jsonl").write_text("")
         (self.sset / "eval.toml").write_text("[model]\nport = 4000\n")
         p = self.build("--out", str(self.tmp / "pkg"))
@@ -311,7 +311,7 @@ class RefusalsAndServing(unittest.TestCase):
         (self.sset / "eval.toml").write_text("[model]\nport = 4000\n")
         p = self.build("--out", str(self.tmp / "pkg"), "--on-model-server")
         self.assertEqual(p.returncode, 0, p.stderr)
-        self.assertIn("# this is the MODEL server: the package holds the answer key",
+        self.assertIn("# this is the MODEL server: the package holds the golden",
                       p.stdout)
         self.assertIn("curl -sS -X POST http://localhost:4000/api/v0/environments/"
                       "examples/packages", p.stdout)

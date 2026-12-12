@@ -12,6 +12,7 @@ import argparse
 import inspect
 import pathlib
 import sys
+import time
 import unittest
 import urllib.error
 from unittest import mock
@@ -21,6 +22,8 @@ sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE.parent.parent / "eval-answer" / "scripts"))
 import agent_harness as ah  # noqa: E402
 import run_baseline as rb  # noqa: E402
+from boxes import pin_rules  # noqa: E402
+from boxes import measure_answer as ma  # noqa: E402
 
 SKILLS_ROOT = HERE.parent.parent
 
@@ -36,9 +39,9 @@ def spawn_cmd(**kw) -> list[str]:
 
 def claude_cmd(**kw) -> list[str]:
     """The argv `run_baseline.claude` would exec."""
-    with mock.patch.object(rb, "run_cli",
+    with mock.patch.object(ah, "run_cli",
                            return_value=([], "", "", 1, 0.0)) as run:
-        rb.claude("q", str(HERE), "sonnet", **kw)
+        ah.claude("q", str(HERE), "sonnet", **kw)
     return run.call_args.args[0]
 
 
@@ -112,12 +115,12 @@ class TheFence(unittest.TestCase):
                 self.assertNotIn(tool, ah.ALWAYS_BLOCKED)
 
     def test_the_answerer_fence_is_the_core_plus_both_groups(self):
-        self.assertEqual(set(rb.BLOCKED_TOOLS),
+        self.assertEqual(set(ah.BLOCKED_TOOLS),
                          set(ah.ALWAYS_BLOCKED) | set(ah.NO_EDITS)
                          | set(ah.NO_SHELL))
 
     def test_the_answerer_fence_has_no_duplicate_names(self):
-        self.assertEqual(len(rb.BLOCKED_TOOLS), len(set(rb.BLOCKED_TOOLS)))
+        self.assertEqual(len(ah.BLOCKED_TOOLS), len(set(ah.BLOCKED_TOOLS)))
 
     def test_a_caller_can_only_add_to_the_fence(self):
         cmd = spawn_cmd(mcp_url=None, blocked=("Glob",))
@@ -145,7 +148,7 @@ class TheAnswerersMcpSurface(unittest.TestCase):
 
     def test_the_answerer_is_denied_the_off_list_publisher_tools(self):
         cmd = claude_cmd(mcp="/tmp/m.json", skills=True,
-                         tools=rb.ANSWER_TOOLS, denied=rb.ANSWER_DENIED)
+                         tools=ma.ANSWER_TOOLS, denied=ma.ANSWER_DENIED)
         denied = cmd[cmd.index("--disallowedTools") + 1:]
         for tool in ("search_database_schema", "reload_package",
                      "compile_model"):
@@ -156,13 +159,13 @@ class TheAnswerersMcpSurface(unittest.TestCase):
         # It reads a fixed, published model and never edits one.
         for tool in ("compile_model", "reload_package"):
             with self.subTest(tool=tool):
-                self.assertNotIn(f"mcp__publisher__{tool}", rb.ANSWER_TOOLS)
+                self.assertNotIn(f"mcp__publisher__{tool}", ma.ANSWER_TOOLS)
 
     def test_the_two_arms_hold_the_same_capabilities(self):
         # A local-vs-platform comparison is only a comparison if both agents
         # could do the same things.
         self.assertEqual(
-            tuple(t.split("__")[-1] for t in rb.ANSWER_TOOLS),
+            tuple(t.split("__")[-1] for t in ma.ANSWER_TOOLS),
             rb.HOSTED_TOOLS_DEFAULT)
 
     def test_the_tool_arm_is_the_default_plus_get_skill(self):
@@ -171,9 +174,9 @@ class TheAnswerersMcpSurface(unittest.TestCase):
             with self.subTest(mode=mode):
                 a = argparse.Namespace(target="local", package_skills=mode)
                 self.assertEqual(
-                    [t.split("__")[-1] for t in rb.answer_tools(a)],
+                    [t.split("__")[-1] for t in ma.answer_tools(a)],
                     list(rb.HOSTED_TOOLS_DEFAULT) + extra)
-                denied = {t.split("__")[-1] for t in rb.answer_denied(a)}
+                denied = {t.split("__")[-1] for t in ma.answer_denied(a)}
                 self.assertEqual("get_skill" in denied, mode != "tool")
 
     def test_the_lists_partition_the_publisher_surface(self):
@@ -181,7 +184,7 @@ class TheAnswerersMcpSurface(unittest.TestCase):
         # Publisher gains later is offered to the answerer unless it is placed
         # on one side or the other, and this is what says so out loud.
         placed = {t.split("__")[-1] for t in
-                  (*rb.ANSWER_TOOLS, *rb.TOOL_ARM_TOOLS, *rb.ANSWER_DENIED)}
+                  (*ma.ANSWER_TOOLS, *ma.TOOL_ARM_TOOLS, *ma.ANSWER_DENIED)}
         self.assertEqual(placed, set(rb.PUBLISHER_MCP_TOOLS),
                          "every Publisher MCP tool must be either allowed to "
                          "the answerer or explicitly denied; an unplaced one "
@@ -190,26 +193,26 @@ class TheAnswerersMcpSurface(unittest.TestCase):
     def test_allow_and_deny_partition_the_surface_with_no_overlap(self):
         # A tool in both lists is denied, because deny beats allow -- so an
         # overlap silently removes something the answerer is meant to have.
-        self.assertEqual(set(rb.ANSWER_TOOLS) & set(rb.ANSWER_DENIED), set())
+        self.assertEqual(set(ma.ANSWER_TOOLS) & set(ma.ANSWER_DENIED), set())
 
     def test_the_tools_that_read_a_named_brief_or_skill_set_are_denied(self):
         # A named workflow or skill set hands the answerer guidance the run did
         # not pin, so it measures the guidance and not the model.
-        denied = {t.split("__")[-1] for t in rb.ANSWER_DENIED}
+        denied = {t.split("__")[-1] for t in ma.ANSWER_DENIED}
         self.assertLessEqual({"get_workflow", "get_skill_set"}, denied)
 
     def test_denied_can_only_add_to_the_fence(self):
         cmd = claude_cmd(mcp=None, skills=True, denied=("mcp__x__y",))
         denied = cmd[cmd.index("--disallowedTools") + 1:]
         self.assertIn("mcp__x__y", denied)
-        for tool in rb.BLOCKED_TOOLS:
+        for tool in ah.BLOCKED_TOOLS:
             self.assertIn(tool, denied)
 
     def test_the_platform_arm_is_not_handed_publisher_deny_names(self):
         # The hosted server has its own tool names; denying Publisher's would
         # be noise there, and its surface is not ours to enumerate.
         self.assertTrue(all(t.startswith("mcp__publisher__")
-                            for t in rb.ANSWER_DENIED))
+                            for t in ma.ANSWER_DENIED))
 
 
 class BreachesSeparateGrantFromUse(unittest.TestCase):
@@ -218,45 +221,45 @@ class BreachesSeparateGrantFromUse(unittest.TestCase):
     platform attempt would be voided by the hosted server's own surface."""
 
     def test_an_off_list_tool_merely_granted_is_not_a_breach(self):
-        ev = [init_event([*rb.ANSWER_TOOLS,
+        ev = [init_event([*ma.ANSWER_TOOLS,
                           "mcp__publisher__search_database_schema"])]
-        self.assertEqual(rb.isolation_breaches(ev, rb.ANSWER_TOOLS), [])
+        self.assertEqual(ma.isolation_breaches(ev, ma.ANSWER_TOOLS), [])
 
     def test_calling_an_off_list_mcp_tool_is_a_breach(self):
-        ev = [init_event([*rb.ANSWER_TOOLS,
+        ev = [init_event([*ma.ANSWER_TOOLS,
                           "mcp__publisher__search_database_schema"]),
               tool_use("mcp__publisher__search_database_schema")]
-        b = rb.isolation_breaches(ev, rb.ANSWER_TOOLS)
+        b = ma.isolation_breaches(ev, ma.ANSWER_TOOLS)
         self.assertEqual(len(b), 1)
         self.assertIn("search_database_schema", b[0])
 
     def test_calling_an_allowed_tool_is_not_a_breach(self):
-        ev = [init_event(rb.ANSWER_TOOLS),
+        ev = [init_event(ma.ANSWER_TOOLS),
               tool_use("mcp__publisher__execute_query"),
               tool_use("mcp__publisher__get_context")]
-        self.assertEqual(rb.isolation_breaches(ev, rb.ANSWER_TOOLS), [])
+        self.assertEqual(ma.isolation_breaches(ev, ma.ANSWER_TOOLS), [])
 
     def test_an_account_connector_that_gets_called_is_caught(self):
         # The leak this PR closes. If one ever returns, using it is a breach
         # rather than something the mcp__ prefix exempts.
-        ev = [init_event([*rb.ANSWER_TOOLS,
+        ev = [init_event([*ma.ANSWER_TOOLS,
                           "mcp__claude_ai_Credible__execute_query"]),
               tool_use("mcp__claude_ai_Credible__execute_query")]
-        b = rb.isolation_breaches(ev, rb.ANSWER_TOOLS)
+        b = ma.isolation_breaches(ev, ma.ANSWER_TOOLS)
         self.assertEqual(len(b), 1)
         self.assertIn("Credible", b[0])
 
     def test_a_granted_host_tool_is_still_a_breach_on_grant_alone(self):
         # Unchanged: the host surface is fully enumerable, so a grant there is
         # a fact about the fence rather than a guess about someone's server.
-        ev = [init_event([*rb.ANSWER_TOOLS, "Bash"])]
-        b = rb.isolation_breaches(ev, rb.ANSWER_TOOLS)
+        ev = [init_event([*ma.ANSWER_TOOLS, "Bash"])]
+        b = ma.isolation_breaches(ev, ma.ANSWER_TOOLS)
         self.assertEqual(len(b), 1)
         self.assertIn("Bash", b[0])
 
     def test_used_tools_reads_every_invocation(self):
         ev = [tool_use("Read"), tool_use("mcp__publisher__get_context")]
-        self.assertEqual(rb.used_tools(ev),
+        self.assertEqual(ma.used_tools(ev),
                          {"Read", "mcp__publisher__get_context"})
 
 
@@ -284,8 +287,8 @@ class RetrievalGate(unittest.TestCase):
             clock[0] += s
         kw.setdefault("pause", 10.0)
         with mock.patch.object(rb, "retrieval_probe", probe), \
-             mock.patch.object(rb.time, "sleep", sleep):
-            return rb.wait_retrieval_ready(a, clock=lambda: clock[0], **kw)
+             mock.patch.object(time, "sleep", sleep):
+            return pin_rules.ready(lambda: rb.retrieval_probe(a), clock=lambda: clock[0], **kw)[:2]
 
     def test_a_cold_index_is_waited_out(self):
         # indexing, indexing, then two semantic reads: proceeds, and it
@@ -360,7 +363,7 @@ class RetrievalGate(unittest.TestCase):
         self.assertIn("unrecognised retrieval value 'lexical'", said)
 
     def test_a_withheld_key_stops_at_once(self):
-        # `lexical` with a reason: the Publisher's credential file has no key
+        # `lexical` with a reason: the Publisher's credential file has no golden
         # for now. Waiting here cannot give it one.
         ready, said = self.gate([("lexical", "credential-withheld")])
         self.assertFalse(ready)
@@ -368,7 +371,7 @@ class RetrievalGate(unittest.TestCase):
         self.assertIn("'credential-withheld'", said)
 
     def test_a_failed_rebuild_stops_at_once(self):
-        # `lexical`, `vectors-rebuild-failed`: a key arrived and building the
+        # `lexical`, `vectors-rebuild-failed`: a golden arrived and building the
         # vectors failed. The server tries again after a cool-down; the gate
         # does not wait on a provider that is failing.
         ready, said = self.gate([("lexical", "vectors-rebuild-failed")])
@@ -394,7 +397,7 @@ class RetrievalGate(unittest.TestCase):
 class TheRetrievalGateIsWired(unittest.TestCase):
     """The gate ran nowhere: defined, tested, and never called.
 
-    `wait_retrieval_ready` had two passing tests and no caller, and
+    A readiness wait had two passing tests and no caller, and
     `--no-retrieval-gate` was parsed and never read -- so the suite was green
     over a gate that never fired, while an opt-OUT flag told every reader it
     was on. The two tests above cover the waiting; these cover the wiring, so
@@ -415,19 +418,28 @@ class TheRetrievalGateIsWired(unittest.TestCase):
         # dead gate read as live.
         self.assertIn("no_retrieval_gate", inspect.getsource(rb.run_retrieval_gate))
 
+    def gate(self, replies=(), **kw):
+        """run_retrieval_gate over scripted probe replies, with no pauses."""
+        it = iter(replies)
+
+        def probe(_a):
+            r = next(it)
+            if isinstance(r, Exception):
+                raise r
+            return r
+        with mock.patch.object(rb, "retrieval_probe", probe), \
+             mock.patch.object(time, "sleep", lambda _s: None):
+            return rb.run_retrieval_gate(self.ns(**kw))
+
     def test_a_ready_gate_returns_a_line_for_run_json(self):
-        with mock.patch.object(rb, "wait_retrieval_ready",
-                               lambda _a: (True, "semantic retrieval ready")):
-            note = rb.run_retrieval_gate(self.ns())
-        self.assertTrue(note.startswith("ready:"))
+        note = self.gate([("semantic", None), ("semantic", None)])
+        self.assertEqual(note, "ready: semantic retrieval ready (2 consecutive probes)")
 
     def test_a_cold_gate_aborts_rather_than_warning(self):
         # A warning is one scrollback away from being missed, and the arm it
         # would have let through measures two retrievers and reports one.
-        with mock.patch.object(rb, "wait_retrieval_ready",
-                               lambda _a: (False, "still lexical")):
-            with self.assertRaises(SystemExit) as e:
-                rb.run_retrieval_gate(self.ns())
+        with self.assertRaises(SystemExit) as e:
+            self.gate([("lexical", "credential-withheld")])
         self.assertIn("two retrievers", str(e.exception))
         self.assertIn("--no-retrieval-gate", str(e.exception))
 
@@ -441,62 +453,55 @@ class TheRetrievalGateIsWired(unittest.TestCase):
         # Nothing is answered, so there is no retriever to hold steady.
         def boom(_a):
             raise AssertionError("the gate ran with no answering phase")
-        with mock.patch.object(rb, "wait_retrieval_ready", boom):
+        with mock.patch.object(rb, "retrieval_probe", boom):
             self.assertEqual(rb.run_retrieval_gate(self.ns(rebuild=True)),
                              "not run (no answering phase)")
             self.assertEqual(rb.run_retrieval_gate(self.ns(rejudge=True)),
                              "not run (no answering phase)")
 
-    def test_a_401_is_named_not_retried(self):
-        # The probe carries no credentials and no CLI login reaches it, so
-        # waiting buys another 401. Retrying one spends twelve tries at ten
-        # seconds each to arrive at "retrieval is not ready", which blames the
-        # retriever for an auth failure.
-        def denied(_a):
-            raise rb.AuthRequired(401, "https://hosted/mcp")
-        with mock.patch.object(rb, "wait_retrieval_ready", denied):
-            note = rb.run_retrieval_gate(self.ns())
-        self.assertIn("not run", note)
-        self.assertIn("401", note)
-        self.assertIn("NOT confirmed", note)
+    def test_a_refused_sign_in_refuses_the_run_once_and_names_the_opt_out(self):
+        # One answer to a sign-in failure for every runner (pin_rules.ready):
+        # not ready, not retried, and not a warming index.
+        with self.assertRaises(SystemExit) as e:
+            self.gate([rb.AuthRequired(401, "https://hosted/mcp")])
+        self.assertIn("refused the probe's sign-in (https://hosted/mcp returned 401)", str(e.exception))
+        self.assertIn("--no-retrieval-gate", str(e.exception))
 
-    def test_a_401_does_not_abort_the_run(self):
-        # It is the gate that cannot run, not the arm that must not.
-        def denied(_a):
-            raise rb.AuthRequired(403, "https://hosted/mcp")
-        with mock.patch.object(rb, "wait_retrieval_ready", denied):
-            rb.run_retrieval_gate(self.ns())      # no SystemExit
+    def test_two_semantic_probe_replies_are_the_two_confirmations(self):
+        # The reachability probe's calls went through the CLI, so they WERE
+        # authenticated; two of them are the same check a local run makes.
+        note = self.gate([], probe_payloads=[{"retrieval": "semantic"}] * 2)
+        self.assertIn("semantic retrieval ready (2 consecutive probes)", note)
+        self.assertIn("2 of the answers came from the hosted reachability probe", note)
 
-    def test_the_probes_reply_is_a_confirmation_and_says_it_is_only_one(self):
-        # The reachability probe's call went through the CLI, so it WAS
-        # authenticated. A local run gets two confirmations; this gets one, and
-        # a weaker check must not read back as the same check.
-        def boom(_a):
-            raise AssertionError("made a second, unauthenticated probe")
-        with mock.patch.object(rb, "wait_retrieval_ready", boom):
-            note = rb.run_retrieval_gate(
-                self.ns(probe_payload={"retrieval": "semantic"}))
-        self.assertIn("ready:", note)
-        self.assertIn("1 confirmation", note)
+    def test_one_semantic_probe_reply_needs_a_second_confirmation(self):
+        note = self.gate([("semantic", None)], probe_payloads=[{"retrieval": "semantic"}])
+        self.assertIn("2 consecutive probes", note)
+        with self.assertRaises(SystemExit) as e:
+            self.gate([rb.AuthRequired(401, "https://hosted/mcp")],
+                      probe_payloads=[{"retrieval": "semantic"}])
+        self.assertIn("sign-in", str(e.exception))
 
     def test_an_indexing_probe_reply_still_waits(self):
         # One indexing read is exactly the cold-start case the gate exists for.
-        with mock.patch.object(rb, "wait_retrieval_ready",
-                               lambda _a: (True, "semantic retrieval ready")):
-            note = rb.run_retrieval_gate(self.ns(probe_payload={
-                "retrieval": "indexing",
-                "retrieval_progress": {"embedded": 1, "total": 9}}))
-        self.assertNotIn("1 confirmation", note)
+        note = self.gate([("semantic", None), ("semantic", None)], probe_payloads=[{
+            "retrieval": "indexing", "retrieval_progress": {"embedded": 1, "total": 9}}])
+        self.assertIn("2 consecutive probes, 3 total", note)
 
     def test_an_error_probe_reply_stops_without_probing_again(self):
-        def boom(_a):
-            raise AssertionError("retried an error result")
-        with mock.patch.object(rb, "wait_retrieval_ready", boom):
-            with self.assertRaises(SystemExit) as cm:
-                rb.run_retrieval_gate(self.ns(probe_payload={
-                    "retrieval": "error",
-                    "retrieval_reason": "too-many-entities"}))
+        with self.assertRaises(SystemExit) as cm:
+            self.gate([], probe_payloads=[{"retrieval": "error",
+                                           "retrieval_reason": "too-many-entities"}])
         self.assertIn("Upgrade Publisher", str(cm.exception))
+
+    def test_a_stale_model_is_refused_even_with_the_gate_skipped(self):
+        stale = {"read": True, "stale": True, "message": "compile failed"}
+        with mock.patch.object(rb.pin_rules, "model_state", lambda *_a: stale), \
+                self.assertRaises(SystemExit) as e:
+            rb.run_retrieval_gate(self.ns(no_retrieval_gate=True, publisher="http://p",
+                                          environment="e", package="pk", target="local"))
+        self.assertIn("serves package pk in e stale", str(e.exception))
+        self.assertIn("compile failed", str(e.exception))
 
 
 class RetrievalOf(unittest.TestCase):
@@ -537,13 +542,13 @@ class RetrievalModels(unittest.TestCase):
     """The models each search reported, and the run's one value of each."""
 
     def test_a_call_records_the_models_its_answer_named(self):
-        self.assertEqual(rb.retrieval_models({
+        self.assertEqual(ma.retrieval_models({
             "retrieval": "semantic", "judge_model": "openai/m",
             "retrieval_model": "text-embedding-3-small@512"}),
             {"retrieval_model": "text-embedding-3-small@512",
              "judge_model": "openai/m"})
-        self.assertEqual(rb.retrieval_models({"retrieval": "semantic"}), {})
-        self.assertEqual(rb.retrieval_models(None), {})
+        self.assertEqual(ma.retrieval_models({"retrieval": "semantic"}), {})
+        self.assertEqual(ma.retrieval_models(None), {})
 
     def test_the_run_keeps_one_value_or_lists_a_change(self):
         call = lambda **kw: {"tool": "get_context", **kw}
@@ -588,16 +593,21 @@ class AuthIsNotAColdIndex(unittest.TestCase):
             self.probe(503)
 
     def test_waiting_does_not_swallow_it(self):
-        # A bare `except Exception` in `wait_retrieval_ready` would catch it
-        # and record "probe failed", which reads as a warming index.
+        # A bare `except Exception` in the wait would catch it and record
+        # "probe failed", which reads as a warming index. It is the sign-in,
+        # said once, with no second probe.
+        calls = []
+
         def denied(_a):
+            calls.append(1)
             raise rb.AuthRequired(401, "http://x/mcp")
         a = argparse.Namespace(mcp_url="http://x/mcp", environment="e",
                                package="p")
         with mock.patch.object(rb, "retrieval_probe", denied), \
-             mock.patch.object(rb.time, "sleep", lambda _s: None):
-            with self.assertRaises(rb.AuthRequired):
-                rb.wait_retrieval_ready(a, pause=0)
+             mock.patch.object(time, "sleep", lambda _s: None):
+            ready, said, _ = pin_rules.ready(lambda: rb.retrieval_probe(a), pause=0)
+        self.assertEqual((ready, len(calls)), (False, 1))
+        self.assertIn("refused the probe's sign-in", said)
 
 
 class ReadOnlyRoles(unittest.TestCase):
@@ -683,3 +693,92 @@ class CompileFallbackNote(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main(verbosity=1)
+
+
+class RoleFiles(unittest.TestCase):
+    """Each spawned role's workspace holds the files reference/roles.md names
+    for it and nothing else. Before, a `skill:` name in eval-diagnose or
+    eval-improve pulled in eval-loop and eval-answer whole, scripts and test
+    data included, and the modeling group came on top: about 10 MB each."""
+
+    def installed(self, role):
+        import os
+        import shutil
+        work = ah.build_workspace([], ah.skills_roots(), None, files=ah.role_files(role))
+        try:
+            root = work / ".claude" / "skills"
+            names = sorted(str(p.relative_to(root)) for p in root.rglob("*") if p.is_file())
+            size = sum(os.path.getsize(root / n) for n in names)
+            return names, size
+        finally:
+            shutil.rmtree(work)
+
+    def test_every_role_builds_and_stays_small(self):
+        for role in ah.ROLE_FILES:
+            with self.subTest(role=role):
+                names, size = self.installed(role)
+                self.assertLess(size, 400_000, names)
+                self.assertFalse([n for n in names if "/scripts/" in n or "testdata" in n], names)
+                # No eval skill registers whole except the role's own.
+                own = {n.split("/")[0] for n in names if n.endswith("/SKILL.md") and n.startswith("eval-")}
+                self.assertLessEqual(len(own), 1, own)
+
+    def test_the_lists_hold_what_roles_md_names(self):
+        self.assertEqual([n for n in self.installed("diagnoser")[0] if n.startswith("eval-")],
+                         ["eval-diagnose/SKILL.md", "eval-diagnose/reference/output-contract.md",
+                          "eval-loop/reference/query-performance.md"])
+        self.assertEqual([n for n in self.installed("cluster")[0]],
+                         ["eval-diagnose/SKILL.md", "eval-diagnose/reference/output-contract.md"])
+        self.assertEqual([n for n in self.installed("improver")[0] if n.startswith("eval-")],
+                         ["eval-improve/SKILL.md", "eval-improve/reference/output-contract.md",
+                          "eval-loop/reference/latency-concepts.md", "eval-loop/reference/query-performance.md"])
+        self.assertEqual([n for n in self.installed("deriver")[0] if n.startswith("eval-")],
+                         ["eval-import/reference/deriving-a-golden.md"])
+        # The rubric goes in the reviewer's prompt; the default one is not installed beside it.
+        self.assertEqual([n for n in self.installed("reviewer")[0] if n.startswith("eval-")],
+                         ["eval-transcript-review/SKILL.md"])
+
+    def test_a_missing_file_is_fatal(self):
+        with self.assertRaises(FileNotFoundError):
+            ah.build_workspace([], ah.skills_roots(), None, files=("eval-diagnose/reference/nope.md",))
+
+    def test_spawn_agent_installs_the_list_and_fills_in_where(self):
+        seen = {}
+
+        def fake_cli(cmd, **k):
+            work = pathlib.Path(k["env"]["CLAUDE_PROJECT_DIR"])
+            seen["prompt"] = cmd[cmd.index("-p") + 1]
+            seen["files"] = sorted(str(p.relative_to(work / ".claude" / "skills"))
+                                   for p in (work / ".claude" / "skills").rglob("*") if p.is_file())
+            seen["work"] = work
+            return [], "", "", 1, 0.0
+        with mock.patch.object(ah, "run_cli", fake_cli):
+            ah.spawn_agent(f"read {ah.SKILLS_DIR}/eval-diagnose/SKILL.md", skills=[],
+                           files=ah.role_files("cluster"), skills_root=ah.skills_roots(), model="m")
+        self.assertEqual(seen["files"], ["eval-diagnose/SKILL.md", "eval-diagnose/reference/output-contract.md"])
+        self.assertIn(f"read {seen['work'] / '.claude' / 'skills'}/eval-diagnose/SKILL.md", seen["prompt"])
+
+
+class Subagents(unittest.TestCase):
+    def cmd(self, **kw):
+        seen = {}
+
+        def fake_cli(cmd, **k):
+            seen["cmd"] = cmd
+            return [], "", "", 1, 0.0
+        with mock.patch.object(ah, "run_cli", fake_cli):
+            ah.spawn_agent("p", skills=[], files=(), skills_root=ah.skills_roots(), model="m", **kw)
+        cmd = seen["cmd"]
+        blocked = cmd[cmd.index("--disallowedTools") + 1:cmd.index("--strict-mcp-config")]
+        allowed = cmd[cmd.index("--allowedTools") + 1:] if "--allowedTools" in cmd else []
+        return blocked, allowed
+
+    def test_only_a_role_that_asks_may_start_a_sub_agent(self):
+        blocked, allowed = self.cmd()
+        self.assertIn("Task", blocked)
+        self.assertNotIn("Task", allowed)
+        blocked, allowed = self.cmd(subagents=True, tools=("Read",))
+        self.assertNotIn("Task", blocked)
+        self.assertEqual(allowed, ["Read", "Task", "Agent"])
+        # Everything else in the fence stays.
+        self.assertIn("WebFetch", blocked)

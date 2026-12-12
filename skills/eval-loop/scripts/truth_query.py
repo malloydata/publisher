@@ -3,7 +3,7 @@
 
   python3 truth_query.py 'run: race_results -> { aggregate: n is count() }'
 
-The key deriver (`derive_keys.py`) holds this as its only shell command: it
+The golden deriver (`derive_keys.py`) holds this as its only shell command: it
 derives each golden on the frozen truth model in the history package (truth/<target>/), never on the package being optimized. Where the query goes comes from the
 environment `derive_keys.py` sets: EVAL_TRUTH_URL, EVAL_TRUTH_ENVIRONMENT,
 EVAL_TRUTH_PACKAGE and EVAL_TRUTH_MODEL, and EVAL_TRUTH_VERSION when a

@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""No script the conductor runs prints an answer key.
+"""No script the conductor runs prints a golden.
 
 The agent that edits the model reads what these scripts print, and must never
 see a golden (concepts.md, the blind rule): given one, the easiest edit is to
 write the answer into the model. So what they print is statuses, counts and
-question ids. A person reads a key in the history app, or with a script's
+question ids. A person reads a golden in the history app, or with a script's
 `--show-values`.
 
 Each test runs one script on a fixture whose goldens hold values that appear
@@ -83,7 +83,7 @@ class NoGoldenIsPrinted(unittest.TestCase):
             self.assertNotIn(secret, text, f"a golden's value ({secret}) was printed")
 
     def check_value(self, case, _a):
-        """What a truth server would give: one key drifted, one agrees. The
+        """What a truth server would give: one golden drifted, one agrees. The
         detail holds both values, as the real check's does."""
         if case["qid"] == "q-scalar":
             return "diff", f"golden {{'n': {SCALAR}}} but the query returned {{'n': {DRIFTED}}}", [{"n": DRIFTED}]
@@ -95,7 +95,9 @@ class NoGoldenIsPrinted(unittest.TestCase):
                      "why": f"the rubric says {RUBRIC_FIGURE}"}]
         with mock.patch.object(verify_goldens, "check_value", self.check_value), \
                 mock.patch.object(verify_goldens, "verify_figures", return_value=receipts):
-            return captured(lambda: verify_goldens.verify(self.tmp, "http://truth", "env", promote=True,
+            # Port 9, which nothing answers: the checks are stubbed, and a name like
+            # http://truth was looked up on the network for the calls that are not.
+            return captured(lambda: verify_goldens.verify(self.tmp, "http://127.0.0.1:9", "env", promote=True,
                                                           verify_figures_flag=True, verbose=True, **kw))
 
     def test_verify_goldens_prints_statuses_and_ids_only(self):
@@ -145,7 +147,7 @@ class NoGoldenIsPrinted(unittest.TestCase):
         self.assertEqual(rc, 0)
         self.assertNoGolden(text)
         self.assertIn('"key": 2', text)
-        # The keys were written to the file a person or the next script reads.
+        # The goldens were written to the file a person or the next script reads.
         written = "".join(p.read_text() for p in self.tmp.rglob("new_cases.jsonl"))
         self.assertIn(ROW_NAME, written)
 
@@ -164,7 +166,7 @@ class NoGoldenIsPrinted(unittest.TestCase):
                                                        "https://d", "--environment", "demo"]))
         self.assertEqual(rc, 0)
         self.assertNoGolden(text)
-        # The set holds the keys: the holdout key in the sealed folder, never
+        # The set holds the goldens: the holdout golden in the sealed folder, never
         # in the working copy the conductor reads.
         self.assertNotIn(ROW_NAME, (self.tmp / "set" / "cases.jsonl").read_text())
         self.assertIn(ROW_NAME, (self.tmp / "set" / "held-out" / "cases.jsonl").read_text())

@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """No key-derived text reaches the conductor's console or run.json.
 
-A live run printed the judge's `gold_note` in the run summary, and diagnose
-printed a cluster root cause, both describing the answer key's date window.
-The conductor reads both and must never see a key. Here every piece of text an
-agent that holds the keys writes (the judge's note, reason and model_gap, the
+A live run printed the judge's `judge_doubt_note` in the run summary, and diagnose
+printed a cluster root cause, both describing the golden's date window.
+The conductor reads both and must never see a golden. Here every piece of text an
+agent that holds the goldens writes (the judge's note, reason and model_gap, the
 diagnoser's diagnosis, the clusterer's root cause) carries a sentinel, and the
 summary and diagnose run over it with their stdout captured.
 """
@@ -56,10 +56,10 @@ def transcript(i: str, answer: str) -> str:
     return "".join(json.dumps(e) + "\n" for e in events)
 
 
-def verdict(v: str, gold_status: str = "verified") -> str:
+def verdict(v: str, judge_doubt: str = "verified") -> str:
     return json.dumps({"why": f"why {SENTINEL}", "verdict": v, "confidence": 9,
-                       "column_pairing": None, "gold_status": gold_status,
-                       "gold_note": None if gold_status == "verified" else f"the key uses {SENTINEL}",
+                       "column_pairing": None, "judge_doubt": judge_doubt,
+                       "judge_doubt_note": None if judge_doubt == "verified" else f"the golden uses {SENTINEL}",
                        "depends_on": [], "model_gap": [f"summer {SENTINEL}"]})
 
 
@@ -80,9 +80,10 @@ class ConductorConsole(unittest.TestCase):
         (self.set_dir / "set.json").write_text(json.dumps({
             "name": "s", "datasetVersion": 1, "targetPackage": "storefront",
             "targetModelPath": "storefront.malloy"}))
+        # Port 9, which nothing answers: the rebuild asks the server what it serves.
         (self.set_dir / "eval.toml").write_text(
-            '[model]\nenvironment = "examples"\npackage = "storefront"\nport = 4999\n'
-            f'mcp_port = 4998\n\n[paths]\nworkdir = "{work}"\n')
+            '[model]\nenvironment = "examples"\npackage = "storefront"\nport = 9\n'
+            f'mcp_port = 9\n\n[paths]\nworkdir = "{work}"\n')
         self.run = work / "runs" / "fx"
         verdicts = {"c-pass": "match", "c-fail": "no_match", "c-doubt": "no_match",
                     "c-fail2": "no_match"}
@@ -129,13 +130,13 @@ class ConductorConsole(unittest.TestCase):
             return AgentResult(text="", cost_usd=0.0, json={
                 "component": "get_context/model", "primary_code": "RULE_UNWRITTEN",
                 "owner": "model", "severity": "high", "confidence": "high",
-                "diagnosis": f"It used {SENTINEL}", "probes": [], "reasoning": SENTINEL})
+                "diagnosis": f"It used {SENTINEL}", "sufficiency": "unknown", "probes": [], "reasoning": SENTINEL})
 
         with mock.patch.object(diagnose, "spawn_agent", agent):
             out = self.console(diagnose.main, ["--run", str(self.run), "--set", str(self.set_dir),
                                                "--no-role-skills", "--no-effort"])
         self.assertIn("season-window", out)
-        self.assertIn("UNDEFINED-TERM", (self.run / "events.jsonl").read_text())
+        self.assertIn("UNDEFINED-TERM", (self.run / "findings.jsonl").read_text())
         self.assertIn("term(s) the model does not define", out)
         self.assertNotIn(SENTINEL, out)
 

@@ -9,9 +9,9 @@ test question with its text and tags, marking the ones that share no tag
 with a dev question: a topic the working set does not cover, so no edit is
 chosen from it.
 
-It reads the set's working copy only, never a key: a holdout or test key is
+It reads the set's working copy only, never a golden: a holdout or test golden is
 sealed in `<set>/held-out/` (`../workflows/concepts.md`, "Who reads which
-key"), and this prints questions, tags and counts, so the conductor may run
+golden"), and this prints questions, tags and counts, so the conductor may run
 it and read it.
 
 Exit 0, or 2 when the set has no cases.jsonl.

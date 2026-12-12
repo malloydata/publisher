@@ -3,7 +3,9 @@
 record.py writes. Most of the model's tests live in record_test.py, beside
 the verbs that write the rows."""
 import contextlib
+import csv
 import io
+import json
 import re
 import pathlib
 import shutil
@@ -22,6 +24,8 @@ def run_sql(d: pathlib.Path, part: str, select: str, target: str = "t") -> str:
     """`select` (with {x} for the part) over the rows record.py wrote in `d`, as CSV with no header."""
     parts = {t: [f"read_csv('{f}', all_varchar = true)" for f in sorted(d.glob(f"{record.PREFIX}{t}__*.csv"))]
              for t in record.SCHEMA}
+    if not shutil.which("duckdb"):
+        raise unittest.SkipTest("no DuckDB CLI")
     body = history_model.sources(parts, target)[part]
     r = subprocess.run(["duckdb", "-csv", "-noheader", "-c", select.replace("{x}", f"({body})")],
                        capture_output=True, text=True)
@@ -30,12 +34,110 @@ def run_sql(d: pathlib.Path, part: str, select: str, target: str = "t") -> str:
     return r.stdout.strip()
 
 
+# The Measurement each answer run's answers, or each replay's timings, became
+# (write_answers, write_timings), by (folder, run).
+ANSWER_RUNS: dict[tuple, dict] = {}
+# Check-shaped fixture rows each test folder was given, by table (write_checks).
+OLD_CHECKS: dict[pathlib.Path, dict[str, list[dict]]] = {}
+# A replay's timing and timing_call rows written so far, by (folder, run).
+REPLAY_ROWS: dict[tuple, dict] = {}
+
+
+def write_timings(d: pathlib.Path, table: str, rows: list[dict]) -> None:
+    """Timings or calls, given in the columns the timing and timing_call
+    tables had, as each replay's Measurement (convert_record.replay_values,
+    the one map from that shape), with the run's measurement row naming it.
+    A replay's items are written again with every row given for it so far."""
+    import convert_record
+    for r in rows:
+        r = {k: "" if v is None else str(v).lower() if isinstance(v, bool) else str(v)
+             for k, v in {"target": "t", **r}.items()}
+        REPLAY_ROWS.setdefault((d, r["run_id"]), {"timing": [], "timing_call": []})[table].append(r)
+    for run in {r["run_id"] for r in rows}:
+        got = REPLAY_ROWS[(d, run)]
+        for f in d.glob(f"{record.PREFIX}measurement_item__{run}.csv"):
+            f.unlink()
+        files = [f for f in d.glob(f"{record.PREFIX}measurement__*.csv")
+                 if any(x["run_id"] == run for x in csv.DictReader(f.open()))]
+        first = (got["timing"] or got["timing_call"])[0]
+        m = next((x for f in files for x in csv.DictReader(f.open()) if x["run_id"] == run),
+                 {"run_id": run, "target": first["target"], "workflow_run_id": first.get("workflow_run_id", ""),
+                  "kind": "latency"})
+        made = convert_record.replay_values(run, got["timing"], got["timing_call"], m)
+        ANSWER_RUNS[(d, run)] = {"measurement_id": made.pop("_measurement_id")[0]["id"], "instrument": "replay"}
+        with contextlib.redirect_stdout(io.StringIO()):
+            record.write(d, "measurement_item", run, made["measurement_item"])
+        for f in files:
+            kept = list(csv.DictReader(f.open()))
+            record.write_csv(f, record.columns("measurement"), [
+                {**x, **ANSWER_RUNS[(d, run)]} if x["run_id"] == run else x for x in kept])
+        if not files:
+            write(d, "measurement", [{k: m[k] for k in ("run_id", "workflow_run_id", "kind", "target")}])
+
+
 def write(d: pathlib.Path, table: str, rows: list[dict]) -> None:
-    """Each row as a batch of its own, named so a later call never replaces an earlier one."""
+    """Each row as a batch of its own, named so a later call never replaces an
+    earlier one. Answer rows are written as the values that hold them now
+    (write_answers)."""
+    if table == "answer":
+        return write_answers(d, rows)
+    if table in ("timing", "timing_call"):
+        return write_timings(d, table, rows)
+    if table in ("check", "check_run", "check_split", "flip"):
+        return write_checks(d, table, rows)
+    if table == "measurement":
+        rows = [{**r, **ANSWER_RUNS.get((d, r.get("run_id")), {})} for r in rows]
     with contextlib.redirect_stdout(io.StringIO()):
         for row in rows:
             n = len(list(d.glob(f"{record.PREFIX}{table}__*.csv")))
             record.write(d, table, f"{table}_{n}", [{"target": "t", **row}])
+
+
+def write_checks(d: pathlib.Path, table: str, rows: list[dict]) -> None:
+    """Checks, given in the columns the check, check_run, check_split and flip
+    tables had, as the stored Check of each and the flip Findings
+    (convert_record.check_values and flip_value, the one map from that shape).
+    A check's runs and splits may come in later calls, so each Check is written
+    again over its own file."""
+    import convert_record
+    text = [{k: "" if v is None else str(v) for k, v in {"target": "t", **r}.items()} for r in rows]
+    if table == "flip":
+        return write(d, "finding", [convert_record.flip_value(r) for r in text])
+    got = OLD_CHECKS.setdefault(d, {})
+    got.setdefault(table, []).extend(text)
+    same = lambda r, k: (r.get("workflow_run_id"), str(r.get("check_n"))) == (k.get("workflow_run_id"), str(k.get("check_n")))  # noqa: E731
+    for k in got.get("check", []):
+        row = record.check_row("check", convert_record.check_values(
+            k, [r for r in got.get("check_run", []) if same(r, k)], [r for r in got.get("check_split", []) if same(r, k)]))
+        record.write_csv(d / f"{record.PREFIX}check__fx_{k.get('workflow_run_id')}_{k.get('check_n')}.csv",
+                         record.columns("check"), [row])
+
+
+def write_answers(d: pathlib.Path, rows: list[dict]) -> None:
+    """Answers, given in the columns the answer table had, as each run's
+    Measurement and Scorecard (convert_record.answer_values, the one map
+    from that shape), with the run's measurement row naming the Measurement."""
+    import convert_record
+    runs: dict[str, list[dict]] = {}
+    for r in rows:
+        runs.setdefault(r["run_id"], []).append({k: "" if v is None else str(v).lower() if isinstance(v, bool)
+                                                 else str(v) for k, v in {"target": "t", **r}.items()})
+    for run, answers in runs.items():
+        files = [f for f in d.glob(f"{record.PREFIX}measurement__*.csv")
+                 if any(x["run_id"] == run for x in csv.DictReader(f.open()))]
+        m = next((x for f in files for x in csv.DictReader(f.open()) if x["run_id"] == run),
+                 {"run_id": run, "target": "t", "workflow_run_id": answers[0].get("workflow_run_id", ""),
+                  "kind": "quality"})
+        made = convert_record.answer_values(run, answers, [], m)
+        ANSWER_RUNS[(d, run)] = {"measurement_id": made.pop("_measurement_id")[0]["id"], "instrument": "answer"}
+        for t, got in made.items():
+            write(d, t, got)
+        for f in files:
+            kept = list(csv.DictReader(f.open()))
+            record.write_csv(f, record.columns("measurement"), [
+                {**x, **ANSWER_RUNS[(d, run)]} if x["run_id"] == run else x for x in kept])
+        if not files:
+            write(d, "measurement", [{k: m[k] for k in ("run_id", "workflow_run_id", "kind")}])
 
 
 def three_checks(d: pathlib.Path) -> None:
@@ -47,7 +149,7 @@ def three_checks(d: pathlib.Path) -> None:
                             "n": n, "title": f"edit {n}"} for n in (1, 2)])
     write(d, "candidate_event", [
         {"candidate_id": f"{wf}_c1", "workflow_run_id": wf, "at": "2026-12-10T02:00:00+00:00", "event": "kept"},
-        {"candidate_id": f"{wf}_c2", "workflow_run_id": wf, "at": "2026-12-10T04:00:00+00:00", "event": "rejected"}])
+        {"candidate_id": f"{wf}_c2", "workflow_run_id": wf, "at": "2026-12-10T04:00:00+00:00", "event": "dropped"}])
     # right answers per try: baseline 2 and 1, kept 4 and 3, rejected 1 and 1
     right = {1: (2, 1), 2: (4, 3), 3: (1, 1)}
     checks, splits, ms, answers = [], [], [], []
@@ -80,8 +182,8 @@ def latency_run(d: pathlib.Path) -> None:
     write(d, "candidate", [{"candidate_id": f"{wf}_c{n}", "workflow_run_id": wf, "kind": "latency", "n": n,
                             "title": f"edit {n}"} for n in (1, 2)])
     write(d, "candidate_event", [
-        {"candidate_id": f"{wf}_c1", "workflow_run_id": wf, "at": "2026-12-10T02:30:00+00:00", "event": "slower"},
-        {"candidate_id": f"{wf}_c2", "workflow_run_id": wf, "at": "2026-12-10T03:30:00+00:00", "event": "confirmed"}])
+        {"candidate_id": f"{wf}_c1", "workflow_run_id": wf, "at": "2026-12-10T02:30:00+00:00", "event": "dropped", "reason": "slower"},
+        {"candidate_id": f"{wf}_c2", "workflow_run_id": wf, "at": "2026-12-10T03:30:00+00:00", "event": "kept"}])
     runs = ((f"l-{wf}-1", "baseline", "", 1, 709.0, "live"), (f"l-{wf}-2", "confirm", f"{wf}_c1", 2, 242.0, "database"),
             (f"l-{wf}-3", "confirm", f"{wf}_c2", 3, 26.0, "database"))
     write(d, "measurement", [{"run_id": r, "workflow_run_id": wf, "kind": "latency", "role": role, "candidate_id": cid,
@@ -105,7 +207,7 @@ class CandidateStatus(unittest.TestCase):
         with contextlib.redirect_stdout(io.StringIO()):
             record.write(d, "candidate", cid, [{"candidate_id": cid, "workflow_run_id": wf,
                                                 "target": "t", "kind": "quality", "title": "x"}])
-            for i, (ev, day) in enumerate([("open", "01"), ("rejected", "02"), ("reopened", "03")]):
+            for i, (ev, day) in enumerate([("open", "01"), ("dropped", "02"), ("reopened", "03")]):
                 record.write(d, "candidate_event", f"{cid}_{i}", [{
                     "candidate_id": cid, "workflow_run_id": wf, "target": "t",
                     "at": f"2026-12-{day}T09:00:00+00:00", "event": ev, "reason": ""}])
@@ -131,7 +233,7 @@ class RetrievalPoints(unittest.TestCase):
             record.write(d, "measurement", "m", [
                 {**base, "run_id": rid, "kind": "quality", "role": "", "check_n": 1, "side": "a",
                  "started_at": "2026-12-01T00:00:00"} for rid in ("r_a2", "r_a1")])
-            record.write(d, "answer", "a", [
+            write_answers(d, [
                 {**base, "run_id": rid, "qid": q, "attempt": 0, "outcome": "fail"}
                 for rid, q in (("r_a1", "q1"), ("r_a1", "q2"), ("r_a2", "q3"))])
         parts = {t: [f"read_csv('{f}', all_varchar = true)" for f in sorted(d.glob(f"{record.PREFIX}{t}__*.csv"))]
@@ -148,6 +250,26 @@ class RetrievalPoints(unittest.TestCase):
         self.assertEqual(sorted(v for v, _ in selects), ["by_target", "in_run", "trend"])
         for view, cols in selects:
             self.assertIn("run_ids", [c.strip() for c in cols.split(",")], view)
+
+    def test_search_counts_every_answer_with_a_verdict(self):
+        """Whether search delivered does not depend on the verdict: a near match
+        and an unsure answer are in the search totals, in groups of their own."""
+        if not shutil.which("duckdb"):
+            self.skipTest("no DuckDB CLI")
+        d = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, d)
+        write(d, "measurement", [{"run_id": "r", "workflow_run_id": "w1", "kind": "quality", "role": "",
+                                  "started_at": "2026-12-01T00:00:00"}])
+        rows = (("q1", "pass", "complete", 2, 2), ("q2", "fail", "short", 2, 1), ("q3", "near", "short", 3, 2),
+                ("q4", "unsure", "complete", 1, 1), ("q5", "near", "not_checkable", None, None),
+                ("q6", "none", "complete", 2, 2), ("q7", "not_counted", "short", 2, 0))
+        write(d, "answer", [{"run_id": "r", "qid": q, "attempt": 0, "outcome": o, "retrieval": s,
+                             "retrieval_needed": n, "retrieval_found": f} for q, o, s, n, f in rows])
+        out = run_sql(d, "retrieval_points", "select found_right, found_wrong, found_neither, missed_right, missed_wrong,"
+                      " missed_neither, checked, found, not_checkable, not_scored, entities_found, entities_needed from {x}")
+        self.assertEqual(out, "1,0,1,0,1,1,4,2,1,2,6,8")
+        out = run_sql(d, "answer_retrieval", "select string_agg(retrieval_group, ' ' order by qid) from {x}")
+        self.assertEqual(out, "found_right missed_wrong missed_neither found_neither not_checkable not_scored not_scored")
 
 
 class ModelInUse(unittest.TestCase):
@@ -180,7 +302,7 @@ class ModelInUse(unittest.TestCase):
         write(self.d, "answer", [{"run_id": r, "qid": "q9", "attempt": 0, "outcome": o}
                                  for r, o in (("s1", "fail"), ("s2", "pass"), ("s3", "fail"))])
         out = run_sql(self.d, "question_stability", "select model_key, runs, stability from {x} where qid = 'q9'")
-        self.assertEqual(out, "h1,1,stable_pass")
+        self.assertEqual(out, "h1,1,always_pass")
 
     def test_the_latest_retrieval_point_is_the_kept_candidates_try(self):
         out = run_sql(self.d, "retrieval_points", "select run_id from {x} where is_latest")
@@ -205,8 +327,9 @@ class Voided(unittest.TestCase):
         write(self.d, "check_run", [{"workflow_run_id": wf, "check_n": n, "side": sd, "position": 0,
                                      "run_id": f"q-{wf}-{n}{sd}"} for n in (1, 2, 3) for sd in "ab"])
         self.assertNotIn(f"q-{wf}-2b", run_sql(self.d, "quality_tries", "select string_agg(run_id, ',') from {x}"))
-        # 6 tries of 4 questions, less the voided try's 4
-        self.assertEqual(run_sql(self.d, "question_status", "select sum(answers_scored) from {x}"), "20")
+        # 6 tries of 4 questions, less the voided try's 4, less the one near
+        # match in each of the 4 tries that count (a near match is neither)
+        self.assertEqual(run_sql(self.d, "question_status", "select sum(answers_scored) from {x}"), "16")
         # its check counts in no point of the trend; the kept change's check was the latest
         self.assertEqual(run_sql(self.d, "quality_points", "select check_n from {x} where split = 'all'"), "1")
         self.assertEqual(run_sql(self.d, "measurement_totals", f"select label, voided, void_why from {{x}} "
@@ -231,11 +354,23 @@ class AnswerWords(unittest.TestCase):
         d = pathlib.Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, d)
         # q3: the votes agreed but were not sure, which is no disagreement; q4: one vote, so neither is said.
-        write(d, "answer", [{"run_id": "r", "qid": q, "attempt": 0, "verdict": v, "outcome": "near", "judge_agree": g}
-                            for q, v, g in (("q1", "needs_human", "false"), ("q2", "near_match", ""),
-                                            ("q3", "needs_human", "true"), ("q4", "needs_human", ""))])
+        write(d, "answer", [{"run_id": "r", "qid": q, "attempt": 0, "verdict": v, "outcome": o, "judge_agree": g}
+                            for q, v, o, g in (("q1", "needs_human", "unsure", "false"), ("q2", "near_match", "near", ""),
+                                               ("q3", "needs_human", "unsure", "true"),
+                                               ("q4", "needs_human", "unsure", ""))])
         self.assertEqual(run_sql(d, "answer_detail", "select outcome from {x} order by qid").splitlines(),
                          ["judges disagreed", "near match", "judges not sure", "left for a person"])
+
+    def test_the_outcomes_written_since_read_the_same(self):
+        """`unsure` is stored for needs_human now, and `not_counted` for a golden the judge says is wrong."""
+        if not shutil.which("duckdb"):
+            self.skipTest("no DuckDB CLI")
+        d = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, d)
+        write(d, "answer", [{"run_id": "r", "qid": q, "attempt": 0, "verdict": v, "outcome": o, "judge_agree": "true"}
+                            for q, v, o in (("q1", "needs_human", "unsure"), ("q2", "match", "not_counted"))])
+        self.assertEqual(run_sql(d, "answer_detail", "select outcome from {x} order by qid").splitlines(),
+                         ["judges not sure", "not counted: key judged wrong"])
 
 
 class OptionChosen(unittest.TestCase):
@@ -252,8 +387,8 @@ class OptionChosen(unittest.TestCase):
         write(d, "candidate", [{"candidate_id": f"{wf}_c{n}", "workflow_run_id": wf, "kind": "latency", "n": n,
                                 "option_id": "fastest", "simulation_id": sim, "title": f"edit {n}"} for n in (1, 2)])
         write(d, "candidate_event", [
-            {"candidate_id": f"{wf}_c2", "workflow_run_id": wf, "at": "2026-12-10T02:00:00+00:00", "event": "confirmed"},
-            {"candidate_id": f"{wf}_c1", "workflow_run_id": wf, "at": "2026-12-10T03:00:00+00:00", "event": "slower"}])
+            {"candidate_id": f"{wf}_c2", "workflow_run_id": wf, "at": "2026-12-10T02:00:00+00:00", "event": "kept"},
+            {"candidate_id": f"{wf}_c1", "workflow_run_id": wf, "at": "2026-12-10T03:00:00+00:00", "event": "dropped", "reason": "slower"}])
         out = run_sql(d, "option_chosen", "select option, chosen, candidate_id, candidates from {x} order by option")
         self.assertEqual(out.splitlines(), ["baseline,false,NULL,0", f"fastest,true,{wf}_c2,2"])
         self.assertEqual(run_sql(d, "option_rows", "select count(*) from {x}"), "2")
@@ -289,6 +424,24 @@ class LatencyBase(unittest.TestCase):
         out = run_sql(d, "candidate_status", "select candidate_id, latency_band, min_delta_ms from {x} order by 1")
         self.assertEqual(out.splitlines(), [f"{wf}_c1,NULL,NULL", f"{wf}_c2,0.3,50.0"])
 
+    def test_a_latency_change_kept_from_a_replay_with_its_tables_says_so(self):
+        """A kept latency change whose result came from a replay a stored table answered was built and checked,
+        as against one kept on a forecast."""
+        if not shutil.which("duckdb"):
+            self.skipTest("no DuckDB CLI")
+        d = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, d)
+        latency_run(d)
+        wf = "t_2612100000"
+        # c3 was kept with no replay of its own.
+        write(d, "candidate", [{"candidate_id": f"{wf}_c3", "workflow_run_id": wf, "kind": "latency", "n": 3, "title": "edit 3"}])
+        write(d, "candidate_event", [{"candidate_id": f"{wf}_c3", "workflow_run_id": wf, "at": "2026-12-10T04:30:00+00:00",
+                                      "event": "kept"}])
+        out = run_sql(d, "candidate_status", "select candidate_id, status, status_label from {x} order by 1")
+        self.assertEqual(out.splitlines(), [
+            f'{wf}_c1,dropped,"tried, not kept: a call was slower with its tables by more than the band"',
+            f'{wf}_c2,kept,"kept, built and checked"', f"{wf}_c3,kept,kept"])
+
 
 class Timeline(unittest.TestCase):
     def test_a_keep_a_later_check_overturned_says_so(self):
@@ -302,18 +455,18 @@ class Timeline(unittest.TestCase):
         write(d, "candidate", [{"candidate_id": f"{wf}_c{n}", "workflow_run_id": wf, "kind": "latency", "n": n,
                                 "title": f"edit {n}"} for n in (1, 2)])
         write(d, "candidate_event", [
-            {"candidate_id": f"{wf}_c1", "workflow_run_id": wf, "at": "2026-12-10T16:00:54+00:00", "event": "confirmed"},
-            {"candidate_id": f"{wf}_c2", "workflow_run_id": wf, "at": "2026-12-10T16:17:09+00:00", "event": "confirmed"},
-            {"candidate_id": f"{wf}_c1", "workflow_run_id": wf, "at": "2026-12-10T16:23:29+00:00", "event": "slower"}])
+            {"candidate_id": f"{wf}_c1", "workflow_run_id": wf, "at": "2026-12-10T16:00:54+00:00", "event": "kept"},
+            {"candidate_id": f"{wf}_c2", "workflow_run_id": wf, "at": "2026-12-10T16:17:09+00:00", "event": "kept"},
+            {"candidate_id": f"{wf}_c1", "workflow_run_id": wf, "at": "2026-12-10T16:23:29+00:00", "event": "dropped", "reason": "slower"}])
         out = run_sql(d, "timeline", "select status, status_label from {x} where what = 'candidate' order by \"at\"")
-        self.assertEqual(out.splitlines(), ["confirmed,\"kept at first, then set aside\"",
-                                            "confirmed,\"kept, built and checked\"",
-                                            "slower,\"set aside, not kept\""])
-        out = run_sql(d, "timeline", "select label from {x} where status = 'confirmed' order by \"at\" limit 1")
-        self.assertIn("kept at first, built and checked by a replay; set aside at 16:23 when a later check found a "
-                      "call slower with its tables", out)
+        self.assertEqual(out.splitlines(), ["kept,\"kept at first, then set aside\"",
+                                            "kept,kept",
+                                            "dropped,\"set aside, not kept\""])
+        out = run_sql(d, "timeline", "select label from {x} where status = 'kept' order by \"at\" limit 1")
+        self.assertIn("kept at first; set aside at 16:23 when a later check said a call was slower with its "
+                      "tables by more than the band", out)
         self.assertEqual(run_sql(d, "candidate_status", f"select status from {{x}} where candidate_id = '{wf}_c1'"),
-                         "slower")
+                         "dropped")
 
 
 class BeforeAndAfter(unittest.TestCase):
@@ -342,9 +495,27 @@ class BeforeAndAfter(unittest.TestCase):
             "2,true,false,true,3.5,\"4, 3\",4.0,3.0,0.5,With Quality change 1,q-t_2612100000-2a",
             "3,false,false,false,1.0,\"1, 1\",4.0,1.0,0.0,Not kept: Quality change 2,q-t_2612100000-3a"])
         # Each try adds up to its answers.
-        out = run_sql(self.d, "quality_tries", "select distinct right_answers + near_answers + wrong_answers"
-                                               " + no_verdict_answers = answers from {x}")
+        out = run_sql(self.d, "quality_tries", "select distinct right_answers + near_answers + unsure_answers"
+                                               " + wrong_answers + no_verdict_answers = answers from {x}")
         self.assertEqual(out, "true")
+
+    def test_an_unsure_answer_is_its_own_count_and_decided_is_right_and_wrong(self):
+        """The app's score line names near matches and unsure answers apart
+        (score_rules.score_line), and its rate is right over decided."""
+        three_checks(self.d)
+        mid = ANSWER_RUNS[(self.d, "q-t_2612100000-1a")]["measurement_id"]
+        for f in self.d.glob(f"{record.PREFIX}verdict__*.csv"):
+            rows = list(csv.DictReader(f.open()))
+            if (rows[0]["measurement_id"], rows[0]["qid"]) == (mid, "q4"):
+                # try 1a's wrong answer becomes one the judges were not sure of
+                detail = {**json.loads(rows[0]["detail_json"]), "outcome": "unsure"}
+                record.write_csv(f, list(rows[0]), [{**rows[0], "detail_json": json.dumps(detail)}])
+        out = run_sql(self.d, "quality_history", "select check_n, right_avg, near_avg, unsure_avg, wrong_avg,"
+                      " decided_avg from {x} order by check_n")
+        self.assertEqual(out.splitlines()[0], "1,1.5,1.0,0.5,1.0,2.5")
+        # Over the tries in whole answers, for the line beside a number averaged over them.
+        out = run_sql(self.d, "quality_history", "select tries, near_total, unsure_total from {x} order by check_n")
+        self.assertEqual(out.splitlines()[0], "2,2,1")
 
     def test_a_check_with_a_voided_try_is_no_quality_measurement(self):
         """Try b of the kept change's check voided: try a alone, with the
@@ -379,7 +550,7 @@ class BeforeAndAfter(unittest.TestCase):
                                     {"candidate_id": f"{wl}_c1", "workflow_run_id": wl, "kind": "latency", "n": 1}])
         write(self.d, "candidate_event", [
             {"candidate_id": f"{wf}_c1", "workflow_run_id": wf, "at": "2026-12-10T02:00:00+00:00", "event": "kept"},
-            {"candidate_id": f"{wl}_c1", "workflow_run_id": wl, "at": "2026-12-10T06:00:00+00:00", "event": "confirmed"}])
+            {"candidate_id": f"{wl}_c1", "workflow_run_id": wl, "at": "2026-12-10T06:00:00+00:00", "event": "kept"}])
         base = {"kind": "quality", "selection": "all", "status": "complete", "side": "a"}
         ms = [("q-1", wf, "baseline", "", 1, "t", "h0", "00"), ("q-2", wf, "candidate", f"{wf}_c1", 2, "t", "h1", "01"),
               ("q-3", "t_2612100800", "baseline", "", 1, "t", "h1", "08"),
@@ -413,7 +584,7 @@ class BeforeAndAfter(unittest.TestCase):
         wf = "t_2612100000"
         write(self.d, "candidate", [{"candidate_id": f"{wf}_c3", "workflow_run_id": wf, "kind": "latency", "n": 3}])
         write(self.d, "candidate_event", [{"candidate_id": f"{wf}_c3", "workflow_run_id": wf,
-                                           "at": "2026-12-10T05:30:00+00:00", "event": "slower"}])
+                                           "at": "2026-12-10T05:30:00+00:00", "event": "dropped", "reason": "slower"}])
         write(self.d, "measurement", [{"run_id": f"l-{wf}-4", "workflow_run_id": wf, "kind": "latency",
                                        "role": "confirm", "candidate_id": f"{wf}_c3", "selection": "all",
                                        "status": "complete", "started_at": "2026-12-10T05:00:00+00:00"}])
@@ -458,8 +629,10 @@ class IncompleteRecord(unittest.TestCase):
         d = pathlib.Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, d)
         import pull_set
-        for t in ("case", "golden"):
-            write(d, t, [{"qid": q, "revision": 1, "question": f"question {q}"} for q in ("q1", "q2")])
+        # Only `case` has a question column. record_test.py refuses an unknown
+        # column for the whole process, so a stray one failed here when both ran.
+        write(d, "case", [{"qid": q, "revision": 1, "question": f"question {q}"} for q in ("q1", "q2")])
+        write(d, "golden", [{"qid": q, "revision": 1} for q in ("q1", "q2")])
         sha = {(t, r["qid"]): r["content_sha"]
                for t, rs in pull_set.from_csv([d], tables={"case": None, "golden": None}).items() for r in rs}
         write(d, "set_member", [{"set_sha": "s", "qid": q, "split": "dev", "case_sha": sha["case", q],
@@ -471,6 +644,159 @@ class IncompleteRecord(unittest.TestCase):
             history_model.main(["--csv", str(d), "--out", str(d / "history.malloy")])
         self.assertIn("1 question(s) name a case or golden row that is not stored", str(e.exception))
         self.assertIn(f"t/q2: case_sha {sha['case', 'q2'][:12]} named by set_member s", str(e.exception))
+
+    def test_building_the_app_says_its_server_must_watch_the_package(self):
+        """Live: a rebuilt app did not show until the truth server was started with --watch-env truth."""
+        d = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, d)
+        write(d, "case", [{"qid": "q1", "revision": 1, "question": "question q1"}])
+        (d / "set").mkdir()
+        (d / "set" / "eval.toml").write_text('[truth]\nenvironment = "truth"\n')
+        (d / "app").mkdir()
+        err = io.StringIO()
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
+            history_model.main(["--csv", str(d), "--package", str(d / "app"), "--new-package", "--set", str(d / "set")])
+        self.assertIn("# the app shows this version only on a server that watches its folder: start it once with "
+                      "eval.py serve truth --set <set> --watch-env truth --reinit (reference/optimizing-locally.md); "
+                      "a server started without --watch-env keeps serving the version it published", err.getvalue())
+
+
+def search_loop_rows(d: pathlib.Path) -> tuple:
+    """What the boxes write for one search check: a workload, a subject, a measurement, its scorecard
+    and findings, a candidate, a comparison and a decision dropping it (boxes/fixtures.py's chain)."""
+    from boxes import compare, decide, diagnose_search, fixtures, values
+    from boxes.store import Store
+    with tempfile.TemporaryDirectory() as t:
+        w, m, _, sc = fixtures.chain(pathlib.Path(t))
+    st, s = Store(d, "t"), fixtures.SUBJECT
+    cand = values.Candidate(base_subject_id=s.id, diff="--- a\n+++ b\n", aims=["missed"], title="say spend")
+    c = compare.compare(sc, sc)
+    dec = decide.decide(c, decide.SEARCH_RULE, cand.aims, cand.id, at="2026-12-11T00:00:00+00:00")
+    st.write_workload(w)
+    st.write_subject(s)
+    st.write_measurement(m, s, w)
+    st.write_scorecard(sc)
+    st.write_findings(sc.id, diagnose_search.diagnose(sc, m, at="2026-12-11T00:00:00+00:00"))
+    st.write_candidate(cand)
+    st.write_comparison(c)
+    st.write_decision(dec, c)
+    return sc, c, dec
+
+
+def other_instrument_rows(d: pathlib.Path) -> None:
+    """What the boxes write for the other three instruments: an answer run read back (its calls are the
+    search fixture's, so it writes tool_call rows as a real one does), a replay scored against itself,
+    and a simulation of one candidate's table, each compared and decided."""
+    from boxes import compare, decide, fixtures, measure_replay, score_replay, score_simulation, values
+    from boxes.store import Store
+    from simulate_test import OBJ, ROWS
+    st, at = Store(d, "t"), "2026-12-11T00:00:00+00:00"
+    with tempfile.TemporaryDirectory() as t:
+        w, m, _, _ = fixtures.chain(pathlib.Path(t))
+    s = fixtures.SUBJECT
+    m = values.Measurement(instrument="answer", workload_id=w.id, subject_id=s.id, search_mode=s.search_mode,
+                           started_at=at, ended_at=at, finished=True, items=m.items)
+    sc = values.Scorecard(instrument="answer", measurement_id=m.id, golden_id="ky-1", workload_id=w.id,
+                          workload_version=w.version, subject_id=s.id, search_mode=s.search_mode,
+                          statuses=["pass", "near", "fail"], totals={"items": len(m.items)}, at=at,
+                          items=[{"qid": i["qid"], "status": "pass", "score": 1.0, "verdict": "match",
+                                  "judge_doubt": None, "doubted": False, "split": "dev"} for i in m.items])
+    for x in (w, s):
+        (st.write_workload if x is w else st.write_subject)(x)
+    st.write_measurement(m, s, w)
+    st.write_scorecard(sc)
+    rs = values.Subject(content_hash="c0ffee", environment="e", package="p", model_path="m.malloy", mcp_url="",
+                        publisher="http://localhost:2", search_mode="", gate="")
+    items = [{"qid": r["qid"], "query": f"run: order_items -> {r['qid']}", "modelPath": "m.malloy"} for r in ROWS]
+    rw = values.Workload(set_name="q", version="v1", items=items)
+    rm = measure_replay.measurement_of(items, [{**r, "query": i["query"], "givens": None, "error": None,
+                                                "rows_sha": "s1", "served_from": ["none"]}
+                                               for r, i in zip(ROWS, items)],
+                                       {}, rs.id, rw.id, at, at)
+    st.write_workload(rw)
+    st.write_subject(rs)
+    st.write_measurement(rm, rs, rw)
+    replay = score_replay.score(rm, score_replay.goldens(rm, rw.id), rw)
+    cand = score_simulation.candidate_of({"option": "rollup", "tables": [{"kind": "rollup", "source": "order_items",
+                                          "grain": ["category"], "measures": ["total_sales"]}]}, rs.id, ["by_category"])
+    before, after = score_simulation.score(rm, rw, OBJ), score_simulation.score(rm, rw, OBJ, cand)
+    st.write_candidate(cand)
+    for x in (replay, before, after):
+        st.write_scorecard(x)
+    for rule, a, b in ((decide.replay_rule(0.2, 10.0), replay, replay), (decide.SIMULATION_RULE, before, after)):
+        c = compare.compare(a, b)
+        st.write_comparison(c)
+        st.write_decision(decide.decide(c, rule, cand.aims, cand.id, at=at), c)
+
+
+# The parts that hold what the boxes wrote, or read it on purpose: every other part must not move. The
+# stored tool_call, search_target, search_hit and model_edit rows move; the parts the app reads do not.
+BOX_PARTS = {"workload", "workload_item", "subject", "subject_field", "measurement_item", "scorecard", "verdict", "search_need",
+             "comparison", "comparison_item", "finding", "scorer", "decision",
+             "candidate_target", "model_edit", "measurement_stored", "candidate_stored", "box_runs",
+             "tool_call_stored", "search_target_stored", "search_hit_stored", "search_scorecards",
+             "search_comparisons", "search_checks", "search_items", "search_moves"}
+
+
+def every_part(d: pathlib.Path) -> dict[str, str]:
+    """A hash of every row of every part, in one DuckDB call."""
+    parts = {t: [f"read_csv('{f}', all_varchar = true)" for f in sorted(d.glob(f"{record.PREFIX}{t}__*.csv"))]
+             for t in record.SCHEMA}
+    src = history_model.sources(parts, "t")
+    sql = "".join(f"select '{n}' as part, md5(coalesce(string_agg(x::varchar, '|' order by x::varchar), ''))"
+                  f" from ({b}) x;\n" for n, b in sorted(src.items()))
+    if not shutil.which("duckdb"):
+        raise unittest.SkipTest("no DuckDB CLI")
+    r = subprocess.run(["duckdb", "-csv", "-noheader"], input=sql, capture_output=True, text=True)
+    if r.returncode:
+        raise AssertionError(r.stderr[:1000])
+    return dict(line.split(",") for line in r.stdout.split())
+
+
+class SearchLoop(unittest.TestCase):
+    def setUp(self):
+        if not shutil.which("duckdb"):
+            self.skipTest("no DuckDB CLI")
+        self.d = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.d)
+
+    def test_every_box_instrument_beside_an_old_run_moves_no_number(self):
+        """The boxes write measurement, candidate, decision and tool_call rows for all four instruments; none
+        may read as an answer run's or a latency run's, and the answer instrument's copy of a run's calls
+        is not counted twice."""
+        for old_run in (three_checks, latency_run):
+            with self.subTest(old_run.__name__):
+                d = pathlib.Path(tempfile.mkdtemp())
+                self.addCleanup(shutil.rmtree, d)
+                old_run(d)
+                before = every_part(d)
+                answers = int(run_sql(d, "verdict", "select count(*) from {x} where instrument = 'answer'"))
+                with contextlib.redirect_stdout(io.StringIO()):
+                    search_loop_rows(d)
+                    other_instrument_rows(d)
+                after = every_part(d)
+                moved = sorted(n for n in before if before[n] != after[n])
+                self.assertEqual([n for n in moved if n not in BOX_PARTS], [])
+                # The boxes' own sources did see them.
+                for n in ("search_scorecards", "verdict", "tool_call_stored"):
+                    self.assertIn(n, moved)
+                self.assertEqual(run_sql(d, "verdict", "select count(*) from {x} where instrument = 'answer'"),
+                                 str(answers + 4))
+                self.assertEqual(run_sql(d, "verdict", "select count(distinct scorecard_id) from {x} "
+                                         "where instrument in ('replay', 'simulation')"), "3")
+
+    def test_the_search_loop_sources_read_found_share_and_each_decision(self):
+        with contextlib.redirect_stdout(io.StringIO()):
+            sc, c, dec = search_loop_rows(self.d)
+        # One of four items is found (ready); the other three are a miss and two undecided.
+        self.assertEqual(run_sql(self.d, "search_scorecards", "select scorecard_id, found, items, found_share, "
+                                 "working_found, working_items, recall_exact from {x}"),
+                         f"{sc.id},1,4,0.25,1,4,0.5")
+        self.assertEqual(run_sql(self.d, "search_comparisons", "select comparison_id, candidate_title, result, "
+                                 "base_found_share, candidate_found_share, items_same from {x}"),
+                         f"{c.id},say spend,dropped,0.25,0.25,4")
+        self.assertEqual(run_sql(self.d, "finding", "select cause, need, owner, qids from {x} order by cause"),
+                         "not returned,measure:customers:total_spend,model,missed")
 
 
 if __name__ == "__main__":

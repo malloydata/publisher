@@ -51,7 +51,7 @@ class TheSeal(unittest.TestCase):
 
     def test_an_edited_question_is_a_finding(self):
         # The audit this exists for narrowed four questions to match what the
-        # answerer kept doing, three of them with the key untouched.
+        # answerer kept doing, three of them with the golden untouched.
         stamped = ic.sha256_text("the frequency distribution")
         got = findings(case(question="the reach frequency distribution",
                             questionSha=stamped))
@@ -99,7 +99,7 @@ class WhatAnImportedKeyMayClaim(unittest.TestCase):
         self.assertIn("Nothing an import can do makes a value verified", got[0])
 
     def test_a_value_of_zero_is_still_a_value(self):
-        # `if golden.get("value")` would have let 0 through as no key at all.
+        # `if golden.get("value")` would have let 0 through as no golden at all.
         got = findings(case(golden={"status": "verified", "kind": "scalar",
                                     "value": {"answer": 0}}))
         self.assertEqual(len(got), 1)
@@ -164,7 +164,23 @@ class WhatAnImportedKeyMayClaim(unittest.TestCase):
 class WhatIsReportedNotFailed(unittest.TestCase):
     def test_a_question_with_no_golden_is_a_case(self):
         self.assertEqual(findings(case()), [])
-        self.assertTrue(any("no golden" in r for r in review(case())))
+        self.assertTrue(any("no golden. A run does not answer it until it has a verified one" in r
+                            for r in review(case())))
+
+    def test_every_key_status_is_known_storage_included(self):
+        # needs_review and repaired are what storage writes; a set pulled from
+        # it holds them, and `R sample-logs keys` runs this check on that set.
+        for st in ("verified", "provisional", "needs_review", "repaired", "invalid", "ambiguous",
+                   "verified_wrong"):
+            c = case(golden={"status": st, "kind": "criteria", "rubric": "names X"})
+            self.assertEqual(findings(c), [], st)
+        self.assertEqual(len(findings(case(golden={"status": "made_up", "kind": "criteria", "rubric": "x"}))), 1)
+
+    def test_a_repaired_key_counts_as_scorable(self):
+        out = ic.summarize([case(golden={"status": "repaired", "kind": "criteria", "rubric": "x"}),
+                                      case(golden={"status": "needs_review", "kind": "criteria", "rubric": "x"})], 2)
+        self.assertEqual(out[1], "  1 scorable now")
+        self.assertIn("  1 waiting for a person's review (needs_review)", out)
 
     def test_expected_entities_are_left_alone(self):
         # Whether a required id exists is a question about the model, which
@@ -358,7 +374,7 @@ class VerifiedNeedsMoreThanTheirOwnQuery(unittest.TestCase):
             self.check({"status": "verified", "kind": "scalar", "value": {"answer": 42}}))
 
     def test_a_truth_package_promotion_validates(self):
-        # A mature set whose keys were promoted has to keep validating, or the
+        # A mature set whose goldens were promoted has to keep validating, or the
         # rule would make the supported path unusable.
         for by in ("verify_goldens.py --promote",
                    "verify_goldens.py --refresh", "replay"):

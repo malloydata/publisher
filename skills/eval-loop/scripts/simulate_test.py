@@ -506,13 +506,13 @@ class HandTables(unittest.TestCase):
                                       "answers": ["by_brand"]}])
         _, preds = sim.score(ROWS, elsewhere, OBJ, "x")
         self.assertEqual({p["qid"]: p["why_not"] for p in preds if not p["covered"]},
-                         {q: "no table in this option reads order_items"
+                         {q: "NO_TABLE_ON_SOURCE: no table in this option reads order_items"
                           for q in ("by_category", "by_cat_region", "returned")})
         here = sim.hand_tables([{"kind": "materialized", "source": "order_items", "rows": 2000,
                                  "answers": ["by_brand"]}])
         _, preds = sim.score(ROWS, here, OBJ, "x")
         self.assertEqual({p["qid"]: p["why_not"] for p in preds if not p["covered"]},
-                         {q: "not among the queries its tables answer"
+                         {q: "NOT_LISTED: not among the queries its tables answer"
                           for q in ("by_category", "by_cat_region", "returned")})
         _, preds = sim.score(ROWS, [], OBJ, "baseline")
         self.assertEqual({p["why_not"] for p in preds}, {None})
@@ -694,8 +694,8 @@ class Simulation(unittest.TestCase):
         sim.served_coverage([t], [self.served("by_category", "rollup"), self.served("returned", "rollup")])
         _, preds = sim.score(ROWS, [t], OBJ, "candidate")
         self.assertEqual({p["qid"]: p["why_not"] for p in preds if not p["covered"]},
-                         {"by_cat_region": "not among the queries its tables answer",
-                          "by_brand": "not among the queries its tables answer"})
+                         {"by_cat_region": "NOT_LISTED: not among the queries its tables answer",
+                          "by_brand": "NOT_LISTED: not among the queries its tables answer"})
 
     def test_two_candidates_on_one_source_keep_the_predicted_rule(self):
         ts = [{"name": "a", "kind": "rollup", "source": "order_items", "grain": ["category"],
@@ -768,6 +768,21 @@ class Main(unittest.TestCase):
 
     def tearDown(self):
         shutil.rmtree(self.root, ignore_errors=True)
+
+    def test_it_says_not_calibrated_until_the_speeds_are_measured(self):
+        def run(label):
+            with unittest.mock.patch("sys.stdout", new_callable=io.StringIO) as out:
+                self.assertEqual(sim.main(["--set", str(self.set), "--from", "perf-01", "--label", label]), 0)
+            got = json.loads((self.root / "w" / "simulations" / label / "options.json").read_text())
+            return got["calibrated"], [a for a in got["assumptions"] if a.startswith("NOT CALIBRATED")], out.getvalue()
+        calibrated, said, printed = run("before")
+        self.assertEqual((calibrated, said), (False, [sim.NOT_CALIBRATED]))
+        self.assertIn("NOT CALIBRATED", printed)
+        # A speed eval.toml sets from a measurement of this target calibrates it.
+        (self.set / "eval.toml").write_text((self.set / "eval.toml").read_text() + "table_read_ms = 25\n")
+        calibrated, said, printed = run("after")
+        self.assertEqual((calibrated, said), (True, []))
+        self.assertNotIn("NOT CALIBRATED", printed)
 
     def test_a_simulation_writes_its_options_predictions_and_assumptions(self):
         with unittest.mock.patch("sys.stdout", new_callable=io.StringIO) as out:
@@ -1157,14 +1172,11 @@ class DistinctCountRollups(unittest.TestCase):
         self.assertIn(["SUB_ID", "state"], [t["grain"] for t in tables if t["kind"] == "rollup"])
 
 
-
-
 class SimulationFolder(unittest.TestCase):
     def test_the_folder_is_named_by_the_replay_not_its_path(self):
         self.assertEqual(sim.sim_label("/abs/w/runs/perf-01"), "sim-perf-01")
         self.assertEqual(sim.sim_label("perf-01/"), "sim-perf-01")
         self.assertEqual(sim.sim_label("perf-01"), "sim-perf-01")
-
 
 
 class OwnReplaysOnly(unittest.TestCase):
@@ -1206,7 +1218,6 @@ class OwnReplaysOnly(unittest.TestCase):
         self.assertEqual(sim.calibrate({}, f2, runs)["table_read_ms"], 1)
 
 
-
 class MeasureNames(unittest.TestCase):
     """`call_count` and `total_cost_usd`, declared on llm_usage under #(doc)
     tags, were reported as "aggregated in the query, not a measure the model
@@ -1228,7 +1239,6 @@ class MeasureNames(unittest.TestCase):
         self.assertIsNone(kinds["total_cost_usd"])
         self.assertIn("distinct count", kinds["users"])
         self.assertEqual(sim.unmergeable({"measures": ["call_count", "total_cost_usd"]}, kinds), [])
-
 
 
 class RollupMeasures(unittest.TestCase):
@@ -1262,7 +1272,6 @@ class RollupMeasures(unittest.TestCase):
         self.assertTrue(sim.objective(cfg)["rollup_distinct_counts"])
         cfg.get = lambda section, key: {**base, "rollup_distinct_counts": False}.get(key)
         self.assertFalse(sim.objective(cfg)["rollup_distinct_counts"])
-
 
 
 class DeclaredTables(unittest.TestCase):
@@ -1313,7 +1322,6 @@ class DeclaredTables(unittest.TestCase):
         self.assertIn("declared: a stored copy of usage (storage=lake); its effect is measured only on a host",
                       text)
         self.assertIn("declared: a rollup of usage at [event_date]", text)
-
 
 
 class PredictedRefusals(unittest.TestCase):
@@ -1420,7 +1428,6 @@ class UnsizedSources(unittest.TestCase):
         self.assertIn("build of a stored copy of events: its bytes and time are a guess", text)
         self.assertIn("search_database_schema tool with tableName", text)
         self.assertIn("source_bytes = { events = <bytes> }", text)
-
 
 
 class ExtractLine(unittest.TestCase):
@@ -1544,7 +1551,6 @@ class ExtractDryRun(unittest.TestCase):
         self.assertEqual(t["verdict"], "refused")
         self.assertIn("(extract-caller-dependent)", t["verdict_message"])
         self.assertEqual(sim.dry_run_outcome([t]), "no_table_serves")
-
 
 
 MODEL = """
@@ -2280,7 +2286,6 @@ class RouterOrderTest(unittest.TestCase):
         self.assertEqual(by["by_brand"], "c")
 
 
-
 SLOWOBJ = {**OBJ, "objective": "latency", "max_staleness_hours": 24.0, "max_build_ms_per_day": 3_600_000.0,
            "slow_query_ms": 1000.0, "latency_band": 0.2, "usd_per_compute_hour": None}
 
@@ -2587,19 +2592,6 @@ class Pareto(unittest.TestCase):
         [lead] = [o for o in opts if o["option"] == "cheapest"]
         self.assertIn("fastest", lead["also"])
         self.assertEqual((lead["pareto"], lead["sets_scored"]), ([{"tables": ["rollup of order_items by x"]}], 4))
-
-    def test_pareto_front_drops_a_point_another_beats_on_all_three(self):
-        pts = [{"key": (1,), "tables": 1, "build": 10}, {"key": (2,), "tables": 1, "build": 20},
-               {"key": (0,), "tables": 3, "build": 5}]
-        self.assertEqual([p["key"] for p in sim.pareto_front(pts)], [(0,), (1,)])
-
-    def test_pareto_front_compares_each_dimension_not_the_whole_key(self):
-        # Same share over 1 s and p95, more build: dominated, whatever the
-        # p50 or mean. Better share but worse p95: a trade-off, so kept.
-        pts = [{"key": (0.39, 11600.0), "tables": 1, "build": 1130},
-               {"key": (0.39, 11600.0), "tables": 1, "build": 2030},
-               {"key": (0.31, 12000.0), "tables": 1, "build": 3600}]
-        self.assertEqual([p["build"] for p in sim.pareto_front(pts)], [3600, 1130])
 
 
 if __name__ == "__main__":

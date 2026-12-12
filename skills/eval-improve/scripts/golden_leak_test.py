@@ -25,7 +25,7 @@ class Values(unittest.TestCase):
                 self.assertEqual([(h["qid"], h["kind"]) for h in hits], [("top-cat", "value")])
 
     def test_a_different_number_is_not(self):
-        # 464,900 would be a leak: it is the key rounded to four digits.
+        # 464,900 would be a leak: it is the golden rounded to four digits.
         self.assertEqual(gl.check(diff("  #(doc) revenue was 471,200 last year"), KEYS), [])
         self.assertEqual(gl.check(diff("  #(doc) about 46,486 units"), KEYS), [])
 
@@ -81,7 +81,7 @@ class Values(unittest.TestCase):
 
 
 class AcceptedAnswers(unittest.TestCase):
-    """The storefront-tour signup-cohort case: a key of 488970.54 and a rubric
+    """The storefront-tour signup-cohort case: a golden of 488970.54 and a rubric
     that accepts a rounded figure, a range, and a second basis."""
     GOLDEN = {"value": {"cohort_revenue": 488970.53999999806},
               "rubric": "Correct if it gives about $488,971 (accept "
@@ -132,7 +132,7 @@ if __name__ == "__main__":
 
 
 class RedactShortFigures(unittest.TestCase):
-    """A blind reader sees no key value, a short rate or small count included."""
+    """A blind reader sees no golden value, a short rate or small count included."""
 
     def test_a_kept_word_is_never_rewritten_but_the_same_text_elsewhere_is(self):
         key = [{"tool": "lookup_rows"}, {"tool": "route"}]

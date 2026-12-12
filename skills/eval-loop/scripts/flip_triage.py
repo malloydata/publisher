@@ -6,19 +6,21 @@ model, and name who fixes it. Stdlib only, plus `claude`.
 
 Two runs of one model version, one set and one harness should agree. Where
 they do not, a single run's number is a draw, not a measurement. Each flip is
-one of five classes, each with its own owner:
+one of five classes. The classes, their owners (from Diagnose's one list of
+owners) and the rule that reads a reply are Diagnose's, in
+boxes/diagnose_rules.py; this script gathers the evidence and asks:
 
   model_ambiguous     the two answers took different readings the model leaves
-                      open (period, population, measure, grain). Owner: the
-                      model, with a doc line or a default.
+                      open (period, population, measure, grain). Owner: model.
   question_or_rubric  the question itself is open, or the rubric is too strict
-                      or vague. Owner: the set, by a person.
-  key_wrong           the golden is wrong. Owner: the set, by a person.
-  run_failed          timeout, error, turn limit or contamination. Owner: the
-                      harness. Decided here from the run's own record, before
-                      any agent is asked.
-  answerer_slip       same reading, one answer simply got it wrong. Owner: the
-                      answering skills; noise.
+                      or vague. Owner: dataset, settled by a person.
+  golden_wrong        the golden is wrong. Owner: dataset, settled by a person.
+  run_failed          timeout, error, turn limit or contamination. No owner:
+                      the measurement failed, so the flip is not a finding.
+                      Decided from the run's own record, before any agent is
+                      asked.
+  answerer_slip       same reading, one answer simply got it wrong. Owner:
+                      agent-skill.
 
 A separate agent judges each other flip, holding the question, its golden,
 both answers, both final queries and the target model's text (its .malloy
@@ -48,10 +50,11 @@ import agent_harness  # noqa: E402
 from ledger import read_jsonl  # noqa: E402
 import ledger  # noqa: E402
 
-from record import FLIP_CLASSES as CLASSES, FLIP_OWNER  # noqa: E402  (one definition of the classes)
+from boxes import diagnose_rules  # noqa: E402
 
-OWNERS = {**FLIP_OWNER, "": ""}
-DIMENSIONS = ("period", "population", "measure", "grain", "tie_order", "rounding", "unit", "other")
+OWNERS = {**diagnose_rules.FLIP_OWNER, "": ""}
+classify = diagnose_rules.flip_class
+failed_run = diagnose_rules.failed_run
 # The most model text one prompt carries. A model past it is cut, and says so.
 MODEL_CAP = 60000
 
@@ -62,7 +65,7 @@ Classes (pick one):
 - model_ambiguous: the two answers took different readings the model leaves open (which
   period, population, measure, grain).
 - question_or_rubric: the question itself is open, or the rubric is too strict or vague.
-- key_wrong: the answer key is wrong.
+- golden_wrong: the golden is wrong.
 - answerer_slip: the same reading, but one answer simply got it wrong.
 
 Both runs finished: the harness has already checked each run's record for a
@@ -140,29 +143,6 @@ def model_text(set_dir: pathlib.Path, run: pathlib.Path, cap: int = MODEL_CAP) -
     return text
 
 
-def classify(got: dict[str, Any]) -> tuple[str, str]:
-    """The class and dimension of a classifier's reply. An answerer_slip
-    without a quoted model line is not a slip: the model did not say which
-    reading was right, so it is model_ambiguous. A reply of run_failed is
-    left unclassified: only the run's record says a run failed."""
-    # run_failed is read from the run's own record (failed_run), never from
-    # an agent: on 2026-12-10 the agent called a holdout flip run_failed when
-    # both runs had finished cleanly, and that one reply made the check INVALID.
-    cls = got.get("class") if got.get("class") in CLASSES and got.get("class") != "run_failed" else ""
-    dim = got.get("dimension") if got.get("dimension") in DIMENSIONS else ""
-    if cls == "answerer_slip" and not str(got.get("quote") or "").strip():
-        cls = "model_ambiguous"
-    return cls, dim
-
-
-def failed_run(s: dict[str, Any]) -> bool:
-    """A side the harness, not the answer, explains: an error, contamination,
-    or no verdict for any reason but the golden's own state (`golden_*`)."""
-    if s.get("run_error") or s.get("contaminated"):
-        return True
-    return s.get("verdict") is None and not str(s.get("judge_reason") or "").startswith("golden_")
-
-
 def prompt(evidence: dict[str, Any], model: str) -> str:
     return PROMPT.format(evidence=json.dumps(evidence, indent=1, default=str)[:24000], model=model)
 
@@ -195,11 +175,12 @@ def main(argv: list[str]) -> int:
             return {**row, "class": "run_failed", "dimension": "", "owner": OWNERS["run_failed"]}
         gold = ledger.gold_record(a.set_dir, qid)
         evidence = {"question": cases.get(qid, {}).get("question"),
-                    "answer_key": json.loads(gold.read_text()) if gold.is_file() else cases.get(qid, {}).get("golden"),
+                    "golden": json.loads(gold.read_text()) if gold.is_file() else cases.get(qid, {}).get("golden"),
                     "run_a": sa, "run_b": sb}
         r = agent_harness.spawn_agent(
             prompt(evidence, model),
-            skills=["eval-judge"], skills_root=agent_harness.skills_roots(),
+            # Its classes and tie-breaks are complete in PROMPT: no skill.
+            skills=[], skills_root=agent_harness.skills_roots(),
             model=a.model, turns=4, timeout=600)
         # The quote is the agent's prose and it held the golden: it decides
         # the class here and is never kept.

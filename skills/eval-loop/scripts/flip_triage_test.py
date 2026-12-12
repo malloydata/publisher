@@ -27,11 +27,6 @@ class FailedRunTest(unittest.TestCase):
         # A null verdict for the golden's own state is the set's problem, not the run's.
         self.assertFalse(ft.failed_run({"verdict": None, "judge_reason": "golden_provisional"}))
 
-    def test_classes_are_record_s(self):
-        self.assertEqual(ft.CLASSES, record.FLIP_CLASSES)
-        self.assertEqual(set(ft.OWNERS) - {""}, set(record.FLIP_CLASSES))
-        self.assertNotIn("fix", ft.PROMPT.split("Reply with")[1])
-
 
 class ModelInThePromptTest(unittest.TestCase):
     def setUp(self):
@@ -79,6 +74,37 @@ class ModelInThePromptTest(unittest.TestCase):
         # the prompt does not offer the class.
         self.assertEqual(ft.classify({"class": "run_failed", "dimension": "other"}), ("", "other"))
         self.assertNotIn("- run_failed:", ft.PROMPT)
+
+
+    def test_the_classifier_holds_no_skill_and_the_class_is_golden_wrong(self):
+        # Before: it was given eval-judge, which it does not read; the class
+        # was `key_wrong`.
+        import contextlib
+        import io
+        from unittest import mock
+        import agent_harness
+        (self.set / "cases.jsonl").write_text(json.dumps({"qid": "q1", "question": "Q?", "split": "dev",
+                                                          "golden": {"kind": "scalar", "value": {"n": 1}}}) + "\n")
+        for run, verdict in ((self.tmp / "a", "match"), (self.tmp / "b", "no_match")):
+            run.mkdir()
+            (run / "events.jsonl").write_text(
+                json.dumps({"kind": "attempt", "qid": "q1", "final_query": "run: x"}) + "\n"
+                + json.dumps({"kind": "score", "qid": "q1", "verdict": verdict}) + "\n")
+        seen = []
+
+        def agent(prompt, **kw):
+            seen.append((prompt, kw))
+            return agent_harness.AgentResult(text='{"class": "golden_wrong", "dimension": "grain"}')
+        with mock.patch.object(agent_harness, "spawn_agent", agent), contextlib.redirect_stderr(io.StringIO()), \
+                contextlib.redirect_stdout(io.StringIO()):
+            ft.main(["--a", str(self.tmp / "a"), "--b", str(self.tmp / "b"), "--set", str(self.set)])
+        (prompt, kw), = seen
+        self.assertEqual(list(kw["skills"]), [])
+        self.assertIn("- golden_wrong: the golden is wrong.", prompt)
+        self.assertIn('"golden": {', prompt)
+        self.assertNotIn("key_wrong", prompt)
+        row = json.loads((self.tmp / "b" / "flips.jsonl").read_text())
+        self.assertEqual((row["class"], row["owner"]), ("golden_wrong", "dataset"))
 
 
 if __name__ == "__main__":

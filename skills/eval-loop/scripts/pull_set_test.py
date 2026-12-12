@@ -96,7 +96,7 @@ class PullTest(unittest.TestCase):
     def test_through_the_model_with_this_runs_rows_on_top(self):
         model = FakeModel(self.stored)
         local = self.tmp / "opt"
-        # This run stored a new case and a new revision of a key, not yet in
+        # This run stored a new case and a new revision of a golden, not yet in
         # the published model.
         new = {"case": [{"target": "t", "qid": "t-new", "revision": 1, "question": "New?", "split": "test",
                          "state": "selected"}],
@@ -154,16 +154,20 @@ class PullTest(unittest.TestCase):
             pull_set.from_model(FakeModel({}), "t' or 1=1 --")
 
     def test_answers_come_back_as_record_csvs(self):
-        answers = [{"key": f"r1|q{i}|0", "run_id": "q-w-1a", "workflow_run_id": "w", "target": "t", "qid": f"q{i}",
-                    "attempt": 0, "split": "dev", "verdict": "match", "passed": True, "doubted": False,
-                    "no_golden": False} for i in range(3)]
-        model = FakeModel({"answers": answers})
+        base = {"workflow_run_id": "w", "target": "t", "instrument": "answer"}
+        verdicts = [{**base, "key": f"sc-1|q{i}", "scorecard_id": "sc-1", "measurement_id": "ms-1", "qid": f"q{i}",
+                     "seq": i, "status": "pass", "score": 1.0, "flags": "",
+                     "detail_json": json.dumps({"verdict": "match", "outcome": "pass", "counts": True,
+                                                "split": "dev", "judge": {}})} for i in range(3)]
+        model = FakeModel({"measurements": [{**base, "key": "q-w-1a", "run_id": "q-w-1a", "measurement_id": "ms-1",
+                                             "kind": "quality"}],
+                           "scorecards": [{**base, "key": "sc-1", "scorecard_id": "sc-1", "measurement_id": "ms-1",
+                                           "statuses_json": "[]", "totals_json": "{}", "at": "2026-12-01"}],
+                           "verdicts": verdicts})
         n = pull_set.write_answers(model, "t", "w", self.tmp / "rows")
         self.assertEqual(n, 3)
-        with (self.tmp / "rows" / "opt_answer__q_w_1a.csv").open() as f:
-            rows = list(csv.DictReader(f))
-        self.assertEqual(list(rows[0]), record.columns("answer"))
-        self.assertEqual(rows[0]["passed"], "true")
+        with (self.tmp / "rows" / "opt_verdict__w.csv").open() as f:
+            self.assertEqual(list(next(csv.DictReader(f))), record.columns("verdict"))
         q = record.stored_summary(self.tmp / "rows", "q-w-1a")
         self.assertEqual((q["passed"], q["scored"]), (3, 3))
 

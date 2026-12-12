@@ -1,0 +1,2 @@
+{"kind": "attempt", "qid": "q1", "sample": 0, "phase": "baseline", "submitted": true, "final_query": "run: order_items -> by_month", "answer_text": "42", "transcriptPath": "artifacts/q1/answerer.jsonl", "contaminated": "false"}
+{"kind": "issue", "issue_id": "i1", "qids": ["q1", "q2"], "primary_code": "MISSING", "owner": "model"}

@@ -24,7 +24,7 @@ The rules are the same whichever it is:
 - A run is pushed once it is complete and never changes after. Pushing a run
   the store already holds with the same content does nothing; with other
   content it is refused. Two runs are two directories, so nothing appends.
-- The store holds the answer key (goldens are in the transcripts and the
+- The store holds the golden (goldens are in the transcripts and the
   verdicts), so it must not be readable by the answerer, and it is never the
   model's git repository: `check` refuses a store inside it.
 - `eval.py run` pushes a full run of the main line by itself when a store is

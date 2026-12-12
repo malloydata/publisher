@@ -13,7 +13,7 @@ retrieval change, with no agent and no judge.
 
 What is copied: each distinct `{target_type, search_text, example_values}` from
 the case's `get_context` calls, first seen first. A target sent twice is copied
-once. What is NOT copied: a key. A copied target has no `expectedEntities`, so
+once. What is NOT copied: a golden. A copied target has no `expectedEntities`, so
 the replay scores it against the case's own `expectedEntities` only, until
 someone keys each target (`skill:eval-import`, "Proposing search targets").
 

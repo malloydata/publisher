@@ -1,0 +1,6 @@
+key,candidate_id,workflow_run_id,target,round,qid,split,role,base_failed,base_attempts,candidate_failed,candidate_attempts,moved,flip,flip_title,base_fails,candidate_fails
+261210054637_6875a5_c1|0|q-mallard,261210054637_6875a5_c1,261210054637_6875a5,feederwatch,0,q-mallard,dev,target,2,2,0,2,gained,,,2,0
+261210054637_6875a5_c1|0|q-count,261210054637_6875a5_c1,261210054637_6875a5,feederwatch,0,q-count,dev,other,0,2,0,2,same,,,0,0
+261210054637_6875a5_c1|0|q-held,261210054637_6875a5_c1,261210054637_6875a5,feederwatch,0,q-held,holdout,other,0,2,0,0,,,,0,0
+261210054637_6875a5_c1|1|q-mallard,261210054637_6875a5_c1,261210054637_6875a5,feederwatch,1,q-mallard,dev,target,5,5,0,5,gained,,,,
+261210054637_6875a5_c1|1|q-sparrow,261210054637_6875a5_c1,261210054637_6875a5,feederwatch,1,q-sparrow,dev,regression,0,5,3,5,lost,261209000000_aaaaaa_c2,Name the sparrow,0,2
