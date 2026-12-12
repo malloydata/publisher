@@ -450,8 +450,8 @@
                "size": 4679
             },
             "scripts/boxes/chain.py": {
-               "digest": "sha256:f97f3a9e40a21787672e2fc759f34395d770ee7901848a766bfb0c47bc37bbb4",
-               "size": 2234
+               "digest": "sha256:bb8995eaec01b4467f0669b7f45fd114504eb54dd26f720f98f2600a50edf47b",
+               "size": 5445
             },
             "scripts/boxes/collect_rules.py": {
                "digest": "sha256:badcb0336e0744450efa99593e2de59b02e2baca93a044c77945b3350ab25e98",
@@ -510,8 +510,8 @@
                "size": 74393
             },
             "scripts/boxes/measure_replay.py": {
-               "digest": "sha256:8380455e4bf2ba74f3f9671476c9c529ae851b1d4135f2cd0cb6b959a620aee3",
-               "size": 23233
+               "digest": "sha256:f6e61fe5689e6e184b5b3f73ff38e04c1676653f80792ee58b03d0b29c2cd854",
+               "size": 26568
             },
             "scripts/boxes/measure_rules.py": {
                "digest": "sha256:c4a042a89d151de21f9cdb828025c8fa95cdaf1d0de8e698bb273cd6937ff89e",
@@ -526,8 +526,8 @@
                "size": 15249
             },
             "scripts/boxes/pin_replay.py": {
-               "digest": "sha256:460bca1def5fb5a0fbf62635eb35afb7ea4efb15f3f875e168831712a6f2e023",
-               "size": 3965
+               "digest": "sha256:c12b9c313f32abf5201e63d7b255a17c1845ac781c073699ee3133c04f7b77b4",
+               "size": 6157
             },
             "scripts/boxes/pin_rules.py": {
                "digest": "sha256:6611b637edd2bf779e3f3239d7ecaaebf2f19f35fb765dd76989f8e92510ca04",
@@ -598,8 +598,8 @@
                "size": 14529
             },
             "scripts/convert_record.py": {
-               "digest": "sha256:56decba75223e61971a274a26b457c3c1343c2b408ecc6a3df54105cd4772df4",
-               "size": 37840
+               "digest": "sha256:f8c601827464a1aedf0066f441284e30e8ac95d16e1f40c9e10100448c64b907",
+               "size": 43140
             },
             "scripts/costmodel.py": {
                "digest": "sha256:5dc2d95cbbc91956da7228c1bc1179614acb9c39ce21f13ce7dd4e85a1053e24",
@@ -654,8 +654,8 @@
                "size": 5884
             },
             "scripts/history_model.py": {
-               "digest": "sha256:0d70f93408cf2b2808a6aece4672a9a94ab14708bfbfe6b8414c6fd67f5e81cd",
-               "size": 240618
+               "digest": "sha256:86c105e211b50993a8f6669e6d2879dd66ce09ea45a9ef5e37e42b81f7f5b276",
+               "size": 246170
             },
             "scripts/host_build_rows.py": {
                "digest": "sha256:1d6a80b39dc623a82ef52c495e0a2e348381f4e30ae80561b5caa48ddc3b144a",
@@ -726,8 +726,8 @@
                "size": 31369
             },
             "scripts/record.py": {
-               "digest": "sha256:73b607ff19a7478bdfadd5676e16dd843c354ebab3724ad7943c41fea3e7bb32",
-               "size": 477545
+               "digest": "sha256:ca1588ba2d6855d306f956127ad9f7f3157b30ee81f0dcf0a3764c7ec2e4224f",
+               "size": 471764
             },
             "scripts/retrieval_replay.py": {
                "digest": "sha256:4202a501c87947786b31e228c377ba485c7d5658c7ca907bc1ee55e670d28dfb",
