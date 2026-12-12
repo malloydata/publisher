@@ -12,7 +12,7 @@ one at a time. This page is for whoever adds the next instrument.
 | Pin | the set folder, the served model | a Workload and a Subject | `pin.py` |
 | Measure | the Workload's items (no keys), a Subject | a Measurement | `measure_<instrument>.py` |
 | Score | a Measurement and the Keys | a Scorecard | `score_<instrument>.py` |
-| Diagnose | a Scorecard | Findings | not built |
+| Diagnose | a Scorecard (and its Measurement) | Findings | `diagnose_<instrument>.py` |
 | Propose | Findings, the model | a Candidate | not built |
 | Compare | two Scorecards | a Comparison | `compare.py` |
 | Decide | a Comparison and a keep rule | a Decision | `decide.py` |
@@ -37,7 +37,9 @@ back by id.
 - **Scorecard**: a verdict per item and the totals. It also carries its
   statuses in order, best first, so Compare can rank them without knowing
   the instrument.
-- **Finding**: failed items grouped by cause and owner. Not built.
+- **Finding**: items that miss or are shaky on one needed field for one
+  cause, with eval-diagnose's code and owner, what each search returned
+  instead, and what the record can tell about the field.
 - **Candidate**: one change to the model: its diff, the items it aims at,
   and the subject it applies to.
 - **Comparison**: two scorecards paired item by item: each item gained,
@@ -86,7 +88,53 @@ python3 box.py candidate --record <dir> --subject <base subject> --diff <file> -
 python3 box.py compare   --record <dir> --base <scorecard> --candidate <scorecard>
 python3 box.py decide    --record <dir> --comparison <id> --candidate <id>
 python3 box.py pin       --set <set> --record <dir> --check <workload id>
+python3 box.py diagnose  --record <dir> --scorecard <id>
+python3 box.py loop      --record <dir> --base <scorecard>
+python3 box.py report    --record <dir> --base <scorecard> --json recommendations.json
 ```
+
+## The search loop
+
+`boxes/diagnose_search.py` reads a Scorecard and its stored Measurement, and
+makes no call. For each `miss` or `shaky` item it names each cause in Score's
+words and groups the items that share a needed field and a cause into one
+Finding:
+
+| Cause | Code | Owner |
+| --- | --- | --- |
+| not returned | NOT-RETURNED | model |
+| never asked (the workload sends no search of its kind) | NEVER-ASKED | dataset |
+| only under a sibling source | AMBIGUOUS | model |
+| only named in a description | NOT-RETURNED | model |
+| first hit not needed (and the field came back) | LOW-RANK | model |
+| a not-found target returned something | none fits | model |
+
+Per item it gives the searches that could return the field, the first three
+hits of each, and the same field on another source. About the field itself
+the record can say only whether it is published, and only yes: some search
+in the Measurement returned it. Its own description and whether its values
+are indexed are not in the record, and the Finding says "unknown".
+
+`boxes/search_loop.py` is the loop's accounting, as the owner decided it:
+
+- up to 10 candidates tried, stopping early at three dropped in a row;
+- `ready` or `shaky` is found;
+- the paid answer check comes only after a real gain: the found share of
+  working items (not held out) rose by at least 5 points and 2 items, with
+  none lost;
+- what is still missed is reported for a person.
+
+It reads the Decisions made on one base in order and follows each kept
+candidate. It decides nothing about a candidate. The four numbers are
+settings (`box.py loop --max-candidates --dropped-in-a-row --gain-points
+--gain-items`). `box.py report` prints what the loop tried and the Findings
+still open, and `--json` writes the same as `recommendations.json`.
+
+The search check's rows are not quality numbers. The history model reads a
+measurement only when its instrument is empty or the answer run's (the
+replay's, for latency), and a box candidate is a quality candidate only once
+it has a full measurement. Its own sources are `search_scorecards`,
+`search_comparisons`, `findings` and `search_needs`.
 
 ## Adding an instrument
 
@@ -103,9 +151,9 @@ python3 box.py pin       --set <set> --record <dir> --check <workload id>
 
 ## What is built, and what is still the old code
 
-Built: the values, the record, Pin, the search check's Measure and Score,
-Compare, Decide and `box.py`. Propose is a stub that records a diff a person
-made. Diagnose is not built.
+Built: the values, the record, Pin, the search check's Measure, Score and
+Diagnose, Compare, Decide, the search loop's accounting and report, and
+`box.py`. Propose is a stub that records a diff a person made.
 
 Still the old code: the answer run (`run_baseline.py`), its judge and its keep
 rule (`accept.py`), the latency replay and simulation, and every `R` and
