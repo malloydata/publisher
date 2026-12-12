@@ -348,9 +348,14 @@ export function storedMaterializeUpstreams(
       directChain(map.refinementChain(own), ownFile).some((id) =>
          ids.includes(id),
       );
+   // From the root, what it reaches includes what a named query's
+   // `structRef` names (`reached`, resolved through the model's contents).
    const through = (from: unknown[]) =>
       throughOtherFiles(
-         reachableSourceIDs(from, modelDef),
+         [
+            ...reachableSourceIDs(from, modelDef),
+            ...(from.length === 1 && from[0] === root ? reached : []),
+         ],
          materialized?.crossFileReach,
          blocked,
          ownFile,

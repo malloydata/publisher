@@ -161,6 +161,27 @@ source: s is orders extend {
          ).toEqual(REFUSED);
       });
 
+      it(`refuses a named query over a ${spelling} base it imports itself and also reads through another file`, async () => {
+         expect(
+            await outcome(
+               {
+                  "a.malloy": A(spelling),
+                  "b.malloy": B,
+                  "m.malloy": `##! experimental { persistence }
+import { orders } from "a.malloy"
+import { ord2 } from "b.malloy"
+source: s is orders extend {
+  join_one: o2 is ord2 on o2.cat = cat
+}
+#(materialize) name="tr_q"
+query: q is s -> { group_by: o2.c2; aggregate: t is amt.sum() }
+`,
+               },
+               "q__query",
+            ),
+         ).toEqual(REFUSED);
+      });
+
       it(`refuses a rollup over a ${spelling} base one file away`, async () => {
          expect(
             await outcome(
