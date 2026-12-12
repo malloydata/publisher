@@ -884,6 +884,28 @@ export class SessionBroker {
       const db = waiter.db;
       const cap = this.effectiveCap(db);
       const { lane, k } = waiter;
+      // A long-lived attach still has room above the query floor: the
+      // cap may have dropped (a new sessionLimit) while it waited.
+      if (waiter.reservation && waiter.member.spec.longLivedAttach) {
+         const allowed = longLivedAttachesAllowed(this.attachCap(db));
+         if (db.longLived + k > allowed) {
+            const attaches = db.longLived + k;
+            db.refusedAttaches.set(waiter.member.connectionName, attaches);
+            const cap = this.attachCap(db);
+            this.served(waiter);
+            waiter.settle({
+               error: new SessionsCapTooSmallError(
+                  sessionCapMessage(
+                     waiter.member.connectionName,
+                     cap,
+                     attaches,
+                     capForLongLivedAttaches(attaches),
+                  ),
+               ),
+            });
+            return "served";
+         }
+      }
       if (waiter.grant) {
          // A build's own statement on a database it holds a reservation on:
          // admitted under the reservation, as many at once as it reserved,
@@ -1402,6 +1424,15 @@ export class SessionBroker {
       if (waiter.done()) return;
       waiter.serving = false;
       const queue = waiter.db.queues[waiter.lane];
+      // In the breaker's cool-down, one only a login could serve is told so
+      // (cause breaker, with its Retry-After) before any queue_full.
+      if (
+         this.loginsHeld(waiter.db) &&
+         waiter.db.loginsHeldFailFast &&
+         this.failFastDuringCooldown(waiter)
+      ) {
+         return;
+      }
       // Back in a queue that is already full: refused, as on arrival.
       if (queue.length >= this.limits().queueMax) {
          waiter.settle({ error: this.exhausted(waiter, "queue_full") });
