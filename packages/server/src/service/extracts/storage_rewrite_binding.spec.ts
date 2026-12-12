@@ -2117,3 +2117,31 @@ query: r3_geo is pg.table('main.src_orders_r') -> { select: id, geo is name }
       ]);
    });
 });
+
+describe("a malformed #(column) note on an extract query's output", () => {
+   it("M-13: fails the load with the #(column) check's code and wording, as on a dimension, once per note", async () => {
+      const message = await loadError(
+         binderFor({
+            "m.malloy": `#(extract) into="credible.m13"
+query: m13 is pg.table('main.src_orders_r') -> {
+  select:
+    id
+    #(column) compare="bogus"
+    name
+}
+
+#(extract) into="credible.m13b"
+query: m13b is pg.table('main.src_orders_r') -> {
+  #(column) compare="nocase"
+  select: id, name
+}
+`,
+         }).scan(),
+      );
+      const lines = message.split("\n").filter((l) => l.includes("column-"));
+      expect(lines).toEqual([
+         'm.malloy:5: [column-invalid] #(extract) on m13: `#(column) compare="bogus"`: compare="bogus" is not read; write compare="exact" (origin, nocase, noaccent, pad and icu.<locale> are reserved), or remove the #(column) note',
+         'm.malloy:11: [column-invalid] #(extract) on m13b: `#(column) compare="nocase"`: compare="nocase" is not read; write compare="exact" (origin, nocase, noaccent, pad and icu.<locale> are reserved), or remove the #(column) note',
+      ]);
+   });
+});

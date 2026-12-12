@@ -28,11 +28,13 @@ the full list. Each row cites the pull request that made it: #2363, #2395, #2459
 
 ## 1. Package authors (models)
 
-Nothing that loads on 0.24.x fails the load on 0.25.0, except two cases (see the `#@ persist` table
-below): two `#@ persist` sources that write one `name=` on a connection, which 0.24.x already refused
-at publish; and a source under a dot-directory (`.shared/…`) that a model reaches, written with both
+Nothing that loads on 0.24.x fails the load on 0.25.0, except three cases (see the `#@ persist` and
+extracts tables below): two `#@ persist` sources that write one `name=` on a connection, which 0.24.x already refused
+at publish; a source under a dot-directory (`.shared/…`) that a model reaches, written with both
 `#@ persist` and `#(materialize)`, which now fails the load (`materialize-invalid`) as the same
-declaration in a model's own file always did. Remove one of the two annotations before upgrading.
+declaration in a model's own file always did (remove one of the two annotations before upgrading);
+and a malformed `#(column)` note on an extract query's output field, which now fails the load as the
+same note on a dimension always did (write `compare="exact"`, or remove the note).
 
 ### `#@ persist` on a source is `#(materialize)` (#2395)
 
@@ -61,6 +63,7 @@ has the detail.
 | Written | 0.24.x | 0.25.0 | What to do |
 | --- | --- | --- | --- |
 | An extract whose origin cannot describe what its query reads (a missing table or column), with no generation bound at its address | Its declaring file failed to compile at the extract's own line: the load or publish failed (424), and every other extract in the package went unpublished with it | Refused alone: its readers compile against one stand-in column, `extract_refused`, and answer 409 `EXTRACT_REFUSED` with `<origin> could not describe <q>: <the warehouse's error>`; the file's other extracts publish and serve. A definition that names one of that extract's columns still fails its file's compile, and the load, as on 0.24.x ([extracts.md](extracts.md)) | Nothing. Create the table, or fix the query, and publish or reload again |
+| A malformed `#(column)` note on an extract query's output field (`compare="bogus"`, a reserved value such as `compare="nocase"`, another key, or a note that does not parse) | Loaded: the note was not read, and nothing said so | **Stricter:** fails the load, as the same note on a dimension always did, with the `#(column)` check's code (`column-invalid`, `column-unknown-key`, `column-unparseable`) and wording, reported as the extract's declaration finding: `<file>:<line>: [column-invalid] #(extract) on <q>: …` | Write `compare="exact"`, or remove the note |
 
 ## 2. API clients and hosts
 

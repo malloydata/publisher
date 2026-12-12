@@ -388,7 +388,9 @@ stored tables and shapes and read nowhere yet. A `#(column)` note that does not 
 only when bracketed: the renderer's `# column { … }` tag is a different route and is untouched, and
 `#column { … }` (that tag with its space dropped) stays an `annotation-malformed-route` warning. Each
 is a line in the package's load error, `<file>: <message> (line <n>); <fix>. [<code>]`, quoting the
-note. On a field that is not an extract's output, a valid `compare="exact"` loads and does nothing.
+note. On an extract query's output field it is reported with the extract's declaration findings, with
+the same code and wording, as `<file>:<line>: [<code>] #(extract) on <q>: <message>; <fix>`, and in
+the 400's `extractFindings`. On a field that is not an extract's output, a valid `compare="exact"` loads and does nothing.
 On a record or array column the declaration covers every text value in it.
 
 ## Caller-independent queries

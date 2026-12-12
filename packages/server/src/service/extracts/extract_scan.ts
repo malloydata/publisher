@@ -59,6 +59,7 @@ import {
    routeGroup,
    unreadRouteKeys,
    writesPath,
+   type AnnotationFinding,
 } from "../annotation_reader";
 import { COLUMN_COMPARE_VALUE, readColumnNote } from "../column_note";
 import { lastQueryMetadataWrite } from "../old_key_forms";
@@ -2153,20 +2154,26 @@ function gateRoutesOf(
  * and, for each field its statement names, the notes before the statement
  * (`#(column) compare="exact"` before `select: name`), as Malloy attaches
  * them. Only a field whose every `#(column)` note reads cleanly declares
- * one; a note that does not (it does not parse, sets another key or another
- * value) fails the load in the package's `#(column)` check
- * (service/column_note.ts), which owns every such finding, on an extract's
- * output as on any field.
+ * one. A note that does not (it does not parse, sets another key or another
+ * value) is returned as a finding, at its own 0-based line, with the
+ * `#(column)` check's code and wording (service/column_note.ts): the
+ * package's annotation walk reads the rewritten model, which no longer holds
+ * an extract query's body, so it never sees these notes.
  */
 function compareDeclarations(
    file: ParsedFile,
    node: ParseNode,
-): { field: string; compare: string }[] {
-   if (!node.start || !node.stop) return [];
+): {
+   declared: { field: string; compare: string }[];
+   findings: { line: number; finding: AnnotationFinding }[];
+} {
    const out: { field: string; compare: string }[] = [];
-   let pending: string[] = [];
+   const findings: { line: number; finding: AnnotationFinding }[] = [];
+   if (!node.start || !node.stop) return { declared: out, findings };
+   const reported = new Set<number>();
+   let pending: Note[] = [];
    // A field statement's notes, and the depth its fields are named at.
-   let block: string[] = [];
+   let block: Note[] = [];
    let blockDepth = -1;
    let expectField = false;
    let curly = 0;
@@ -2176,7 +2183,7 @@ function compareDeclarations(
       if (!token || (token.channel ?? 0) !== 0) continue;
       const symbol = file.symbol(token);
       if (symbol === "ANNOTATION") {
-         pending.push(token.text ?? "");
+         pending.push({ text: token.text ?? "", line: token.line - 1 });
          continue;
       }
       if (NOTE_TOKENS.has(symbol)) continue;
@@ -2213,9 +2220,18 @@ function compareDeclarations(
       }
       const field = expectField && atBlock;
       expectField = false;
-      const read = [...(field ? block : []), ...notes]
-         .filter((n) => routeOfNote(n) === "column")
-         .map((n) => readColumnNote(n));
+      const columnNotes = [...(field ? block : []), ...notes].filter(
+         (n) => routeOfNote(n.text) === "column",
+      );
+      const read = columnNotes.map((n) => readColumnNote(n.text));
+      // Each malformed note once, though a statement's note reads on each
+      // of its fields.
+      read.forEach((r, i) => {
+         const at = columnNotes[i].line;
+         if (r.findings.length === 0 || reported.has(at)) return;
+         reported.add(at);
+         for (const finding of r.findings) findings.push({ line: at, finding });
+      });
       if (read.length === 0 || read.some((r) => r.findings.length > 0)) {
          continue;
       }
@@ -2228,7 +2244,13 @@ function compareDeclarations(
          compare,
       });
    }
-   return out;
+   return { declared: out, findings };
+}
+
+/** A note before a field or field statement: its text and 0-based line. */
+interface Note {
+   text: string;
+   line: number;
 }
 
 /** The query statements whose fields take the statement's notes. */
@@ -2716,10 +2738,21 @@ function declarationsOf(
             continue;
          }
          const exactCompare: string[] = [];
-         for (const c of compareDeclarations(file.file, target.outputs)) {
+         const compares = compareDeclarations(file.file, target.outputs);
+         for (const c of compares.declared) {
             if (c.compare === COLUMN_COMPARE_VALUE) {
                if (!exactCompare.includes(c.field)) exactCompare.push(c.field);
             }
+         }
+         // A malformed #(column) note on an output fails the load, as one
+         // on a dimension does, with the #(column) check's code.
+         for (const { line: at, finding: f } of compares.findings) {
+            findings.push({
+               code: f.code,
+               modelPath: file.file.modelPath,
+               line: at,
+               message: `#(extract) on ${q}: ${f.message}${f.rewrite ? `; ${f.rewrite}` : ""}`,
+            });
          }
          if (findings.length > before) continue;
          const own = target.reads.map((n) => referencesOf(file.file, n));
