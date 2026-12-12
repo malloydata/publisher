@@ -710,13 +710,13 @@ export async function recordingExtractReads<T>(
    };
 }
 
-/** The extract tables whose predictions the current compile is inside. */
 /**
  * The one column a refused extract's readers compile against when its query
  * cannot be described: they compile, and fail `EXTRACT_REFUSED` when run.
  */
 export const REFUSED_STAND_IN_COLUMN = "extract_refused";
 
+/** The extract tables whose predictions the current compile is inside. */
 const predictingNow = new AsyncLocalStorage<ReadonlySet<string>>();
 
 /**
@@ -5234,7 +5234,12 @@ export class ExtractBinder {
    async planExtracts(): Promise<PlannedExtract[]> {
       const scan = await this.current();
       const bound = await this.boundConnections(scan);
-      const all: { target: BoundTarget; refusal?: ExtractRefusal }[] = [];
+      const all: {
+         target: BoundTarget;
+         refusal?: ExtractRefusal;
+         /** An origin that could not be described, refusing it while nothing is bound. */
+         undescribed?: ExtractRefusal;
+      }[] = [];
       const destinationOf = new Map<string, ExtractDestination | undefined>();
       const entries = this.manifestEntries();
       for (const connection of bound.values()) {
@@ -5242,24 +5247,34 @@ export class ExtractBinder {
          // refuses the extract alone (`loadOutcome`), and nothing builds it
          // until a load no longer finds it. An origin that could not be
          // described is built once it answers.
+         const verdicts = (await connection.loadVerdicts(entries)).filter(
+            (v) =>
+               v.finding &&
+               loadOutcome(v.finding, v.generationBound) === "refused",
+         );
          const refusedAlone = new Map(
-            (await connection.loadVerdicts(entries))
-               .filter(
-                  (v) =>
-                     v.finding &&
-                     !UNDESCRIBED_CODES.has(v.finding.code) &&
-                     loadOutcome(v.finding, v.generationBound) === "refused",
-               )
+            verdicts
+               .filter((v) => !UNDESCRIBED_CODES.has(v.finding!.code))
+               .map((v) => [v.declaration, v.finding!]),
+         );
+         const undescribedAlone = new Map(
+            verdicts
+               .filter((v) => UNDESCRIBED_CODES.has(v.finding!.code))
                .map((v) => [v.declaration, v.finding!]),
          );
          for (const t of await connection.boundTargets()) {
             const refusal = t.refusal ?? refusedAlone.get(t.target.declaration);
-            all.push({ target: t.target, ...(refusal ? { refusal } : {}) });
+            const undescribed = undescribedAlone.get(t.target.declaration);
+            all.push({
+               target: t.target,
+               ...(refusal ? { refusal } : {}),
+               ...(undescribed ? { undescribed } : {}),
+            });
             destinationOf.set(t.target.address, connection.destination);
          }
       }
       const planned: PlannedExtract[] = [];
-      for (const { target, refusal } of all) {
+      for (const { target, refusal: held, undescribed } of all) {
          const d = target.declaration;
          let compiled: CompiledExtractQuery | undefined;
          try {
@@ -5267,6 +5282,11 @@ export class ExtractBinder {
          } catch {
             compiled = undefined;
          }
+         // One whose origin could not describe it is planned for a build
+         // while its query compiles; when it does not, nothing could build
+         // it, so it is planned refused with that finding (F-58), and its
+         // warning, summary row and verdict name it.
+         const refusal = held ?? (compiled ? undefined : undescribed);
          if (!compiled && !refusal) continue;
          const sql = compiled
             ? await this.buildSqlOf(d, scan).catch(() => undefined)

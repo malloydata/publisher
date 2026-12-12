@@ -12,7 +12,9 @@ import { describe, expect, it } from "bun:test";
 import type { PlannedExtract } from "./domain/extract_generation";
 import { PackageMaterialization } from "./package_materialization";
 
-function facade(): PackageMaterialization {
+function facade(
+   surface?: { modelPath: string; names: string[] }[],
+): PackageMaterialization {
    return new PackageMaterialization({
       packageName: () => "pkg",
       versionId: () => undefined,
@@ -23,7 +25,7 @@ function facade(): PackageMaterialization {
       malloyConfig: () => ({}) as never,
       connection: async () => ({}) as never,
       buildPlanPackage: {} as never,
-      publishedSurface: () => undefined,
+      publishedSurface: () => surface,
    });
 }
 
@@ -171,5 +173,46 @@ describe("a package whose only stored sources are extracts", () => {
       expect(
          (await m.previewServeVerdicts()).map((v) => [v.sourceName, v.verdict]),
       ).toEqual([["orders_extract", "serves"]]);
+   });
+});
+
+describe("an extract-refused warning's message", () => {
+   it("names no place the server keeps files: the package's own package-relative, any other path hidden", async () => {
+      const m = facade();
+      const planned = extract("geo", true);
+      await m.refreshExtractPlan(async () => [
+         {
+            ...planned,
+            refusal: {
+               code: "extract-origin-incompatible",
+               message:
+                  "duckdb could not describe geo_extract: IO Error: No files found that match the pattern /pkg/data/geo.parquet or /srv/secret/x.parquet",
+            },
+         },
+      ]);
+      const [w] = m.warnings([]).filter((x) => x.code === "extract-refused");
+      expect(w.message).toContain("data/geo.parquet");
+      expect(w.message).not.toContain("/pkg/");
+      expect(w.message).not.toContain("/srv/secret");
+   });
+});
+
+describe("an extract on a curated surface", () => {
+   it("names a view extract on /status when its source is exported", async () => {
+      const m = facade([{ modelPath: "a.malloy", names: ["orders"] }]);
+      await m.refreshExtractPlan(async () => [
+         {
+            ...extract("ov"),
+            queryName: "orders.v",
+            targetKind: "view",
+            sourceName: "orders",
+            viewName: "v",
+         } as PlannedExtract,
+      ]);
+      const summary = m.servingSummary([]);
+      expect(summary?.hiddenItems).toBe(0);
+      expect(summary?.items.map((i) => [i.name, i.source])).toEqual([
+         ["orders.v", "orders"],
+      ]);
    });
 });

@@ -1020,7 +1020,7 @@ A dry-run publish (`POST …/packages?dryRun=true`) answers the plan with the ex
 for a package whose only stored sources are extracts. Its `materializationSummary`, and a reload's
 and `GET …/packages/{packageName}/status`'s, list each extract as an item of `kind` `extract` and
 `tier` `extract`: `refused` (`reason` `extract_finding`, its finding in `message`, `serves`
-`not_judged`), `failed` (this server's last build of it failed), `bound` (`serves` `serves`) while
+`not_judged`; one whose origin cannot describe what its query reads included), `failed` (this server's last build of it failed), `bound` (`serves` `serves`) while
 a generation of it is bound, else `awaiting_build` (`serves` `after_build`: its queries fail 409
 `EXTRACT_AWAITING_BUILD` until a build binds one, and are never answered live). The state is read
 from the plan and the bound manifest; an expired generation still reads `bound` there, and
@@ -1347,7 +1347,9 @@ refuses only its extract while the extract's columns can still be predicted: its
 so its readers compile against stand-in columns and fail `EXTRACT_REFUSED` when they run. When
 the query cannot compile against its origin (a table it reads is missing, or a column it selects)
 and no generation is bound at its address, there is nothing to predict its columns from, so its
-readers compile against one stand-in column, `extract_refused`: the declaring file still compiles,
+readers compile against one stand-in column, `extract_refused` (a nullable string; it is listed
+among the reading source's fields in the model's info and in `get_context` while the extract is
+refused, and goes once a load describes it: ignore it), so the declaring file still compiles,
 the file's other extracts publish and serve, and each query that reads this one fails 409
 `EXTRACT_REFUSED` with its finding in full,
 `<target>: extract-origin-incompatible: <origin> could not describe <q>: <the warehouse's error>`,
@@ -1366,7 +1368,11 @@ the package loads again, even after the origin is fixed (a column retyped or rec
 DBA): reload the package (`reload_package`, or `GET …/packages/<pkg>?reload=true`) once the origin
 holds what the extract needs (a published version, which a reload answers unchanged, loads again
 when the server restarts). One whose origin could not be described, unreachable or incompatible,
-does not wait for a reload: it is built once the origin answers.
+does not wait for a reload while its query still compiles: it is built once the origin answers.
+One whose query cannot compile against its origin either (a table or column it reads is missing,
+above) has nothing a build could run, so with no generation bound its plan entry carries that
+finding as its `refusal`: it is a `refusedSources` entry, warns `extract-refused`, and is a
+`refused` summary item, until a load compiles it.
 
 **Each extract refused at load is a package warning.** An extract whose plan entry carries a
 `refusal` (refused alone by its origin's state, its describe, or an upstream the plan refused) is

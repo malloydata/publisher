@@ -993,10 +993,13 @@ export class PackageMaterialization {
       if (surface === undefined) return () => true;
       const exported = this.exportedDeclarations(surface);
       return (item) => {
+         // A view's, a rollup's or a view extract's root is its source.
          const root =
             item.kind === "view" || item.kind === "rollup"
                ? item.source
-               : item.name;
+               : item.kind === "extract"
+                 ? (item.source ?? item.name)
+                 : item.name;
          return (
             root !== undefined &&
             item.modelPath !== undefined &&
@@ -1202,7 +1205,14 @@ export class PackageMaterialization {
       } catch {
          return [];
       }
-      return warnings.extractRefusalWarnings(extracts);
+      // A refusal can quote the warehouse's error, which can name a place
+      // the server keeps files: shown package-relative, as every caller
+      // surface shows it.
+      const packagePath = this.owner.packagePath();
+      return warnings.extractRefusalWarnings(extracts).map((w) => ({
+         ...w,
+         message: callerVisibleText(w.message, packagePath),
+      }));
    }
 
    /** The refusal warnings a planner's finding made (see annotationFindingWarnings). */

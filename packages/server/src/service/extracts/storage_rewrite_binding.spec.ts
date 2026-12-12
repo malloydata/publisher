@@ -2065,6 +2065,16 @@ source: gone is f58_gone extend { }
             "aggregate: n is count()",
          ),
       ).toBe("409 EXTRACT_REFUSED");
+      // Planned refused with its finding, so its warning (and its summary
+      // row and verdict, which read the plan) name it; the good one builds.
+      const planned = await binder.planExtracts();
+      expect(planned.map((p) => [p.queryName, p.refusal?.code])).toEqual([
+         ["f58_gone", "extract-origin-incompatible"],
+         ["f58_good", undefined],
+      ]);
+      expect(
+         extractRefusalWarnings(planned).map((w) => [w.subject, w.reason]),
+      ).toEqual([["f58_gone", "extract_origin_incompatible"]]);
    });
 });
 
