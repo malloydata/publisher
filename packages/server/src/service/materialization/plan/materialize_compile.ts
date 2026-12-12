@@ -2080,6 +2080,7 @@ function chainOver(
       contents?: unknown;
       sourceRegistry?: unknown;
    };
+   const parentMap = SourceMap.of(parentDef);
    for (const candidate of chainWithinFile(parentDef, entryID)) {
       const parent = generated?.plans.find(
          (p: MaterializePlan) => p.sourceID === candidate.sourceID,
@@ -2089,7 +2090,7 @@ function chainOver(
       const persisted = parent
          ? undefined
          : persistParentOf(
-              SourceMap.of(parentDef).node(candidate.sourceID)?.def,
+              parentMap.node(candidate.sourceID)?.def,
               (parentDef.contents ?? {}) as Record<string, unknown>,
            );
       if (persisted) {
@@ -2147,7 +2148,7 @@ function chainOver(
       }
       const verdict = chainVerdict(plan, storedParentOf(parent), {
          own: ownDef,
-         parent: SourceMap.of(parentDef).node(parent.sourceID)?.def,
+         parent: parentMap.node(parent.sourceID)?.def,
       });
       if ("refuse" in verdict) {
          return {

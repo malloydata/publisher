@@ -525,6 +525,12 @@ export interface ChainMode {
       parentWatermark?: string;
       /** The parent's `merge_key=` columns, when the parent declares one. */
       parentMergeKeys?: string[];
+      /**
+       * Set with `reseed_on_parent_change` when both store a computed
+       * watermark of one name that the extension defines differently: the
+       * package warning says so.
+       */
+      watermarkRedefined?: true;
    };
 }
 
