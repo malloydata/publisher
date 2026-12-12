@@ -111,6 +111,10 @@ SCHEMA: dict[str, dict[str, Any]] = {
     # every `max_staleness_hours` (24, daily, by default; 1 is hourly) and all
     # the builds of a day must fit `max_build_ms_per_day` (one hour of
     # warehouse time by default).
+    # Three "slow" numbers, each read only by what it names:
+    #   budget_ms      one query in one replay: its median over this is marked slow (SLOW-QUERY)
+    #   slow_query_ms  the simulator's objective: the share of a day's runs over this
+    #   tail_ms        a domain's target for the slowest 5% of its runs (domains.py)
     "performance": {"budget_ms": "count", "repeats": "count", "latency_band": "fraction",
                     "min_delta_ms": "positive",
                     "objective": str, "max_staleness_hours": "positive",
@@ -236,6 +240,8 @@ BUILTIN: dict[tuple[str, str], Any] = {
     # The cheapest option that meets every domain's targets (eval-loop's
     # domains.py): fast first, then cheap.
     ("performance", "objective"): "targets",
+    # The simulator's slow run: one a person waits for. Not budget_ms (a
+    # replay's mark, unset by default) and not tail_ms (a domain's p95 target).
     ("performance", "slow_query_ms"): 1000.0,
     # Daily refresh, and an hour of warehouse time a day to build in.
     ("performance", "max_staleness_hours"): 24.0,
@@ -244,6 +250,7 @@ BUILTIN: dict[tuple[str, str], Any] = {
     # copy (FeederWatch, 302,560 rows, 2026-12-03; eval-loop's costmodel.py).
     ("performance", "table_read_ms"): 40.0,
     ("performance", "serving"): "lake",
+    # A domain's target for its slowest 5% of runs (domains.py), not one query's.
     ("performance", "tail_ms"): 1000.0,
     ("optimization", "judge_sample"): 25,
 }
