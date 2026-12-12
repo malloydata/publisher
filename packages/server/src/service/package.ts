@@ -1425,8 +1425,9 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
    /** Each model reads this copy's input verdicts as a query runs (docs/inputs.md, §5). */
    private applyInputRefusalsToModels(): void {
       for (const model of this.models.values()) {
-         model.setInputRefusals(() => this.inputVerdicts);
-         model.setInputRecheck(() => this.inputRecheck?.());
+         // A model built outside a load (a spec's double) may not take them.
+         model.setInputRefusals?.(() => this.inputVerdicts);
+         model.setInputRecheck?.(() => this.inputRecheck?.());
       }
    }
 
