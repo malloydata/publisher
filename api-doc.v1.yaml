@@ -11203,11 +11203,11 @@ components:
                 description: "How queries on it are answered right now: `serves`, from its table; `after_build`, live
                   until a build binds one; `live`, live for `reason`; `extract`, a refused item with no table of its
                   own whose queries are answered from the extract it reads, never live (`reason`
-                  `extract_reader_stored`); `not_judged`, no serve verdict was computed. v0's
+                  `EXTRACT_READER_STORED`); `not_judged`, no serve verdict was computed. v0's
                   `MaterializationItem.serves`."
               reason:
                 type: string
-                description: A refusal's reason, `build_failed`, or the serve verdict's reason; absent for an item simply
+                description: A refusal's reason, `BUILD_FAILED`, or the serve verdict's reason; absent for an item simply
                   awaiting its build.
 
     VersionStatus:
