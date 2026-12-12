@@ -662,6 +662,19 @@ class WhatTheImproverIsToldAndWhatItsDiffIsCheckedFor(unittest.TestCase):
         self.assertIn("(none recorded for this set)", self.prompt)
 
 
+class StorageRule(unittest.TestCase):
+    """Where a stored table may live is the case's; which form to write is
+    latency-concepts.md's. A warehouse rule that offered `#@ persist`
+    contradicted that file, which never proposes it."""
+
+    def test_no_mode_offers_persist_and_each_points_at_the_forms_never_written(self):
+        for mode, text in improve.STORAGE_RULE.items():
+            with self.subTest(mode=mode):
+                self.assertNotIn("`#@ persist` on a view", text)
+                self.assertIn('"In every mode, never write"', text)
+        self.assertIn("Write `#(rollup)` or `#(materialize)`", improve.STORAGE_RULE["warehouse"])
+
+
 class PreExisting(unittest.TestCase):
     """An edit is blocked by what it broke, not by what the set already had."""
 

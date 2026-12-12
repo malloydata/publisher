@@ -166,12 +166,12 @@ make none and say why in `disagreement`.
 # others allow none there. Improve mode refuses an edit that breaks it, and
 # refuses `storage=` in every mode. Which table to propose in each mode is
 # the rule in eval-loop's reference/latency-concepts.md; this only names it.
-NEVER = ("Never `storage=` (retired: a host refuses a version that adds it), never `#@ persist` on a "
-         "source, and never `#@ preaggregate`.\n")
+NEVER = ("The forms never to write are in the same file, \"In every mode, never write\"; improve mode "
+         "refuses an edit that adds one.\n")
 STORAGE_RULE = {
-    "warehouse": "\nWHERE A TABLE MAY LIVE\n\nOnly in the source's own warehouse. Write `#(rollup)`, "
-                 "`#(materialize)`, or `#@ persist` on a view or named query, picked by the rule in "
-                 "eval-loop's `reference/latency-concepts.md`. Never `#(extract)`. " + NEVER,
+    "warehouse": "\nWHERE A TABLE MAY LIVE\n\nOnly in the source's own warehouse. Write `#(rollup)` or "
+                 "`#(materialize)`, picked by the rule in eval-loop's `reference/latency-concepts.md`. "
+                 "Never `#(extract)`. " + NEVER,
     "lake": "\nWHERE A TABLE MAY LIVE\n\nNever in the source's own warehouse. The only form is "
                 "`#(extract)`, picked by the rule in eval-loop's `reference/latency-concepts.md` and "
                 "written as `malloy-materialization`'s `reference/serving.md` says. Never `#(materialize)`, "
