@@ -177,25 +177,25 @@ source: flips is duckdb.sql("""
 //
 // How the pieces join:
 //   runs.run -> answers.run_id -> (tool_calls, issues, answer_texts) on run_id + qid
-//   questions.qid <- answers.qid            (the eval set: the question and its key)
+//   questions.qid <- answers.qid            (the eval set: the question and its golden)
 //   runs.run -> timings.run_id               (a replay: one row per stored query)
 //   options.simulation + option -> option_queries   (a simulation's forecast, per query)
 //   touches.qid                               (what each eval question and workload query reaches)
 // Every number the app shows is a measure or dimension below; the page computes nothing.
 
-#(doc) One question in the eval set: its text, which part of the set it is in (`dev`, used to diagnose and improve, or `holdout`, kept back so a score on it cannot be the result of tuning to it), and its answer key: the value, the rubric the judge reads, and how the key was verified (two queries shaped differently that had to agree).
+#(doc) One question in the eval set: its text, which part of the set it is in (`dev`, used to diagnose and improve, or `holdout`, kept back so a score on it cannot be the result of tuning to it), and its golden: the value, the rubric the judge reads, and how the golden was verified (two queries shaped differently that had to agree).
 source: questions is duckdb.sql("""
   select * from {{read:questions}}
 """) extend {
   primary_key: qid
   measure:
     question_count is count()
-    #(doc) Questions whose key two differently shaped queries agreed on.
+    #(doc) Questions whose golden two differently shaped queries agreed on.
     verified_count is count() { where: golden_status = 'verified' }
     #(doc) Questions kept back from diagnosis and edits, so their score shows whether a change generalizes.
     holdout_count is count() { where: split = 'holdout' }
     dev_count is count() { where: split != 'holdout' or split is null }
-  #(doc) How the eval set was made: where its questions came from, how many keys are verified, and the dev/holdout split.
+  #(doc) How the eval set was made: where its questions came from, how many goldens are verified, and the dev/holdout split.
   view: how_built is {
     group_by: set_name, source_note
     aggregate: question_count, verified_count, dev_count, holdout_count
@@ -205,7 +205,7 @@ source: questions is duckdb.sql("""
     group_by: qid, question, split, tags, golden_kind, golden_status
     order_by: split, qid
   }
-  #(doc) One question's answer key and how it was verified. Filter on qid.
+  #(doc) One question's golden and how it was verified. Filter on qid.
   view: key is {
     group_by: qid, question, split, tags, golden_kind, golden_status, golden_value, must_state,
       rubric, derived_first, derived_second, verify_note, canonical_query, verify_query
@@ -248,7 +248,7 @@ source: answer_texts is duckdb.sql("""
   primary_key: answer_key
 }
 
-#(doc) One answer: one question asked in one eval run, the judge's verdict, how many searches and queries the agent made, and how much of what the key needs the searches returned (recall: share of the key's entities returned; precision: share of what came back that the key needed). Empty recall means the key names no entities to check.
+#(doc) One answer: one question asked in one eval run, the judge's verdict, how many searches and queries the agent made, and how much of what the golden needs the searches returned (recall: share of the golden's entities returned; precision: share of what came back that the golden needed). Empty recall means the golden names no entities to check.
 source: answers is duckdb.sql("""
   select *, run_id || '|' || qid as answer_key from {{read:answers}}
 """) extend {
@@ -259,7 +259,7 @@ source: answers is duckdb.sql("""
   join_many: calls is tool_calls on answer_key = calls.answer_key
   join_many: causes is issues on answer_key = causes.answer_key
   dimension:
-    #(doc) right, wrong, or not scored (a near match, a key not yet verified, or a voided answer).
+    #(doc) right, wrong, or not scored (a near match, a golden not yet verified, or a voided answer).
     outcome is pick 'right' when passed = true pick 'wrong' when passed = false else 'not scored'
   measure:
     answer_count is count()
@@ -504,7 +504,7 @@ source: options is duckdb.sql("""
   }
 }
 
-#(doc) What one question reaches in the model: its source, and the model's measures it uses. `origin` is `eval set` (read from its key's query text) or `workload` (from the replayed query's path report).
+#(doc) What one question reaches in the model: its source, and the model's measures it uses. `origin` is `eval set` (read from its golden's query text) or `workload` (from the replayed query's path report).
 source: touches is duckdb.sql("""
   select * from {{read:touches}}
 """) extend {

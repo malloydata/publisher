@@ -66,13 +66,13 @@ source: domain_costs is domain_results extend {
   #(doc) The newest simulation's pick, per domain. Filter by target.
   view: picked_usd is {
     where: newest and chosen
-    select: target, `domain`, serving, `option`, closest, option_usd_per_day, price_basis, meets, why_not, simulated_at
+    select: target, `domain`, serving, `option`, closest, option_usd_per_day, price_basis, meets, target_missed_because, simulated_at
     order_by: target, `domain`
   }
   #(doc) Every option of the newest simulation per domain, cheapest first: what each would cost a day and whether it meets the targets.
   view: options_usd is {
     where: newest
-    select: target, `domain`, `option`, chosen, closest, option_usd_per_day, price_basis, meets, why_not
+    select: target, `domain`, `option`, chosen, closest, option_usd_per_day, price_basis, meets, target_missed_because
     order_by: target, `domain`, option_usd_per_day
   }
 }
