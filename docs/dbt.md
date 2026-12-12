@@ -221,7 +221,9 @@ alias views, which the swap repoints (names pending: Kyle).
   no previous generation to clone from or defer to, so it builds every node its selection reaches,
   with no clone and no defer, and binds when that whole build is complete. Unselected nodes it
   does not reach are absent from the first generation until a later run selects them; a source
-  over one answers as before a provider's first build.
+  over one answers as before a provider's first build. The same holds for any node, incremental
+  included, that a later run selects and no bound generation holds: with nothing to clone, it is
+  built in full in the new generation.
 - **A dependent reads only a bound generation.** What it answers past its bound is open
   ([freshness](freshness.md#5-open-decisions), Decision 13).
 
@@ -236,8 +238,8 @@ How a generation's schema is named, and when an unbound generation is reclaimed,
   ([external pipelines §3](external-pipelines.md#3-one-origin-kind-for-pipelines)).
 - **The plan entry is per `#(dbt)` injection point,** keyed by its dbt node's `unique_id`. Decided:
   the plan decides injection points only; the run's selection is a superset ([§2](#2-the-dbt-child)). A
-  parent that is itself an injection point, though not in this run's plan, is rebuilt in place all
-  the same, so it gets a manifest entry and a `changed[]` item exactly as a planned one does. A
+  parent that is itself an injection point, though not in this run's plan, is rebuilt all the
+  same (in place, or in generations mode in the new generation, binding with it), so it gets a manifest entry and a `changed[]` item exactly as a planned one does. A
   parent that is no injection point gets no manifest entry, since nothing in the package reads it
   through a provider, but the relation it wrote is still named in `changed[]`, so a reader
   elsewhere that reads it by table path (another package's plain relation) is told.
@@ -471,7 +473,9 @@ have committed in-place writes, and sends no batch. The decision must name a rec
 reconcile step that never counts partial writes as a successful refresh nor confuses them with a
 later run. One option: Publisher, from its own node events, sends one batch for the interrupted run
 (keyed by its run id) naming every relation the run selected in `failed[]`, so their stored tables
-keep their last good tables, and re-checks those handles; the next successful run refreshes them.
+keep their last good tables, and re-checks those handles; the hold lifts only once a later run
+shows those relations complete ([inputs §6](inputs.md#6-drift-and-recovery)), not on the next run
+that merely succeeds.
 
 **Decision 3 (open, for the maintainers): run-start on the external path.** The child knows its run
 start; an external run does not, so S7's run-started signal stays open there

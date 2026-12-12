@@ -27,8 +27,9 @@ on a serving Publisher, and a runner would keep it:
   every instructed source ends in exactly one of the manifest's `entries` or `failures`; an
   instruction the run's own plan refuses is a failure carrying the plan's reason. One exception
   is proposed: a run of the [dbt child](dbt.md) also builds the parents of each injection point
-  it is instructed to build, parents outside the plan included, and writes their relations in
-  place; [dbt §4](dbt.md#4-plan-run-and-manifest) says how those parents are reported
+  it is instructed to build, parents outside the plan included. In place it writes their
+  relations in place; in generations mode it builds them in the new generation, which binds with
+  the run. [dbt §4](dbt.md#4-plan-run-and-manifest) says how those parents are reported
   ([every build is strict](materialization.md#every-build-is-strict)).
 - **An instructed run stamps no freshness.** The manifest a host binds is read as the host wrote
   it, and the plan reports each source's resolved declaration under `freshness` for the host to

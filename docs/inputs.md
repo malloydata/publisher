@@ -573,7 +573,11 @@ ingest or a run of its [dbt child](dbt.md#4-plan-run-and-manifest), or a run els
 the route. Only the relations in `changed[]` rebuild what reads them; a relation in `failed[]` is
 re-checked, and the stored tables over it keep serving. A failed input wins over a changed one: a
 stored table that reads any relation in `failed[]` keeps serving its last good table, even when
-another of its inputs is in `changed[]`, so a partial write never reaches a rebuild. Two
+another of its inputs is in `changed[]`, so a partial write never reaches a rebuild. On the external path that
+holds only from the batch on: Publisher does not know an external run has started, so a partial
+write it makes can reach a rebuild that another input's event starts before its batch arrives,
+until S7's run-started call ([S7](dbt-roadmap.md#the-open-source-primitives), open for external
+runs) closes that window. Two
 refinements, relayed, to confirm with Kyle:
 
 - **The hold outlasts the batch.** A relation that failed only because its generation did not
@@ -588,7 +592,8 @@ refinements, relayed, to confirm with Kyle:
 - **Views over selected relations count as selected.** A dbt view the run did not select but
   that reads a selected relation (found from the committed manifest's dependencies) changes when
   that relation does, so the holds below cover it, and the batch names it in `changed[]` or
-  `failed[]` with the relation it reads.
+  `failed[]` with the relation it reads. A view that reads any relation in `failed[]` is named
+  only in `failed[]`, with the failed relation, even when another relation it reads succeeded.
 - **A dbt child run holds what reads its relations.** Before the child writes, Publisher waits
   for every stored-table build already in progress that reads a relation the run selected to
   finish, so no build reads a relation while dbt writes it. While the run is in progress, such a
