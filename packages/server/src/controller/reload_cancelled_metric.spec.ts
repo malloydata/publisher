@@ -90,4 +90,44 @@ describe("the reload metric", () => {
       expect(await count("cancelled")).toBe(1);
       expect(await count("failed")).toBe(0);
    }, 30_000);
+
+   it("records no add failure for a first publish its client left", async () => {
+      writePackageFiles(
+         path.join(rootDir, "env", "fresh"),
+         { "model.malloy": `source: ones is duckdb.sql("SELECT 1 as x")\n` },
+         { manifest: { name: "fresh" } },
+      );
+      const disconnect = new AbortController();
+      const proto = Package.prototype as unknown as {
+         discoverReports: (...args: unknown[]) => Promise<unknown>;
+      };
+      const original = proto.discoverReports;
+      const spy = spyOn(proto, "discoverReports").mockImplementation(
+         async function (this: unknown, ...args: unknown[]) {
+            if (packageLoadSignal()) {
+               disconnect.abort(new Error("client disconnected"));
+            }
+            return original.apply(this, args);
+         },
+      );
+      let failure: unknown;
+      try {
+         failure = await withPackageLoadDeadline(
+            "fresh",
+            () =>
+               controller.addPackage("testEnv", {
+                  name: "fresh",
+               } as Parameters<PackageController["addPackage"]>[1]),
+            { disconnect: disconnect.signal, startedAt: performance.now() },
+         ).then(
+            () => undefined,
+            (error: unknown) => error,
+         );
+      } finally {
+         spy.mockRestore();
+      }
+      expect(failure).toBeDefined();
+      // Strict readiness reads this: a client leaving must not fail it.
+      expect(env.getFailedPackages().has("fresh")).toBe(false);
+   }, 30_000);
 });

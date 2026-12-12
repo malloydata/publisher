@@ -716,9 +716,12 @@ export class PackageController {
          const answered = internalErrorToHttpError(error as Error, {
             log: false,
          });
+         // Nor is a publish its client left: nothing failed, and recorded it
+         // would hold strict readiness at 503 until the package next loads.
          if (
             answered.status >= 500 &&
-            !(error instanceof PackageAdmissionRefusedError)
+            !(error instanceof PackageAdmissionRefusedError) &&
+            !loadCancelledByClient()
          ) {
             environment.recordPackageAddFailure(
                packageName,

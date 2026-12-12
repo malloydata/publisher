@@ -412,7 +412,9 @@ export function loadCancelledByClient(): boolean {
       load !== undefined &&
       !load.committed &&
       load.signal.aborted &&
-      !(load.signal.reason instanceof PackageLoadTimeoutError)
+      !(load.signal.reason instanceof PackageLoadTimeoutError) &&
+      // A load that failed for its own reason before the client went.
+      load.failure === undefined
    );
 }
 
