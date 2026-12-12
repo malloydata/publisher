@@ -1104,6 +1104,22 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         ("target", "varchar", V), ("instrument", "varchar", BOX_INSTRUMENTS), ("qid", "varchar", V),
         ("seq", "integer", V), ("status", "varchar", V), ("score", "double", V), ("flags", "varchar", V),
         ("item_sha", "varchar", V), ("key_sha", "varchar", V), ("detail_json", "varchar", V)]),
+    # How far two Scorecards of the same items agree (boxes/agree.py): each
+    # side's instrument, Scorer and the reading that reduced its verdicts to
+    # pass, fail or undecided, the counts, and the share that agree over the
+    # items decided on both sides. It decides nothing.
+    "agreement": (("agreement_id",), [
+        ("agreement_id", "varchar", V), ("workflow_run_id", "varchar", V), ("target", "varchar", V),
+        ("a_scorecard_id", "varchar", V), ("b_scorecard_id", "varchar", V),
+        ("a_instrument", "varchar", BOX_INSTRUMENTS), ("b_instrument", "varchar", BOX_INSTRUMENTS),
+        ("a_reading", "varchar", V), ("b_reading", "varchar", V), ("both_pass", "integer", V),
+        ("both_fail", "integer", V), ("only_a", "integer", V), ("only_b", "integer", V),
+        ("undecided_a", "integer", V), ("undecided_b", "integer", V), ("agree_share", "double", V),
+        ("at", "timestamp", V)]),
+    "agreement_item": (("agreement_id", "qid"), [
+        ("agreement_id", "varchar", V), ("workflow_run_id", "varchar", V), ("target", "varchar", V),
+        ("qid", "varchar", V), ("seq", "integer", V), ("a_status", "varchar", V), ("b_status", "varchar", V),
+        ("a", "varchar", ("pass", "fail", "undecided")), ("b", "varchar", ("pass", "fail", "undecided"))]),
     # How a Scorecard's verdicts were made (boxes/values.Scorer): the
     # instrument and its settings whole, with the judge's model, the
     # simulation's method and the search check's credited routes as columns.

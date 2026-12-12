@@ -232,6 +232,26 @@ class Store:
             "conditions_json": j(d.conditions), "aims_json": j(d.aims)}])
         return d.id
 
+    def write_agreement(self, g: values.Agreement) -> str:
+        self.put("agreement", g.id, [{
+            "agreement_id": g.id, "target": self.target, "a_scorecard_id": g.a_scorecard_id,
+            "b_scorecard_id": g.b_scorecard_id, "a_instrument": g.a_instrument, "b_instrument": g.b_instrument,
+            "a_reading": g.a_reading, "b_reading": g.b_reading, **g.counts, "agree_share": g.agree_share,
+            "at": record.now()}])
+        self.put("agreement_item", g.id, [{"agreement_id": g.id, "target": self.target, "seq": n, **i}
+                                          for n, i in enumerate(g.items, 1)])
+        return g.id
+
+    def agreement(self, aid: str) -> values.Agreement:
+        r = self.one("agreement", "agreement", agreement_id=aid)
+        items = [{"qid": i["qid"], "a_status": i["a_status"] or None, "b_status": i["b_status"] or None,
+                  "a": i["a"], "b": i["b"]} for i in self.rows("agreement_item", agreement_id=aid)]
+        return values.Agreement(
+            a_scorecard_id=r["a_scorecard_id"], b_scorecard_id=r["b_scorecard_id"], a_instrument=r["a_instrument"],
+            b_instrument=r["b_instrument"], a_reading=r["a_reading"], b_reading=r["b_reading"], items=items,
+            counts={k: r[k] for k in ("both_pass", "both_fail", "only_a", "only_b", "undecided_a", "undecided_b")},
+            agree_share=r["agree_share"])
+
     def write_findings(self, sc_id: str, findings: list[values.Finding]) -> list[str]:
         """Every Finding of one Scorecard, as one batch named by the Scorecard."""
         self.put("finding", sc_id, [{

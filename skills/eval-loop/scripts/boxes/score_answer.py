@@ -228,14 +228,16 @@ def keep_rule(a: Any) -> dict[str, Any]:
 
 
 def _spec():
-    from boxes.instruments import Instrument
+    from boxes.instruments import Instrument, by_status
     return Instrument(
         name=INSTRUMENT, loop="quality", statuses=tuple(STATUSES), measure=measure_cli, live=False,
         workload_now=workload_now, scorer=lambda a, st, m, w: scorer(m, tally=a.tally, veto=not a.no_veto),
         context=lambda a: {"set": str(a.set) if a.set else None},
         context_of=lambda sc, w: {"set": w.set_dir}, score=score_cli, line=line,
         headline=("working pass rate", "working_pass_rate"), keep_rule=keep_rule, pooled=True,
-        rest_totals=lambda vs, t: totals(vs, t.get("settings")))
+        rest_totals=lambda vs, t: totals(vs, t.get("settings")),
+        # A failure is any verdict that is not a pass, near included, as accept.py counts it.
+        readings={"passed": by_status(("pass",), ("near", "fail"))})
 
 
 SPEC = _spec()

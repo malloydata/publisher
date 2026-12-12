@@ -10,6 +10,8 @@
   python3 box.py compare   --record <dir> --base <scorecard-id> --candidate <scorecard-id>
   python3 box.py decide    --record <dir> --comparison <id> --candidate <candidate-id>
   python3 box.py diagnose  --record <dir> --scorecard <id>
+  python3 box.py agree     --record <dir> --a <scorecard-id> --b <scorecard-id>
+                           [--a-reading <name>] [--b-reading <name>]
   python3 box.py loop      --record <dir> --base <scorecard-id> [--max-candidates 10]
                            [--dropped-in-a-row 3] [--gain-points 5] [--gain-items 2]
   python3 box.py report    --record <dir> --base <scorecard-id> [--json recommendations.json]
@@ -56,6 +58,7 @@ import sys
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 
+from boxes import agree as agree_box  # noqa: E402
 from boxes import compare as compare_box  # noqa: E402
 from boxes import decide as decide_box  # noqa: E402
 from boxes import instruments, pin, values  # noqa: E402
@@ -259,6 +262,20 @@ def cmd_diagnose(a: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_agree(a: argparse.Namespace) -> int:
+    st = store_for(a)
+    sa, sb = st.scorecard(a.a), st.scorecard(a.b)
+    st.target = st.subject(sa.subject_id).package
+    try:
+        g = agree_box.agree(sa, sb, a.a_reading, a.b_reading)
+    except agree_box.AgreeRefused as e:
+        print(e)
+        return 1
+    st.write_agreement(g)
+    print(agree_box.line(g))
+    return 0
+
+
 def loop_state(a: argparse.Namespace, st: Store) -> tuple[dict, values.Scorecard]:
     """The search loop on one base, from the record: every Decision of its instrument, in the order made."""
     base = st.scorecard(a.base)
@@ -355,6 +372,11 @@ def main(argv: list[str] | None = None) -> int:
                    help="answer instrument: no more reruns; what is short of tries stays undecided")
     x.add_argument("--explanation", default=None,
                    help="answer instrument: the written reason a trigger asks for before it is kept")
+    x = p("agree")
+    x.add_argument("--a", required=True, help="a scorecard")
+    x.add_argument("--b", required=True, help="a scorecard of the same items, scored another way")
+    x.add_argument("--a-reading", default=None, help="how A's verdicts read as pass or fail (default: its first)")
+    x.add_argument("--b-reading", default=None, help="how B's verdicts read as pass or fail (default: its first)")
     x = p("diagnose")
     x.add_argument("--scorecard", required=True)
     for name in ("loop", "report"):
@@ -368,7 +390,7 @@ def main(argv: list[str] | None = None) -> int:
     a = ap.parse_args(argv)
     try:
         return {"pin": cmd_pin, "measure": cmd_measure, "score": cmd_score, "candidate": cmd_candidate,
-                "compare": cmd_compare, "decide": cmd_decide, "diagnose": cmd_diagnose,
+                "compare": cmd_compare, "decide": cmd_decide, "diagnose": cmd_diagnose, "agree": cmd_agree,
                 "loop": cmd_loop, "report": cmd_report}[a.cmd](a)
     except SystemExit as e:
         if isinstance(e.code, str):

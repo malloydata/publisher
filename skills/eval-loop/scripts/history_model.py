@@ -3124,6 +3124,17 @@ source: scorecards is {db}.sql(\"\"\"{scorecard}\"\"\") extend {{
   primary_key: scorecard_id
 }}
 
+// How far two Scorecards of the same items agree (boxes/agree.py), and
+// each item's reading on both sides. It decides nothing, and no quality or
+// latency number reads it.
+source: agreements is {db}.sql(\"\"\"{agreement}\"\"\") extend {{
+  primary_key: agreement_id
+}}
+
+source: agreement_items is {db}.sql(\"\"\"{agreement_item}\"\"\") extend {{
+  primary_key: `key`
+}}
+
 // How each Scorecard's verdicts were made (boxes/values.Scorer): the judge,
 // the routes credited, the simulation's method, and every setting as JSON.
 source: scorers is {db}.sql(\"\"\"{scorer}\"\"\") extend {{

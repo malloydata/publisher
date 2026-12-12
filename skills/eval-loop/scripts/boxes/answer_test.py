@@ -85,6 +85,11 @@ class MeasureAndScore(unittest.TestCase):
         self.assertEqual([v["status"] for v in unvetoed.items if v["qid"] == "keep"], ["pass"])
         self.assertNotEqual(plain.id, unvetoed.id)
         self.assertEqual(unvetoed.scorer_id, by.id)
+        # The same Measurement under two Scorers: they disagree on the vetoed question only.
+        from boxes import agree
+        g = agree.agree(plain, unvetoed)
+        self.assertEqual(([i["qid"] for i in g.items if i["a"] != i["b"]], g.counts["only_b"], g.agree_share),
+                         (["keep"], 1, 2 / 3))
         with self.assertRaises(ValueError) as e:
             score_answer.scorer(m, tally="best")
         self.assertEqual(str(e.exception), "Invalid answer scorer tally 'best': expected one of majority, first. "

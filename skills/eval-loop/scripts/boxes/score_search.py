@@ -220,14 +220,16 @@ def keep_rule(a: Any) -> dict[str, Any]:
 
 
 def _spec():
-    from boxes.instruments import Instrument
+    from boxes.instruments import Instrument, by_status
     return Instrument(
         name=INSTRUMENT, loop="quality", statuses=tuple(STATUSES), measure=measure_cli, live=True,
         workload_now=workload_now, scorer=lambda a, st, m, w: scorer(a.credits.split(",")),
         context=lambda a: {"set": str(a.set) if a.set else None},
         context_of=lambda sc, w: {"set": w.set_dir}, score=score_cli, line=line,
         headline=("exact recall", "recall_exact"), keep_rule=keep_rule,
-        rest_totals=lambda vs, t: totals(vs), extra_rows=need_rows, diagnose="boxes.diagnose_search")
+        rest_totals=lambda vs, t: totals(vs), extra_rows=need_rows, diagnose="boxes.diagnose_search",
+        # Found is ready or shaky (search_loop.FOUND).
+        readings={"found": by_status(("ready", "shaky"), ("miss",))})
 
 
 SPEC = _spec()

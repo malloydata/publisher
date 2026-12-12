@@ -78,6 +78,9 @@ class Instrument:
     # How a verdict's detail is written to `verdict.detail_json` and read back.
     detail_out: Callable[[dict[str, Any]], dict[str, Any]] = detail_out
     detail_in: Callable[[dict[str, Any]], dict[str, Any]] = detail_in
+    # How a verdict reads as `pass`, `fail` or `undecided`, by name; the first
+    # is the default (boxes/agree.py).
+    readings: dict[str, Callable[[dict[str, Any]], str]] = dataclasses.field(default_factory=dict)
     # Diagnose, when it has one: the name of a module with `diagnose` and `lines`.
     diagnose: str | None = None
 
@@ -91,3 +94,8 @@ def get(name: str) -> Instrument:
 def measuring() -> list[str]:
     """The instruments with a Measure of their own."""
     return [n for n in NAMES if get(n).measure is not None]
+
+
+def by_status(passes: tuple[str, ...], fails: tuple[str, ...]) -> Callable[[dict[str, Any]], str]:
+    """A reading from statuses: `pass` for one in `passes`, `fail` for one in `fails`, else `undecided`."""
+    return lambda v: "pass" if v.get("status") in passes else "fail" if v.get("status") in fails else "undecided"

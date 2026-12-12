@@ -170,13 +170,15 @@ def keep_rule(a: Any) -> dict[str, Any]:
 
 
 def _spec():
-    from boxes.instruments import Instrument
+    from boxes.instruments import Instrument, by_status
     return Instrument(
         name=INSTRUMENT, loop="latency", statuses=tuple(STATUSES), measure=None, live=False,
         workload_now=workload_now, scorer=lambda a, st, m, w: scorer(objective(a, w)),
         context=lambda a: {"candidate": a.candidate},
         context_of=lambda sc, w: {"candidate": sc.candidate_id or None}, score=score_cli, line=line,
-        headline=("predicted p95 ms", "p95_after_ms"), keep_rule=keep_rule)
+        headline=("predicted p95 ms", "p95_after_ms"), keep_rule=keep_rule,
+        # Stored: a table would answer it, the reading the replay's `stored` checks.
+        readings={"stored": by_status(("stored",), ("live", "fails"))})
 
 
 SPEC = _spec()

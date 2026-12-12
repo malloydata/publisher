@@ -299,3 +299,28 @@ class Decision(Value):
 
     def parents(self) -> list[str]:
         return [self.comparison_id] + ([self.candidate_id] if self.candidate_id else [])
+
+
+@dataclasses.dataclass(frozen=True)
+class Agreement(Value):
+    """How far two Scorecards of the same items agree, where the scorer or the
+    instrument differs (boxes/agree.py). Each side's verdicts are reduced to
+    `pass`, `fail` or `undecided` by a named reading of its instrument
+    (`a_reading`, `b_reading`). `items` give, per item, both statuses and both
+    readings; `counts` how many pass on both, fail on both, pass only on A,
+    pass only on B, are undecided on A and on B; `agree_share` the share that
+    agree over the items decided on both sides (None with none). It decides
+    nothing."""
+    PREFIX: ClassVar[str] = "ag"
+    a_scorecard_id: str
+    b_scorecard_id: str
+    a_instrument: str
+    b_instrument: str
+    a_reading: str
+    b_reading: str
+    items: list[dict[str, Any]]
+    counts: dict[str, int]
+    agree_share: float | None
+
+    def parents(self) -> list[str]:
+        return [self.a_scorecard_id, self.b_scorecard_id]

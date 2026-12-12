@@ -326,18 +326,29 @@ def line(sc: values.Scorecard) -> str:
             f"{t['unverifiable']}, undecided {t['undecided']} of {t['items']}")
 
 
+def stored(v: dict[str, Any]) -> str:
+    """Whether a stored table answered the query: `pass` when one did, `fail`
+    when it ran live, `undecided` when it failed or the server did not say.
+    The reading to set beside the simulation's forecast."""
+    if v.get("error") or not v.get("finished", True):
+        return "undecided"
+    kind = v.get("served_by")
+    return "undecided" if kind is None else "fail" if kind == "live" else "pass"
+
+
 def keep_rule(a: Any) -> dict[str, Any]:
     from boxes import decide
     return decide.replay_rule(a.latency_band, a.min_delta_ms)
 
 
 def _spec():
-    from boxes.instruments import Instrument
+    from boxes.instruments import Instrument, by_status
     return Instrument(
         name=INSTRUMENT, loop="latency", statuses=tuple(STATUSES), measure=measure_cli, live=True,
         workload_now=workload_now, scorer=lambda a, st, m, w: scorer(), context=context,
         context_of=lambda sc, w: {"keys_from": sc.totals.get("keys_from")}, score=score_cli, line=line,
-        headline=("weighted ms", "weighted_ms"), keep_rule=keep_rule)
+        headline=("weighted ms", "weighted_ms"), keep_rule=keep_rule,
+        readings={"answer_held": by_status(("same",), ("changed", "failed", "missing")), "stored": stored})
 
 
 SPEC = _spec()
