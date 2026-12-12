@@ -673,8 +673,11 @@ function candidateCounts(cands) {
     const say = (n, what) => n && out.push(`${n === 1 ? 'one' : n} ${word[n === 1 ? 0 : 1]} ${what}`)
     say(mine.filter((c) => resultOf(c.status) === 'kept').length, 'kept')
     say(mine.filter((c) => c.status === 'predicted').length, 'proposed')
-    say(mine.filter((c) => resultOf(c.status) === 'dropped').length, resultWords('dropped'))
-    say(mine.filter((c) => resultOf(c.status) === 'undecided' || (c.undecided && !resultOf(c.status))).length, resultWords('undecided'))
+    // A change not kept, or left undecided, says why: its decision's reason, one count per reason.
+    for (const result of ['dropped', 'undecided']) {
+      const these = mine.filter((c) => resultOf(c.status) === result || (result === 'undecided' && c.undecided && !resultOf(c.status)))
+      for (const why of [...new Set(these.map((c) => reasonWords(c.reason)))]) say(these.filter((c) => reasonWords(c.reason) === why).length, why ? `${resultWords(result)}: ${why}` : resultWords(result))
+    }
     say(mine.filter((c) => c.status === 'open' && !c.undecided).length, 'still being measured')
   }
   return out

@@ -193,6 +193,13 @@ test('what a run found is one plain sentence', async () => {
   const kinds = (...ks) => ks.map(([kind, status, reason_label]) => ({ kind, kind_label: kind.replace('_', ' '), status, status_label: status, reason_label }))
   assert.equal(runOutcome({ kinds: kinds(['improve_quality', 'done']), checks_total: 2, measurements_taken: 4, baseline_low: 18, baseline_high: 19, baseline_out_of: 20, baseline_valid: 1,
     candidates: [{ candidate_id: 'c1', kind: 'quality', status: 'dropped' }] }), 'Nothing kept: before its change: 18.5 of 20 right on average (two tries: 18 and 19); one change tried, not kept.')
+  // A change not kept says why, from its decision's reason; two with the same reason are one count.
+  assert.equal(runOutcome({ kinds: kinds(['improve_latency', 'done']), measurements_taken: 3, latency_p50_ms: 26, latency_p95_ms: 823,
+    candidates: [{ candidate_id: 'c1', kind: 'latency', status: 'dropped', reason: 'slower' }, { candidate_id: 'c2', kind: 'latency', status: 'kept' }] }),
+    'Typical query 26 ms, slowest 5% 823 ms; one change kept; one change tried, not kept: a call was slower with its tables by more than the band.')
+  assert.equal(runOutcome({ kinds: kinds(['improve_quality', 'done']), checks_total: 2, measurements_taken: 4, baseline_low: 18, baseline_high: 19, baseline_out_of: 20, baseline_valid: 1,
+    candidates: [{ candidate_id: 'c1', kind: 'quality', status: 'dropped', reason: 'score_rises' }, { candidate_id: 'c2', kind: 'quality', status: 'dropped', reason: 'score_rises' }, { candidate_id: 'c3', kind: 'quality', status: 'dropped' }] }),
+    'Nothing kept: before its change: 18.5 of 20 right on average (two tries: 18 and 19); 2 changes tried, not kept: the working questions did not pass more often with it: net was 0 or less; one change tried, not kept.')
   assert.equal(runOutcome({ kinds: kinds(['improve_latency', 'done']), measurements_taken: 1, latency_p50_ms: 1082, latency_p95_ms: 4167, options_scored: 6, options_faster: 0, candidates: [] }),
     'Nothing kept: typical query 1.08 s, slowest 5% 4.17 s; none of the 6 sets of tables scored was predicted to make a query faster.')
   assert.equal(runOutcome({ kinds: kinds(['improve_latency', 'done']), measurements_taken: 1, latency_p50_ms: 1082, latency_p95_ms: 4167, options_scored: 6, options_faster: 3,

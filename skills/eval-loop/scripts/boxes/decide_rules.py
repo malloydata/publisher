@@ -156,6 +156,9 @@ TRIGGER_WORDS = {"movement": "a lot of movement: it lost at least as many questi
 
 # Each result, in the words a person reads.
 OUTCOME_WORDS = {"kept": "kept", "dropped": "tried, not kept", "undecided": "undecided"}
+# A latency change kept from a replay a stored table answered: its tables were
+# really built and the replay really run, as against a change kept on a forecast.
+KEPT_REPLAYED_WORDS = "kept, built and checked"
 
 
 def words(result: str, reason: str | None = None) -> str:

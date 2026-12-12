@@ -121,7 +121,7 @@ from record import (EVENTS, OUTCOMES, RELEASE_EVENTS, KEYED_SCHEMA, KIND_LABEL, 
                     FALLBACK_LABEL, FLIP_LABEL, SCHEMA, SELECTION_LABEL, STATUS_LABEL, STEP_REASON_LABEL, TASK_LABEL,
                     TEST_LABEL, WILSON_Z)
 from boxes.compare_rules import REGRESSION_TRIES as REGRESSION_ATTEMPTS  # noqa: E402
-from boxes.decide_rules import REASON_WORDS  # noqa: E402
+from boxes.decide_rules import KEPT_REPLAYED_WORDS, REASON_WORDS  # noqa: E402
 from boxes.diagnose_rules import FLIP_OWNER as FLIP_OWNER_OF  # noqa: E402
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent.parent / "eval-answer" / "scripts"))
 from boxes import score_rules  # noqa: E402
@@ -549,6 +549,8 @@ CANDIDATE_STATUS = """with ro as (
       case when undecided then 'stopped before it was decided'
            when status in ('dropped', 'undecided') and outcome_reason is not null
              then {status_label} || ': ' || {reason_label}
+           -- kept from its confirm replay (lc: a usable replay a stored table answered)
+           when kind = 'latency' and status = 'kept' and confirm_run_id is not null then '{kept_replayed}'
            else {status_label} end as status_label,
       undecided, case when undecided then {stop_reason_label} end as stop_reason_label,
       {kind_label} as kind_label, n, full_title as title,
@@ -3520,6 +3522,7 @@ def sources(batches: dict[str, list[str]], target: str | None = None) -> dict[st
          stop_reason_label=step_reason_sql("stop_reason"),
          status_label=label("coalesce(status, 'open')", STATUS_LABEL),
          kind_label=label("'improve_' || kind", KIND_LABEL), candidate_title=CANDIDATE_TITLE,
+         kept_replayed=KEPT_REPLAYED_WORDS,
          token_rise=str(TOKEN_RISE))
     low, high = wilson_sql("passed", "scored")
     part("answer_retrieval", ANSWER_RETRIEVAL, "answer", group=SEARCH_GROUP, not_checkable=NOT_CHECKABLE)

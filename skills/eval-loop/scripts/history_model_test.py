@@ -323,6 +323,24 @@ class LatencyBase(unittest.TestCase):
         out = run_sql(d, "candidate_status", "select candidate_id, latency_band, min_delta_ms from {x} order by 1")
         self.assertEqual(out.splitlines(), [f"{wf}_c1,NULL,NULL", f"{wf}_c2,0.3,50.0"])
 
+    def test_a_latency_change_kept_from_a_replay_with_its_tables_says_so(self):
+        """A kept latency change whose result came from a replay a stored table answered was built and checked,
+        as against one kept on a forecast."""
+        if not shutil.which("duckdb"):
+            self.skipTest("no DuckDB CLI")
+        d = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, d)
+        latency_run(d)
+        wf = "t_2612100000"
+        # c3 was kept with no replay of its own.
+        write(d, "candidate", [{"candidate_id": f"{wf}_c3", "workflow_run_id": wf, "kind": "latency", "n": 3, "title": "edit 3"}])
+        write(d, "candidate_event", [{"candidate_id": f"{wf}_c3", "workflow_run_id": wf, "at": "2026-12-10T04:30:00+00:00",
+                                      "event": "kept"}])
+        out = run_sql(d, "candidate_status", "select candidate_id, status, status_label from {x} order by 1")
+        self.assertEqual(out.splitlines(), [
+            f'{wf}_c1,dropped,"tried, not kept: a call was slower with its tables by more than the band"',
+            f'{wf}_c2,kept,"kept, built and checked"', f"{wf}_c3,kept,kept"])
+
 
 class Timeline(unittest.TestCase):
     def test_a_keep_a_later_check_overturned_says_so(self):
