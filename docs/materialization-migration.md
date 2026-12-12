@@ -123,9 +123,8 @@ downstream's model imports each stored source's declaring file itself. A base re
 another file's import (`m.malloy` imports `b.malloy`, which extends `orders` from `a.malloy`) is
 refused (`upstream_table_unusable`, "only through another file's import") and answered live,
 under either spelling and however many files are between, never recomputed from the warehouse.
-That is stricter than 0.24.x, which read a `#@ persist` `orders`' table through the files between.
-A rollup is the exception, unchanged from 0.24.x: over a `#(materialize)` base reached only through
-another file's import it is built from its base's definition. To read the base's
+That is stricter than 0.24.x, which read a `#@ persist` `orders`' table through the files between
+and built a rollup over a `#(materialize)` `orders` from its base's definition. To read the base's
 table, have the downstream read the stored source through its own model's import of the source's
 file: declare the refinement it reads in that model (`import { orders } from "a.malloy"`, then
 `source: s is orders extend { … }`). Adding a direct import beside a refinement another file

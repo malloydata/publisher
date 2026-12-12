@@ -1045,9 +1045,12 @@ that sends it is a 400 that names it.
 the upstream and why. Each answers live until the model changes:
 
 - a downstream over an upstream that is itself refused, or not planned;
+- a persisted view, named query or rollup whose stored upstream (`#(materialize)` or `#@ persist`)
+  it reads only through another file's import, at any depth: its model must import the upstream's
+  file itself;
 - a persisted view or named query whose compile over its upstream's table fails, one that reaches
   several `#(materialize)` sources, one whose `#(materialize)` upstream is declared in another file
-  or has no table it can build from there, and one that reads that upstream in another time zone
+  and has no table it can build from there, and one that reads that upstream in another time zone
   than its table was built in;
 - a rollup over a pair table, over an extension of a `#(materialize)` source in another file, over
   a base whose `where:` reads a given and is re-applied at read, with a grain that reads a private

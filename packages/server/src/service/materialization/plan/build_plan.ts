@@ -1123,9 +1123,11 @@ function viewUnusableUpstream(
  * Why a rollup whose base reads a persisted upstream is refused when no
  * build over that upstream's table is planned for it (none was offered, or
  * its compile did not prove the planned table): it would be built from its
- * base's definition, recomputing the upstream from raw. Undefined for a
- * rollup over a base no persisted source is under, which builds from its
- * rows as planned.
+ * base's definition, recomputing the upstream from raw. That includes an
+ * upstream this model's compile cannot see, reached only through another
+ * file's import, as a persisted view is refused. Undefined for a rollup
+ * over a base no persisted source is under, which builds from its rows as
+ * planned.
  */
 function rollupOverDefinition(
    args: {
@@ -1140,8 +1142,6 @@ function rollupOverDefinition(
    const map = SourceMap.of(args.modelDef);
    const base = map.node(plan.baseSourceID)?.def;
    if (base === undefined) return undefined;
-   const upstreams = reachedUpstreams(base, args.modelDef, map);
-   if (upstreams.length === 0) return undefined;
    const materialize = storedMaterializeUpstreams(
       map,
       base,
@@ -1149,13 +1149,16 @@ function rollupOverDefinition(
       path.join(args.packagePath, args.modelPath),
       args.materialized,
    );
-   const why =
-      materialize && "unusable" in materialize
-         ? materialize.unusable
-         : `no build over its upstream ` +
-           `${upstreams.map((u) => `'${u.name}'`).join(", ")}'s table ` +
-           `compiled to the planned table`;
-   return `its base reads a persisted upstream, and ${why}`;
+   if (materialize && "unusable" in materialize) {
+      return `its base reads a persisted upstream, and ${materialize.unusable}`;
+   }
+   const upstreams = reachedUpstreams(base, args.modelDef, map);
+   if (upstreams.length === 0) return undefined;
+   return (
+      `its base reads a persisted upstream, and no build over its upstream ` +
+      `${upstreams.map((u) => `'${u.name}'`).join(", ")}'s table ` +
+      `compiled to the planned table`
+   );
 }
 
 /**

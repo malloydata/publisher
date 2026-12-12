@@ -161,24 +161,18 @@ source: s is orders extend {
          ).toEqual(REFUSED);
       });
 
-      it.if(spelling === "#@ persist")(
-         `refuses a rollup over a ${spelling} base one file away`,
-         async () => {
-            expect(
-               await outcome(
-                  {
-                     "a.malloy": A(spelling),
-                     "b.malloy": B,
-                     "m.malloy": ROLLUP(
-                        'import { ord2 } from "b.malloy"',
-                        "ord2",
-                     ),
-                  },
-                  "rolled",
-               ),
-            ).toEqual(REFUSED);
-         },
-      );
+      it(`refuses a rollup over a ${spelling} base one file away`, async () => {
+         expect(
+            await outcome(
+               {
+                  "a.malloy": A(spelling),
+                  "b.malloy": B,
+                  "m.malloy": ROLLUP('import { ord2 } from "b.malloy"', "ord2"),
+               },
+               "rolled",
+            ),
+         ).toEqual(REFUSED);
+      });
    }
 });
 

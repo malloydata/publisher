@@ -66,6 +66,7 @@ unplanned, and answered live: never recomputed from the warehouse, never read fr
 | Written | 0.24.x | 0.25.0 | What to do |
 | --- | --- | --- | --- |
 | A persisted view, named query or rollup whose `#@ persist` base it reaches only through another file's refinement (`m.malloy` imports `b.malloy`, which extends `orders` from `a.malloy`) | Built over the base's table, through the files between | **Stricter:** refused, `upstream_table_unusable` ("only through another file's import"), and answered live, however many files are between, as a `#(materialize)` base always was | Declare the refinement the downstream reads in its own model, over its own import of the base's file (`import { orders } from "a.malloy"`) |
+| A `#(rollup)` whose `#(materialize)` base it reaches only through another file's refinement | Built from its base's definition, recomputing the base from the warehouse | **Stricter:** refused, `upstream_table_unusable`, and answered live, as a persisted view there is | As above |
 | A downstream that reads a stored base both through its own model's import of the base's file and through another file's refinement of it | Built over the base's table (under `#(materialize)`, the other file's refinement recomputed the base beside it) | **Stricter:** refused, `upstream_table_unusable`, and answered live | Read the base through one path: refine it in the downstream's own model |
 
 ## 2. API clients and hosts
