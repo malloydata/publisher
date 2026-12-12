@@ -249,9 +249,12 @@ def convert_row(table: str, r: dict, ctx: dict) -> dict:
     elif table == "measurement":
         # The old reader read a measurement with no status as complete.
         r["status"] = r.get("status") or "complete"
-        # A measurement box.py made was named by its id.
+        # A measurement box.py made was named by its id; an answer run R
+        # recorded is the Measurement its answer rows became (answer_values).
         if r.get("instrument") and not r.get("measurement_id"):
             r["measurement_id"] = r.get("run_id") or ""
+        elif r.get("run_id") in ctx.get("answer_runs", {}):
+            r["measurement_id"], r["instrument"] = ctx["answer_runs"][r["run_id"]], "answer"
     elif table == "search_hit":
         if r.get("matched") in (None, ""):
             r["matched"] = "false" if str(r.get("target_index")) == "0" else "true"
@@ -309,6 +312,106 @@ def row_key(table: str, r: dict) -> str:
     return key
 
 
+# ------------------------------------------------------------------ answers as values
+
+# An answer row's outcome as a verdict's status (score_answer.verdict).
+ANSWER_STATUS = {"pass": "pass", "fail": "fail", "near": "near", "unsure": "near"}
+
+
+def _num(v: str | None, kind=float):
+    return None if v in (None, "") else kind(float(v)) if kind is int else kind(v)
+
+
+def _bool(v: str | None) -> bool | None:
+    return None if v in (None, "") else str(v).lower() == "true"
+
+
+def answer_values(run_id: str, answers: list[dict], needs: list[dict], m: dict) -> dict[str, list[dict]]:
+    """One run's answer and retrieval_need rows as the values that hold them
+    now: a Measurement (each answer's result as its item), a Scorer and a
+    Scorecard (a verdict per answer, with what search delivered and each
+    need). Read back, they give the answer and retrieval_need rows' facts.
+    What an old row never held stays empty: the question, the judge's own
+    word on the golden (read back from whether it counts and was doubted), and
+    the judge's cost apart from the answerer's (the row held their sum)."""
+    from boxes import score_answer, values
+    by_q: dict[str, list[dict]] = {}
+    for n in needs:
+        by_q.setdefault(n.get("qid") or "", []).append(
+            {"need": n.get("need"), "kind": n.get("kind"), "found": _bool(n.get("found")),
+             "delivery": n.get("delivery") or "", "miss_reason": n.get("miss_reason") or "",
+             "unmeasured": bool(_bool(n.get("unmeasured")))})
+    items, verdicts = [], []
+    for a in answers:
+        q = a["qid"]
+        items.append({"qid": q, "request": {"question": None, "settings": {}}, "latency_s": _num(a.get("seconds")),
+                      "error": None, "event": {
+                          "qid": q, "answer_text": a.get("answer_text") or "", "final_query": a.get("final_query") or None,
+                          "wall_seconds": _num(a.get("seconds")), "num_turns": _num(a.get("turns"), int),
+                          "host_tool_uses": _num(a.get("tool_calls"), int), "cost_usd": _num(a.get("cost_usd")),
+                          "input_tokens": _num(a.get("input_tokens"), int),
+                          "output_tokens": _num(a.get("output_tokens"), int)}})
+        outcome, counts, doubted = a.get("outcome") or "none", _bool(a.get("counts")) is not False, bool(_bool(a.get("doubted")))
+        status = ANSWER_STATUS.get(outcome, score_answer.UNDECIDED)
+        verdicts.append({
+            "qid": q, "status": status,
+            "score": None if status == score_answer.UNDECIDED else 1.0 if status == "pass" else 0.0,
+            "verdict": a.get("verdict") or None, "reason": a.get("judge_reason") or None,
+            "judge_doubt": "verified_wrong" if not counts else "suspect" if doubted else None,
+            "doubted": doubted, "must_not_use": [], "split": a.get("split") or None, "tags": [],
+            "judge": {"scorer": a.get("scorer") or "", "judge_votes": a.get("judge_votes") or None,
+                      "judge_agree": _bool(a.get("judge_agree")),
+                      "model_gap": [x for x in (a.get("model_gap") or "").split("; ") if x]},
+            "outcome": outcome, "counts": counts, "golden_revision": a.get("golden_revision") or None,
+            "no_golden": bool(_bool(a.get("no_golden"))),
+            "search": {"entities_required": a.get("entities_required") or None,
+                       "entities_delivered": a.get("entities_delivered") or None,
+                       "retrieval": a.get("retrieval") or None, "retrieval_recall": _num(a.get("retrieval_recall")),
+                       "retrieval_recall_exact": _num(a.get("retrieval_recall_exact")),
+                       "retrieval_needed": _num(a.get("retrieval_needed"), int),
+                       "retrieval_found": _num(a.get("retrieval_found"), int)},
+            "need_rows": by_q.get(q, [])})
+    ms = values.Measurement(instrument="answer", workload_id="", subject_id="",
+                            search_mode=m.get("retrieval_mode") or "", started_at=m.get("started_at") or "",
+                            ended_at=m.get("ended_at") or "", finished=(m.get("status") or "complete") == "complete",
+                            items=items, settings={"run": run_id, "converted": True})
+    by = values.Scorer(instrument="answer", settings={"judgeModel": m.get("judge_model") or None, "converted": True})
+    sc = values.Scorecard(instrument="answer", measurement_id=ms.id, golden_id="", workload_id="",
+                          workload_version=m.get("set_sha") or "", subject_id="", search_mode=ms.search_mode,
+                          statuses=list(score_answer.STATUSES), items=verdicts,
+                          totals=score_answer.totals(verdicts, {}), at=m.get("ended_at") or "", scorer_id=by.id)
+    base = {"workflow_run_id": m.get("workflow_run_id") or "", "target": m.get("target") or ""}
+    j = json.dumps
+    return {
+        "measurement_item": [{**base, "run_id": run_id, "qid": it["qid"], "seq": n, "latency_s": it["latency_s"],
+                              "error": None, "request_json": j(it["request"], sort_keys=True),
+                              "event_json": j(it["event"], sort_keys=True, ensure_ascii=False)}
+                             for n, it in enumerate(items, 1)],
+        "scorer": [{**base, "scorer_id": by.id, "instrument": "answer", "judge_model": m.get("judge_model") or "",
+                    "settings_json": j(by.settings, sort_keys=True), "at": m.get("ended_at") or ""}],
+        "scorecard": [{**base, "scorecard_id": sc.id, "measurement_id": ms.id, "instrument": "answer",
+                       "workload_version": sc.workload_version, "search_mode": sc.search_mode,
+                       "statuses_json": j(sc.statuses), "totals_json": j(sc.totals, sort_keys=True),
+                       "items": len(verdicts), "at": sc.at, "scorer_id": by.id}],
+        "verdict": [{**base, "scorecard_id": sc.id, "measurement_id": ms.id, "instrument": "answer",
+                     "qid": v["qid"], "seq": n, "status": v["status"], "score": v["score"],
+                     "flags": "doubted" if v["doubted"] else "",
+                     "detail_json": j({k: x for k, x in v.items() if k not in ("qid", "status", "score")},
+                                      sort_keys=True, ensure_ascii=False)}
+                    for n, v in enumerate(verdicts, 1)],
+        "search_need": [{**base, "scorecard_id": sc.id, "measurement_id": ms.id, "qid": v["qid"], **n}
+                        for v in verdicts for n in v["need_rows"]],
+        "_measurement_id": [{"id": ms.id}]}
+
+
+def sibling(f: pathlib.Path, table: str) -> pathlib.Path:
+    """Where `table`'s file of the same batch goes: beside a flat batch file,
+    or in its own folder of local storage, under the same name."""
+    if f.stem.startswith(record.PREFIX):
+        return f.with_name(record.PREFIX + table + f.stem[len(record.PREFIX) + len(record.table_of(f) or ""):] + ".csv")
+    return f.parent.parent / table / f.name
+
+
 # ------------------------------------------------------------------ the folder
 
 def read_csv(f: pathlib.Path) -> tuple[list[str], list[dict]]:
@@ -339,6 +442,29 @@ def convert_rows(folder: pathlib.Path, runs: pathlib.Path | None, dry: bool) -> 
             for e in read_jsonl(ev):
                 if e.get("kind") == "issue":
                     ctx["issues"][(ev.parent.name, e.get("issue_id"))] = e
+    # The answer runs measured before their measurements were values: each
+    # becomes a Measurement and a Scorecard (answer_values), written beside it.
+    answer_files: dict[str, list] = {}
+    for f, (t, _, rows) in data.items():
+        if t in ("answer", "retrieval_need"):
+            for r in rows:
+                answer_files.setdefault(r.get("run_id") or "", []).append((f, t, r))
+    framed = {r.get("run_id") for f, (t, _, rows) in data.items() if t == "measurement" for r in rows
+              if r.get("measurement_id")}
+    meas = {r.get("run_id"): r for f, (t, _, rows) in data.items() if t == "measurement" for r in rows}
+    new_files: dict[pathlib.Path, tuple[str, list[dict]]] = {}
+    ctx["answer_runs"] = {}
+    for rid, got in answer_files.items():
+        # Converted first: the values hold the answer as the answer table now reads it.
+        answers = [convert_answer({k: v for k, v in r.items() if k != "key"}) for _, t, r in got if t == "answer"]
+        if rid in framed or not answers:
+            continue
+        made = answer_values(rid, answers, [r for _, t, r in got if t == "retrieval_need"], meas.get(rid) or {})
+        ctx["answer_runs"][rid] = made.pop("_measurement_id")[0]["id"]
+        home = next(f for f, t, _ in got if t == "answer")
+        for t, rows in made.items():
+            if rows:
+                new_files[sibling(home, t)] = (t, rows)
     changed: dict[str, int] = {}
     shas: dict[str, str] = {}
     # Cases and goldens first: their new hashes are what the other tables name.
@@ -369,6 +495,13 @@ def convert_rows(folder: pathlib.Path, runs: pathlib.Path | None, dry: bool) -> 
                     r[col] = shas[r[col]]
             r["key"] = row_key(t, r)
         if not dry:
+            record.write_csv(f, record.columns(t), rows)
+    for f, (t, rows) in new_files.items():
+        for r in rows:
+            r["key"] = row_key(t, r)
+        changed[t] = changed.get(t, 0) + len(rows)
+        if not dry:
+            f.parent.mkdir(parents=True, exist_ok=True)
             record.write_csv(f, record.columns(t), rows)
     return {"files": len(files), "stale_files": len(stale), "rows_changed": changed, "hashes": shas}
 

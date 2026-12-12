@@ -30,6 +30,7 @@ sys.path.insert(0, str(HERE))
 import accept as accept_py  # noqa: E402
 import history_model  # noqa: E402
 import record  # noqa: E402
+from history_model_test import write_answers  # noqa: E402
 
 # R end and R decide audit this Claude Code session's transcript for reads of
 # a golden; a test run inside one must not read the developer's own session.
@@ -1191,8 +1192,9 @@ class SelectionBase(Base):
     def setUp(self):
         super().setUp()
         split = lambda i: "dev" if i < 24 else "holdout" if i < 32 else "test"  # noqa: E731
-        (self.set / "cases.jsonl").write_text("".join(json.dumps({"qid": q, "split": split(i)}) + "\n"
-                                                      for i, q in enumerate(self.S)))
+        golden = {"kind": "rubric", "rubric": "anything", "status": "verified"}
+        (self.set / "cases.jsonl").write_text("".join(json.dumps({"qid": q, "split": split(i), "golden": golden})
+                                                      + "\n" for i, q in enumerate(self.S)))
         self.fake.qids = self.S
         self.fake.default = {q: "match" for q in self.S}
 
@@ -4022,7 +4024,8 @@ def two_target_rows(d: pathlib.Path) -> None:
         at = f"{day}T09:00:00+00:00"
         later = f"{day}T09:30:00+00:00"
         base = {"workflow_run_id": wf, "target": target}
-        w = lambda table, batch, rows: record.write(d, table, f"{wf}_{batch}", rows)  # noqa: E731
+        w = lambda table, batch, rows: (write_answers(d, rows) if table == "answer"  # noqa: E731
+                                        else record.write(d, table, f"{wf}_{batch}", rows))
         w("workflow", "w", [{**base, "origin": "hosted", "started_at": at}])
         w("step", "s", [{**base, "seq": 1, "task": "improve-quality", "kind": "improve_quality", "event": "started",
                          "at": at, "command": False},
@@ -4109,7 +4112,7 @@ class RetrievalSplitTest(unittest.TestCase):
                                                       # The newest try, aborted part way: it never trends.
                                                       {**m("r_d", "", "2026-12-04T00:00:00"), "check_n": 3,
                                                        "status": "aborted"}])
-            record.write(self.d, "answer", "a", [
+            write_answers(self.d, [
                 a("r_a", "q1", "pass", "complete", 1.0), a("r_a", "q2", "fail", "complete", 1.0),
                 a("r_a", "q3", "pass", "short", 0.5), a("r_a", "q4", "near", "short", 0.0),
                 a("r_a", "q5", "pass", "not_checkable"), a("r_a", "q6", "none", "complete", 1.0),
@@ -4593,7 +4596,8 @@ class SetVersionTest(Base):
                             f"select qid, split, effective_status, answers_scored from ({body}) where qid = 'q9'"],
                            capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertEqual(r.stdout.splitlines(), ["q9|test|no_golden|1"])
+        # q9 has no golden, so its answer has no verdict to count.
+        self.assertEqual(r.stdout.splitlines(), ["q9|test|no_golden|0"])
         body = history_model.sources(parts, TARGET)["set_versions"]
         r = subprocess.run(["duckdb", "-list", "-noheader", "-c", f"select questions, measurements from ({body})"],
                            capture_output=True, text=True)
@@ -4903,13 +4907,13 @@ class HistoryModelTest(unittest.TestCase):
         import tempfile
         d = pathlib.Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, d, ignore_errors=True)
-        (d / "tables.txt").write_text("opt_case__t_seed\nopt.case\nopt_demo.case\nopt_demo.answer\n")
+        (d / "tables.txt").write_text("opt_case__t_seed\nopt.case\nopt_demo.case\nopt_demo.verdict\n")
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
             history_model.main(["--tables", str(d / "tables.txt"), "--database", "store", "--schema", "opt_demo",
                                 "--out", str(d / "h.malloy")])
         model = (d / "h.malloy").read_text()
-        self.assertEqual(history_model.read_tables(model, "opt_demo"), {"opt_demo.case", "opt_demo.answer"})
+        self.assertEqual(history_model.read_tables(model, "opt_demo"), {"opt_demo.case", "opt_demo.verdict"})
         self.assertNotIn("opt_case__t_seed", model)
         self.assertNotIn("from opt.case", model)
         self.assertIn("static yes", out.getvalue())
@@ -4918,7 +4922,7 @@ class HistoryModelTest(unittest.TestCase):
         with self.assertRaises(SystemExit) as e, contextlib.redirect_stdout(io.StringIO()):
             history_model.main(["--tables", str(d / "tables.txt"), "--database", "store", "--schema", "opt_demo",
                                 "--out", str(d / "h.malloy")])
-        self.assertIn("opt_demo.answer", str(e.exception))
+        self.assertIn("opt_demo.verdict", str(e.exception))
 
     def test_only_keyed_tables_is_static(self):
         self.assertTrue(history_model.is_static({"case": ["opt.case"], "answer": ["opt.answer"]}))

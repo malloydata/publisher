@@ -1137,7 +1137,7 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
     # How a Scorecard's verdicts were made (boxes/values.Scorer): the
     # instrument and its settings whole, with the judge's model, the
     # simulation's method and the search check's credited routes as columns.
-    "scorer": (("scorer_id",), [
+    "scorer": (("target", "scorer_id"), [
         ("scorer_id", "varchar", V), ("workflow_run_id", "varchar", V), ("target", "varchar", V),
         ("instrument", "varchar", BOX_INSTRUMENTS), ("judge_model", "varchar", V), ("method", "varchar", V),
         ("credits", "varchar", V), ("settings_json", "varchar", V), ("at", "timestamp", V)]),

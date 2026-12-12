@@ -5,6 +5,7 @@ the verbs that write the rows."""
 import contextlib
 import csv
 import io
+import json
 import re
 import pathlib
 import shutil
@@ -31,12 +32,49 @@ def run_sql(d: pathlib.Path, part: str, select: str, target: str = "t") -> str:
     return r.stdout.strip()
 
 
+# The Measurement each answer run's answers became (write_answers), by (folder, run).
+ANSWER_RUNS: dict[tuple, dict] = {}
+
+
 def write(d: pathlib.Path, table: str, rows: list[dict]) -> None:
-    """Each row as a batch of its own, named so a later call never replaces an earlier one."""
+    """Each row as a batch of its own, named so a later call never replaces an
+    earlier one. Answer rows are written as the values that hold them now
+    (write_answers)."""
+    if table == "answer":
+        return write_answers(d, rows)
+    if table == "measurement":
+        rows = [{**r, **ANSWER_RUNS.get((d, r.get("run_id")), {})} for r in rows]
     with contextlib.redirect_stdout(io.StringIO()):
         for row in rows:
             n = len(list(d.glob(f"{record.PREFIX}{table}__*.csv")))
             record.write(d, table, f"{table}_{n}", [{"target": "t", **row}])
+
+
+def write_answers(d: pathlib.Path, rows: list[dict]) -> None:
+    """Answers, given in the columns the answer table had, as each run's
+    Measurement and Scorecard (convert_record.answer_values, the one map
+    from that shape), with the run's measurement row naming the Measurement."""
+    import convert_record
+    runs: dict[str, list[dict]] = {}
+    for r in rows:
+        runs.setdefault(r["run_id"], []).append({k: "" if v is None else str(v).lower() if isinstance(v, bool)
+                                                 else str(v) for k, v in {"target": "t", **r}.items()})
+    for run, answers in runs.items():
+        files = [f for f in d.glob(f"{record.PREFIX}measurement__*.csv")
+                 if any(x["run_id"] == run for x in csv.DictReader(f.open()))]
+        m = next((x for f in files for x in csv.DictReader(f.open()) if x["run_id"] == run),
+                 {"run_id": run, "target": "t", "workflow_run_id": answers[0].get("workflow_run_id", ""),
+                  "kind": "quality"})
+        made = convert_record.answer_values(run, answers, [], m)
+        ANSWER_RUNS[(d, run)] = {"measurement_id": made.pop("_measurement_id")[0]["id"], "instrument": "answer"}
+        for t, got in made.items():
+            write(d, t, got)
+        for f in files:
+            kept = list(csv.DictReader(f.open()))
+            record.write_csv(f, record.columns("measurement"), [
+                {**x, **ANSWER_RUNS[(d, run)]} if x["run_id"] == run else x for x in kept])
+        if not files:
+            write(d, "measurement", [{k: m[k] for k in ("run_id", "workflow_run_id", "kind")}])
 
 
 def three_checks(d: pathlib.Path) -> None:
@@ -132,7 +170,7 @@ class RetrievalPoints(unittest.TestCase):
             record.write(d, "measurement", "m", [
                 {**base, "run_id": rid, "kind": "quality", "role": "", "check_n": 1, "side": "a",
                  "started_at": "2026-12-01T00:00:00"} for rid in ("r_a2", "r_a1")])
-            record.write(d, "answer", "a", [
+            write_answers(d, [
                 {**base, "run_id": rid, "qid": q, "attempt": 0, "outcome": "fail"}
                 for rid, q in (("r_a1", "q1"), ("r_a1", "q2"), ("r_a2", "q3"))])
         parts = {t: [f"read_csv('{f}', all_varchar = true)" for f in sorted(d.glob(f"{record.PREFIX}{t}__*.csv"))]
@@ -402,11 +440,13 @@ class BeforeAndAfter(unittest.TestCase):
         """The app's score line names near matches and unsure answers apart
         (score_rules.score_line), and its rate is right over decided."""
         three_checks(self.d)
-        for f in self.d.glob(f"{record.PREFIX}answer__*.csv"):
+        mid = ANSWER_RUNS[(self.d, "q-t_2612100000-1a")]["measurement_id"]
+        for f in self.d.glob(f"{record.PREFIX}verdict__*.csv"):
             rows = list(csv.DictReader(f.open()))
-            if (rows[0]["run_id"], rows[0]["qid"]) == ("q-t_2612100000-1a", "q4"):
+            if (rows[0]["measurement_id"], rows[0]["qid"]) == (mid, "q4"):
                 # try 1a's wrong answer becomes one the judges were not sure of
-                record.write_csv(f, list(rows[0]), [{**rows[0], "outcome": "unsure"}])
+                detail = {**json.loads(rows[0]["detail_json"]), "outcome": "unsure"}
+                record.write_csv(f, list(rows[0]), [{**rows[0], "detail_json": json.dumps(detail)}])
         out = run_sql(self.d, "quality_history", "select check_n, right_avg, near_avg, unsure_avg, wrong_avg,"
                       " decided_avg from {x} order by check_n")
         self.assertEqual(out.splitlines()[0], "1,1.5,1.0,0.5,1.0,2.5")
@@ -665,6 +705,7 @@ class SearchLoop(unittest.TestCase):
                 self.addCleanup(shutil.rmtree, d)
                 old_run(d)
                 before = every_part(d)
+                answers = int(run_sql(d, "verdict", "select count(*) from {x} where instrument = 'answer'"))
                 with contextlib.redirect_stdout(io.StringIO()):
                     search_loop_rows(d)
                     other_instrument_rows(d)
@@ -674,7 +715,8 @@ class SearchLoop(unittest.TestCase):
                 # The boxes' own sources did see them.
                 for n in ("search_scorecards", "verdict", "tool_call_stored"):
                     self.assertIn(n, moved)
-                self.assertEqual(run_sql(d, "verdict", "select count(*) from {x} where instrument = 'answer'"), "4")
+                self.assertEqual(run_sql(d, "verdict", "select count(*) from {x} where instrument = 'answer'"),
+                                 str(answers + 4))
                 self.assertEqual(run_sql(d, "verdict", "select count(distinct scorecard_id) from {x} "
                                          "where instrument in ('replay', 'simulation')"), "3")
 

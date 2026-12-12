@@ -693,6 +693,73 @@ MEASUREMENT_READ = """select m.* replace (coalesce(m."full", m.rerun is null
 BOX_RUNS = """select run_id from ({measurement_stored}) where coalesce(measurement_id, '') = run_id"""
 NOT_A_BOX_RUN = """select * from ({stored}) where run_id not in ({box_runs})"""
 
+# An answer run's answers, read from its values: each verdict of the
+# Scorecard the workflow made of the Measurement it named (its first; a
+# Scorecard box.py made of it later is its own), with what the answerer did
+# from the Measurement's item. One row per answer, in the columns the answer
+# table had, so every view over answers reads them unchanged. The tries are
+# separate runs, so `attempt` is 0. An empty text is null, as a stored
+# empty column reads.
+def _j(doc: str, path: str) -> str:
+    return f"nullif(json_extract_string({doc}, '$.{path}'), '')"
+
+
+def _sum(doc: str, *paths: str) -> str:
+    """The sum of the numbers that are there; null when none is (record.total)."""
+    xs = [f"try_cast({_j(d, p)} as double)" for d, p in ((doc, x) if isinstance(x, str) else x for x in paths)]
+    return f"(case when {' and '.join(f'{x} is null' for x in xs)} then null else {' + '.join(f'coalesce({x}, 0)' for x in xs)} end)"
+
+
+_D, _E = "v.detail_json", "i.event_json"
+ANSWER_FACTS = {
+    "split": _j(_D, "split"), "verdict": _j(_D, "verdict"),
+    "passed": (f"(case when {_j(_D, 'counts')} = 'false' then null else "
+               f"(case {_j(_D, 'outcome')} when 'pass' then true when 'fail' then false end) end)"),
+    "outcome": _j(_D, "outcome"), "golden_revision": _j(_D, "golden_revision"),
+    "doubted": "coalesce(v.flags, '') like '%doubted%'", "no_golden": _j(_D, "no_golden"),
+    "final_query": _j(_E, "final_query"), "answer_text": _j(_E, "answer_text"), "judge_reason": _j(_D, "reason"),
+    "seconds": _j(_E, "wall_seconds"), "turns": _j(_E, "num_turns"),
+    "tool_calls": (f"coalesce(try_cast({_j(_E, 'host_tool_uses')} as integer), "
+                   f"{_sum(_E, 'n_get_context', 'n_execute')})"),
+    "cost_usd": _sum(_E, "cost_usd", (_D, "judge.judge_cost_usd")),
+    "input_tokens": _sum(_E, "input_tokens", "cache_read_tokens", "cache_write_tokens"),
+    "output_tokens": _sum(_E, "output_tokens"),
+    **{c: _j(_D, "search." + c) for c in ("entities_required", "entities_delivered", "retrieval",
+                                         "retrieval_recall", "retrieval_recall_exact", "retrieval_needed",
+                                         "retrieval_found")},
+    "model_gap": f"nullif(array_to_string(json_extract_string({_D}, '$.judge.model_gap[*]'), '; '), '')",
+    "scorer": (f"coalesce({_j(_D, 'judge.scorer')}, "
+               f"case when {_j(_D, 'verdict')} is not null then 'llm' else '' end)"),
+    "judge_votes": _j(_D, "judge.judge_votes"), "judge_agree": _j(_D, "judge.judge_agree"),
+    "counts": _j(_D, "counts")}
+# The Scorecard the workflow made of each Measurement it named: its first.
+WORKFLOW_SCORECARDS = """select * from (select s.*, m.run_id as named_run, row_number() over (
+        partition by s.measurement_id order by s."at", s.scorecard_id) as nth
+      from ({scorecard}) s join ({measurement_stored}) m on m.measurement_id = s.measurement_id
+      where s.instrument = 'answer' and m.run_id <> m.measurement_id) where nth = 1"""
+
+
+def answer_from_values() -> str:
+    _, cols = SCHEMA["answer"]
+    own = {"run_id": "s.named_run", "workflow_run_id": "m.workflow_run_id", "target": "m.target", "qid": "v.qid",
+           "attempt": "0", "golden_sha": "null", "case_sha": "null"}
+    exprs = ["s.named_run || '|' || v.qid || '|0' as \"key\""] + [
+        f'try_cast({own.get(c, ANSWER_FACTS.get(c))} as {t}) as "{c}"' for c, t, _ in cols]
+    return ("select " + ",\n      ".join(exprs) + """
+    from ({workflow_scorecards}) s
+    join ({verdict}) v on v.scorecard_id = s.scorecard_id
+    join ({measurement_stored}) m on m.run_id = s.named_run
+    left join ({measurement_item}) i on i.run_id = s.named_run and i.qid = v.qid""")
+
+
+# Each need of an answer run's answers, read from its Scorecard's needs.
+RETRIEVAL_NEED_FROM_VALUES = """select s.named_run || '|' || n.qid || '|0|' || n.need as "key",
+      s.named_run as run_id, m.workflow_run_id, m.target, n.qid, 0 as attempt, n.need, n.kind, n.found, n.delivery,
+      n.miss_reason, n.unmeasured
+    from ({workflow_scorecards}) s
+    join ({search_need}) n on n.scorecard_id = s.scorecard_id
+    join ({measurement_stored}) m on m.run_id = s.named_run"""
+
 # The measurements every number reads: none that was voided.
 MEASUREMENT_COUNTED = """select * from ({measurement_totals}) where not voided"""
 # The answers every count over questions reads: none of a voided measurement.
@@ -3478,7 +3545,6 @@ def sources(batches: dict[str, list[str]], target: str | None = None) -> dict[st
     # never split. A candidate with its targets, comma-joined for a person
     # to read: from candidate_target.
     body["check_stored"], body["candidate_stored"] = body["check"], body["candidate"]
-    body["answer_stored"] = body["answer"]
     body["measurement_stored"] = body["measurement"]
     for t in ("tool_call", "search_target", "search_hit"):
         body[f"{t}_stored"] = body[t]
@@ -3497,6 +3563,9 @@ def sources(batches: dict[str, list[str]], target: str | None = None) -> dict[st
         part(t, NOT_A_BOX_RUN.replace("{stored}", "{" + t + "_stored}"), f"{t}_stored box_runs")
     part("measurement", MEASUREMENT_READ, "measurement_stored measurement_void", complete=complete("m.status"),
          full_instrument=FULL_INSTRUMENT_SQL)
+    part("workflow_scorecards", WORKFLOW_SCORECARDS, "scorecard measurement_stored")
+    part("answer_stored", answer_from_values(), "workflow_scorecards verdict measurement_stored measurement_item")
+    part("retrieval_need", RETRIEVAL_NEED_FROM_VALUES, "workflow_scorecards search_need measurement_stored")
     part("answer", ANSWER_WITH_OVERRIDE, "answer_stored answer_override")
     part("candidate", CANDIDATE_WITH_TARGETS, "candidate_stored candidate_target workflow candidate_run")
     part("steps", STEPS, "step")
