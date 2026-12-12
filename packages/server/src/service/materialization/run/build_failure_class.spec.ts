@@ -633,6 +633,15 @@ describe("strictMissReason", () => {
       }
    });
 
+   it("names a dotted author file whole from its direct companion", () => {
+      const reason = strictMissReason(
+         "down",
+         strictMiss("up__mat@sub/sales.malloy.daily.malloy.materialize.malloy"),
+         [],
+      );
+      expect(reason).toContain("'up__mat' (sub/sales.malloy.daily.malloy)");
+   });
+
    it("leaves any other error to its own message", () => {
       expect(
          strictMissReason("down", new Error("boom"), [bad]),
