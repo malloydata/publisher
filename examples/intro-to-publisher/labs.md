@@ -158,9 +158,8 @@ turn**, a numbered list of what to do now: one click, or one thing to type in Cl
 bar is the Publisher page the agent is showing you. You can click around in it.
 
 The bar has two tabs. **This step** is the page the agent is showing. **All steps** lists every
-step, its goal and the pages shown in it, so you can click back through them at the end. "Open in
-new tab" opens what you are looking at in its own tab. The agent also gives every page's address
-in the chat.
+step, its goal and the pages shown in it, so you can click back through them at the end. The
+agent also gives every page's address in the chat.
 
 If a save of the model has an error that is still there a few seconds later, the bar shows a red
 banner.
@@ -190,7 +189,9 @@ builds it in several minutes, and tells you when it is done.
    click `data/observations.parquet` to see its columns. They are codes, such as
    `SUBNATIONAL1_CODE` for the state and `HOW_MANY` for the count.
 2. **The starter model.** On the package page, under **Models**, click `feederwatch.malloy`: one
-   source, and a count of rows. This is where you start.
+   source, and a count of rows. This is where you start. This file is private to the package:
+   `index.malloy` says which sources people and agents may query. So this file's **Model** tab
+   only points to `index.malloy`, and its **Code** tab shows the model as it is written.
 3. **The model.** The agent builds the model into that same file, without stopping to ask. The
    page shows the file's code, which fills in as the agent saves, and the tour bar says it is
    working and for how long. The data raises choices, such as whether to keep counts
