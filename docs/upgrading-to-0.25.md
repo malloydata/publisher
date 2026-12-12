@@ -18,7 +18,10 @@ Each row cites the pull request that made the change. The release notes on the
 ## What 0.25.0 includes
 
 Every change below has merged to `main` and ships in 0.25.0. Each row cites the pull request that
-made it: #2363, #2459; and, since 0.24.0, #2472 (released in 0.24.1).
+made it: #2363, #2459, #2485; and, since 0.24.0, #2472 (released in 0.24.1). This guide is filled in
+as changes merge, so a section with no rows is not yet a statement that nothing changed there: until
+the release, the [Next release](https://github.com/malloydata/publisher/issues/2227) issue's notes
+are the full list.
 
 ## 1. Package authors (models)
 
@@ -43,6 +46,7 @@ Nothing that loads on 0.24.x fails the load on 0.25.0.
 
 | Field | 0.24.x | 0.25.0 | What to do | PR |
 | --- | --- | --- | --- | --- |
+| `cause` on a 503 `QUERY_RESOURCES_EXHAUSTED` body (REST), and in an MCP tool error's `details` | Absent: the one reason covered both a query that ran out of memory and one whose spill to disk a package sandbox refused | `memory` (DuckDB ran out of the memory available to the query, which the queries on one instance share, so a query that fits alone can get it; also when a spill outgrew the space it may use) or `spill_refused` (the query needed to spill to disk, and a package's sandboxed DuckDB may not), a stable set | Nothing required. A client that advises its user can branch on it. For either cause, retrying unchanged succeeds only if other queries were holding the memory (for a `memory` from a spill that outgrew its temp space, the spill space); otherwise narrow the query or ask the operator to raise the limit the message names | #2485 |
 
 ## 3. Operators
 
@@ -68,4 +72,5 @@ Nothing that loads on 0.24.x fails the load on 0.25.0.
    ([section 3](#the-admin-listener)).
 2. **Find DuckDB connections whose `setupSQL` begins a transaction** it does not end, where
    `PUBLISHER_ALLOW_DUCKDB_SETUP_SQL` is set, and end it ([section 3](#configuration-that-fails-at-load)).
-3. **Update clients** for the values in [section 2](#2-api-clients-and-hosts).
+3. **Update clients** for the values in [section 2](#2-api-clients-and-hosts). The `cause` field on a
+   `QUERY_RESOURCES_EXHAUSTED` needs no client change.
