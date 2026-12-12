@@ -493,6 +493,15 @@ readers' stored tables held until it is shown complete ([inputs §6](inputs.md#6
 Who runs the recovery (`dbt retry`, or a backfill of the failed time range with
 `--event-time-start` and `--event-time-end`), and how completeness is recorded, is open.
 
+**Decision 7 (open, for the maintainers): writes from dbt hooks.** `dbt build` also runs the
+project's hooks (`on-run-start`, `on-run-end`, and a model's `pre-hook` and `post-hook`). A hook can
+write a relation outside the selected nodes, if the target credential allows it, and that write is
+neither in the ownership check's resolved names ([§10](#10-ownership)) nor in the run's batch
+([§4](#4-plan-run-and-manifest)), so another package can write the same relation and readers miss
+the change. Options: (a) refuse a project with run-level hooks under the child engine; (b) the
+`dbt` block declares the relations hooks write, which the ownership check claims and the batch
+names; (c) accept the gap and document it. Until decided, hook writes are outside both.
+
 ## 12. The names
 
 New keys, codes and fields this page introduces, each pending (name pending: Kyle):
