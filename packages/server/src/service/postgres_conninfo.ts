@@ -668,6 +668,25 @@ function pgConninfoKeyValues(
    );
 }
 
+/**
+ * A libpq connection string's parameters as libpq reads them: escapes
+ * decoded, a `dbname` that is itself a connection string expanded in place,
+ * a later keyword winning. Undefined when it does not read as one.
+ */
+export function pgConninfoParams(
+   conninfo: string,
+): Map<string, string> | undefined {
+   const params = new Map<string, string>();
+   try {
+      for (const { key, value } of pgConninfoKeyValues("", conninfo)) {
+         params.set(key, value);
+      }
+   } catch {
+      return undefined;
+   }
+   return params;
+}
+
 /** `host:port/dbname` with sorted hosts and no PGPORT or PGHOST default; undefined when unsure, so two databases it cannot tell apart never compare equal. */
 export function pgDatabaseTarget(conninfo: string): string | undefined {
    const params = new Map<string, string>();

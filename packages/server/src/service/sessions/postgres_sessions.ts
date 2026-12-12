@@ -11,6 +11,7 @@
 
 import net from "node:net";
 import tls from "node:tls";
+import { pgConninfoParams } from "../postgres_conninfo";
 import { Client, type ClientConfig, type QueryResult } from "pg";
 import { settings } from "../../settings";
 import type { BrokerMember, Lease, SessionDriver } from "./broker";
@@ -297,41 +298,19 @@ export function postgresDatabaseKey(target: {
  */
 function keywordConnectionString(text: string): ClientConfig | undefined {
    if (/^[a-z][a-z0-9+.-]*:\/\//i.test(text.trim())) return undefined;
-   const fields: Record<string, string> = {};
-   // A key starts the string or follows whitespace: anchored, so a long run
-   // of letters with no `=` is not retried from every position.
-   const pair = /(?:^|\s)([A-Za-z_]+)\s*=\s*('(?:[^'\\]|\\.)*'|[^\s]+)/g;
-   for (const m of text.matchAll(pair)) {
-      const raw = m[2];
-      fields[m[1].toLowerCase()] = raw.startsWith("'")
-         ? raw.slice(1, -1).replace(/\\(.)/g, "$1")
-         : raw;
-   }
-   if (Object.keys(fields).length === 0) return undefined;
-   const own: ClientConfig = {
+   // Read as libpq reads it (postgres_conninfo.ts): escapes decoded in
+   // quoted and bare values alike, a nested dbname expanded in place, a
+   // later keyword winning, so the key is the database the attach opens.
+   const fields = pgConninfoParams(text);
+   if (!fields || fields.size === 0) return undefined;
+   const port = fields.get("port");
+   return {
       // libpq dials hostaddr when both are set: the database is there.
-      host: fields.hostaddr ?? fields.host,
-      port: fields.port === undefined ? undefined : Number(fields.port),
-      database: fields.dbname,
-      user: fields.user,
+      host: fields.get("hostaddr") ?? fields.get("host"),
+      port: port === undefined ? undefined : Number(port),
+      database: fields.get("dbname"),
+      user: fields.get("user"),
    };
-   // libpq expands a `dbname` that is itself a connection string (a URI or
-   // keyword pairs): its fields are where DuckDB's attach connects, so they
-   // are this one's too.
-   const dbname = fields.dbname;
-   if (
-      dbname &&
-      (dbname.includes("=") || /^[a-z][a-z0-9+.-]*:\/\//i.test(dbname))
-   ) {
-      const nested = postgresTarget({ connectionString: dbname });
-      return {
-         host: nested.host ?? own.host,
-         port: nested.port ?? own.port,
-         database: nested.database,
-         user: own.user,
-      };
-   }
-   return own;
 }
 
 /** Where a client config connects: what `pg` resolves, defaults and environment included. */

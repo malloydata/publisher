@@ -86,6 +86,29 @@ describe("the database a Postgres connection reaches", () => {
       ).toMatchObject({ host: "inner.example", database: "sales" });
    });
 
+   it("lets a later keyword win over a nested dbname's, as libpq does", () => {
+      expect(
+         postgresTarget({
+            connectionString:
+               "dbname='host=inner port=5432 dbname=sales' host=remote port=6543",
+         }),
+      ).toEqual({ host: "remote", port: 6543, database: "sales" });
+      expect(
+         postgresTarget({
+            connectionString:
+               "host=remote port=6543 dbname='host=inner port=5432 dbname=sales'",
+         }),
+      ).toEqual({ host: "inner", port: 5432, database: "sales" });
+   });
+
+   it("decodes an escape in a bare value, so one database has one key", () => {
+      const key = (connectionString: string) =>
+         postgresDatabaseKey(postgresTarget({ connectionString }));
+      expect(key("host=h dbname=my\\db user=u")).toBe(
+         key("host=h dbname=mydb user=u"),
+      );
+   });
+
    it("keys a keyword string by hostaddr when it also names a host, as libpq dials it", () => {
       expect(
          postgresTarget({
