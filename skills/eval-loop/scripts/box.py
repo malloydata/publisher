@@ -10,6 +10,20 @@
   python3 box.py compare   --record <dir> --base <scorecard-id> --candidate <scorecard-id>
   python3 box.py decide    --record <dir> --comparison <id> --candidate <candidate-id>
 
+The latency instruments (reference/boxes.md, "The replay and the simulation"):
+
+  python3 box.py pin       --queries <workload.jsonl> --record <dir> --publisher <url>
+                           --environment <env> --package <pkg> [--model-path <file>]
+  python3 box.py measure   --instrument replay --record <dir> --workload <id> --subject <id>
+                           [--repeats 3] [--cold]
+  python3 box.py score     --record <dir> --measurement <id> --keys-from <base measurement id>
+  python3 box.py candidate --record <dir> --subject <base-subject-id> --options <options.json>
+                           --option <name> [--aim <qid> ...]
+  python3 box.py score     --instrument simulation --record <dir> --measurement <base measurement id>
+                           [--candidate <candidate-id>] [--set <set>]
+  python3 box.py decide    --record <dir> --comparison <id> --candidate <id>
+                           [--latency-band 0.2] [--min-delta-ms 10]
+
 Each step prints one line: what it wrote and its id. There is no workflow
 state: the record (`--record`, a folder of record.py's CSV batches) is the
 only thing a later step reads. reference/boxes.md says what each box does.
@@ -32,6 +46,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from boxes import compare as compare_box  # noqa: E402
 from boxes import decide as decide_box  # noqa: E402
 from boxes import measure_search, pin, score_search, values  # noqa: E402
+from boxes import measure_replay, pin_replay, score_replay, score_simulation  # noqa: E402
 from boxes.store import Store  # noqa: E402
 
 import ledger  # noqa: E402
@@ -39,6 +54,9 @@ import run_baseline as rb  # noqa: E402
 
 MEASURES = {"search": measure_search}
 SCORERS = {"search": score_search}
+MEASURES["replay"] = measure_replay
+SCORERS["replay"] = score_replay
+SCORERS["simulation"] = score_simulation
 
 
 def short(x: str | None) -> str:
@@ -54,6 +72,10 @@ def store_for(a: argparse.Namespace, target: str = "") -> Store:
 
 
 def cmd_pin(a: argparse.Namespace) -> int:
+    if a.queries:
+        return pin_queries(a)
+    if not a.set:
+        raise SystemExit("Refused: pin needs a set (--set) or a query set (--queries).")
     w = pin.workload(a.set)
     if a.check:
         old = store_for(a).workload(a.check)
@@ -71,6 +93,26 @@ def cmd_pin(a: argparse.Namespace) -> int:
     return 0
 
 
+def pin_queries(a: argparse.Namespace) -> int:
+    if a.check:
+        old = store_for(a).workload(a.check)
+        same, now = pin_replay.rehash(old)
+        print(f"workload {a.check} " + ("unchanged" if same else f"CHANGED: version {short(old.version)} "
+                                         f"is now {short(now)}; every measurement of it is invalid"))
+        return 0 if same else 1
+    w = pin_replay.workload(a.queries, a.model_path)
+    for flag in ("publisher", "environment", "package"):
+        if not getattr(a, flag):
+            raise SystemExit(f"Refused: pinning a query set needs --{flag}.")
+    s = pin_replay.subject(a.publisher, a.environment, a.package, a.model_path or "")
+    st = store_for(a, s.package)
+    st.write_workload(w)
+    st.write_subject(s)
+    print(f"pinned workload {w.id} (version {short(w.version)}, {len(w.items)} queries) and subject {s.id} "
+          f"(content {short(s.content_hash)})")
+    return 0
+
+
 def cmd_measure(a: argparse.Namespace) -> int:
     st = store_for(a)
     w, s = st.workload(a.workload), st.subject(a.subject)
@@ -85,8 +127,11 @@ def cmd_measure(a: argparse.Namespace) -> int:
                              f"new subject.")
 
     served_check("before")
-    send = lambda args: rb.mcp_call(s.mcp_url, "get_context", args, timeout=a.timeout)  # noqa: E731
-    m = MEASURES[a.instrument].measure(w.items, s, w.id, send)
+    if a.instrument == "replay":
+        m = measure_replay.measure(w.items, s, w.id, repeats=a.repeats, cold=a.cold, timeout=a.timeout)
+    else:
+        send = lambda args: rb.mcp_call(s.mcp_url, "get_context", args, timeout=a.timeout)  # noqa: E731
+        m = MEASURES[a.instrument].measure(w.items, s, w.id, send)
     served_check("after")
     st.write_measurement(m, s, w)
     errors = sum(1 for i in m.items if i["error"])
@@ -100,6 +145,10 @@ def cmd_score(a: argparse.Namespace) -> int:
     m = st.measurement(a.measurement)
     w = st.workload(m.workload_id)
     st.target = st.subject(m.subject_id).package
+    if (a.instrument or m.instrument) in ("replay", "simulation"):
+        return score_latency(a, st, m, w)
+    if not a.set:
+        raise SystemExit("Refused: the search check reads its keys from the set: pass --set.")
     same, now = pin.rehash(w, a.set)
     if not same:
         print(f"Refused: {a.set} is at version {short(now)}, and the workload measured was "
@@ -115,11 +164,55 @@ def cmd_score(a: argparse.Namespace) -> int:
     return 0
 
 
+def score_latency(a: argparse.Namespace, st: Store, m: values.Measurement, w: values.Workload) -> int:
+    """The replay against the keys of a base replay, or the simulation of a candidate's tables over one."""
+    same, now = pin_replay.rehash(w)
+    if not same:
+        print(f"Refused: {w.set_dir} is at version {short(now)}, and the workload measured was "
+              f"{short(w.version)}.\nFix: pin and measure the query set as it is now.")
+        return 1
+    if (a.instrument or m.instrument) == "simulation":
+        import config  # noqa: E402
+        import simulate  # noqa: E402
+        # The run's [performance] settings: the set's eval.toml, by default the
+        # one beside the query set (its defaults when there is none).
+        obj = simulate.objective(config.load(a.set or pathlib.Path(w.set_dir).parent))
+        cand = st.candidate(a.candidate) if a.candidate else None
+        sc = score_simulation.score(m, w, obj, cand)
+        st.write_scorecard(sc)
+        t = sc.totals
+        print(f"scored {sc.id}: simulation of {cand.title if cand else 'the baseline'}; stored {t['stored']}, "
+              f"live {t['live']}, fails {t['fails']}, undecided {t['undecided']} of {t['items']}; "
+              f"builds within budget {t['build_within_budget']}, cost within budget {t['cost_within_budget']}")
+        return 0
+    if not a.keys_from:
+        raise SystemExit("Refused: a replay is scored against the rows of a base replay: pass --keys-from "
+                         "<base measurement id> (the base's own id to score the base).")
+    sc = score_replay.score(m, score_replay.keys(st.measurement(a.keys_from), w.id), w)
+    st.write_scorecard(sc)
+    t = sc.totals
+    print(f"scored {sc.id}: weighted {fmt(t['weighted_ms'])} ms; same {t['same']}, changed {t['changed']}, "
+          f"failed {t['failed']}, missing {t['missing']}, data moved {t['data_moved']}, unverifiable "
+          f"{t['unverifiable']}, undecided {t['undecided']} of {t['items']}")
+    return 0
+
+
 def cmd_candidate(a: argparse.Namespace) -> int:
     st = store_for(a)
     st.target = st.subject(a.subject).package
-    c = values.Candidate(base_subject_id=a.subject, diff=a.diff.read_text(), aims=sorted(a.aim or []),
-                         title=a.title or "")
+    if a.options:
+        import json  # noqa: E402
+        opts = json.loads(a.options.read_text()).get("options") or []
+        option = next((o for o in opts if o.get("option") == a.option), None)
+        if option is None:
+            raise SystemExit(f"Refused: {a.options} has no option {a.option!r}. Fix: one of "
+                             f"{', '.join(str(o.get('option')) for o in opts[:10])}.")
+        c = score_simulation.candidate_of(option, a.subject, a.aim)
+    elif a.diff:
+        c = values.Candidate(base_subject_id=a.subject, diff=a.diff.read_text(), aims=sorted(a.aim or []),
+                             title=a.title or "")
+    else:
+        raise SystemExit("Refused: a candidate is a diff (--diff) or a simulate option (--options, --option).")
     st.write_candidate(c)
     print(f"candidate {c.id} on subject {a.subject}: {c.title or 'untitled'}, aims "
           f"{', '.join(c.aims) or 'none'}")
@@ -137,8 +230,10 @@ def cmd_compare(a: argparse.Namespace) -> int:
         return 1
     st.write_comparison(c)
     g, l = compare_box.moves(c, "gained"), compare_box.moves(c, "lost")
-    print(f"compared {c.id}: exact recall {fmt(c.base_totals.get('recall_exact'))} -> "
-          f"{fmt(c.candidate_totals.get('recall_exact'))}; gained {len(g)}"
+    total = {"replay": ("weighted ms", "weighted_ms"), "simulation": ("predicted p95 ms", "p95_after_ms")}.get(
+        c.instrument, ("exact recall", "recall_exact"))
+    print(f"compared {c.id}: {total[0]} {fmt(c.base_totals.get(total[1]))} -> "
+          f"{fmt(c.candidate_totals.get(total[1]))}; gained {len(g)}"
           + (f" ({', '.join(g)})" if g else "") + f", lost {len(l)}" + (f" ({', '.join(l)})" if l else ""))
     return 0
 
@@ -153,7 +248,10 @@ def cmd_decide(a: argparse.Namespace) -> int:
               f"comparison's base is {c.base_subject_id}.\nFix: compare the scorecard of the subject the "
               f"candidate was made on.")
         return 1
-    d = decide_box.decide(c, decide_box.RULES[c.instrument], cand.aims, a.candidate, at=ledger.now())
+    rule = decide_box.RULES[c.instrument]
+    if c.instrument == "replay":
+        rule = decide_box.replay_rule(a.latency_band, a.min_delta_ms)
+    d = decide_box.decide(c, rule, cand.aims, a.candidate, at=ledger.now())
     st.write_decision(d, c)
     print(f"decided {d.id}: {d.reason}")
     return 0
@@ -169,7 +267,12 @@ def main(argv: list[str] | None = None) -> int:
         return x
 
     x = p("pin")
-    x.add_argument("--set", type=pathlib.Path, required=True)
+    x.add_argument("--set", type=pathlib.Path, default=None)
+    x.add_argument("--queries", type=pathlib.Path, default=None, help="a query set (workload.jsonl) to pin")
+    x.add_argument("--publisher", default=None)
+    x.add_argument("--environment", default=None)
+    x.add_argument("--package", default=None)
+    x.add_argument("--model-path", default=None, help="for a query line with no modelPath")
     x.add_argument("--check", default=None, metavar="WORKLOAD_ID",
                    help="hash the set again and say whether this workload changed")
     x = p("measure")
@@ -177,12 +280,22 @@ def main(argv: list[str] | None = None) -> int:
     x.add_argument("--workload", required=True)
     x.add_argument("--subject", required=True)
     x.add_argument("--timeout", type=int, default=120)
+    x.add_argument("--repeats", type=int, default=3, help="replay: timed calls per query after a warm-up")
+    x.add_argument("--cold", action="store_true", help="replay: keep the warehouse's result cache out")
     x = p("score")
-    x.add_argument("--set", type=pathlib.Path, required=True, help="the set whose keys score it")
+    x.add_argument("--set", type=pathlib.Path, default=None,
+                   help="the set whose keys score it; for the simulation, the set whose [performance] limits apply "
+                        "(default: the folder of the query set)")
     x.add_argument("--measurement", required=True)
+    x.add_argument("--instrument", choices=sorted(SCORERS), default=None,
+                   help="default: the measurement's own; `simulation` scores a replay measurement")
+    x.add_argument("--keys-from", default=None, metavar="MEASUREMENT_ID", help="replay: the base replay")
+    x.add_argument("--candidate", default=None, help="simulation: the candidate whose tables are forecast")
     x = p("candidate")
     x.add_argument("--subject", required=True, help="the subject the change applies to")
-    x.add_argument("--diff", type=pathlib.Path, required=True)
+    x.add_argument("--diff", type=pathlib.Path, default=None)
+    x.add_argument("--options", type=pathlib.Path, default=None, help="a simulate options.json")
+    x.add_argument("--option", default=None, help="the option in --options to record")
     x.add_argument("--aim", action="append", metavar="QID")
     x.add_argument("--title", default=None)
     x = p("compare")
@@ -191,6 +304,8 @@ def main(argv: list[str] | None = None) -> int:
     x = p("decide")
     x.add_argument("--comparison", required=True)
     x.add_argument("--candidate", required=True)
+    x.add_argument("--latency-band", type=float, default=0.2, help="replay: [performance] latency_band")
+    x.add_argument("--min-delta-ms", type=float, default=10.0, help="replay: a change under this is noise")
     a = ap.parse_args(argv)
     try:
         return {"pin": cmd_pin, "measure": cmd_measure, "score": cmd_score, "candidate": cmd_candidate,

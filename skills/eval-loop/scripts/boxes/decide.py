@@ -24,6 +24,21 @@ aimed item is undecided or not in the comparison). A condition marked
   kept       every condition held.
 
 RULES holds one rule per instrument. This slice has the search check's.
+
+Three checks read what the latency instruments need:
+
+  total_above  a candidate total above a number (`above`); unread when missing.
+  no_status    no item has a candidate status in `statuses`; with
+               `found: unread`, such an item makes it unread instead of failed.
+  no_slower    no item judged on both sides got slower by more than `band`
+               of its time and `min_delta_ms` (`speed`, the query replay's
+               own test). A score is minus a time in ms.
+
+A rule with `in_order: true` reads its conditions in order, and the first
+that does not hold decides: failed is dropped, unread is undecided. The
+replay's rule is one, because today's confirm outcome is (record.py,
+`confirm_outcome`): changed answers refuse a candidate before moved data
+makes it undecided, and moved data comes before a slower query.
 """
 from __future__ import annotations
 
@@ -91,8 +106,32 @@ def evaluate(cond: dict[str, Any], c: values.Comparison, aims: list[str]) -> tup
         if hit:
             return False, f"{len(hit)} item(s) went from {frm} to {to}"
         return True, f"no item went from {frm} to {to}"
+    if check == "total_above":
+        x = c.candidate_totals.get(cond["total"])
+        name = cond["total"].replace("_", " ")
+        if x is None:
+            return None, f"{name} is missing on the candidate"
+        ok = x > cond["above"]
+        return ok, f"{name} {fmt(x)}" + ("" if ok else f", not above {fmt(cond['above'])}")
+    if check == "no_status":
+        hit = [i["qid"] for i in c.items if i["candidate_status"] in cond["statuses"]]
+        words = " or ".join(cond["statuses"])
+        if hit:
+            return (None if cond.get("found") == "unread" else False), \
+                f"{len(hit)} item(s) {words} on the candidate: {', '.join(hit)}"
+        return True, f"no item {words} on the candidate"
+    if check == "no_slower":
+        # A score here is minus a time in ms (score_replay), so the times are
+        # the scores negated. An item with no score on either side is not timed.
+        slow = [f"{i['qid']} {fmt(-i['base_score'])} -> {fmt(-i['candidate_score'])} ms" for i in c.items
+                if i["base_score"] is not None and i["candidate_score"] is not None
+                and speed(-i["base_score"], -i["candidate_score"], cond["band"], cond["min_delta_ms"]) == "slower"]
+        bound = f"{cond['band']:.0%} and {cond['min_delta_ms']:g} ms"
+        if slow:
+            return False, f"{len(slow)} item(s) slower by more than {bound}: {', '.join(slow)}"
+        return True, f"no item slower by more than {bound}"
     raise ValueError(f"Invalid keep rule condition {cond.get('name')!r}: unknown check {check!r}. "
-                     f"Fix: use all_judged, aimed_gained, no_move or total.")
+                     f"Fix: use all_judged, aimed_gained, no_move, total, total_above, no_status or no_slower.")
 
 
 def decide(c: values.Comparison, rule: dict[str, Any], aims: list[str] | None = None,
@@ -107,7 +146,17 @@ def decide(c: values.Comparison, rule: dict[str, Any], aims: list[str] | None = 
         conds.append({"name": cond["name"], "held": held, "detail": detail})
     lost = moves(c, "lost")
     unread = [x for x, cond in zip(conds, rule["conditions"]) if cond.get("required") and x["held"] is None]
-    if unread:
+    first = next((x for x in conds if x["held"] is not True), None) if rule.get("in_order") else None
+    if first is not None:
+        # An ordered rule: the first condition that does not hold decides.
+        result = "dropped" if first["held"] is False else "undecided"
+        reason = f"{result}: {first['detail']}"
+        if result == "dropped" and lost:
+            reason += f"; items lost ({len(lost)}): {', '.join(lost)}"
+    elif rule.get("in_order"):
+        result = "kept"
+        reason = "kept: " + "; ".join(x["detail"] for x in conds)
+    elif unread:
         result = "undecided"
         reason = "undecided: " + "; ".join(x["detail"] for x in unread)
     elif any(x["held"] is False for x in conds):
@@ -123,3 +172,44 @@ def decide(c: values.Comparison, rule: dict[str, Any], aims: list[str] | None = 
         reason = "kept: " + "; ".join(x["detail"] for x in conds)
     return values.Decision(comparison_id=c.id, candidate_id=candidate_id, result=result, rule=rule,
                            aims=aims, conditions=conds, lost=lost, reason=reason, at=at)
+
+
+def speed(before_ms: float, after_ms: float, band: float, min_delta_ms: float) -> str:
+    """`faster`, `slower` or `within`: a query's typical time moved by more
+    than `band` of the old time AND more than `min_delta_ms`. A zero old
+    time cannot be compared and is within. query_replay.compare uses this."""
+    delta = after_ms - before_ms
+    ratio = after_ms / before_ms if before_ms else None
+    if abs(delta) <= min_delta_ms or ratio is None or abs(ratio - 1) <= band:
+        return "within"
+    return "faster" if delta < 0 else "slower"
+
+
+def replay_rule(band: float, min_delta_ms: float) -> dict[str, Any]:
+    """The replay's keep rule (record.confirm_outcome over query_replay.compare),
+    with the run's own band and floor ([performance] latency_band, --min-delta-ms)."""
+    return {"name": "replay_keep", "instrument": "replay", "in_order": True, "conditions": [
+        # No key read is no comparison: undecided. Nothing compared is no
+        # evidence the answers held: dropped, as `blocked` is today.
+        {"name": "answers_compared", "check": "total_above", "total": "compared", "above": 0},
+        {"name": "no_answer_changed", "check": "no_status",
+         "statuses": ["changed", "failed", "missing", "unverifiable"]},
+        {"name": "no_data_moved", "check": "no_status", "statuses": ["data_moved"], "found": "unread"},
+        {"name": "no_query_slower", "check": "no_slower", "band": band, "min_delta_ms": min_delta_ms},
+    ]}
+
+
+# The simulation's keep rule: the queries the candidate aimed at would be
+# answered by a stored table (with none named, more queries would be), and
+# its builds and cost fit the run's budget (score_simulation's totals).
+SIMULATION_RULE: dict[str, Any] = {
+    "name": "simulation_keep",
+    "instrument": "simulation",
+    "conditions": [
+        {"name": "aimed_queries_stored", "check": "aimed_gained", "otherwise": {"total": "stored", "op": "rose"}},
+        {"name": "builds_within_budget", "check": "total", "total": "build_within_budget", "op": "held"},
+        {"name": "cost_within_budget", "check": "total", "total": "cost_within_budget", "op": "held"},
+    ],
+}
+RULES["replay"] = replay_rule(0.2, 10.0)
+RULES["simulation"] = SIMULATION_RULE

@@ -187,13 +187,20 @@ def read_replay(run: pathlib.Path) -> list[dict[str, Any]]:
     if not path.is_file():
         raise SystemExit(f"{run} has no results.jsonl: --from must name a query replay. "
                          f"Fix: eval.py query-replay --set <set-dir> --label perf-01")
-    rows = [r for r in ledger.read_jsonl(path) if not r.get("error") and r.get("median_ms") is not None]
-    unknown = [r["qid"] for r in rows if rules.kind(r) is None]
+    usable, unknown, timed = timed_rows(ledger.read_jsonl(path))
     if unknown:
-        print(f"  ! {len(unknown)} of {len(rows)} queries in {run.name} do not say what answered "
+        print(f"  ! {len(unknown)} of {timed} queries in {run.name} do not say what answered "
               f"them ({', '.join(unknown[:5])}); left out. Fix: replay on a server that reports "
               f"a path (0.13 or later)", file=sys.stderr)
-    return [r for r in rows if rules.kind(r) is not None]
+    return usable
+
+
+def timed_rows(rows: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], list[str], int]:
+    """The replay rows a forecast reads: timed, with no error, and saying what
+    answered them. Also the qids left out for not saying, and how many were timed."""
+    rows = [r for r in rows if not r.get("error") and r.get("median_ms") is not None]
+    unknown = [r["qid"] for r in rows if rules.kind(r) is None]
+    return [r for r in rows if rules.kind(r) is not None], unknown, len(rows)
 
 
 def replays_newest_first(runs: pathlib.Path, package: str | None = None) -> list[str]:
