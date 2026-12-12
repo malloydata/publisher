@@ -2148,7 +2148,7 @@ function answerStory(a, rows, evidence, cands, qh) {
   }
   return out
 }
-const verdictWords = (a) => ({ right: 'right', wrong: 'wrong', near: 'a near match, not right', human: `left for a person to decide, because ${humanWhy(a)}`, none: 'given no verdict' }[verdictKey(a)])
+const verdictWords = (a) => ({ right: 'right', wrong: 'wrong', near: 'a near match, neither right nor wrong', human: `left for a person to decide, because ${humanWhy(a)}`, none: 'given no verdict' }[verdictKey(a)])
 // What each transcript step is, as its summary line.
 const TRANSCRIPT_KIND = {
   init: () => 'The session started: its model and tools',
