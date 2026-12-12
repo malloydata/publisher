@@ -1,0 +1,13 @@
+{
+  "problems": [
+    {
+      "join": "carriers",
+      "reason": "inline_join_kept",
+      "sourceName": "flights_wide"
+    }
+  ],
+  "query": {
+    "equalToLive": true,
+    "servedFrom": "database"
+  }
+}

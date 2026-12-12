@@ -81,7 +81,11 @@ function withViolation(name: string): { dir: string; cleanup: () => void } {
    ].filter((f) => f !== target)) {
       fs.copyFileSync(path.join(EXAMPLE, file), path.join(dir, file));
    }
-   fs.symlinkSync(path.join(EXAMPLE, "data"), path.join(dir, "data"));
+   // Copied, not linked: the package sandbox refuses a link out of the
+   // package (duckdb_lockdown.ts).
+   fs.cpSync(path.join(EXAMPLE, "data"), path.join(dir, "data"), {
+      recursive: true,
+   });
    fs.copyFileSync(
       path.join(EXAMPLE, "violations", name, variant),
       path.join(dir, target),
@@ -184,6 +188,31 @@ describe("examples/clinical-records, clean", () => {
             ROLES: ["clinical"],
          }),
       ).rejects.toBeInstanceOf(NotQueryableError);
+   });
+
+   it("lists only the sources the caller's discovery shows when refusing an unpublished name", async () => {
+      const refusal = async (query: string) => {
+         try {
+            await run(query, { ROLES: ["billing"] });
+         } catch (error) {
+            return error as Error;
+         }
+         throw new Error(`expected ${query} to be refused`);
+      };
+      // The model read with these givens lists only billing.
+      const missing = await refusal("run: nope -> { aggregate: n is count() }");
+      expect(missing).toBeInstanceOf(NotQueryableError);
+      expect(missing.message).toBe(
+         "No published source named 'nope' in index.malloy. " +
+            "Published sources: billing. Fix: query one of those.",
+      );
+      // A hidden source reads the same, but for the caller's own word.
+      const hidden = await refusal(
+         "run: patients_core -> { aggregate: n is count() }",
+      );
+      expect(hidden.message).toBe(
+         missing.message.replace("'nope'", "'patients_core'"),
+      );
    });
 
    it("caps ages at 90 on the research surface", async () => {

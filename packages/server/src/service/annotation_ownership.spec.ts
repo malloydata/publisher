@@ -46,11 +46,11 @@ import { writeTempPackage } from "../test_helpers/temp_package";
 
 /**
  * A shared include carrying a model-level `##(filters)`. This is the tag behind
- * the bug: its only consumer is the SDK's `parseNotebookFilterAnnotation`
- * (`packages/sdk/src/components/filter/utils.ts`, via `Notebook.tsx`), which
- * matches the literal `##(filters)` prefix on the notebook response's
- * `annotations`, so folding it across imports configured the filter panel of
- * every notebook that imported this file.
+ * the bug: the SDK reads it with `parseNotebookFilterAnnotation`
+ * (`packages/sdk/src/components/filter/utils.ts`), which matches the literal
+ * `##(filters)` prefix on the notebook response's `annotations`, so folding it
+ * across imports configured the filter panel of every notebook that imported
+ * this file.
  */
 const SHARED_MALLOY = `##(filters) ["orders.state"]
 ## title="Shared include"
@@ -60,10 +60,9 @@ source: orders is duckdb.sql("select 'CA' as state, 1 as amt")`;
 const isFilterTag = (text: string) => text.startsWith("##(filters)");
 
 /**
- * Every `##` in the folded lineage, ancestral-first. Note this is NOT how
- * `source_extraction.ts`'s file-level `##(authorize)` detection reads the
- * fold: that takes `.notes`, the top link only. This is the complete set,
- * used here only to prove an import's tag really is reachable.
+ * Every `##` in the folded lineage, ancestral-first: the set
+ * `source_extraction.ts`'s file-level `##(authorize)` detection reads, used
+ * here to prove an import's tag really is reachable.
  */
 const foldedTexts = (def: ModelDef): string[] =>
    annotationTexts(modelAnnotations(def)) ?? [];

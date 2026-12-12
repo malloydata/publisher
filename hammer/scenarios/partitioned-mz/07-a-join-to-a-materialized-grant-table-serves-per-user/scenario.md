@@ -17,20 +17,21 @@ every tenant.
 
 Neither artifact is filtered by user. `opps`'s build is its relation alone — a
 persisted source's joins and dimensions are not in its build — and `grants`
-leaves its extend-block `where:` out like any other. At read, the serve shape
-re-emits `grants` with its terms bound to the caller's values, and re-emits the
-join on `opps` against that binding. So the `visible` dimension is evaluated
-over exactly the grant rows the live query would join, and two users of the same
-org get different answers from the same two tables.
+leaves its extend-block `where:` out like any other. At read, the served copy
+re-roots `grants` with its `where:` kept, bound to the caller's values, and keeps
+the join on `opps` as written, reading that re-rooted `grants`. So the `visible`
+dimension is evaluated over exactly the grant rows the live query would join, and
+two users of the same org get different answers from the same two tables.
 
-The join is admitted because its target is itself a persisted, storage-bound
-source this gate admits, joined by name. The gate still refuses the shapes the
-serve side cannot reproduce: a given in the join's `on:`, a join through an
-inline refinement, and a target that is not materialized into storage.
+Nothing about the join is in a stored table, so the database tier serves it
+whatever its target is: a persisted grant table, as here, re-rooted with its
+`where:` kept; one refined inline or not persisted, read live beside `opps`'s
+table in the same warehouse; or a given in the join's `on:`, evaluated per
+caller at read. Each answers every caller as live does
+(`persist_join_given_scoped_target.component.spec.ts` checks every shape, row by
+row, per caller).
 
 ## Publisher
-
-- PERSIST_STORAGE_MODE: on
 
 ## Data orders_pg.pvj_opps
 
@@ -76,18 +77,18 @@ source: raw_opps is orders_pg.sql('SELECT opp_id, org_id, restricted, amount FRO
 source: raw_grants is orders_pg.sql('SELECT org_id, user_id, opp_id FROM public.pvj_grants')
 source: raw_accounts is orders_pg.sql('SELECT account_id, org_id FROM public.pvj_accounts')
 
-#@ persist name="pvj_accounts" storage=lake partition="org_id"
+#@ persist name="pvj_accounts_t"
 source: accounts is raw_accounts -> { select: * } extend {
   where: org_id = $ORG_ID
   measure: account_count is count()
 }
 
-#@ persist name="pvj_grants" storage=lake partition="org_id"
+#@ persist name="pvj_grants_t"
 source: grants is raw_grants -> { select: * } extend {
   where: org_id = $ORG_ID and user_id = $USER_ID
 }
 
-#@ persist name="pvj_opps" storage=lake partition="org_id"
+#@ persist name="pvj_opps_t"
 source: opps is raw_opps -> { select: * } extend {
   where: org_id = $ORG_ID
   join_one: g is grants on opp_id = g.opp_id
@@ -101,16 +102,16 @@ source: opps is raw_opps -> { select: * } extend {
 
 ## Publish
 
-expect binding: opps -> lake
-expect binding: grants -> lake
-expect binding: accounts -> lake
+expect binding: opps -> orders_pg
+expect binding: grants -> orders_pg
+expect binding: accounts -> orders_pg
 
-## Operator lake
+## Operator orders_pg
 
 One table per source, holding every org's and every user's rows.
 
 ```sql
-SELECT (SELECT count(*) FROM lake.pvj_opps) AS opps, (SELECT count(*) FROM lake.pvj_grants) AS grants;
+SELECT (SELECT count(*) FROM pvj_opps_t) AS opps, (SELECT count(*) FROM pvj_grants_t) AS grants;
 ```
 
 Expect:
@@ -150,7 +151,7 @@ run: opps -> { aggregate: visible_amount, hidden }
 ```
 
 givens: ORG_ID=1; USER_ID=7
-servedFrom: storage
+servedFrom: database
 
 Expect:
 
@@ -168,7 +169,7 @@ run: opps -> { aggregate: visible_amount, hidden }
 ```
 
 givens: ORG_ID=1; USER_ID=8
-servedFrom: storage
+servedFrom: database
 
 Expect:
 
@@ -186,7 +187,7 @@ run: opps -> { aggregate: visible_amount, hidden }
 ```
 
 givens: ORG_ID=2; USER_ID=9
-servedFrom: storage
+servedFrom: database
 
 Expect:
 
@@ -204,7 +205,7 @@ run: opps -> { aggregate: visible_amount, hidden }
 ```
 
 givens: ORG_ID=2; USER_ID=7
-servedFrom: storage
+servedFrom: database
 
 Expect:
 
@@ -232,7 +233,7 @@ run: opps -> { aggregate: visible_amount, hidden }
 ```
 
 givens: ORG_ID=1; USER_ID=7
-servedFrom: storage
+servedFrom: database
 
 Expect:
 
@@ -245,23 +246,26 @@ Expect:
 The host keeps `opps` and `accounts` bound and marks `grants` stale past its
 window with a live fallback, so the grant table's binding is withheld.
 
-- opps -> pvj_opps @ lake (fallback=live)
-- grants -> pvj_grants @ lake (fallback=live, asof=2020-01-01T00:00:00Z, fresh=60)
-- accounts -> pvj_accounts @ lake (fallback=live)
+- opps -> pvj_opps_t (fallback=live)
+- grants -> pvj_grants_t (fallback=live, asof=2020-01-01T00:00:00Z, fresh=60)
+- accounts -> pvj_accounts_t (fallback=live)
 
 ## Query user 7 sees, with the grant table withheld
 
-Without `grants` on the shape, the join on `opps` cannot be re-emitted, so
-`opps` is withheld with it and serves live, from the warehouse, where the
-revocation above has landed: 100, and two opps hidden. 300 would mean `visible`
-was evaluated over the stored grants the host withheld; any other answer would
-mean it was evaluated against no grants at all.
+With `grants` left out of the query's pin, the served copy keeps `grants` as
+written, read live from `orders_pg`, the warehouse `opps`'s stored table is in,
+with its `where:` bound to the caller. So this query is still served from `opps`'s
+table, and `visible` is evaluated over the live grants, where the revocation above
+has landed: 100, and two opps hidden. 300 would mean `visible` was evaluated over
+the stored grants the host withheld; any other answer would mean it was evaluated
+against no grants at all.
 
 ```malloy
 run: opps -> { aggregate: visible_amount, hidden }
 ```
 
 givens: ORG_ID=1; USER_ID=7
+servedFrom: database
 
 Expect:
 
@@ -272,16 +276,16 @@ Expect:
 ## Query accounts, with the grant table withheld
 
 `accounts` joins nothing caller-scoped, so it keeps every refinement — including
-the model measure below — and serves from its own table. Withholding `opps`
-rather than thinning the shape is what keeps it here: the failure costs the one
-source that needs the withheld table, and no sibling.
+the model measure below — and serves from its own table. Leaving out only what
+reads the stale table is what keeps it here: the failure costs the definitions
+that need the withheld table, and no sibling.
 
 ```malloy
 run: accounts -> { aggregate: account_count }
 ```
 
 givens: ORG_ID=1; USER_ID=7
-servedFrom: storage
+servedFrom: database
 
 Expect:
 

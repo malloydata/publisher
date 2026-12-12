@@ -1,0 +1,419 @@
+{
+  "bind": {
+    "buildErrors": {},
+    "built": [
+      {
+        "name": "base_daily",
+        "tier": "database"
+      }
+    ],
+    "verdicts": [
+      "base_daily:serves"
+    ],
+    "warnings": [
+      {
+        "code": "deprecated-persist-keys",
+        "message": "#@ persist source \"base_daily\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written. This will fail the load in a future release; write `#(materialize) name=\"base_daily\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "subject": "base_daily"
+      }
+    ]
+  },
+  "queries": [
+    {
+      "access": {
+        "decision": "open",
+        "fieldsRead": [
+          {
+            "classifications": [],
+            "path": "grand"
+          },
+          {
+            "classifications": [],
+            "path": "region"
+          }
+        ],
+        "fieldsReadComplete": true,
+        "gateGivenNames": [],
+        "gates": {
+          "accessFilter": [],
+          "authorize": []
+        },
+        "givenNames": [],
+        "shape": {
+          "complete": true,
+          "dimensions": [
+            "region"
+          ],
+          "filteredDimensions": [],
+          "filters": [],
+          "key": "9ebe94b54a36dcb4",
+          "kind": "reduce",
+          "measures": [
+            "grand"
+          ],
+          "source": "ext1",
+          "stages": 1
+        },
+        "source": "ext1"
+      },
+      "equalToLive": true,
+      "malloy": "run: ext1 -> { group_by: region; aggregate: grand }",
+      "path": {
+        "considered": [
+          {
+            "kind": "materialized",
+            "origin": "persist",
+            "outcome": "used",
+            "sourceName": "base_daily",
+            "tableId": "175f2f43939e80ff617d5364d7ab308c4eb085496735fa2e2a87fc98d9c331ad"
+          }
+        ],
+        "notConsidered": [],
+        "query": {
+          "filteredBy": [],
+          "groupedBy": [
+            "region"
+          ],
+          "measures": [
+            "grand"
+          ],
+          "sourceName": "ext1"
+        },
+        "servedBy": {
+          "dataAsOf": "<timestamp>",
+          "kind": "materialized",
+          "measuredOn": "table",
+          "mode": "local",
+          "origin": "persist",
+          "tableId": "175f2f43939e80ff617d5364d7ab308c4eb085496735fa2e2a87fc98d9c331ad",
+          "tableSql": "sha256:438ace2665385821",
+          "tier": "database",
+          "via": "served_copy"
+        },
+        "warnings": []
+      },
+      "query": "an extension with a where:",
+      "servedBy": "materialized",
+      "servedFrom": "database",
+      "switch": "on"
+    },
+    {
+      "access": {
+        "decision": "open",
+        "fieldsRead": [
+          {
+            "classifications": [],
+            "path": "grand"
+          },
+          {
+            "classifications": [],
+            "path": "winter"
+          }
+        ],
+        "fieldsReadComplete": true,
+        "gateGivenNames": [],
+        "gates": {
+          "accessFilter": [],
+          "authorize": []
+        },
+        "givenNames": [],
+        "shape": {
+          "complete": true,
+          "dimensions": [
+            "winter"
+          ],
+          "filteredDimensions": [],
+          "filters": [],
+          "key": "f00dfdca32171c10",
+          "kind": "reduce",
+          "measures": [
+            "grand"
+          ],
+          "source": "ext2",
+          "stages": 1
+        },
+        "source": "ext2"
+      },
+      "equalToLive": true,
+      "malloy": "run: ext2 -> { group_by: winter; aggregate: grand }",
+      "path": {
+        "considered": [
+          {
+            "kind": "materialized",
+            "origin": "persist",
+            "outcome": "used",
+            "sourceName": "base_daily",
+            "tableId": "175f2f43939e80ff617d5364d7ab308c4eb085496735fa2e2a87fc98d9c331ad"
+          }
+        ],
+        "notConsidered": [],
+        "query": {
+          "filteredBy": [],
+          "groupedBy": [
+            "winter"
+          ],
+          "measures": [
+            "grand"
+          ],
+          "sourceName": "ext2"
+        },
+        "servedBy": {
+          "dataAsOf": "<timestamp>",
+          "kind": "materialized",
+          "measuredOn": "table",
+          "mode": "local",
+          "origin": "persist",
+          "tableId": "175f2f43939e80ff617d5364d7ab308c4eb085496735fa2e2a87fc98d9c331ad",
+          "tableSql": "sha256:93c4ffb31f9b0800",
+          "tier": "database",
+          "via": "served_copy"
+        },
+        "warnings": []
+      },
+      "query": "an extension of an extension",
+      "servedBy": "materialized",
+      "servedFrom": "database",
+      "switch": "on"
+    },
+    {
+      "access": {
+        "decision": "open",
+        "fieldsRead": [
+          {
+            "classifications": [],
+            "path": "g"
+          },
+          {
+            "classifications": [],
+            "path": "winter"
+          }
+        ],
+        "fieldsReadComplete": true,
+        "gateGivenNames": [],
+        "gates": {
+          "accessFilter": [],
+          "authorize": []
+        },
+        "givenNames": [],
+        "shape": {
+          "complete": true,
+          "dimensions": [
+            "winter"
+          ],
+          "filteredDimensions": [],
+          "filters": [],
+          "key": "3b67167f590a6dca",
+          "kind": "reduce",
+          "measures": [
+            "aggregate:sum(g)"
+          ],
+          "source": "ext2_rollup",
+          "stages": 1
+        },
+        "source": "ext2_rollup"
+      },
+      "equalToLive": true,
+      "malloy": "run: ext2_rollup -> { group_by: winter; aggregate: t is g.sum() }",
+      "path": {
+        "considered": [
+          {
+            "kind": "materialized",
+            "origin": "persist",
+            "outcome": "used",
+            "sourceName": "base_daily",
+            "tableId": "175f2f43939e80ff617d5364d7ab308c4eb085496735fa2e2a87fc98d9c331ad"
+          }
+        ],
+        "notConsidered": [],
+        "query": {
+          "filteredBy": [],
+          "groupedBy": [
+            "winter"
+          ],
+          "measures": [
+            "g"
+          ],
+          "sourceName": "ext2_rollup"
+        },
+        "servedBy": {
+          "dataAsOf": "<timestamp>",
+          "kind": "materialized",
+          "measuredOn": "table",
+          "mode": "local",
+          "origin": "persist",
+          "tableId": "175f2f43939e80ff617d5364d7ab308c4eb085496735fa2e2a87fc98d9c331ad",
+          "tableSql": "sha256:9b1b533015f6ffc8",
+          "tier": "database",
+          "via": "served_copy"
+        },
+        "warnings": []
+      },
+      "query": "a query-shaped source over an extension",
+      "servedBy": "materialized",
+      "servedFrom": "database",
+      "switch": "on"
+    },
+    {
+      "access": {
+        "decision": "open",
+        "fieldsRead": [
+          {
+            "classifications": [],
+            "path": "grand"
+          },
+          {
+            "classifications": [],
+            "path": "orders"
+          },
+          {
+            "classifications": [],
+            "path": "status"
+          }
+        ],
+        "fieldsReadComplete": true,
+        "gateGivenNames": [],
+        "gates": {
+          "accessFilter": [],
+          "authorize": []
+        },
+        "givenNames": [],
+        "shape": {
+          "complete": true,
+          "dimensions": [
+            "status"
+          ],
+          "filteredDimensions": [],
+          "filters": [],
+          "key": "c33dc82b4aac121e",
+          "kind": "reduce",
+          "measures": [
+            "grand",
+            "orders"
+          ],
+          "source": "ext_other",
+          "stages": 1
+        },
+        "source": "ext_other"
+      },
+      "equalToLive": true,
+      "malloy": "run: ext_other -> { group_by: status; aggregate: orders, grand }",
+      "path": {
+        "considered": [
+          {
+            "kind": "materialized",
+            "origin": "persist",
+            "outcome": "used",
+            "sourceName": "base_daily",
+            "tableId": "175f2f43939e80ff617d5364d7ab308c4eb085496735fa2e2a87fc98d9c331ad"
+          }
+        ],
+        "notConsidered": [],
+        "query": {
+          "filteredBy": [],
+          "groupedBy": [
+            "status"
+          ],
+          "measures": [
+            "orders",
+            "grand"
+          ],
+          "sourceName": "ext_other"
+        },
+        "servedBy": {
+          "dataAsOf": "<timestamp>",
+          "kind": "materialized",
+          "measuredOn": "table",
+          "mode": "local",
+          "origin": "persist",
+          "tableId": "175f2f43939e80ff617d5364d7ab308c4eb085496735fa2e2a87fc98d9c331ad",
+          "tableSql": "sha256:ffcf9cb087246c72",
+          "tier": "database",
+          "via": "served_copy"
+        },
+        "warnings": []
+      },
+      "query": "an extension in another file",
+      "servedBy": "materialized",
+      "servedFrom": "database",
+      "switch": "on"
+    },
+    {
+      "access": {
+        "decision": "open",
+        "fieldsRead": [
+          {
+            "classifications": [],
+            "path": "c.segment"
+          },
+          {
+            "classifications": [],
+            "path": "grand"
+          }
+        ],
+        "fieldsReadComplete": true,
+        "gateGivenNames": [],
+        "gates": {
+          "accessFilter": [],
+          "authorize": []
+        },
+        "givenNames": [],
+        "shape": {
+          "complete": true,
+          "dimensions": [
+            "c.segment"
+          ],
+          "filteredDimensions": [],
+          "filters": [],
+          "key": "71d4fd13d7f2d5bd",
+          "kind": "reduce",
+          "measures": [
+            "grand"
+          ],
+          "source": "ext_joined",
+          "stages": 1
+        },
+        "source": "ext_joined"
+      },
+      "equalToLive": true,
+      "malloy": "run: ext_joined -> { group_by: c.segment; aggregate: grand }",
+      "path": {
+        "considered": [
+          {
+            "kind": "materialized",
+            "origin": "persist",
+            "outcome": "used",
+            "sourceName": "base_daily",
+            "tableId": "175f2f43939e80ff617d5364d7ab308c4eb085496735fa2e2a87fc98d9c331ad"
+          }
+        ],
+        "notConsidered": [],
+        "query": {
+          "filteredBy": [],
+          "groupedBy": [
+            "c.segment"
+          ],
+          "measures": [
+            "grand"
+          ],
+          "sourceName": "ext_joined"
+        },
+        "servedBy": {
+          "dataAsOf": "<timestamp>",
+          "kind": "materialized",
+          "measuredOn": "table",
+          "mode": "local",
+          "origin": "persist",
+          "tableId": "175f2f43939e80ff617d5364d7ab308c4eb085496735fa2e2a87fc98d9c331ad",
+          "tableSql": "sha256:8f5114f33c0473c2",
+          "tier": "database",
+          "via": "served_copy"
+        },
+        "warnings": []
+      },
+      "query": "an extension joining a warehouse source",
+      "servedBy": "materialized",
+      "servedFrom": "database",
+      "switch": "on"
+    }
+  ]
+}

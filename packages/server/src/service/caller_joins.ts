@@ -35,11 +35,18 @@ import {
  * `query`: the ad-hoc query path, where the caller's text is the whole query
  * and compiles under its own `internal://query/<uuid>` URL. `span`: `/compile`
  * append scope, where the caller's text is appended to the model's in one
- * virtual file and starts at 0-based line `fromLine`.
+ * virtual file and starts at 0-based line `fromLine`; `savedUrl` is the saved
+ * model file whose text fills the lines before it.
  */
 export type CallerRegion =
    | { kind: "query"; text: string }
-   | { kind: "span"; url: string; fromLine: number; text: string };
+   | {
+        kind: "span";
+        url: string;
+        fromLine: number;
+        text: string;
+        savedUrl?: string;
+     };
 
 /** A deterministic locator into a prepared query; see {@link locateCallerJoin}. */
 export type CallerJoinPath = ReadonlyArray<string | number>;
@@ -183,6 +190,19 @@ function contentsStruct(
    return entry && isSourceDef(entry)
       ? (entry as unknown as IrStruct)
       : undefined;
+}
+
+/**
+ * The aliases of the joins to a source that the model's source `name`
+ * declares, read from its compiled definition. A record or array column is
+ * not one. Empty when `name` is not a source in the model.
+ */
+export function declaredSourceJoinAliases(
+   modelDef: ModelDef | undefined,
+   name: string | undefined,
+): Set<string> {
+   const struct = name ? contentsStruct(modelDef, name) : undefined;
+   return new Set((struct?.fields ?? []).filter(isSourceJoin).map(aliasOf));
 }
 
 /** The run target the walk starts from: `structRef`, name or object. */

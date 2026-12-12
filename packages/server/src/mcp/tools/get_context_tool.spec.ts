@@ -5,6 +5,12 @@ import { afterAll, beforeEach, describe, expect, it } from "bun:test";
 import { sanitizeLunrQuery as sanitize } from "../../retrieval/shared";
 import { entityId } from "../../retrieval/search/response";
 import { registerGetContextTool } from "./get_context_tool";
+import { z } from "zod/v3";
+import {
+   convergedContextShape,
+   MAX_EXAMPLE_VALUES,
+   resolveRequest,
+} from "./get_context_request";
 import { registerListPackagesTool } from "./list_packages_tool";
 import { docOnlyText, docText } from "../../retrieval/model/package_entities";
 import { setRetrievalConfig } from "../../retrieval/config";
@@ -337,7 +343,7 @@ const mockModel = {
 const mockPackage = {
    listModels: async () => [{ path: "ecommerce.malloy" }],
    getModel: () => mockModel,
-   listSkills: () => [],
+   defaultSkills: () => ({ skills: [], overrides: [] }),
 };
 
 // A package with more than 10 sources, to prove the enumeration tier is not
@@ -355,7 +361,7 @@ const mockManySourceModel = {
 const mockManySourcePackage = {
    listModels: async () => [{ path: "many.malloy" }],
    getModel: () => mockManySourceModel,
-   listSkills: () => [],
+   defaultSkills: () => ({ skills: [], overrides: [] }),
 };
 
 /**
@@ -375,7 +381,7 @@ const envWith = (
    ({
       // Every package ships no skills unless a test says otherwise.
       getPackage: async () => ({
-         listSkills: () => [],
+         defaultSkills: () => ({ skills: [], overrides: [] }),
          ...((await getPackage()) as object),
       }),
       getStaleCompileErrors: () => staleCompileErrors,
@@ -425,7 +431,7 @@ const mockAliasModel = {
 const mockAliasPackage = {
    listModels: async () => [{ path: "b.malloy" }],
    getModel: () => mockAliasModel,
-   listSkills: () => [],
+   defaultSkills: () => ({ skills: [], overrides: [] }),
 };
 
 // Both carry an expression, and NEITHER is a bare reference to the other:
@@ -481,7 +487,7 @@ const mockDistinctSpellingModel = {
 const mockDistinctSpellingPackage = {
    listModels: async () => [{ path: "d.malloy" }],
    getModel: () => mockDistinctSpellingModel,
-   listSkills: () => [],
+   defaultSkills: () => ({ skills: [], overrides: [] }),
 };
 
 // A source whose doc is longer than SOURCE_DOC_MAX_CHARS, and one that
@@ -508,7 +514,7 @@ const mockLongDocModel = {
 const mockLongDocPackage = {
    listModels: async () => [{ path: "rooms.malloy" }],
    getModel: () => mockLongDocModel,
-   listSkills: () => [],
+   defaultSkills: () => ({ skills: [], overrides: [] }),
 };
 
 const mockTwoSourceModel = {
@@ -543,7 +549,7 @@ const mockTwoSourceModel = {
 const mockTwoSourcePackage = {
    listModels: async () => [{ path: "sales.malloy" }],
    getModel: () => mockTwoSourceModel,
-   listSkills: () => [],
+   defaultSkills: () => ({ skills: [], overrides: [] }),
 };
 
 describe("get_context discovery tiers", () => {
@@ -642,18 +648,21 @@ describe("get_context discovery tiers", () => {
       // only: bodies are what get_skill is for.
       const withSkills = {
          ...mockPackage,
-         listSkills: () => [
-            {
-               name: "storefront-conventions",
-               description: "What the measures actually count.",
-               body: "LONG BODY",
-            },
-            {
-               name: "storefront-conventions/margin",
-               description: "Reference detail.",
-               body: "REFERENCE BODY",
-            },
-         ],
+         defaultSkills: () => ({
+            skills: [
+               {
+                  name: "storefront-conventions",
+                  description: "What the measures actually count.",
+                  catalog: {
+                     name: "storefront-conventions",
+                     frontmatter: { license: "LONG FRONTMATTER" },
+                     files: { "SKILL.md": { digest: "sha256:0", size: 9 } },
+                  },
+                  read: () => ({ text: "LONG BODY" }),
+               },
+            ],
+            overrides: [],
+         }),
       };
       const handler = captureHandler({
          getEnvironment: async () => envWith(async () => withSkills),
@@ -664,8 +673,6 @@ describe("get_context discovery tiers", () => {
             scopes: [{ environment: "malloy-samples", package: "ecommerce" }],
          }),
       );
-      // The reference entry is addressed by its parent's pointer, so it is not
-      // one of the things a caller chooses from.
       expect(payload.skills).toEqual([
          {
             name: "storefront-conventions",
@@ -673,6 +680,7 @@ describe("get_context discovery tiers", () => {
          },
       ]);
       expect(JSON.stringify(payload)).not.toContain("LONG BODY");
+      expect(JSON.stringify(payload)).not.toContain("LONG FRONTMATTER");
       expect(typeof payload.skills_note).toBe("string");
    });
 
@@ -681,12 +689,13 @@ describe("get_context discovery tiers", () => {
          getEnvironment: async () =>
             envWith(async () => ({
                ...mockPackage,
-               listSkills: () =>
-                  ["a", "b", "c"].map((name) => ({
+               defaultSkills: () => ({
+                  skills: ["a", "b", "c"].map((name) => ({
                      name,
                      description: "x".repeat(3000),
-                     body: "",
                   })),
+                  overrides: [],
+               }),
             })),
       });
       const payload = parse(
@@ -708,7 +717,10 @@ describe("get_context discovery tiers", () => {
       // would then have to test.
       const handler = captureHandler({
          getEnvironment: async () =>
-            envWith(async () => ({ ...mockPackage, listSkills: () => [] })),
+            envWith(async () => ({
+               ...mockPackage,
+               defaultSkills: () => ({ skills: [], overrides: [] }),
+            })),
       });
       const payload = parse(
          await handler({
@@ -843,6 +855,22 @@ describe("get_context discovery tiers", () => {
       expect(payload.total_available).toBe(0);
       expect(payload.returned).toBe(0);
       expect(payload.warnings).toBeUndefined();
+   });
+
+   it("a package with sources but no named queries is not reported as a curation gap for a query target", async () => {
+      const handler = captureHandler({
+         getEnvironment: async () => envWith(async () => mockPackage),
+      });
+      const payload = parse(
+         await handler({
+            search_targets: [{ target_type: "query" }],
+            scopes: [{ environment: "malloy-samples", package: "ecommerce" }],
+         }),
+      );
+      expect(payload.sources).toEqual([]);
+      const warnings = (payload.warnings ?? []).join(" ");
+      expect(warnings).not.toContain("curation gap");
+      expect(warnings).toContain("publishes sources but no query matches");
    });
 
    it("an unsearchable target type is not reported as a curation gap", async () => {
@@ -1067,9 +1095,11 @@ describe("get_context discovery tiers", () => {
          }),
       );
       // The hit itself is a field carrying only its own (empty) doc...
-      const hit = rankedEntities(payload)[0];
-      expect(hit.entity_type).toBe("dimension");
-      expect(hit.description).toBeUndefined();
+      const hit = rankedEntities(payload).find(
+         (e: { entity_type: string }) => e.entity_type === "dimension",
+      );
+      expect(hit).toBeDefined();
+      expect(hit?.description).toBeUndefined();
       // ...and its source's guidance arrives regardless, on the container the
       // field now nests inside, which is what makes placement independent of
       // how the question was phrased.
@@ -1369,7 +1399,7 @@ describe("get_context discovery tiers", () => {
                getPackage: async () => ({
                   listModels: async () => [{ path: "h.malloy" }],
                   getModel: () => hiddenModel,
-                  listSkills: () => [],
+                  defaultSkills: () => ({ skills: [], overrides: [] }),
                }),
             }) as never,
       });
@@ -1448,13 +1478,14 @@ describe("get_context discovery tiers", () => {
             ],
          ),
       ).toEqual([
+         // Alphabetical, ignoring case, whatever the kind. The declared join
+         // is an entity of this source too: a drill-down is where an agent
+         // learns what it can traverse.
          ["view", "by_month"],
-         ["dimension", "status"],
-         ["measure", "total_revenue"],
-         // The declared join is an entity of this source too: a drill-down is
-         // where an agent learns what it can traverse.
          ["join", "customer"],
+         ["dimension", "status"],
          ["query", "top_orders"],
+         ["measure", "total_revenue"],
       ]);
       // The card is one source of one, however many entities nest in it.
       expect(payload.total_available).toBe(1);
@@ -1511,7 +1542,7 @@ describe("get_context discovery tiers", () => {
             (c: { source_info: { resource_id: { source: string } } }) =>
                c.source_info.resource_id.source,
          ),
-      ).toEqual(["orders", "customers"]);
+      ).toEqual(["customers", "orders"]);
       // An overview names sources, never their fields.
       expect(
          payload.sources.every(
@@ -1560,7 +1591,8 @@ describe("get_context discovery tiers", () => {
          }),
       );
       // The source is the card, not an entity, so the limit buys two FIELDS
-      // rather than the source row plus one field.
+      // rather than the source row plus one field: the first two
+      // alphabetically.
       expect(
          payload.sources[0].entities.map(
             (e: { entity_type: string; name: string }) => [
@@ -1570,7 +1602,7 @@ describe("get_context discovery tiers", () => {
          ),
       ).toEqual([
          ["view", "by_month"],
-         ["dimension", "status"],
+         ["join", "customer"],
       ]);
    });
 });
@@ -1837,7 +1869,14 @@ describe("get_context discovery under a lock (secure givens)", () => {
    const model = {
       getSourceInfos: () => [
          { name: "open_src", annotations: [], schema: { fields: [] } },
-         { name: "chart", annotations: [], schema: { fields: [] } },
+         {
+            name: "chart",
+            annotations: [],
+            // The package's only measure, behind ROLES.
+            schema: {
+               fields: [{ kind: "measure", name: "visits", annotations: [] }],
+            },
+         },
          { name: "billing", annotations: [], schema: { fields: [] } },
          { name: "plain", annotations: [], schema: { fields: [] } },
       ],
@@ -1860,6 +1899,19 @@ describe("get_context discovery under a lock (secure givens)", () => {
             authorize: ["'debug' in $MODE"],
          },
       ],
+      // The locks above, as the query route's evaluator decides them on
+      // secure givens alone: `plain` reads only a plain given, so it admits.
+      lockOutcome: async (
+         name: string,
+         givens: Readonly<Record<string, unknown>>,
+      ) => {
+         const roles = givens.ROLES;
+         const holds = (role: string) =>
+            Array.isArray(roles) && roles.includes(role);
+         if (name === "chart") return holds("clinician") ? "admit" : "deny";
+         if (name === "billing") return holds("billing") ? "admit" : "deny";
+         return "admit";
+      },
    };
    const handlerFor = () =>
       captureHandler({
@@ -1894,6 +1946,63 @@ describe("get_context discovery under a lock (secure givens)", () => {
       // `plain` is locked on a plain given, which hides nothing.
       expect(names(payload)).toEqual(["chart", "open_src", "plain"]);
       expect(payload.total_available).toBe(3);
+   });
+
+   it("refuses a listing whose givens name one no source declares, as a search does, naming it", async () => {
+      const result = await handlerFor()({
+         search_targets: [{ target_type: "source" }],
+         scopes: [{ environment: "specs", package: "clinic" }],
+         givens: { ROLEZ: ["clinician"] },
+      });
+      expect(result.isError).toBe(true);
+      const parsed = parse(result);
+      expect(parsed.sources).toEqual([]);
+      expect(parsed.retrieval_reason).toBe("invalid-givens");
+      expect(parsed.error).toContain(
+         'Invalid givens: no source in this call\'s scope declares the given "ROLEZ".',
+      );
+   });
+
+   it("serves the open sources when the caller's secure given fails every lock that reads it", async () => {
+      // Only chart and billing declare ROLES, and both locks refuse "nurse".
+      // The given is still declared, so the call lists what is left.
+      const result = await handlerFor()({
+         search_targets: [{ target_type: "source" }],
+         scopes: [{ environment: "specs", package: "clinic" }],
+         givens: { ROLES: ["nurse"] },
+      });
+      expect(result.isError).toBeFalsy();
+      expect(names(parse(result))).toEqual(["open_src", "plain"]);
+   });
+
+   it("says the givens are the reason when the caller's locks hid every source the listing would have shown", async () => {
+      // The only measure is on chart, which refuses "nurse".
+      const payload = parse(
+         await handlerFor()({
+            search_targets: [{ target_type: "measure" }],
+            scopes: [{ environment: "specs", package: "clinic" }],
+            givens: { ROLES: ["nurse"] },
+         }),
+      );
+      expect(payload.sources).toEqual([]);
+      expect(payload.warnings).toContain(
+         "No source in this package admits the givens sent: each one's #(authorize) lock refuses them, or reads a #(secure) given that was not sent. Nothing is wrong with the package; send the givens this caller holds.",
+      );
+   });
+
+   it("does not blame the givens for an empty listing that no lock caused", async () => {
+      // No source has a dimension; chart is locked, but it has none either.
+      const payload = parse(
+         await handlerFor()({
+            search_targets: [{ target_type: "dimension" }],
+            scopes: [{ environment: "specs", package: "clinic" }],
+            givens: { ROLES: ["nurse"] },
+         }),
+      );
+      expect(payload.sources).toEqual([]);
+      const warnings = payload.warnings.join(" ");
+      expect(warnings).toContain("publishes sources but no dimension matches");
+      expect(warnings).not.toContain("admits the givens");
    });
 
    it("omits a source whose lock reads a secure given the trusted tier did not supply", async () => {
@@ -2144,9 +2253,11 @@ describe("get_context accessFilter deny-all drop", () => {
  *
  * A response cut to `limit` used to look identical to one that found exactly
  * that many entities, so an agent stopped at a partial answer believing it was
- * complete. The warning states the count and the remedy that works, which is
- * raising the limit or narrowing the question -- not "search more
- * specifically", which is advice about a stage that did not do the cutting.
+ * complete. The warning states the count and the remedy that works: paging
+ * one source's fields with entity_offset, or listing one source when the
+ * listing spans the package. Not "raise the limit", which is capped, and not
+ * "search more specifically", which is advice about a stage that did not do
+ * the cutting.
  */
 describe("get_context truncation reporting", () => {
    const wideModel = {
@@ -2187,8 +2298,64 @@ describe("get_context truncation reporting", () => {
          }),
       );
       expect(payload.sources[0].entities).toHaveLength(4);
-      expect(payload.warnings.join(" ")).toContain("Returned 4 of 12");
-      expect(payload.warnings.join(" ")).toContain("Raise limit");
+      expect(payload.warnings.join(" ")).toContain(
+         "Returned 4 of 12 entities in scope",
+      );
+      // The limit is capped, so raising it cannot reach field 151 of a wide
+      // source; paging can.
+      expect(payload.warnings.join(" ")).toContain(
+         "Pass next_entity_offset back as entity_offset",
+      );
+      expect(payload.warnings.join(" ")).not.toContain("Raise limit");
+      expect(payload.next_entity_offset).toBe(4);
+      // The envelope counts sources: one source, returned whole. More fields
+      // are said only by next_entity_offset, which the description names.
+      expect(payload.returned).toBe(1);
+      expect(payload.total_available).toBe(1);
+      // offset counts sources, so a field listing never sends next_offset.
+      expect(payload).not.toHaveProperty("next_offset");
+   });
+
+   it("pages a source's fields with entity_offset until every field is listed once", async () => {
+      const handler = captureHandler({
+         getEnvironment: async () => envWith(async () => widePackage),
+      });
+      const call = async (entityOffset?: number) =>
+         parse(
+            await handler({
+               search_targets: everyKind(),
+               scopes: [
+                  { environment: "specs", package: "wide", source: "orders" },
+               ],
+               limit: 5,
+               ...(entityOffset === undefined
+                  ? {}
+                  : { entity_offset: entityOffset }),
+            }),
+         );
+      const pages = [await call()];
+      while (pages[pages.length - 1].next_entity_offset !== undefined) {
+         pages.push(await call(pages[pages.length - 1].next_entity_offset));
+      }
+      expect(pages.map((p) => p.next_entity_offset)).toEqual([
+         5,
+         10,
+         undefined,
+      ]);
+      const names = pages.flatMap((p) =>
+         p.sources[0].entities.map((e: { name: string }) => e.name),
+      );
+      expect(names).toHaveLength(12);
+      expect(new Set(names).size).toBe(12);
+      // Every page carries the source's card, so each is usable on its own.
+      for (const p of pages) {
+         expect(p.sources[0].source_info.resource_id.source).toBe("orders");
+      }
+      expect(pages[1].warnings.join(" ")).toContain(
+         "Returned 5 of 12 entities in scope, after skipping the first 5",
+      );
+      // The last page is not cut, so it says nothing about paging.
+      expect("warnings" in pages[2]).toBe(false);
    });
 
    it("stays silent when nothing was cut", async () => {
@@ -2205,6 +2372,123 @@ describe("get_context truncation reporting", () => {
          }),
       );
       expect("warnings" in payload).toBe(false);
+   });
+});
+
+describe("get_context field listing paging controls", () => {
+   const wideModel = {
+      getSourceInfos: () => [
+         {
+            name: "orders",
+            annotations: [],
+            schema: {
+               fields: Array.from({ length: 12 }, (_, i) => ({
+                  kind: "measure",
+                  name: `revenue_${i}`,
+                  annotations: [],
+               })),
+            },
+         },
+      ],
+      getQueries: () => [],
+   };
+   const handler = () =>
+      captureHandler({
+         getEnvironment: async () =>
+            envWith(async () => ({
+               listModels: async () => [{ path: "wide.malloy" }],
+               getModel: () => wideModel,
+            })),
+      });
+   const scoped = [{ environment: "specs", package: "wide", source: "orders" }];
+
+   it("says an entity_offset past the end is past the end, not that the source is empty", async () => {
+      const payload = parse(
+         await handler()({
+            search_targets: everyKind(),
+            scopes: scoped,
+            entity_offset: 20,
+         }),
+      );
+      expect(payload.sources[0].entities ?? []).toHaveLength(0);
+      expect(payload.warnings).toEqual([
+         "entity_offset 20 is past the end: there are 12 entities in scope. Start again without entity_offset.",
+      ]);
+   });
+
+   it("refuses offset on a field listing, naming entity_offset", async () => {
+      // offset counts sources everywhere; on a field listing it would be a
+      // different unit, so it is refused rather than reinterpreted.
+      const payload = parse(
+         await handler()({
+            search_targets: everyKind(),
+            scopes: scoped,
+            offset: 5,
+         }),
+      );
+      expect(payload.error).toContain("Invalid offset");
+      expect(payload.error).toContain("entity_offset");
+   });
+
+   it("refuses offset on a field listing across the package, naming scopes[].source", async () => {
+      const payload = parse(
+         await handler()({
+            search_targets: [{ target_type: "measure" }],
+            scopes: [{ environment: "specs", package: "wide" }],
+            offset: 5,
+         }),
+      );
+      expect(payload.error).toContain("Invalid offset");
+      expect(payload.error).toContain("set scopes[].source");
+   });
+
+   it("pages a source browse scoped to one source by offset, not handing back page 1", async () => {
+      // The scoped source's row is the browse's one row, so offset 1 is past
+      // the end, never the same row again.
+      const payload = parse(
+         await handler()({
+            search_targets: [{ target_type: "source" }],
+            scopes: scoped,
+            offset: 1,
+         }),
+      );
+      expect(payload.sources).toHaveLength(0);
+      expect(payload.warnings.join(" ")).toContain("past the end");
+   });
+
+   it("refuses entity_offset on a search, a source listing, and a field listing across the package", async () => {
+      for (const search_targets of [
+         [{ target_type: "measure", search_text: "revenue" }],
+         [{ target_type: "source" }],
+         [{ target_type: "measure" }],
+      ]) {
+         const payload = parse(
+            await handler()({
+               search_targets,
+               scopes: [{ environment: "specs", package: "wide" }],
+               entity_offset: 5,
+            }),
+         );
+         expect(payload.error).toContain("Invalid entity_offset");
+      }
+   });
+
+   it("caps a field listing across the package, and says to list one source to see the rest", async () => {
+      // A package-wide field listing is capped at limit, not paged; one
+      // source's fields page with entity_offset.
+      const payload = parse(
+         await handler()({
+            search_targets: [{ target_type: "measure" }],
+            scopes: [{ environment: "specs", package: "wide" }],
+            limit: 5,
+         }),
+      );
+      expect(payload.sources[0].entities).toHaveLength(5);
+      expect(payload).not.toHaveProperty("next_entity_offset");
+      expect(payload).not.toHaveProperty("next_offset");
+      expect(payload.warnings).toEqual([
+         "Returned 5 of 12 entities in scope. To see the rest, list one source's fields by setting scopes[].source (that listing pages with entity_offset), or narrow with search_text.",
+      ]);
    });
 });
 
@@ -2802,6 +3086,67 @@ describe("get_context converged request shape", () => {
       ).toEqual(["customers", "orders"]);
    });
 
+   it("a query target lists named queries alone", async () => {
+      const withQuery = () =>
+         captureConverged({
+            getEnvironment: async () =>
+               envWith(async () => ({
+                  listModels: async () => [{ path: "m.malloy" }],
+                  getModel: () => ({
+                     ...convergedModel,
+                     getSourceInfos: () => [
+                        {
+                           ...convergedModel.getSourceInfos()[0],
+                           schema: {
+                              fields: [
+                                 ...convergedModel.getSourceInfos()[0].schema
+                                    .fields,
+                                 {
+                                    kind: "view",
+                                    name: "revenue_by_category",
+                                    annotations: [
+                                       "#(doc) Revenue broken down by category.",
+                                    ],
+                                 },
+                              ],
+                           },
+                        },
+                        convergedModel.getSourceInfos()[1],
+                     ],
+                     getQueries: () => [
+                        {
+                           name: "revenue_rollup",
+                           sourceName: "orders",
+                           annotations: ["#(doc) Revenue rolled up."],
+                        },
+                     ],
+                  }),
+               })),
+         });
+      // Ranking a query target is engine.spec.ts's; this is the listing.
+      const queries = rankedEntities(
+         parse(
+            await withQuery()({
+               search_targets: [{ target_type: "query" }],
+               scopes: scope,
+            }),
+         ),
+      );
+      expect(queries.map((e) => `${e.entity_type}:${e.name}`)).toEqual([
+         "query:revenue_rollup",
+      ]);
+      // A view target keeps covering both.
+      const views = rankedEntities(
+         parse(
+            await withQuery()({
+               search_targets: [{ target_type: "view" }],
+               scopes: scope,
+            }),
+         ),
+      ).map((e) => e.name);
+      expect(views.sort()).toEqual(["revenue_by_category", "revenue_rollup"]);
+   });
+
    it("narrows to one source when the scope names it", async () => {
       const payload = parse(
          await handler()({
@@ -2993,6 +3338,8 @@ describe("get_context catalog browse", () => {
       // Absent on the final page: present would promise a page that is not
       // there, and a caller walking next_offset would loop.
       expect(last).not.toHaveProperty("next_offset");
+      // Nor a warning pointing at one: there is nothing left to page to.
+      expect(last).not.toHaveProperty("warnings");
    });
 
    it("keeps the full doc when the caller scopes to one source", async () => {
@@ -3007,19 +3354,6 @@ describe("get_context catalog browse", () => {
       expect(payload.sources[0].source_info.docs).toContain(
          "grain and population rules",
       );
-   });
-
-   it("refuses an offset on a response with no resumable order", async () => {
-      const payload = parse(
-         await handler()({
-            search_targets: [{ target_type: "measure" }],
-            scopes,
-            offset: 10,
-         }),
-      );
-      // Silently dropping it would hand back page 1 to a caller who believed
-      // they were reading page 2.
-      expect(JSON.stringify(payload)).toContain("Invalid offset");
    });
 });
 
@@ -3074,15 +3408,16 @@ describe("list_packages", () => {
       );
       const { environments } = parse(await handler({}));
       const packages = environments[0].packages;
+      // Alphabetical, so the failed package comes first here.
       expect(packages).toHaveLength(2);
-      expect(packages[0]).toMatchObject({ name: "good" });
-      expect(packages[1]).toEqual({
+      expect(packages[1]).toMatchObject({ name: "good" });
+      expect(packages[0]).toEqual({
          name: "broken",
          error: "Compile failed: unexpected token",
       });
       // No stale marker: this package is not serving anything at all, which is
       // the distinction the marker exists to draw.
-      expect("stale" in packages[1]).toBe(false);
+      expect("stale" in packages[0]).toBe(false);
    });
 
    it("marks a stale package, which listPackages reports as healthy", async () => {
@@ -3164,10 +3499,7 @@ describe("list_packages", () => {
       expect(environments[0].error).toBe("the store exploded");
    });
 
-   it("reports a non-Error throwable without inventing 'Unknown error'", async () => {
-      // The old per-site `error instanceof Error ? error.message : "Unknown
-      // error"` turned a thrown string into exactly the unhelpful text this
-      // tool's callers reported. classifyToolError stringifies it instead.
+   it("generalizes a non-Error throwable, as the HTTP side does", async () => {
       const handler = listHandler({
          listEnvironments: async () => {
             throw "the store exploded";
@@ -3175,9 +3507,9 @@ describe("list_packages", () => {
       });
       const result = await handler({});
       const parsed = parse(result);
-      expect(parsed.error).toContain("the store exploded");
-      expect(parsed.error).not.toContain("Unknown error");
-      expect(textBlock(result)).toContain("the store exploded");
+      expect(parsed.error).toContain("listPackages");
+      expect(parsed.error).not.toContain("the store exploded");
+      expect(textBlock(result)).not.toContain("the store exploded");
    });
 
    it("surfaces a total failure as a tool error, with suggestions", async () => {
@@ -3189,9 +3521,10 @@ describe("list_packages", () => {
       const result = await handler({});
       expect(result.isError).toBe(true);
       const parsed = parse(result);
-      expect(parsed.error).toContain("storage is unavailable");
+      // An unrecognized error is generalized, as the HTTP side answers it.
+      expect(parsed.error).not.toContain("storage is unavailable");
       expect(parsed.suggestions.length).toBeGreaterThan(0);
-      expect(textBlock(result)).toContain("storage is unavailable");
+      expect(textBlock(result)).not.toContain("storage is unavailable");
       // The envelope is this tool's, not get_context's: the same empty
       // `environments` the success path answers with, and an error that
       // names the operation that failed.
@@ -3200,5 +3533,84 @@ describe("list_packages", () => {
       expect(parsed).not.toHaveProperty("results");
       expect(parsed.error).toContain("listPackages");
       expect(parsed.error).not.toContain("getContext");
+   });
+});
+
+describe("get_context example_values", () => {
+   const scopes = [{ environment: "env", package: "pkg" }];
+   const call = (target: Record<string, unknown>) =>
+      captureHandler({})({ search_targets: [target], scopes });
+   const errorText = async (target: Record<string, unknown>) => {
+      const out = await call(target);
+      expect(out.isError).toBe(true);
+      return JSON.stringify(out.content);
+   };
+
+   it("refuses example_values on any target but a dimension, naming the target", async () => {
+      expect(
+         await errorText({
+            target_type: "measure",
+            search_text: "revenue",
+            example_values: ["beer"],
+         }),
+      ).toContain(
+         "Invalid search_targets[0]: example_values is for a dimension target only, and this one is measure.",
+      );
+   });
+
+   it("refuses a dimension target with example_values and no search_text, and a blank example", async () => {
+      expect(
+         await errorText({
+            target_type: "dimension",
+            example_values: ["beer"],
+         }),
+      ).toContain("needs search_text describing the field");
+      expect(
+         await errorText({
+            target_type: "dimension",
+            search_text: "kind of drink",
+            example_values: ["beer", "  "],
+         }),
+      ).toContain(
+         "Invalid search_targets[0].example_values[1]: an example value must be a value, not blank.",
+      );
+   });
+
+   it("takes at most five values, in the tool's input schema", () => {
+      const schema = z.object(convergedContextShape);
+      const target = (n: number) => ({
+         search_targets: [
+            {
+               target_type: "dimension",
+               search_text: "kind of drink",
+               example_values: Array.from({ length: n }, (_, i) => `v${i}`),
+            },
+         ],
+      });
+      expect(MAX_EXAMPLE_VALUES).toBe(5);
+      expect(schema.safeParse(target(5)).success).toBe(true);
+      const six = schema.safeParse(target(6));
+      expect(six.success).toBe(false);
+      expect(JSON.stringify(six.error?.issues)).toContain(
+         "example_values takes at most 5 values per dimension target.",
+      );
+   });
+
+   it("carries a dimension target's examples, trimmed and once each, onto the resolved search", () => {
+      const resolved = resolveRequest({
+         scopes,
+         search_targets: [
+            {
+               target_type: "dimension",
+               search_text: "kind of drink",
+               example_values: [" beer ", "beer", "cider"],
+            },
+            { target_type: "measure", search_text: "sales" },
+         ],
+      });
+      expect(resolved.searches.map((s) => s.exampleValues)).toEqual([
+         ["beer", "cider"],
+         undefined,
+      ]);
    });
 });

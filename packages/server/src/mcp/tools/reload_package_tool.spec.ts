@@ -47,10 +47,15 @@ function parse(result: { content: Array<{ resource: { text: string } }> }) {
 }
 
 // A store whose package reload returns `metadata`. `location` is left undefined
-// so PackageController takes the in-place-reload branch (no re-download). The
+// so PackageController takes the recompile branch (no re-download). The
 // optional `calls` array records the `reload` flag of every getPackage call.
 // The reload receipt (`servedRevision`, `sourceContentSha`) is the package's
 // serving state, so the stub serves it from the same record.
+/** The facade a reloaded copy answers its materialization summary from. */
+function materializationOf(summary?: unknown) {
+   return () => ({ materializationSummary: () => summary });
+}
+
 function operationalOf(metadata: Record<string, unknown>) {
    return {
       servedRevision: metadata.servedRevision,
@@ -61,6 +66,7 @@ function operationalOf(metadata: Record<string, unknown>) {
 function storeReturning(
    metadata: Record<string, unknown>,
    calls?: boolean[],
+   summary?: unknown,
 ): Partial<EnvironmentStore> {
    return {
       getEnvironment: async () =>
@@ -72,6 +78,7 @@ function storeReturning(
                return {
                   getPackageMetadata: () => metadata,
                   getOperationalFields: () => operationalOf(metadata),
+                  materialization: materializationOf(summary),
                } as never;
             },
          }) as never,
@@ -79,7 +86,7 @@ function storeReturning(
 }
 
 // A store whose cached package metadata carries `location`, so PackageController
-// takes the re-fetch branch: installPackage instead of an in-place recompile.
+// takes the re-fetch branch: installPackage instead of a recompile.
 // This is the only remaining path that overwrites on-disk edits, so it is worth
 // pinning that the routing and the reported mode both match.
 function storeWithInstallLocation(installed: Record<string, unknown>): {
@@ -105,6 +112,7 @@ function storeWithInstallLocation(installed: Record<string, unknown>): {
                   return {
                      getPackageMetadata: () => installed,
                      getOperationalFields: () => operationalOf(installed),
+                     materialization: materializationOf(),
                   } as never;
                },
             }) as never,
@@ -115,13 +123,12 @@ function storeWithInstallLocation(installed: Record<string, unknown>): {
 const args = { environmentName: "malloy-samples", packageName: "ecommerce" };
 
 describe("reload_package tool", () => {
-   it("returns status reloaded with the package name", async () => {
+   it("returns the mode and the package name", async () => {
       const handler = captureHandler(storeReturning({ name: "ecommerce" }));
       const result = await handler(args);
       expect(result.isError).toBe(false);
       expect(parse(result)).toEqual({
-         status: "reloaded",
-         mode: "in-place",
+         mode: "recompiled",
          name: "ecommerce",
       });
    });
@@ -135,8 +142,7 @@ describe("reload_package tool", () => {
          }),
       );
       expect(parse(await handler(args))).toEqual({
-         status: "reloaded",
-         mode: "in-place",
+         mode: "recompiled",
          name: "ecommerce",
          sourceContentSha: "a".repeat(64),
          servedRevision: "rev-1",
@@ -156,8 +162,7 @@ describe("reload_package tool", () => {
       );
       const parsed = parse(await handler(args));
       expect(parsed).toEqual({
-         status: "reloaded",
-         mode: "in-place",
+         mode: "recompiled",
          name: "ecommerce",
          description: "shop",
          warnings,
@@ -170,7 +175,7 @@ describe("reload_package tool", () => {
       );
       const parsed = parse(await handler(args));
       expect(parsed.warnings).toBeUndefined();
-      expect(parsed.status).toBe("reloaded");
+      expect(parsed.mode).toBe("recompiled");
    });
 
    it("forwards reload=true (recompiles, not just reads)", async () => {
@@ -259,9 +264,9 @@ describe("reload_package tool", () => {
       expect(parse(result).error).toBeDefined();
    });
 
-   it("reports mode in-place for a package with no install location", async () => {
+   it("reports mode recompiled for a package with no install location", async () => {
       const handler = captureHandler(storeReturning({ name: "ecommerce" }));
-      expect(parse(await handler(args)).mode).toBe("in-place");
+      expect(parse(await handler(args)).mode).toBe("recompiled");
    });
 
    it("re-fetches and reports mode reinstalled when the package carries an install location", async () => {
@@ -282,7 +287,7 @@ describe("reload_package tool", () => {
    it("tells the caller a published version took no edit", async () => {
       // A version is immutable, so a reload answers it as it is, and still as
       // a success: the message is the only thing that tells an agent its
-      // saved edit went nowhere. (The in-place cases above pin its absence.)
+      // saved edit went nowhere. (The recompiled cases above pin its absence.)
       const handler = captureHandler({
          getEnvironment: async () =>
             ({
@@ -290,7 +295,10 @@ describe("reload_package tool", () => {
                   resolve: async () => ({ versionId: "1.0.0" }),
                }),
                getPackage: async () =>
-                  ({ getOperationalFields: () => ({}) }) as never,
+                  ({
+                     getOperationalFields: () => ({}),
+                     materialization: materializationOf(),
+                  }) as never,
                describePackage: async () => ({
                   name: "ecommerce",
                   versionId: "1.0.0",
@@ -300,11 +308,34 @@ describe("reload_package tool", () => {
       const result = await handler(args);
       expect(result.isError).toBe(false);
       expect(parse(result)).toEqual({
-         status: "reloaded",
          mode: "unchanged",
          message: VERSION_RELOAD_UNCHANGED,
          name: "ecommerce",
       });
+   });
+
+   it("carries the materialization summary when the package materializes anything", async () => {
+      const summary = {
+         mode: "local",
+         counts: { bound: 0, awaiting_build: 1, refused: 0, failed: 0 },
+         items: [
+            {
+               name: "orders",
+               kind: "materialize",
+               sourceID: "orders@orders.malloy",
+               tier: "database",
+               mode: "local",
+               state: "awaiting_build",
+               serves: "serves",
+            },
+         ],
+      };
+      const handler = captureHandler(
+         storeReturning({ name: "ecommerce" }, undefined, summary),
+      );
+      expect(parse(await handler(args)).materializationSummary).toEqual(
+         summary,
+      );
    });
 
    it("never echoes the package location back to the caller", async () => {
@@ -330,7 +361,7 @@ describe("reload_package tool", () => {
             storeReturning({ name: "ecommerce", exploresWarnings }),
          );
          const parsed = parse(await handler(args));
-         expect(parsed.status).toBe("reloaded");
+         expect(parsed.mode).toBe("recompiled");
          expect(parsed.exploresWarnings).toEqual(exploresWarnings);
       });
    });

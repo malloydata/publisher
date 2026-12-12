@@ -22,11 +22,10 @@ import {
 import { pollFor, TERMINAL_STATUSES } from "./polling";
 
 /**
- * Two environments, two packages each, all on ONE Postgres schema and ONE
- * DuckLake storage destination, every package declaring the same four
- * sources with its own rows: a colocated `#@ persist` named after its
- * source, a `#@ persist name=`, a `#(materialize) storage=` named after its
- * source, and a `#(materialize) storage= name=`. Built and queried through a
+ * Two environments, two packages each, all on ONE Postgres schema, every
+ * package declaring the same four sources with its own rows: a `#@ persist`
+ * named after its source, a `#@ persist name=`, a `#(materialize)` named
+ * after its source, and a `#(materialize) name=`. Built and queried through a
  * real server: every package must answer every source with its own rows,
  * from its own table or live. Before package-owned table names, all four
  * packages served whichever package built last (12 of 16 answers wrong).
@@ -47,11 +46,11 @@ function model(who: string): string {
       "##! experimental.persistence",
       "#@ persist",
       `source: summary is pg.sql("SELECT '${who}' AS who, 's1' AS k") -> { select: who }`,
-      '#@ persist name="named_t"',
+      '#(materialize) name="named_t"',
       `source: named is pg.sql("SELECT '${who}' AS who, 's2' AS k") -> { select: who }`,
-      '#(materialize) storage="lake"',
+      "#(materialize)",
       `source: stored is pg.sql("SELECT '${who}' AS who, 's3' AS k") extend { primary_key: who }`,
-      '#(materialize) storage="lake" name="stored_named"',
+      '#(materialize) name="stored_named"',
       `source: stored_named_src is pg.sql("SELECT '${who}' AS who, 's4' AS k") extend { primary_key: who }`,
       "",
    ].join("\n");
@@ -60,7 +59,6 @@ function model(who: string): string {
 describe.skipIf(!url)("tables of packages that share a schema", () => {
    const token = Math.random().toString(36).slice(2, 8);
    const warehouse = `xpkg_wh_${token}`;
-   const catalog = `xpkg_lake_${token}`;
    let admin: PostgresConnection;
    let wh: PostgresConnection;
    let server: SpawnedServer;
@@ -122,7 +120,6 @@ describe.skipIf(!url)("tables of packages that share a schema", () => {
    beforeAll(async () => {
       admin = new PostgresConnection({ name: "admin", connectionString: url! });
       await admin.runSQL(`CREATE DATABASE ${warehouse}`);
-      await admin.runSQL(`CREATE DATABASE ${catalog}`);
       const parsed = new URL(url!);
       const pg = {
          host: parsed.hostname,
@@ -134,8 +131,6 @@ describe.skipIf(!url)("tables of packages that share a schema", () => {
          name: "wh",
          connectionString: `${parsed.protocol}//${parsed.username}:${parsed.password}@${parsed.host}/${warehouse}`,
       });
-      const lake = tempDir("xpkg-lake-");
-      dirs.push(lake);
       const environments = ENVS.map((env) => ({
          name: env,
          packages: PKGS.map((pkg) => {
@@ -162,25 +157,10 @@ describe.skipIf(!url)("tables of packages that share a schema", () => {
                postgresConnection: { ...pg, databaseName: warehouse },
             },
          ],
-         storageDestinations: [
-            {
-               name: "lake",
-               type: "ducklake",
-               ducklakeConnection: {
-                  catalog: {
-                     postgresConnection: { ...pg, databaseName: catalog },
-                  },
-                  storage: { bucketUrl: lake.dir },
-               },
-            },
-         ],
       }));
       server = await spawnServer({
          config: { frozenConfig: false, environments },
-         env: {
-            PUBLISHER_MATERIALIZE: "true",
-            PERSIST_STORAGE_MODE: "on",
-         },
+         env: {},
       });
       await server.waitUntilServing();
    });
@@ -188,11 +168,9 @@ describe.skipIf(!url)("tables of packages that share a schema", () => {
    afterAll(async () => {
       await server?.stop();
       await wh?.close().catch(() => undefined);
-      for (const db of [warehouse, catalog]) {
-         await admin
-            ?.runSQL(`DROP DATABASE IF EXISTS ${db} WITH (FORCE)`)
-            .catch(() => undefined);
-      }
+      await admin
+         ?.runSQL(`DROP DATABASE IF EXISTS ${warehouse} WITH (FORCE)`)
+         .catch(() => undefined);
       await admin?.close().catch(() => undefined);
       for (const dir of dirs) dir.cleanup();
    });
@@ -220,7 +198,7 @@ describe.skipIf(!url)("tables of packages that share a schema", () => {
          const reasons = Object.values(builds[key].manifest?.failures ?? {})
             .map((f) => f.reason)
             .join(" ");
-         expect(reasons).toContain("table-owned-elsewhere");
+         expect(reasons).toContain("table_owned_elsewhere");
          const [env, pkg] = key.split("/");
          expect((await query(env, pkg, "named")).servedBy).not.toBe(
             "materialized",
@@ -234,22 +212,22 @@ describe.skipIf(!url)("tables of packages that share a schema", () => {
       );
       // Four default-named tables, one per package, and one name= table.
       expect(
-         marks.filter((r) => String(r.name).startsWith("summary__p")),
+         marks.filter((r) => /__summary__p[0-9a-f]{8}$/.test(String(r.name))),
       ).toHaveLength(4);
       expect(marks.find((r) => r.name === "named_t")?.comment).toBe(
-         "malloy-publisher:table owner=e1%2Fpa",
+         // The mark names where the catalog says the table is.
+         `malloy-publisher:table owner=e1%2Fpa table=${warehouse}.public.named_t`,
       );
    });
 
-   it("deleting a refused package's runs with their tables leaves the other package's table", async () => {
+   it("deleting a refused package's runs leaves the other package's table", async () => {
       const list = (await (
          await fetch(`${api("e1", "pb")}/materializations`)
       ).json()) as { id: string; status: string }[];
       for (const m of list.filter((r) => r.status !== "PENDING")) {
-         await fetch(
-            `${api("e1", "pb")}/materializations/${m.id}?dropTables=true`,
-            { method: "DELETE" },
-         );
+         await fetch(`${api("e1", "pb")}/materializations/${m.id}`, {
+            method: "DELETE",
+         });
       }
       const tables = (
          await pgRows(

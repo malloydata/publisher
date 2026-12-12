@@ -31,9 +31,7 @@ import { useModelData } from "./useModelData";
 /**
  * The model page on a server whose `PUBLISHER_MODEL_PAGE` is `explorer`, the
  * default: the Malloy Explorer over the model's sources, and its named
- * queries. The Explorer writes the queries it builds back to Malloy text
- * through `@malloydata/malloy-interfaces`, which puts a string value in
- * unescaped, so a drilled value holding a double quote rewrites its query.
+ * queries.
  */
 export function ExplorerPage({
    onChange,
@@ -42,14 +40,19 @@ export function ExplorerPage({
    maxResultSize = 0,
    givens,
    onGivensChange,
+   sourceName,
 }: ModelProps) {
    const { modelPath } = parseResourceUri(resourceUri);
-   const { data, isError, isLoading, error } = useModelData(resourceUri);
+   const { data, isLoadingError, isLoading, error } = useModelData(resourceUri);
    const [dialogOpen, setDialogOpen] = React.useState(false);
    const [sharedQuery, setSharedQuery] = React.useState<
       QueryExplorerResult | undefined
    >();
-   const [sharedSourceIndex, setSharedSourceIndex] = React.useState(0);
+   // The source picked on the page; until one is, the host's `sourceName`
+   // (a link to `…/index.malloy?source=orders`), else the first.
+   const [pickedSourceIndex, setSharedSourceIndex] = React.useState<
+      number | undefined
+   >(undefined);
    const [copyMessage, setCopyMessage] = useState("");
    // Held here only when the host passes neither prop, so the embedded
    // explorer and the maximized dialog still agree on one set of values
@@ -78,11 +81,22 @@ export function ExplorerPage({
       }
    }, [modelDefJson]);
 
+   const namedSourceIndex = (data?.sourceInfos ?? []).findIndex((info) => {
+      try {
+         return (JSON.parse(info) as { name?: unknown }).name === sourceName;
+      } catch {
+         return false;
+      }
+   });
+   const sharedSourceIndex =
+      pickedSourceIndex ?? (namedSourceIndex >= 0 ? namedSourceIndex : 0);
+
    if (isLoading) {
       return <Loading text="Fetching Model..." />;
    }
 
-   if (isError) {
+   // A failed refetch keeps the model already on screen.
+   if (isLoadingError) {
       console.log("error", error);
       return <ApiErrorDisplay error={error} context={`Model > ${modelPath}`} />;
    }

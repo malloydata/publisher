@@ -28,7 +28,11 @@
  */
 
 import { metrics } from "@opentelemetry/api";
-import { MeterProvider, MetricReader } from "@opentelemetry/sdk-metrics";
+import {
+   DataPointType,
+   MeterProvider,
+   MetricReader,
+} from "@opentelemetry/sdk-metrics";
 
 /**
  * The simplest possible MetricReader implementation: a no-op that
@@ -65,6 +69,10 @@ export interface MetricsHarness {
     * fired for this gauge yet.
     */
    collectGauge(name: string): Promise<number | undefined>;
+   /** Force a collection cycle and return each data point of the named gauge with its attributes. */
+   collectGaugePoints(
+      name: string,
+   ): Promise<{ attributes: Record<string, unknown>; value: number }[]>;
    /**
     * Force a collection cycle and return the aggregate `count`/`sum` across all
     * data points for the named histogram (optionally scoped to one label set).
@@ -76,6 +84,12 @@ export interface MetricsHarness {
    ): Promise<{ count: number; sum: number; boundaries: number[] }>;
    /** The attribute set of every data point recorded for the named metric. */
    collectAttributes(name: string): Promise<Record<string, unknown>[]>;
+   /**
+    * Every counter's sum and every histogram's count recorded so far, by
+    * `<name>{<attributes as JSON>}`: a snapshot of the whole registry, for a
+    * spec that asserts some work recorded nothing at all.
+    */
+   collectAll(): Promise<Record<string, number>>;
    shutdown(): Promise<void>;
 }
 
@@ -157,6 +171,26 @@ export async function startMetricsHarness(): Promise<MetricsHarness> {
                ),
          );
       },
+      async collectAll(): Promise<Record<string, number>> {
+         const result = await reader.collect();
+         const out: Record<string, number> = {};
+         for (const scope of result.resourceMetrics.scopeMetrics) {
+            for (const metric of scope.metrics) {
+               // A gauge is observed, not recorded: left out.
+               if (metric.dataPointType === DataPointType.GAUGE) continue;
+               for (const dp of metric.dataPoints) {
+                  const value =
+                     typeof dp.value === "number"
+                        ? dp.value
+                        : (dp.value as { count?: number }).count;
+                  if (typeof value !== "number") continue;
+                  const key = `${metric.descriptor.name}${JSON.stringify(dp.attributes ?? {})}`;
+                  out[key] = (out[key] ?? 0) + value;
+               }
+            }
+         }
+         return out;
+      },
       async collectGauge(name: string): Promise<number | undefined> {
          const result = await reader.collect();
          for (const rm of result.resourceMetrics.scopeMetrics) {
@@ -172,6 +206,22 @@ export async function startMetricsHarness(): Promise<MetricsHarness> {
             }
          }
          return undefined;
+      },
+      async collectGaugePoints(name: string) {
+         const result = await reader.collect();
+         return result.resourceMetrics.scopeMetrics.flatMap((scope) =>
+            scope.metrics
+               .filter((metric) => metric.descriptor.name === name)
+               .flatMap((metric) =>
+                  metric.dataPoints.map((dp) => ({
+                     attributes: (dp.attributes ?? {}) as Record<
+                        string,
+                        unknown
+                     >,
+                     value: dp.value as number,
+                  })),
+               ),
+         );
       },
       async shutdown(): Promise<void> {
          await reader.shutdown();

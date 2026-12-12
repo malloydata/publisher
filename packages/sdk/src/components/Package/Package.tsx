@@ -15,7 +15,11 @@ import {
 } from "@mui/material";
 import { useQueryClient } from "@tanstack/react-query";
 import React, { useCallback, useEffect, useMemo, useState } from "react";
-import { Database, type AgentSummary } from "../../client";
+import {
+   Database,
+   type SkillSetSummary,
+   type WorkflowSummary,
+} from "../../client";
 import { useNarrowScreen } from "../../hooks/useNarrowScreen";
 import { useQueryWithApiError } from "../../hooks/useQueryWithApiError";
 import { AddButton } from "../buttons";
@@ -41,8 +45,14 @@ import ContentTypeIcon, {
    type ContentType,
 } from "./ContentTypeIcon";
 import { ItemRow } from "../ItemRow";
+import {
+   isHidden,
+   OffSurfacePill,
+   PublicSurfacePill,
+   surfaceRowLabel,
+   type FileSurface,
+} from "../ModelViewer/offSurface";
 import { Materializations } from "../Materializations";
-import { describeCron } from "../Materializations/cron";
 import { PackageSection } from "../PackageSection";
 import { draftKey } from "../DocumentCreate/documentPath";
 import {
@@ -69,6 +79,26 @@ const isRootReadme = (path: string | undefined) =>
    !path.includes("/") &&
    documentSlug(path)?.toLowerCase() === "readme";
 
+/** An older Publisher with no route lists none; any other failure is the caller's to show. */
+const noneOn404 = async <T extends { data: unknown[] }>(
+   read: () => Promise<T>,
+): Promise<T> => {
+   try {
+      return await read();
+   } catch (e) {
+      if ((e as { response?: { status?: number } })?.response?.status === 404) {
+         return { data: [] } as unknown as T;
+      }
+      throw e;
+   }
+};
+
+/** A failed listing the page says so for; a 409 is the server's `skill-sets-not-served` note, which the package's notes already carry. */
+const unreadable = (query: {
+   isError: boolean;
+   error: { status?: number } | null;
+}) => query.isError && query.error?.status !== 409;
+
 /** A report the package page asks its host to open, and how. */
 export interface OpenDocumentRequest {
    /** The report's package path, `sales/q3.malloy`: its identity, and how to open it. */
@@ -80,8 +110,33 @@ export interface OpenDocumentRequest {
    mode: "view" | "edit";
 }
 
+/** A model file the package page asks its host to open. */
+export interface OpenModelRequest {
+   /** The file's package path, `orders.malloy`. */
+   path: string;
+   /**
+    * The package's `index.malloy` hides this file. Listed only with
+    * `includeHiddenFilesAndSources`, so the host opens it where it reads
+    * hidden files.
+    */
+   isHidden: boolean;
+}
+
 interface PackageProps {
    onClickPackageFile?: (to: string, event?: React.MouseEvent) => void;
+   /**
+    * List the model files the package's `index.malloy` hides too, each marked
+    * Private, with the root `index.malloy` marked Public. For a reader the
+    * host lets read the package's hidden files: the server lists them to
+    * anyone who asks, so the host decides who asks.
+    */
+   includeHiddenFilesAndSources?: boolean;
+   /**
+    * Open a model file. Absent, the page navigates to `/<env>/<pkg>/<path>`,
+    * which for a hidden file is a page that cannot read it, so a host that
+    * passes `includeHiddenFilesAndSources` routes this too.
+    */
+   onOpenModel?: (request: OpenModelRequest, event?: React.MouseEvent) => void;
    /**
     * Open a report, to read or to edit. Where reading and editing live is the
     * host's business, not the package page's, so a host with a builder of its
@@ -113,6 +168,8 @@ interface PackageProps {
 
 export default function Package({
    onClickPackageFile,
+   includeHiddenFilesAndSources = false,
+   onOpenModel,
    onOpenDocument,
    resourceUri,
    onEvent,
@@ -211,11 +268,28 @@ export default function Package({
          ),
    });
 
-   // The package's agents, from their own route.
-   const agentsQuery = useQueryWithApiError({
-      queryKey: ["package-agents", environmentName, packageName, versionId],
+   // The package's skill sets and its workflows, each from its own route.
+   const skillSetsQuery = useQueryWithApiError({
+      queryKey: ["package-skill-sets", environmentName, packageName, versionId],
       queryFn: () =>
-         apiClients.agents.listAgents(environmentName, packageName, versionId),
+         noneOn404(() =>
+            apiClients.skillSets.listSkillSets(
+               environmentName,
+               packageName,
+               versionId,
+            ),
+         ),
+   });
+   const workflowsQuery = useQueryWithApiError({
+      queryKey: ["package-workflows", environmentName, packageName, versionId],
+      queryFn: () =>
+         noneOn404(() =>
+            apiClients.workflows.listWorkflows(
+               environmentName,
+               packageName,
+               versionId,
+            ),
+         ),
    });
 
    // One listing for both layouts, by path, shared with every other reader.
@@ -225,10 +299,23 @@ export default function Package({
       versionId,
    );
 
+   // The hidden files' listing is its own entry, so a reader's surface-only
+   // listing is never shown in its place or it in theirs.
    const modelsQuery = useQueryWithApiError({
-      queryKey: ["models", environmentName, packageName, versionId],
+      queryKey: [
+         "models",
+         environmentName,
+         packageName,
+         versionId,
+         ...(includeHiddenFilesAndSources ? ["off-surface"] : []),
+      ],
       queryFn: () =>
-         apiClients.models.listModels(environmentName, packageName, versionId),
+         apiClients.models.listModels(
+            environmentName,
+            packageName,
+            versionId,
+            includeHiddenFilesAndSources || undefined,
+         ),
    });
 
    const databasesQuery = useQueryWithApiError({
@@ -292,6 +379,26 @@ export default function Package({
       .slice()
       .filter((model) => !reportPaths.has(model.path))
       .sort((a, b) => a.path.localeCompare(b.path));
+   // Where the hidden files are listed, the published root `index.malloy`
+   // leads them: it is the file a reader opens first.
+   if (includeHiddenFilesAndSources) {
+      const root = models.findIndex((model) => model.path === "index.malloy");
+      if (root > 0) models.unshift(...models.splice(root, 1));
+   }
+   // Marked only where hidden files are listed: the root `index.malloy` is
+   // what the package publishes, and a file it hides is Private.
+   const surfaceOf = (model: {
+      path?: string;
+      isHidden?: boolean;
+   }): FileSurface | undefined => {
+      if (!includeHiddenFilesAndSources) return undefined;
+      if (isHidden(model)) return "private";
+      return model.path === "index.malloy" ? "public" : undefined;
+   };
+   const openModel =
+      onOpenModel ??
+      ((request: OpenModelRequest, event?: React.MouseEvent) =>
+         onClick(`/${environmentName}/${packageName}/${request.path}`, event));
    const databases = (databasesQuery.data?.data ?? [])
       .slice()
       .sort((a, b) => a.path.localeCompare(b.path));
@@ -358,7 +465,8 @@ export default function Package({
    ]);
 
    const description = pkgQuery.data?.data?.description ?? "";
-   const agents = agentsQuery.data?.data ?? [];
+   const workflows = workflowsQuery.data?.data ?? [];
+   const skillSets = defaultFirst(skillSetsQuery.data?.data ?? []);
    const readmePath = (
       reports.find((r) => r.path === README_NOTEBOOK) ??
       reports.find((r) => isRootReadme(r.path))
@@ -401,7 +509,8 @@ export default function Package({
       </Stack>
    );
 
-   if (pkgQuery.isError) {
+   // A failed refetch keeps the package already on screen.
+   if (pkgQuery.isLoadingError) {
       const error = (
          <ApiErrorDisplay
             error={pkgQuery.error}
@@ -468,7 +577,9 @@ export default function Package({
                environmentName={environmentName}
                packageName={packageName}
                {...(versionId !== undefined ? { versionId } : {})}
+               // A report is built on what the package publishes.
                models={models
+                  .filter((model) => !isHidden(model))
                   .map((model) => model.path)
                   .filter(
                      (path): path is string =>
@@ -477,7 +588,7 @@ export default function Package({
                         !reportPaths.has(path),
                   )}
                modelsLoading={modelsQuery.isPending}
-               {...(modelsQuery.isError
+               {...(modelsQuery.isLoadingError
                   ? { modelsError: modelsQuery.error }
                   : {})}
                onRetryModels={() => void modelsQuery.refetch()}
@@ -486,11 +597,7 @@ export default function Package({
                onClose={() => setCreating(false)}
                onCreated={(created) => {
                   setCreating(false);
-                  invalidateReportQueries(
-                     queryClient,
-                     environmentName,
-                     packageName,
-                  );
+                  invalidateReportQueries(queryClient);
                   void queryClient.invalidateQueries({ queryKey: ["models"] });
                   openDocument({
                      path: created.path,
@@ -504,13 +611,13 @@ export default function Package({
 
          {!isLoading && (
             <>
-               {/* A listing that FAILED renders identically to a package with
+               {/* A listing that never loaded renders identically to a package with
                    none: the list falls back to `[]` and the section hides
                    itself. Only `pkgQuery` reaches the error page, so nothing
                    else here would say a word, and one failed list hides only
                    half the artifacts. The 404 swallowed in each query is an
                    older Publisher with no route, which genuinely has none. */}
-               {reportListing.isError && (
+               {reportListing.isLoadingError && (
                   <Box sx={{ mb: 4 }}>
                      <Alert
                         severity="warning"
@@ -526,6 +633,40 @@ export default function Package({
                      >
                         Could not list this package&apos;s reports, so any it
                         has are missing from this page.
+                     </Alert>
+                  </Box>
+               )}
+               {/* The Skill sets and Workflows sections hide when empty, so a
+                   failed read would look like a package that declares none. */}
+               {(unreadable(skillSetsQuery) || unreadable(workflowsQuery)) && (
+                  <Box sx={{ mb: 4 }}>
+                     <Alert
+                        severity="warning"
+                        action={
+                           <Button
+                              color="inherit"
+                              size="small"
+                              onClick={() => {
+                                 if (unreadable(skillSetsQuery)) {
+                                    void skillSetsQuery.refetch();
+                                 }
+                                 if (unreadable(workflowsQuery)) {
+                                    void workflowsQuery.refetch();
+                                 }
+                              }}
+                           >
+                              Retry
+                           </Button>
+                        }
+                     >
+                        Could not read this package&apos;s{" "}
+                        {[
+                           unreadable(skillSetsQuery) && "skill sets",
+                           unreadable(workflowsQuery) && "workflows",
+                        ]
+                           .filter(Boolean)
+                           .join(" and ")}
+                        , so any it has are missing from this page.
                      </Alert>
                   </Box>
                )}
@@ -703,30 +844,73 @@ export default function Package({
                )}
 
                <PackageSection title="Models" count={models.length}>
-                  {models.map((model) => (
-                     <PackageItemRow
-                        key={model.path}
-                        type="model"
-                        label={model.path}
-                        onClick={(event) =>
-                           onClick(
-                              `/${environmentName}/${packageName}/${model.path}`,
-                              event,
-                           )
-                        }
-                     />
-                  ))}
+                  {models.map((model) => {
+                     const surface = surfaceOf(model);
+                     return (
+                        <PackageItemRow
+                           key={model.path}
+                           type="model"
+                           label={model.path}
+                           onClick={(event) =>
+                              openModel(
+                                 {
+                                    path: model.path,
+                                    isHidden: isHidden(model),
+                                 },
+                                 event,
+                              )
+                           }
+                           {...(surface === undefined
+                              ? {}
+                              : {
+                                   // The pill is not a tab stop; its why is in the row's name.
+                                   ariaLabel: `${model.path}${surfaceRowLabel(surface)}`,
+                                   trailingAction:
+                                      surface === "private" ? (
+                                         <OffSurfacePill />
+                                      ) : (
+                                         <PublicSurfacePill />
+                                      ),
+                                })}
+                        />
+                     );
+                  })}
                   {models.length === 0 && <EmptyRow label="No models" />}
                </PackageSection>
 
-               {agents.length > 0 && (
+               {skillSets.length > 0 && (
                   <PackageSection
-                     title="Agents"
-                     count={agents.length}
-                     description="Declared in publisher.json. Name one in an agent session to work as it. Schedules are listed only; nothing runs them yet."
+                     title="Skill sets"
+                     count={skillSets.length}
+                     description="Folders of skills, declared in publisher.json. The default set's skills are offered to every session; a chat or a workflow picks the others."
                   >
-                     {agents.map((agent) => (
-                        <PackageAgentRow key={agent.name} agent={agent} />
+                     {skillSets.map((set) => (
+                        <PackageItemRow
+                           key={set.name}
+                           type="skillSet"
+                           label={set.name}
+                           {...(set.description
+                              ? { description: set.description }
+                              : {})}
+                           {...(set.name === DEFAULT_SKILL_SET
+                              ? { rightLabel: "Always on" }
+                              : {})}
+                        />
+                     ))}
+                  </PackageSection>
+               )}
+
+               {workflows.length > 0 && (
+                  <PackageSection
+                     title="Workflows"
+                     count={workflows.length}
+                     description="Declared in publisher.json. Name one in an agent session to run it with the skill sets it lists."
+                  >
+                     {workflows.map((workflow) => (
+                        <PackageWorkflowRow
+                           key={workflow.name}
+                           workflow={workflow}
+                        />
                      ))}
                   </PackageSection>
                )}
@@ -787,9 +971,11 @@ function PackageItemRow({
    rightLabel,
    onClick,
    trailingAction,
+   ariaLabel,
 }: {
    type: ContentType;
    label: string;
+   ariaLabel?: string;
    description?: string;
    rightLabel?: string;
    onClick?: (event: React.MouseEvent) => void;
@@ -808,35 +994,41 @@ function PackageItemRow({
          {...(rightLabel === undefined ? {} : { rightLabel })}
          {...(onClick === undefined ? {} : { onClick })}
          {...(trailingAction === undefined ? {} : { trailingAction })}
+         {...(ariaLabel === undefined ? {} : { ariaLabel })}
       />
    );
 }
 
-function PackageAgentRow({ agent }: { agent: AgentSummary }) {
+/** The skill set whose skills every agent session is offered. */
+const DEFAULT_SKILL_SET = "default";
+
+/** The listing is in name order; the always-on set leads it. */
+function defaultFirst(sets: SkillSetSummary[]): SkillSetSummary[] {
+   return [
+      ...sets.filter((set) => set.name === DEFAULT_SKILL_SET),
+      ...sets.filter((set) => set.name !== DEFAULT_SKILL_SET),
+   ];
+}
+
+function PackageWorkflowRow({ workflow }: { workflow: WorkflowSummary }) {
    return (
       <>
          <PackageItemRow
-            type="agent"
-            label={agent.name ?? ""}
-            {...(agent.description ? { description: agent.description } : {})}
-            {...(agent.model && agent.model !== "inherit"
-               ? { rightLabel: agent.model }
+            type="workflow"
+            label={workflow.name}
+            {...(workflow.description
+               ? { description: workflow.description }
                : {})}
          />
-         {(agent.schedules ?? []).map((schedule) => {
-            const cron = describeCron(schedule.cron ?? "");
-            return (
-               <Typography
-                  key={`${schedule.cron}|${schedule.task}`}
-                  variant="caption"
-                  color="text.secondary"
-                  sx={{ display: "block", ml: 6, mb: 0.5 }}
-               >
-                  {cron.valid ? cron.description : schedule.cron} (UTC), task{" "}
-                  {schedule.task}. Not run yet.
-               </Typography>
-            );
-         })}
+         {workflow.skillSetNames.length > 0 && (
+            <Typography
+               variant="caption"
+               color="text.secondary"
+               sx={{ display: "block", ml: 6, mb: 0.5 }}
+            >
+               Skill sets: {workflow.skillSetNames.join(", ")}
+            </Typography>
+         )}
       </>
    );
 }

@@ -1,0 +1,560 @@
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+/**
+ * R4 for P3 (materialization v2, phase 3), under a row-level gate, as one
+ * matrix: a `#(materialize)` source's private and internal fields are stored
+ * under their own names, built from a copy of the source with its own access
+ * modifiers lifted, and the served copy keeps the author's modifiers, so a
+ * caller can no more select a hidden field from the stored table than from
+ * live, and a gate over a hidden column is answered from the stored table
+ * with each caller's live rows.
+ *
+ * A gated source is answered from its table with its gate kept, as an
+ * ungated one is.
+ *
+ * The scenarios:
+ *
+ * - hidden plain fields: a gate over an internal `org_id`, a private computed
+ *   dimension, an internal inherited one, and a private head column through
+ *   an `include`;
+ * - hidden timeframe fields (known limitation 8, P3 with decision 3): private
+ *   and internal timeframe truncations are stored, and the served copy
+ *   restores each one's timeframe with the `__stored` redefinition, under the
+ *   author's modifier. The stored column's internal name is `private`, so no
+ *   caller reaches it by any path, and the redefined field is exactly as
+ *   hidden as the author's.
+ *
+ * The ungated hidden-field scenarios are in
+ * served_copy_hidden_parity_matrix.component.spec.ts.
+ */
+
+import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import { AccessDeniedError } from "../../../src/errors";
+import { installSettings } from "../../../src/test_helpers/settings_env";
+import {
+   buildScenario,
+   disposeScenarios,
+   rowDifference,
+   type R4Fixture,
+   type Row,
+} from "./harness";
+
+/** The error a run throws, or undefined when it answers. */
+async function failure(run: () => Promise<unknown>): Promise<unknown> {
+   try {
+      await run();
+      return undefined;
+   } catch (error) {
+      return error;
+   }
+}
+
+type Givens = Record<string, string[]>;
+
+/** A query answered from its table. */
+interface AnsweredRow {
+   name: string;
+   malloy: string;
+   /** The caller's groups. */
+   groups: string[];
+}
+
+/** One scenario: its package, what live refuses and answers, and its own checks. */
+interface GatedHiddenScenario {
+   title: string;
+   files: Record<string, string>;
+   seedSql: string[];
+   /** The hidden values a refusal must never carry. */
+   hiddenValues: RegExp;
+   /** Ends each answered row's test name, after `answers ${name} `. */
+   answeredPhrase: string;
+   answered: AnsweredRow[];
+   refused: [string, string][];
+   /** The givens each refused query runs with. */
+   refusedGivens: Givens;
+   /** How the served copy's own compile is asked for a refused query's SQL. */
+   copyCompile: {
+      /** Hand `getSQL` the served copy's virtual map. */
+      virtualMap: boolean;
+      /** What the compile's refusal must say, when it is pinned. */
+      error?: RegExp;
+   };
+   /** Checks of the scenario's own, ahead of the answered rows. */
+   before: (fixture: () => R4Fixture) => void;
+   /** Checks of the scenario's own, between the answered and refused rows. */
+   between?: (fixture: () => R4Fixture) => void;
+   /** Checks of the scenario's own, after the refused rows. */
+   after?: (fixture: () => R4Fixture) => void;
+}
+
+/** Each field's access modifier on a source of the compiled served copy. */
+type ServedDef = {
+   contents: Record<
+      string,
+      {
+         fields: {
+            name: string;
+            as?: string;
+            accessModifier?: string;
+            timeframe?: string;
+         }[];
+      }
+   >;
+};
+
+// Hidden plain fields.
+
+const plainSeedSql = [
+   `CREATE TABLE orders AS SELECT * FROM (VALUES
+      (1, 'acme', 'east', 10.0), (2, 'acme', 'west', 20.0),
+      (3, 'globex', 'east', 30.0), (4, 'globex', 'west', 40.0),
+      (5, 'initech', 'east', 50.0)
+    ) AS t(id, org_id, region, amount)`,
+];
+
+/**
+ * On `orders`: `org_id` (the gate's column) and `region_code` are internal on
+ * the source it extends, and `secret` is a private computed dimension in its
+ * own `extend`; all three are stored. `id` is private on the source it
+ * extends, so `orders` cannot read it and it is never stored. A gate is
+ * grafted as a caller-level `extend`, which reads an internal field and never
+ * a private one, so a gate over a private column denies every caller, live or
+ * served; `org_id` is internal for that reason.
+ *
+ * On `wide`: `amount` is private through an `include` on its own head, which
+ * its own `extend` still reads; it is stored too.
+ */
+const plainModel = `##! experimental { givens access_modifiers }
+
+given: GROUPS :: string[]
+
+source: base is duckdb.table('orders') include { private: id; internal: org_id; public: * } extend {
+  internal dimension: region_code is upper(region)
+}
+
+#(access_filter) org_id in $GROUPS
+#(materialize)
+source: orders is base extend {
+  private dimension: secret is amount * 2
+  dimension: east is region_code = 'EAST'
+  measure: total is amount.sum(), n is count(), secret_total is secret.sum()
+}
+
+source: east_orders is orders extend {
+  where: east
+}
+
+#(materialize)
+source: wide is duckdb.table('orders') include { private: amount; public: * } extend {
+  measure: amt is amount.sum()
+}
+`;
+
+const byRegion =
+   "run: orders -> { group_by: region; aggregate: total, n, secret_total }";
+
+const plainRefused: [string, string][] = [
+   ["an internal raw column", "run: orders -> { select: org_id }"],
+   ["a private computed dimension", "run: orders -> { select: secret }"],
+   [
+      "an internal inherited dimension",
+      "run: orders -> { select: region_code }",
+   ],
+   [
+      "a private column of the source it extends",
+      "run: orders -> { select: id }",
+   ],
+   [
+      "a private column through a caller extend",
+      "run: orders extend { dimension: o is secret } -> { select: o }",
+   ],
+   [
+      "an internal column through an extension",
+      "run: east_orders -> { group_by: org_id }",
+   ],
+   ["a private raw column of its own head", "run: wide -> { select: amount }"],
+   [
+      "a private raw column of its own head through a caller extend",
+      "run: wide extend { dimension: a is amount } -> { select: a }",
+   ],
+];
+
+// Two callers, each answered with exactly live's rows for them.
+const plainAnswered: AnsweredRow[] = [
+   { name: "acme", malloy: byRegion, groups: ["acme"] },
+   {
+      name: "globex and initech",
+      malloy: byRegion,
+      groups: ["globex", "initech"],
+   },
+   {
+      name: "acme, through an extension that reads an internal field",
+      malloy: "run: east_orders -> { aggregate: total, n }",
+      groups: ["acme"],
+   },
+   {
+      name: "an ungated source whose own extend reads its private column",
+      malloy: "run: wide -> { group_by: region; aggregate: amt }",
+      groups: ["acme"],
+   },
+   {
+      // Malloy lets a caller's own extend read an internal field, live and
+      // served alike; the gate still scopes it.
+      name: "acme, reading the internal org_id through a caller extend",
+      malloy:
+         "run: orders extend { dimension: org is org_id } -> { group_by: org; aggregate: total }",
+      groups: ["acme"],
+   },
+];
+
+// Hidden timeframe fields.
+
+const timeframeSeedSql = [
+   `CREATE TABLE orders AS SELECT * FROM (VALUES
+      (1, 'acme', 'east', 10.0, TIMESTAMP '2026-01-03 10:00:00'),
+      (2, 'acme', 'west', 20.0, TIMESTAMP '2026-02-11 11:00:00'),
+      (3, 'globex', 'east', 30.0, TIMESTAMP '2026-02-20 09:00:00'),
+      (4, 'globex', 'west', 40.0, TIMESTAMP '2026-03-05 16:00:00'),
+      (5, 'initech', 'east', 50.0, TIMESTAMP '2026-03-28 08:00:00')
+    ) AS t(id, org_id, region, amount, ordered_at)`,
+];
+
+/**
+ * In its own file, so `orders` inherits: `order_month` an internal timeframe
+ * field (the gate reads it), `order_day` a public one that `orders` hides
+ * with an `include`, and `org_id` internal (the gate's tenant column).
+ */
+const timeframeBase = `##! experimental { access_modifiers }
+
+source: base is duckdb.table('orders') include { internal: org_id; public: * } extend {
+  internal dimension: order_month is ordered_at.month
+  dimension: order_day is ordered_at.day
+}
+`;
+
+/**
+ * `orders`: gated over the internal `order_month` and `org_id`; `order_day`
+ * private through its own head's `include`; `order_hour` a private timeframe
+ * field its own `extend` defines (kept as written, computed at read). `wide`:
+ * ungated, a private timeframe field through an `include`, and an internal
+ * one it inherits.
+ */
+const timeframeModel = `##! experimental { givens access_modifiers }
+import "base.malloy"
+
+given: GROUPS :: string[]
+
+#(access_filter) org_id in $GROUPS and order_month >= @2026-02
+#(materialize)
+source: orders is base include { private: order_day; internal: org_id, order_month; public: * } extend {
+  private dimension: order_hour is ordered_at.hour
+  measure: total is amount.sum(), n is count()
+  measure: day_count is count(order_day), hour_count is count(order_hour)
+  view: by_day is { group_by: order_day; aggregate: total }
+  view: by_month is { group_by: order_month; aggregate: total, n }
+}
+
+#(materialize)
+source: wide is base include { private: order_day; internal: org_id, order_month; public: * } extend {
+  measure: total is amount.sum(), day_count is count(order_day)
+  view: by_day is { group_by: order_day; aggregate: total }
+}
+`;
+
+const TIMEFRAME_GROUPS = ["acme", "globex"];
+
+/** Each answered from its table with exactly live's rows. */
+const timeframeAnswered: AnsweredRow[] = (
+   [
+      [
+         "a gate over an internal timeframe field",
+         "run: orders -> { aggregate: total, n }",
+      ],
+      [
+         "a measure over a private timeframe field",
+         "run: orders -> { group_by: region; aggregate: day_count, hour_count }",
+      ],
+      [
+         "the author's view over a private timeframe field",
+         "run: orders -> by_day",
+      ],
+      [
+         "the author's view over an internal timeframe field",
+         "run: orders -> by_month",
+      ],
+      [
+         "a caller's own extend over the internal timeframe field",
+         "run: orders extend { dimension: m is order_month } -> { group_by: m; aggregate: total }",
+      ],
+      [
+         "a caller's include lifting the internal timeframe field",
+         "run: orders include { public: order_month, total } -> { group_by: order_month; aggregate: total }",
+      ],
+      [
+         "a truncation of the internal timeframe field",
+         "run: orders extend { dimension: q is order_month.quarter } -> { group_by: q; aggregate: total }",
+      ],
+      ["select: *", "run: orders -> { select: * }"],
+      ["an ungated view over a private timeframe field", "run: wide -> by_day"],
+      [
+         "an ungated measure over a private timeframe field",
+         "run: wide -> { group_by: region; aggregate: day_count }",
+      ],
+      [
+         "an ungated caller extend over an inherited internal timeframe field",
+         "run: wide extend { dimension: m is order_month } -> { group_by: m; aggregate: total }",
+      ],
+   ] as [string, string][]
+).map(([name, malloy]) => ({ name, malloy, groups: TIMEFRAME_GROUPS }));
+
+/** Live refuses each; the served copy must too, carrying no hidden value. */
+const timeframeRefused: [string, string][] = [
+   ["the internal timeframe field", "run: orders -> { select: order_month }"],
+   ["the private timeframe field", "run: orders -> { group_by: order_day }"],
+   [
+      "the private own-text timeframe field",
+      "run: orders -> { group_by: order_hour }",
+   ],
+   [
+      "the private field's stored column",
+      "run: orders -> { group_by: order_day__stored }",
+   ],
+   [
+      "the internal field's stored column",
+      "run: orders -> { group_by: order_month__stored }",
+   ],
+   [
+      "the private field's stored column through a caller extend",
+      "run: orders extend { dimension: x is order_day__stored } -> { group_by: x }",
+   ],
+   [
+      "the internal field's stored column through a caller extend",
+      "run: orders extend { dimension: x is order_month__stored } -> { group_by: x }",
+   ],
+   [
+      "the private field through a caller extend",
+      "run: orders extend { dimension: x is order_day } -> { group_by: x }",
+   ],
+   [
+      "the private field made public by a caller include",
+      "run: orders include { public: order_day } -> { group_by: order_day }",
+   ],
+   [
+      "a stored column made public by a caller include",
+      "run: orders include { public: order_month__stored } -> { group_by: order_month__stored }",
+   ],
+   [
+      "a stored column after a caller's include wildcard",
+      "run: orders include { public: * } -> { group_by: order_day__stored }",
+   ],
+   [
+      "a stored column renamed by a caller",
+      "run: orders extend { rename: x is order_month__stored } -> { group_by: x }",
+   ],
+   [
+      "the private field in a nest",
+      "run: orders -> { nest: x is { group_by: order_day } }",
+   ],
+   [
+      "the internal field indexed by name",
+      "run: orders -> { index: order_month }",
+   ],
+   [
+      "raw SQL naming a stored column",
+      'run: orders -> { group_by: x is sql_string("order_day__stored") }',
+   ],
+   ["the ungated private field", "run: wide -> { group_by: order_day }"],
+   [
+      "the ungated private field's stored column through a caller extend",
+      "run: wide extend { dimension: x is order_day__stored } -> { group_by: x }",
+   ],
+];
+
+const scenarios: GatedHiddenScenario[] = [
+   {
+      title: "R4 P3: hidden fields stored and kept hidden",
+      files: { "m.malloy": plainModel },
+      seedSql: plainSeedSql,
+      hiddenValues: /acme|globex|initech/,
+      answeredPhrase: "with that caller's live rows",
+      answered: plainAnswered,
+      refused: plainRefused,
+      refusedGivens: { GROUPS: ["acme"] },
+      // The served copy's own compile refuses it: the stored column carries
+      // the author's modifier, so no fallback is needed.
+      copyCompile: { virtualMap: false, error: /private|internal|not defined/ },
+      before: (get) => {
+         it("stores every hidden field under its own name, and never one private on a source it extends", async () => {
+            const fixture = get();
+            const rows = await fixture.storedSQL(
+               (t) =>
+                  `SELECT org_id, secret, region_code FROM ${t("orders")} ORDER BY secret`,
+            );
+            expect(
+               rows.map((r) => [r.org_id, Number(r.secret), r.region_code]),
+            ).toEqual([
+               ["acme", 20, "EAST"],
+               ["acme", 40, "WEST"],
+               ["globex", 60, "EAST"],
+               ["globex", 80, "WEST"],
+               ["initech", 100, "EAST"],
+            ]);
+            const columns = await fixture.storedSQL(
+               (t) => `SELECT * FROM ${t("orders")} LIMIT 0`,
+            );
+            expect(columns).toEqual([]);
+            const described = await fixture.storedSQL(
+               (t) => `DESCRIBE SELECT * FROM ${t("orders")}`,
+            );
+            expect(described.map((c) => c.column_name)).not.toContain("id");
+            const wide = await fixture.storedSQL(
+               (t) => `SELECT sum(amount)::DOUBLE AS s FROM ${t("wide")}`,
+            );
+            expect(Number(wide[0].s)).toBe(150);
+         });
+      },
+      between: (get) => {
+         it("gives two callers different rows, each its own", async () => {
+            const a = await get().run({
+               name: "acme",
+               malloy: "run: orders -> { aggregate: total }",
+               givens: { GROUPS: ["acme"] },
+            });
+            const b = await get().run({
+               name: "globex",
+               malloy: "run: orders -> { aggregate: total }",
+               givens: { GROUPS: ["globex"] },
+            });
+            expect(a.served).toEqual([{ total: 30 }]);
+            expect(b.served).toEqual([{ total: 70 }]);
+         });
+      },
+      after: (get) => {
+         it("never answers a caller who supplies no group", async () => {
+            const refusal = await failure(() =>
+               get().run({ name: "anonymous", malloy: byRegion }),
+            );
+            expect(refusal).toBeInstanceOf(AccessDeniedError);
+         });
+      },
+   },
+   {
+      title: "R4: hidden timeframe fields stored",
+      files: { "m.malloy": timeframeModel, "base.malloy": timeframeBase },
+      seedSql: timeframeSeedSql,
+      hiddenValues: /acme|globex|initech|2026-0[123]/,
+      answeredPhrase: "with live's rows",
+      answered: timeframeAnswered,
+      refused: timeframeRefused,
+      refusedGivens: { GROUPS: TIMEFRAME_GROUPS },
+      copyCompile: { virtualMap: true },
+      before: (get) => {
+         it("stores each hidden timeframe field under its own name", async () => {
+            const rows = await get().storedSQL(
+               (t) =>
+                  `SELECT id, order_month::DATE::VARCHAR AS m, order_day::DATE::VARCHAR AS d FROM ${t("wide")} ORDER BY id`,
+            );
+            expect(rows.map((r) => [Number(r.id), r.m, r.d])).toEqual([
+               [1, "2026-01-01", "2026-01-03"],
+               [2, "2026-02-01", "2026-02-11"],
+               [3, "2026-02-01", "2026-02-20"],
+               [4, "2026-03-01", "2026-03-05"],
+               [5, "2026-03-01", "2026-03-28"],
+            ]);
+         });
+
+         it("serves each field exactly as hidden as the author's, its stored column private, with its timeframe", async () => {
+            const fixture = get();
+            const def = (await fixture
+               .servedCopy()
+               .compiledModelDef()) as ServedDef;
+            for (const source of ["wide"]) {
+               const fields = new Map(
+                  def.contents[source].fields.map((f) => [f.as ?? f.name, f]),
+               );
+               const access = (n: string) =>
+                  fields.get(n)?.accessModifier ?? "public";
+               expect(access("order_month")).toBe("internal");
+               expect(access("order_day")).toBe("private");
+               expect(fields.get("order_month")?.timeframe).toBe("month");
+               expect(fields.get("order_day")?.timeframe).toBe("day");
+               expect(access("order_month__stored")).toBe("private");
+               expect(access("order_day__stored")).toBe("private");
+            }
+         });
+      },
+   },
+];
+
+for (const scenario of scenarios) {
+   describe(scenario.title, () => {
+      let restore: () => void;
+      let fixture: R4Fixture;
+      beforeAll(async () => {
+         restore = installSettings({
+            env: {},
+         }).restore;
+         fixture = await buildScenario({
+            files: scenario.files,
+            seedSql: scenario.seedSql,
+            materialize: true,
+         });
+      });
+      afterAll(async () => {
+         restore();
+         await disposeScenarios();
+      });
+      const get = () => fixture;
+
+      scenario.before(get);
+
+      for (const { name, malloy, groups } of scenario.answered) {
+         it(`answers ${name} ${scenario.answeredPhrase}`, async () => {
+            const run = await fixture.run({
+               name,
+               malloy,
+               givens: { GROUPS: groups },
+            });
+            expect(run.live.length).toBeGreaterThan(0);
+            expect(rowDifference(run.live, run.served)).toBeUndefined();
+            expect(run.servedVia).toBe("served_copy");
+            expect(run.servedFrom).toBe("database");
+         });
+      }
+
+      scenario.between?.(get);
+
+      for (const [name, malloy] of scenario.refused) {
+         it(`refuses ${name}, from the served copy as from live`, async () => {
+            const givens = scenario.refusedGivens;
+            fixture.setBindings([]);
+            let live: Row[] | undefined;
+            const liveError = await failure(async () => {
+               live = (await fixture.runAsIs(malloy, givens)).rows;
+            });
+            expect(live).toBeUndefined();
+            expect(liveError).toBeDefined();
+            expect(liveError).not.toBeInstanceOf(AccessDeniedError);
+            const copy = await failure(async () => {
+               const { runnable, virtualMap } = await fixture
+                  .servedCopy()
+                  .loadQuery(malloy, givens);
+               await (scenario.copyCompile.virtualMap
+                  ? runnable.getSQL({ virtualMap } as never)
+                  : runnable.getSQL());
+            });
+            expect(copy).toBeDefined();
+            if (scenario.copyCompile.error) {
+               expect(String(copy)).toMatch(scenario.copyCompile.error);
+            }
+            fixture.setBindings(fixture.bindings);
+            const served = await failure(() => fixture.runAsIs(malloy, givens));
+            expect(served).toBeDefined();
+            expect(String(served)).not.toMatch(scenario.hiddenValues);
+         });
+      }
+
+      scenario.after?.(get);
+   });
+}

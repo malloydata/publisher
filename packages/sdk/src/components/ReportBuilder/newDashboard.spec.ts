@@ -29,7 +29,7 @@ describe("a new dashboard", () => {
       expect(text).toContain(
          'import { order_items } from "models/storefront.malloy"',
       );
-      expect(text).toContain("layout=grid");
+      expect(text).toContain('layout="grid"');
       expect(text).toContain("} dashboard { columns=12 }");
       const document = await openDocument(text);
       expect(document.title).toBe('Sales "West"');

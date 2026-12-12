@@ -3,13 +3,20 @@
 
 /// <reference types="bun-types" />
 
-import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
+import { createHash } from "crypto";
 import * as fs from "fs/promises";
 import os from "os";
 import path from "path";
 import { pathToFileURL } from "url";
-import { ManifestEntry } from "../types";
-import { fetchManifestEntries, splitManifestEntries } from "./manifest_loader";
+import { logger } from "../../../logger";
+import { ManifestEntry } from "../domain/types";
+import {
+   fetchManifestEntries,
+   isManifestNotFound,
+   ManifestUnusableError,
+   splitManifestEntries,
+} from "./manifest_loader";
 
 describe("fetchManifestEntries", () => {
    let dir: string;
@@ -28,7 +35,7 @@ describe("fetchManifestEntries", () => {
       return file;
    }
 
-   it("maps physicalTableName to the Malloy runtime tableName (colocated entries)", async () => {
+   it("maps physicalTableName to the Malloy runtime tableName (database entries)", async () => {
       const file = await writeManifest({
          builtAt: new Date().toISOString(),
          strict: false,
@@ -42,7 +49,7 @@ describe("fetchManifestEntries", () => {
          },
       });
 
-      const { tableNameManifest, storageEntries } =
+      const { tableNameManifest, extractEntries } =
          await fetchManifestEntries(file);
 
       expect(tableNameManifest).toEqual({
@@ -51,17 +58,17 @@ describe("fetchManifestEntries", () => {
          // table path for that connection's dialect (Package.quoteBoundTableNames).
          b2: { tableName: "schema.daily_mz", connectionName: "bq" },
       });
-      expect(storageEntries).toEqual({});
+      expect(extractEntries).toEqual({});
    });
 
-   it("routes storage= entries (with storageDestinationName) to storageEntries, not the tableName manifest", async () => {
+   it("routes storage= entries (with storageDestinationName) to extractEntries, not the tableName manifest", async () => {
       const schema = [
          { name: "d", type: "DATE" },
          { name: "n", type: "BIGINT" },
       ];
       const file = await writeManifest({
          entries: {
-            // colocated: in-warehouse substitution
+            // database: in-warehouse substitution
             wh: {
                sourceEntityId: "wh",
                physicalTableName: "orders_v1",
@@ -79,7 +86,7 @@ describe("fetchManifestEntries", () => {
          },
       });
 
-      const { tableNameManifest, storageEntries } =
+      const { tableNameManifest, extractEntries } =
          await fetchManifestEntries(file);
 
       // The storage entry must NOT enter the same-connection tableName manifest.
@@ -87,7 +94,7 @@ describe("fetchManifestEntries", () => {
          wh: { tableName: "orders_v1", connectionName: "bq" },
       });
       // …and is preserved as a full entry (schema + sourceName + destination).
-      expect(storageEntries).toEqual({
+      expect(extractEntries).toEqual({
          lake: {
             sourceEntityId: "lake",
             sourceName: "daily_orders",
@@ -99,7 +106,7 @@ describe("fetchManifestEntries", () => {
       });
    });
 
-   it("carries the host-supplied freshness fields verbatim (colocated)", async () => {
+   it("carries the host-supplied freshness fields verbatim (database)", async () => {
       const dataAsOf = "2026-07-07T00:00:00.000Z";
       const file = await writeManifest({
          entries: {
@@ -132,6 +139,78 @@ describe("fetchManifestEntries", () => {
       });
    });
 
+   it("refuses a manifest whose entry carries the retired freshnessFallback fail, rather than read it as another fallback", async () => {
+      const file = await writeManifest({
+         entries: {
+            ok: {
+               sourceEntityId: "ok",
+               physicalTableName: "schema.ok_mz",
+               freshnessFallback: "live",
+            },
+            retired: {
+               sourceEntityId: "retired",
+               physicalTableName: "schema.retired_mz",
+               dataAsOf: "2026-07-07T00:00:00.000Z",
+               freshnessWindowSeconds: 3600,
+               freshnessFallback: "fail",
+            },
+         },
+      });
+      const refused = await fetchManifestEntries(file).then(
+         () => undefined,
+         (error: unknown) => error,
+      );
+      expect(refused).toBeInstanceOf(ManifestUnusableError);
+      expect((refused as ManifestUnusableError).problem).toBe("invalid");
+      expect((refused as Error).message).toContain(
+         '(retired) whose freshnessFallback is "fail", which is not one of "live", "stale_ok" ("fail" is no longer supported)',
+      );
+   });
+
+   it("refuses a manifest whose entry carries a freshnessWindowSeconds that is not a positive whole number", async () => {
+      for (const window of [0, -60, 1.5, "3600"]) {
+         const file = await writeManifest({
+            entries: {
+               odd: {
+                  sourceEntityId: "odd",
+                  physicalTableName: "schema.odd_mz",
+                  freshnessWindowSeconds: window,
+               },
+            },
+         });
+         const refused = await fetchManifestEntries(file).then(
+            () => undefined,
+            (error: unknown) => error,
+         );
+         expect(refused).toBeInstanceOf(ManifestUnusableError);
+         expect((refused as ManifestUnusableError).problem).toBe("invalid");
+         expect((refused as Error).message).toContain(
+            `(odd) whose freshnessWindowSeconds is ${JSON.stringify(window)}, which is not a whole number of seconds greater than zero`,
+         );
+      }
+   });
+
+   it("refuses a manifest whose entry carries any other freshnessFallback outside live and stale_ok", async () => {
+      const file = await writeManifest({
+         entries: {
+            odd: {
+               sourceEntityId: "odd",
+               physicalTableName: "schema.odd_mz",
+               freshnessFallback: "bogus",
+            },
+         },
+      });
+      const refused = await fetchManifestEntries(file).then(
+         () => undefined,
+         (error: unknown) => error,
+      );
+      expect(refused).toBeInstanceOf(ManifestUnusableError);
+      expect((refused as ManifestUnusableError).problem).toBe("invalid");
+      expect((refused as Error).message).toContain(
+         '(odd) whose freshnessFallback is "bogus", which is not one of "live", "stale_ok"',
+      );
+   });
+
    it("reads via a file:// URI", async () => {
       const file = await writeManifest({
          entries: { b1: { sourceEntityId: "b1", physicalTableName: "t1" } },
@@ -157,17 +236,64 @@ describe("fetchManifestEntries", () => {
       expect(tableNameManifest).toEqual({ good: { tableName: "t1" } });
    });
 
+   describe("digest: the sha256 of the bytes as stored", () => {
+      const sha256 = (bytes: Uint8Array) =>
+         createHash("sha256").update(bytes).digest("hex");
+      const json = (builtAt: string) =>
+         JSON.stringify({ builtAt, entries: {} });
+
+      it("hashes the file's bytes, non-ASCII included", async () => {
+         const file = path.join(dir, "manifest.json");
+         const bytes = Buffer.from(json("2026-01-01T00:00:00Z — é ✓"), "utf8");
+         await fs.writeFile(file, bytes);
+         expect((await fetchManifestEntries(file)).digest).toBe(sha256(bytes));
+      });
+
+      it("refuses bytes that are not UTF-8, which a decode would change, rather than bind a digest no host can match", async () => {
+         const file = path.join(dir, "manifest.json");
+         // An invalid byte (0xFF) inside a JSON string: a lenient decode
+         // turns it into U+FFFD, so re-encoding the text gives other bytes.
+         const bytes = Buffer.concat([
+            Buffer.from('{"builtAt":"a', "utf8"),
+            Buffer.from([0xff]),
+            Buffer.from('b","entries":{}}', "utf8"),
+         ]);
+         await fs.writeFile(file, bytes);
+         const refused = await fetchManifestEntries(file).then(
+            () => undefined,
+            (err: unknown) => err,
+         );
+         expect(refused).toBeInstanceOf(ManifestUnusableError);
+         expect((refused as ManifestUnusableError).problem).toBe("invalid");
+      });
+
+      it("reads a manifest that starts with a byte-order mark, its digest covering the mark", async () => {
+         const file = path.join(dir, "manifest.json");
+         const bytes = Buffer.concat([
+            Buffer.from([0xef, 0xbb, 0xbf]),
+            Buffer.from(json("2026-01-01T00:00:00Z"), "utf8"),
+         ]);
+         await fs.writeFile(file, bytes);
+         const fetched = await fetchManifestEntries(file);
+         expect(fetched.tableNameManifest).toEqual({});
+         expect(fetched.digest).toBe(sha256(bytes));
+      });
+   });
+
    it("returns empty maps when there are no entries", async () => {
       const file = await writeManifest({ entries: {} });
       expect(await fetchManifestEntries(file)).toEqual({
          tableNameManifest: {},
-         storageEntries: {},
+         extractEntries: {},
+         digest: createHash("sha256")
+            .update(await fs.readFile(file, "utf8"))
+            .digest("hex"),
       });
 
       const file2 = await writeManifest({});
-      expect(await fetchManifestEntries(file2)).toEqual({
+      expect(await fetchManifestEntries(file2)).toMatchObject({
          tableNameManifest: {},
-         storageEntries: {},
+         extractEntries: {},
       });
    });
 
@@ -180,9 +306,50 @@ describe("fetchManifestEntries", () => {
    });
 
    it("throws when the file does not exist", async () => {
-      await expect(
-         fetchManifestEntries(path.join(dir, "missing.json")),
-      ).rejects.toThrow();
+      const missing = await fetchManifestEntries(
+         path.join(dir, "missing.json"),
+      ).catch((error: unknown) => error);
+      expect(missing).toBeInstanceOf(ManifestUnusableError);
+      expect((missing as ManifestUnusableError).problem).toBe("not_found");
+   });
+
+   it("reads malformed JSON, a non-object, a non-object entries or a directory as invalid", async () => {
+      const bad = path.join(dir, "bad.json");
+      await fs.writeFile(bad, "{ not json", "utf8");
+      const refusals: unknown[] = [
+         await fetchManifestEntries(bad).catch((error: unknown) => error),
+         await fetchManifestEntries(dir).catch((error: unknown) => error),
+      ];
+      for (const contents of [
+         [],
+         "a string",
+         null,
+         { entries: "x" },
+         { entries: [] },
+      ]) {
+         const file = await writeManifest(contents);
+         refusals.push(
+            await fetchManifestEntries(file).catch((error: unknown) => error),
+         );
+      }
+      for (const refused of refusals) {
+         expect(refused).toBeInstanceOf(ManifestUnusableError);
+         expect((refused as ManifestUnusableError).problem).toBe("invalid");
+      }
+   });
+
+   it("reads an object store's 404 as not found, and a refusal as neither", () => {
+      // Classified on the error's shape, as each client throws it.
+      expect(isManifestNotFound({ code: 404 })).toBe(true);
+      expect(isManifestNotFound({ name: "NoSuchKey" })).toBe(true);
+      expect(isManifestNotFound({ name: "NoSuchBucket" })).toBe(true);
+      expect(isManifestNotFound({ $metadata: { httpStatusCode: 404 } })).toBe(
+         true,
+      );
+      expect(isManifestNotFound({ code: 403 })).toBe(false);
+      expect(isManifestNotFound({ name: "AccessDenied" })).toBe(false);
+      expect(isManifestNotFound({ code: "EACCES" })).toBe(false);
+      expect(isManifestNotFound(new Error("Timed out after 1ms"))).toBe(false);
    });
 
    it("rejects a malformed gs:// URI without a key", async () => {
@@ -224,7 +391,7 @@ describe("splitManifestEntries", () => {
 
       expect(Object.keys(split.tableNameManifest)).toEqual(["ok"]);
       expect(
-         split.storageEntries.legacyFailed,
+         split.extractEntries.legacyFailed,
          "a legacy failed entry must not reach a serve binding either",
       ).toBeUndefined();
    });
@@ -251,8 +418,118 @@ describe("splitManifestEntries", () => {
 
       expect(Object.keys(split.tableNameManifest)).toEqual(["ok"]);
       expect(
-         split.storageEntries.nameless,
+         split.extractEntries.nameless,
          "an entry with no table name must not reach a serve binding either",
       ).toBeUndefined();
+   });
+
+   it("logs a skipped entry, unless the split is quiet", () => {
+      const entries = {
+         legacyFailed: {
+            sourceEntityId: "legacyFailed",
+            physicalTableName: "broken_v1",
+            error: "failed",
+         } as unknown as ManifestEntry,
+         nameless: { sourceEntityId: "nameless" } as unknown as ManifestEntry,
+      };
+      const warn = spyOn(logger, "warn");
+      try {
+         const quiet = splitManifestEntries(entries, "test", {
+            quiet: true,
+         });
+         expect(warn.mock.calls.length).toBe(0);
+         const loud = splitManifestEntries(entries, "test");
+         expect(warn.mock.calls.map((c) => String(c[0]))).toEqual([
+            "Manifest entry records a failed source; skipping",
+            "Manifest entry has no physicalTableName; skipping",
+         ]);
+         expect(quiet).toEqual(loud);
+      } finally {
+         warn.mockRestore();
+      }
+   });
+});
+
+describe("splitManifestEntries: table names it cannot read safely", () => {
+   const entry = (physicalTableName: string, storage?: string) =>
+      ({
+         sourceEntityId: "x",
+         sourceName: "s",
+         physicalTableName,
+         connectionName: "duckdb",
+         ...(storage ? { storageDestinationName: storage } : {}),
+      }) as never;
+
+   it("refuses a backslash, quotes that do not parse, or an empty part, on either tier", () => {
+      const split = splitManifestEntries(
+         {
+            a: entry("t\\'; DROP TABLE x --"),
+            b: entry('"s.t'),
+            c: entry('s"x.t'),
+            d: entry("sch\\.t", "lake"),
+            e: entry("a..b"),
+            f: entry(".t"),
+            g: entry("s.", "lake"),
+         },
+         "test",
+      );
+      expect(split.tableNameManifest).toEqual({});
+      expect(split.extractEntries).toEqual({});
+   });
+
+   it("keeps every name a writer sends", () => {
+      const split = splitManifestEntries(
+         {
+            a: entry("analytics.orders__g001__0a1b2c3d"),
+            b: entry("s.t"),
+            c: entry("proj-1.ds.t"),
+            d: entry("it's.t"),
+            // An author's own manifestLocation manifest, or a legacy one.
+            e: entry('"My Schema"."T x"'),
+            f: entry("`proj.ds.t`"),
+         },
+         "test",
+      );
+      expect(Object.keys(split.tableNameManifest).sort()).toEqual([
+         "a",
+         "b",
+         "c",
+         "d",
+         "e",
+         "f",
+      ]);
+   });
+});
+
+describe("splitManifestEntries: an incremental entry's ledger", () => {
+   it("keeps every bound entry's ledger, not only an extension's", () => {
+      // A carried incremental parent that is no extension itself: an
+      // extension over it records which build of its table it read from
+      // this ledger (incremental_upstream.ts), so dropping it costs a reseed.
+      const ledger = {
+         connectionName: "wh",
+         physicalTableName: "ev_t",
+         coveredThrough: "2024-06-01 00:00:00",
+         coveredThroughType: "timestamp",
+         watermark: "ts",
+         strategy: "merge",
+         sourceEntityId: "ev",
+         advancedBy: "run-1",
+         seededBy: "run-1",
+         advances: [],
+      };
+      const split = splitManifestEntries(
+         {
+            ev: {
+               sourceEntityId: "ev",
+               physicalTableName: "ev_t",
+               connectionName: "wh",
+               builtAt: "2024-06-01T00:00:10.000Z",
+               ledger,
+            } as unknown as ManifestEntry,
+         },
+         "test",
+      );
+      expect(split.tableNameManifest.ev?.ledger).toEqual(ledger as never);
    });
 });

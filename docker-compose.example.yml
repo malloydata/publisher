@@ -55,17 +55,19 @@ services:
     # Uncomment to override defaults. See packages/server/README.docker.md
     # for the full env-var table.
     # environment:
-    #   LOG_LEVEL: info
-    #   SHUTDOWN_DRAIN_DURATION_SECONDS: "10"
+    #   PUBLISHER_LOGGING_LEVEL: info
+    #   PUBLISHER_SHUTDOWN_DRAIN_DURATION_SECONDS: "10"
     restart: unless-stopped
     # The first boot clones sample packages from GitHub, which can
     # take ~30s on a slow link; `start_period` keeps the container
-    # marked "starting" (not "unhealthy") during that window.
+    # marked "starting" (not "unhealthy") during that window. The strict
+    # liveness form also fails on a DuckDB connection this server cannot
+    # recover, which a restart brings back.
     healthcheck:
       test:
         [
           "CMD-SHELL",
-          "curl -fs http://localhost:4000/api/v0/status | grep -q '\"operationalState\":\"serving\"' || exit 1",
+          "curl -fs 'http://localhost:4000/health/liveness?strict=true' >/dev/null && curl -fs http://localhost:4000/api/v0/status | grep -Eq '\"operationalState\":\"(serving|throttled)\"' || exit 1",
         ]
       interval: 30s
       timeout: 5s

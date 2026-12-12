@@ -24,8 +24,6 @@ exactly as a long-running server would, before latest rebuilds.
 
 ## Publisher
 
-- PERSIST_STORAGE_MODE: on
-- PUBLISHER_PACKAGE_VERSIONING: on
 
 ## Model anchor/anchor.malloy
 
@@ -40,10 +38,10 @@ source: anchor is orders_pg.sql("SELECT 0 as n")
 
 source: base is orders_pg.sql("SELECT 1 as n")
 
-#@ persist name="summary" storage=lake
+#(materialize) name="summary"
 source: summary is base -> { group_by: n }
 
-#@ persist name="stable" storage=lake
+#(materialize) name="stable"
 source: stable is orders_pg.sql("SELECT 7 as k") -> { group_by: k }
 ```
 
@@ -51,8 +49,8 @@ source: stable is orders_pg.sql("SELECT 7 as k") -> { group_by: k }
 
 1.0.0 is latest, so this builds the shared table from its definition.
 
-expect binding: summary -> lake
-expect binding: stable -> lake
+expect binding: summary -> orders_pg
+expect binding: stable -> orders_pg
 
 ## Version shared@1.1.0
 
@@ -63,10 +61,10 @@ A different definition, now latest.
 
 source: base is orders_pg.sql("SELECT 2 as n")
 
-#@ persist name="summary" storage=lake
+#(materialize) name="summary"
 source: summary is base -> { group_by: n }
 
-#@ persist name="stable" storage=lake
+#(materialize) name="stable"
 source: stable is orders_pg.sql("SELECT 7 as k") -> { group_by: k }
 ```
 
@@ -90,14 +88,14 @@ Expect:
 | - |
 | 1 |
 
-servedFrom: storage
+servedFrom: database
 
 ## Publish
 
 Latest rebuilds the shared table from its own definition.
 
-expect binding: summary -> lake
-expect binding: stable -> lake
+expect binding: summary -> orders_pg
+expect binding: stable -> orders_pg
 
 ## Query latest
 
@@ -111,7 +109,7 @@ Expect:
 | - |
 | 2 |
 
-servedFrom: storage
+servedFrom: database
 
 ## Query older (again, version=1.0.0)
 
@@ -139,4 +137,4 @@ Expect:
 | - |
 | 7 |
 
-servedFrom: storage
+servedFrom: database

@@ -10,13 +10,12 @@ SPDX-License-Identifier: MIT
 
 # A source's dimensions, measures and views are all re-declared over the stored table
 
-A persist source extended with a dimension, a measure, and a view. The serve-shape
-transform must re-emit all three over the materialized table, so querying the view
-and the measure both route to storage.
+A persist source extended with a dimension, a measure, and a view. The served copy
+re-roots the source on its stored table and keeps its `extend` block as the author
+wrote it, so all three read the materialized table, and querying the view and the
+measure both route to the stored table.
 
 ## Publisher
-
-- PERSIST_STORAGE_MODE: on
 
 ## Data orders_pg.d1_orders
 
@@ -34,7 +33,7 @@ and the measure both route to storage.
 
 source: orders is orders_pg.table('public.d1_orders')
 
-#@ persist name="d1_daily" storage=lake
+#@ persist name="d1_daily"
 source: daily_orders is orders -> {
   group_by: order_date
   aggregate:
@@ -53,7 +52,7 @@ source: daily_orders is orders -> {
 
 ## Publish
 
-expect binding: daily_orders -> lake
+expect binding: daily_orders -> orders_pg
 
 ## Query base rollup
 
@@ -70,7 +69,7 @@ Expect:
 
 ## Query re-emitted measure
 
-`max_total` is a measure declared on the persisted source; it must serve over storage.
+`max_total` is a measure declared on the persisted source; it must serve over the stored table.
 
 ```malloy
 run: daily_orders -> { aggregate: mt is max_total }
@@ -84,7 +83,7 @@ Expect:
 
 ## Query re-emitted view
 
-`by_size` is a view on the persisted source; querying it must route to storage.
+`by_size` is a view on the persisted source; querying it must route to the stored table.
 
 ```malloy
 run: daily_orders -> by_size

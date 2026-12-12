@@ -8,7 +8,12 @@
  * overlap (the `models/*?` routes), so keep it.
  */
 
+import { TABLE_INCLUDES } from "../controller/connection.controller";
 import { recordDeprecatedUsage } from "../deprecated_usage_metrics";
+import {
+   liveReloadEventData,
+   type WatchedChange,
+} from "../controller/watch-mode.controller";
 import type { GivenValue } from "@malloydata/malloy";
 import type express from "express";
 import { readBypassAuthorize } from "../authorize_bypass_header";
@@ -18,23 +23,26 @@ import { setPackagePatchDeprecationHeaders } from "../controller/package.control
 import { BadRequestError, ServiceUnavailableError } from "../errors";
 import { setFilterDeprecationHeaders } from "../filter_deprecation";
 import { logger, redactSensitive } from "../logger";
-import {
-   normalizeQueryArray,
-   parseNonNegativeIntParam,
-} from "../query_param_utils";
+import { normalizeQueryArray } from "../query_param_utils";
 import { timeReportRead } from "../report_metrics";
 import {
+   includeParam,
    assertListingTakesNoVersionId,
    booleanParam,
    optionalBooleanParam,
+   createBodyWithVersionId,
    queryVersionRefOf,
    assertNoCollectionReload,
+   assertNoDropTables,
+   limitParam,
+   offsetParam,
    versionRefOf,
 } from "../route_params";
 import { processStorageDestinationsOrThrow } from "../service/connection_config";
-import { registerDeprecatedRoutes } from "./deprecated";
+import { refuseListedDestinationSchema } from "../service/destination_overlap";
 import {
    apiRoute,
+   disconnectSignal,
    legacyErrorBody,
    logRefusal,
    recordGateRefusal,
@@ -90,7 +98,7 @@ function registerStatusAndThemeRoutes(
          // a listed package has always meant one that can serve here, and only a
          // caller that reads `Package.status` can tell the two apart.
          const status = await environmentStore.getStatus({
-            includeLoading: req.query.includeLoading === "true",
+            includeLoading: booleanParam(req, "includeLoading"),
          });
          // The theme rides along to save the SDK a round trip; `{}` means no
          // overrides. Before storage is ready (themeStore.get() throws) it
@@ -183,10 +191,10 @@ function registerWatchModeRoutes(
       }
 
       if (sseConnectionCount >= MAX_SSE_CONNECTIONS) {
-         res.status(503).json({
-            code: 503,
-            message: "Too many live-reload connections; try again shortly.",
-         });
+         const full = new ServiceUnavailableError(
+            "Too many live-reload connections; try again shortly.",
+         );
+         sendRouteError(res, full, logRefusal(req, full));
          return;
       }
       sseConnectionCount++;
@@ -201,12 +209,19 @@ function registerWatchModeRoutes(
       res.flushHeaders();
 
       const watching = watchModeController.isWatching(envName);
-      res.write("event: hello\ndata: connected\n\n");
+      const key = `${envName}/${pkgName}`;
+      // Every event's id is the package's change count after it, so a page
+      // that reconnects can tell whether a change was sent while it had no
+      // stream open.
+      res.write(
+         `event: hello\nid: ${watchModeController.changeCount(key)}\ndata: connected\n\n`,
+      );
       res.write(`event: mode\ndata: ${watching ? "enabled" : "disabled"}\n\n`);
 
-      const key = `${envName}/${pkgName}`;
-      const send = () => {
-         res.write("event: changed\ndata: changed\n\n");
+      const send = (change: WatchedChange) => {
+         res.write(
+            `event: changed\nid: ${watchModeController.changeCount(key)}\ndata: ${liveReloadEventData(change)}\n\n`,
+         );
       };
       watchModeController.events.on(key, send);
       // Keep the connection alive through idle proxies.
@@ -248,7 +263,14 @@ function registerEnvironmentRoutes(
          // Strict here, where the author is waiting (`addEnvironment` is
          // lenient for boot and restore): a destination this body fails to
          // describe must not come back as a 200 that quietly omits it.
-         processStorageDestinationsOrThrow(req.body?.storageDestinations ?? []);
+         const destinations = processStorageDestinationsOrThrow(
+            req.body?.storageDestinations ?? [],
+         );
+         // Before the store does any disk work for an environment this refuses.
+         refuseListedDestinationSchema(
+            Array.isArray(req.body?.connections) ? req.body.connections : [],
+            destinations,
+         );
          const environment = await environmentStore.addEnvironment(req.body);
          return environment.serialize();
       }),
@@ -276,7 +298,12 @@ function registerEnvironmentRoutes(
    app.patch(
       env,
       apiRoute(async (req) => {
-         const environment = await environmentStore.updateEnvironment(req.body);
+         // The environment the URL names, which a gateway authorizes by;
+         // a body naming another is refused (updateEnvironment).
+         const environment = await environmentStore.updateEnvironment(
+            req.params.environmentName,
+            req.body ?? {},
+         );
          return environment.serialize();
       }),
    );
@@ -401,6 +428,30 @@ function registerConnectionRoutes(
                req.params.tablePath,
                packageName(req),
                versionId(req),
+               { include: includeParam(req, TABLE_INCLUDES) },
+            ),
+         ),
+      );
+      // Metadata only, never a row; a stats read may count, and every one
+      // loads a catalog, so it holds a query slot like a query, taken in the
+      // controller once the connection is known.
+      app.get(
+         `${prefix}/schemas/:schemaName/tables/:tablePath/stats`,
+         apiRoute((req, res) =>
+            connectionController.getTableStats(
+               req.params.environmentName,
+               req.params.connectionName,
+               req.params.schemaName,
+               req.params.tablePath,
+               packageName(req),
+               versionId(req),
+               {
+                  identity: accessIdentityOf(req.headers),
+                  signal: disconnectSignal(res),
+                  // Held for the read, from the shared pool.
+                  admit: () =>
+                     querySlots.tryAcquire(req.route?.path ?? req.path),
+               },
             ),
          ),
       );
@@ -429,6 +480,20 @@ function registerConnectionRoutes(
          ),
       );
    };
+   // A proxy's extract describe (service/extracts/proxy_describe.ts): this
+   // server's connection describes an extract query whose origin it is.
+   // Environment-scoped only, as a proxy names an environment's connection.
+   app.post(
+      `${conn}/extractDescribe`,
+      querySlots.middleware,
+      apiRoute((req) =>
+         connectionController.describeExtract(
+            req.params.environmentName,
+            req.params.connectionName,
+            req.body,
+         ),
+      ),
+   );
    bothScopes("/sqlSource", (req, packageName, versionId) =>
       connectionController.getConnectionSqlSource(
          req.params.environmentName,
@@ -486,6 +551,17 @@ function givensParam(
       }
    }
    throw new BadRequestError("givens must be one JSON object");
+}
+
+/** The `skills` query value of a set or workflow read: `full` (the default) or `summary`; any other shape is a 400. */
+function skillsViewParam(req: express.Request): "full" | "summary" {
+   const skills = req.query.skills ?? "full";
+   if (skills !== "full" && skills !== "summary") {
+      throw new BadRequestError(
+         `'skills' must be 'full' or 'summary', got ${JSON.stringify(skills)}.`,
+      );
+   }
+   return skills;
 }
 
 function registerPackageRoutes(
@@ -611,9 +687,6 @@ function registerPackageRoutes(
       }),
    );
 
-   // A skill or agent-skill name can carry a slash (`<skill>/<stem>` for a
-   // reference file), so it is a wildcard rather than a named parameter.
-   // Express has already decoded the wildcard; decoding again throws on a bare %.
    app.get(
       `${pkg}/skills`,
       apiRoute((req) =>
@@ -625,12 +698,12 @@ function registerPackageRoutes(
       ),
    );
    app.get(
-      `${pkg}/skills/*`,
+      `${pkg}/skills/:skillName`,
       apiRoute((req) =>
          skillController.getSkill(
             req.params.environmentName,
             req.params.packageName,
-            wildcardParam(req) ?? "",
+            req.params.skillName,
             versionRefOf(req),
          ),
       ),
@@ -689,9 +762,9 @@ function registerPackageRoutes(
       );
    }
    app.get(
-      `${pkg}/agents`,
+      `${pkg}/workflows`,
       apiRoute((req) =>
-         skillController.listAgents(
+         skillController.listWorkflows(
             req.params.environmentName,
             req.params.packageName,
             versionRefOf(req),
@@ -699,31 +772,49 @@ function registerPackageRoutes(
       ),
    );
    app.get(
-      `${pkg}/agents/:agentName`,
-      apiRoute((req, res) => {
-         const skills = req.query.skills ?? "full";
-         if (skills !== "full" && skills !== "summary") {
-            res.status(400).json({
-               message: `'skills' must be 'full' or 'summary', got ${JSON.stringify(skills)}.`,
-            });
-            return;
-         }
-         return skillController.getAgent(
+      `${pkg}/workflows/:workflowName`,
+      apiRoute((req) =>
+         skillController.getWorkflow(
             req.params.environmentName,
             req.params.packageName,
-            req.params.agentName,
-            skills,
+            req.params.workflowName,
+            skillsViewParam(req),
             versionRefOf(req),
-         );
-      }),
+         ),
+      ),
    );
    app.get(
-      `${pkg}/agents/:agentName/skills/*`,
+      `${pkg}/skill-sets`,
       apiRoute((req) =>
-         skillController.getAgentSkillFile(
+         skillController.listSkillSets(
             req.params.environmentName,
             req.params.packageName,
-            req.params.agentName,
+            versionRefOf(req),
+         ),
+      ),
+   );
+   app.get(
+      `${pkg}/skill-sets/:skillSetName`,
+      apiRoute((req) =>
+         skillController.getSkillSet(
+            req.params.environmentName,
+            req.params.packageName,
+            req.params.skillSetName,
+            skillsViewParam(req),
+            versionRefOf(req),
+         ),
+      ),
+   );
+   // A skill set file path carries slashes, so it is a wildcard rather than a
+   // named parameter. Express has already decoded the wildcard; decoding again
+   // throws on a bare %.
+   app.get(
+      `${pkg}/skill-sets/:skillSetName/skills/*`,
+      apiRoute((req) =>
+         skillController.getSkillSetFile(
+            req.params.environmentName,
+            req.params.packageName,
+            req.params.skillSetName,
             wildcardParam(req) ?? "",
             versionRefOf(req),
          ),
@@ -761,8 +852,6 @@ function registerPackageRoutes(
          ),
       ),
    );
-
-   registerDeprecatedRoutes(app, apiPrefix, environmentStore, querySlots);
 }
 
 function registerQueryRoutes(
@@ -909,7 +998,7 @@ function registerMaterializationRoutes(
             materializationController.createMaterialization(
                req.params.environmentName,
                req.params.packageName,
-               req.body || {},
+               createBodyWithVersionId(req),
             ),
          { status: 201 },
       ),
@@ -921,8 +1010,8 @@ function registerMaterializationRoutes(
             req.params.environmentName,
             req.params.packageName,
             {
-               limit: parseNonNegativeIntParam(req.query.limit),
-               offset: parseNonNegativeIntParam(req.query.offset),
+               limit: limitParam(req),
+               offset: offsetParam(req),
                versionId: versionRefOf(req),
             },
          ),
@@ -943,9 +1032,9 @@ function registerMaterializationRoutes(
       materialization,
       apiRoute((req) => {
          const action = req.query.action;
-         if (action !== "stop") {
+         if (action !== "cancel") {
             throw new BadRequestError(
-               `Unsupported action '${String(action ?? "")}'. Expected 'stop'.`,
+               `Unsupported action '${String(action ?? "")}'. Expected 'cancel'.`,
             );
          }
          return materializationController.stopMaterialization(
@@ -956,15 +1045,80 @@ function registerMaterializationRoutes(
          );
       }),
    );
+   // A guarded drop of one table a run of the package built on one of its
+   // connections; MaterializationService.dropMaterializedTable decides it.
+   // On the package's connections, not under a run: the run's record may be
+   // gone already. No legacy /projects alias.
+   app.delete(
+      `${pkg}/connections/:connectionName/materializedTables/:tableName`,
+      apiRoute(async (req, res) => {
+         const materializationId = req.query.materializationId;
+         if (
+            materializationId !== undefined &&
+            (typeof materializationId !== "string" || materializationId === "")
+         ) {
+            throw new BadRequestError(
+               `Invalid materializationId ${JSON.stringify(materializationId)}: ` +
+                  `expected one run id. Fix: ${req.method} ${req.path}` +
+                  `?materializationId=<id>, or omit it.`,
+            );
+         }
+         await materializationController.dropMaterializedTable(
+            req.params.environmentName,
+            req.params.packageName,
+            req.params.connectionName,
+            req.params.tableName,
+            {
+               ...(materializationId !== undefined
+                  ? { materializationId }
+                  : {}),
+               versionId: versionRefOf(req),
+            },
+         );
+         res.status(204).send();
+      }),
+   );
+   // The same guarded drop for a table in a storage destination (an
+   // extract's generation table); MaterializationService
+   // .dropStorageMaterializedTable decides it.
+   app.delete(
+      `${pkg}/storageDestinations/:destinationName/materializedTables/:tableName`,
+      apiRoute(async (req, res) => {
+         const materializationId = req.query.materializationId;
+         if (
+            materializationId !== undefined &&
+            (typeof materializationId !== "string" || materializationId === "")
+         ) {
+            throw new BadRequestError(
+               `Invalid materializationId ${JSON.stringify(materializationId)}: ` +
+                  `expected one run id. Fix: ${req.method} ${req.path}` +
+                  `?materializationId=<id>, or omit it.`,
+            );
+         }
+         await materializationController.dropStorageMaterializedTable(
+            req.params.environmentName,
+            req.params.packageName,
+            req.params.destinationName,
+            req.params.tableName,
+            {
+               ...(materializationId !== undefined
+                  ? { materializationId }
+                  : {}),
+               versionId: versionRefOf(req),
+            },
+         );
+         res.status(204).send();
+      }),
+   );
    app.delete(
       materialization,
       apiRoute(async (req, res) => {
-         const dropTables = booleanParam(req, "dropTables");
+         assertNoDropTables(req);
          await materializationController.deleteMaterialization(
             req.params.environmentName,
             req.params.packageName,
             req.params.materializationId,
-            { dropTables, versionId: versionRefOf(req) },
+            { versionId: versionRefOf(req) },
          );
          res.status(204).send();
       }),

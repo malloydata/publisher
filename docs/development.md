@@ -12,9 +12,9 @@ SPDX-License-Identifier: MIT
 
 | Tool | Version | Required for |
 | --- | --- | --- |
-| [Bun](https://bun.sh/) | ≥ 1.3.13 | Primary runtime + package manager |
+| [Bun](https://bun.sh/) | ≥ 1.4.4 | Primary runtime + package manager |
 | [Node.js](https://nodejs.org/) | ≥ 20 | DuckDB postinstall scripts and the `npx @malloy-publisher/server` bin shebang |
-| [Python](https://www.python.org/) | ≥ 3.12 | Only if you build the Python client (`packages/python-client`) |
+| [Python](https://www.python.org/) | ≥ 3.12 | Only to run the skills' Python tests (`bun run test:skills-python`) |
 | Java | ≥ 21 (Corretto recommended) | Only if you regenerate API clients via `bun run generate-api-types` |
 
 The repo ships a `.tool-versions` file compatible with [mise](https://mise.jdx.dev/) and
@@ -35,7 +35,7 @@ samples, see [configuration.md](configuration.md#bring-your-own-config).
 > bun run build && bun run start -- --watch-env examples
 > ```
 >
-> (or set `PUBLISHER_WATCH=examples`). Watch mode mounts the packages in place as symlinks, which happens
+> (or set `PUBLISHER_WATCH_ENVIRONMENTS=examples`). Watch mode mounts the packages in place as symlinks, which happens
 > when the environment is first loaded: on a fresh server root, or on any boot with `--init`. If you
 > already started the env without `--watch-env`, its packages were copied into `publisher_data/` and
 > edits to `examples/` will not show up, so run once with both flags together, `--watch-env examples
@@ -115,6 +115,10 @@ registered in a Bun preload. Run them from that package (`cd packages/sdk &&
 bun test`) rather than from the repo root, since Bun reads `bunfig.toml` from
 the working directory. `packages/sdk/test/README.md` covers the patterns.
 
+A change to `get_context` retrieval (`packages/server/src/retrieval/`) is checked by the retrieval
+replay, which compares the whole response of a fixed set of calls with committed snapshots.
+[retrieval-replay.md](retrieval-replay.md) covers running it and re-recording.
+
 `make typecheck` (and the underlying `bun run typecheck`) depends on the SDK's emitted `.d.ts` files,
 which in turn depend on the OpenAPI codegen. On a fresh clone, build first — either with `make build`
 (full SDK + app + server bundle), or with the targeted minimum:
@@ -134,7 +138,22 @@ After that, `bun run typecheck` works on its own as long as the SDK build artifa
 - After editing `api-doc.yaml` → re-run `bun run generate-api-types && bun run build:sdk`.
 - After editing SDK source → re-run `bun run build:sdk`.
 
+## Upgrading Malloy
+
+`bun run upgrade-malloy [VERSION]` moves every `@malloydata/*` dependency to one Malloy release. At
+the end it lists the `MALLOY-GAP` markers; `bun run malloy-gaps` (`node scripts/malloy-gaps.mjs`)
+lists them at any time, each with its file, line and Malloy issue (`unfiled` while none is filed).
+Each marker is a place where Publisher keeps its own copy of something the compiler knows, because
+Malloy has no public API for it yet. When the new release adds the API a marker names, replace the
+site with it and delete the marker. `--summary` gives the counts; `--json` gives one object per
+marker.
+
+Two ratchet specs keep the copies from growing: `malloy_internals_ratchet.spec.ts` counts reads of
+Malloy internals, and `malloy_lexer_ratchet.spec.ts` counts the files that load Publisher's own
+Malloy text readers or declare a tokenizer. Both only shrink: a new site fails, and a removed one
+lowers its count in the same change.
+
 ## Contributing
 
 See [CONTRIBUTING.md](../CONTRIBUTING.md) for committers, the Developer Certificate of Origin
-sign-off, code-review process, and the Python SDK regeneration workflow.
+sign-off, and code-review process.

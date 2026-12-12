@@ -1,10 +1,15 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import {
+   checkDeclaredInputs,
+   undeclaredGivensRefusal,
+} from "../../retrieval/search/declared_inputs";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { registerTool } from "../register_tool";
 import type { EnvironmentCatalog } from "../../service/environment_ports";
 import { InvalidArgumentError } from "../../errors";
+import { compareNamesIgnoringCase, compareText } from "../../compare_text";
 import { buildMalloyUri, classifyToolError } from "../handler_utils";
 import {
    type AccessIdentity,
@@ -17,6 +22,7 @@ import type { TraceMode } from "../../retrieval/search/engine";
 import type { RetrievalService } from "../../retrieval/service";
 import {
    convergedContextShape,
+   exampleValuesError,
    matchesScope,
    resolveRequest,
    type GetContextParams,
@@ -27,10 +33,10 @@ import {
    projectEntity,
    skillsFor,
    toSourceResults,
-   truncationWarning,
    unsupportedTargetWarnings,
 } from "../../retrieval/search/response";
 import type {
+   Entity,
    ListingContext,
    PackageIndex,
    ResolvedRequest,
@@ -50,24 +56,26 @@ import { parseEnvironmentName } from "../../service/identity";
  * Contract rules first, reference last, because a tail-truncating client drops
  * whatever is last. The length budget is pinned in server.protocol.spec.ts.
  */
-const GET_CONTEXT_DESCRIPTION = `Retrieve the entities in a Malloy package most relevant to a plain-English question.
+const GET_CONTEXT_DESCRIPTION = `Find the Malloy entities that answer a plain-English question.
 
 ## Contract rules
 - Use returned names verbatim; never invent one.
-- One target per concept, not a list in one search_text. A source returns only its matched fields, not all of them.
-- No search_targets lists environments, packages, sources or fields. A search needs one package in scopes.
+- One field or concept per target: a list in one search_text is searched as one phrase and finds few.
+- A value the user named goes in example_values on its field's dimension target; a dimensional_value target only when the field is unknown.
+- At most one source target per call.
+- No search_targets lists environments, packages, sources or fields, alphabetically. A search needs one package in scopes; with none, it searches the only one, or lists them and searches nothing.
 - Read warnings and any error/stale field before trusting a number or calling data absent.
-- A source's joins are all listed: empty means none. In an answer, never write a join; tell the user.
-- Read a source's doc before querying: it holds grain and population rules.
-- accessFilter/authorize mean gated; a deny-all source never appears here.
+- Joins are all listed: empty means none. Never write a join in an answer: tell the user.
+- Read a source's doc first: grain and population rules.
+- accessFilter/authorize mean gated; a deny-all source never appears.
 - Empty sources: nothing answered; see unresolved_targets.
 
 ## Parameters
-search_targets: {target_type, search_text}; target_type is source|dimension|measure|view|join|dimensional_value, omitting search_text enumerates that type. dimensional_value: search_text is one value as typed, beside its dimension target; stored strings return in entities[].values (gated sources need givens, as in execute_query). Once its field is known, scope to it (source, entity_name). scopes: {environment, package} + optional model_path, source, entity_name. offset pages results. include_code or a pinned entity_name returns code.
+search_targets: {target_type, search_text, example_values}; no search_text enumerates the type. dimensional_value: one value as typed; stored strings return in entities[].values (gated: givens). scopes: {environment, package} + optional model_path, source, entity_name. user_prompt: the question. offset pages sources, entity_offset a scoped source's fields. include_code or entity_name returns code.
 
 ## Response
-sources[], best first; a source repeats once per model_path resolving it, query any. source_info: resource_id (environment/package/model_path/source) -> execute_query's environmentName/packageName/modelPath/sourceName; docs (… = truncated), one_line_summary, complete joins, givens, accessFilter/authorize, filter_params. entities[] nest under it: name, entity_type, description, data_type, classifications, relationship (fan-out), join_path, aliases, relevance, entity_id, values[] {value, relevance}, matched_targets[].match_reason.
-ranking, returned of total_available sources, next_offset: more pages (35,000 chars each), warnings[], clusters, unresolved_targets. retrieval "indexing": still building, retry soon. Errors carry retrieval_reason ("llm-stage-failed" names retrieval_stage).`;
+sources[], best first; a source repeats per model_path. source_info: resource_id -> execute_query's environmentName/packageName/modelPath/sourceName; docs (… = cut), one_line_summary, complete joins, givens, accessFilter/authorize, filter_params. entities[], matched only: name, entity_type, data_type, classifications, relationship (fan-out), join_path, aliases, entity_id, values[], matched_targets[]. No score: the order is the ranking.
+ranking, returned of total_available, next_offset/next_entity_offset (35,000-char pages), warnings[], clusters, unresolved_targets. retrieval "indexing": retry soon. retrieval_reason: no-credential|provider-error|unavailable|invalid-givens|credential-withheld|vectors-rebuilding|vectors-rebuild-failed.`;
 
 /**
  * An error payload keeps the success shape's empty `sources: []`, so a caller
@@ -137,17 +145,96 @@ async function lockedSourceKeys(
       const modelPath = apiModel.path;
       if (!modelPath) continue;
       const model = pkg.getModel(modelPath);
-      let sources;
+      if (!model) continue;
+      let names: string[];
       try {
-         sources = model?.getSources?.();
+         names = (model.getSources?.() ?? []).flatMap((s) =>
+            s.name ? [s.name] : [],
+         );
       } catch {
          continue;
       }
-      for (const name of lockedForCaller(sources, givens)) {
+      for (const name of await lockedForCaller(model, names, givens)) {
          keys.add(sourceContextKey(modelPath, name));
       }
    }
    return keys;
+}
+
+/**
+ * Which control pages a listing: `offset` (sources) for a source browse,
+ * `entity_offset` (fields) for one source's fields, and none for a field
+ * listing across a package, which is capped. Undefined for a search.
+ */
+function listingPager(
+   request: ResolvedRequest,
+): "offset" | "entity_offset" | "none" | undefined {
+   if (!request.listingOnly) return undefined;
+   if (request.pureSourceListing) return "offset";
+   return request.sourceName ? "entity_offset" : "none";
+}
+
+/**
+ * Why the request's paging control is the wrong one for it, or undefined when
+ * it is right. Each is refused rather than ignored: ignoring it would hand
+ * back page 1 as if it were page 2.
+ */
+function misusedOffset(request: ResolvedRequest): string | undefined {
+   const pager = listingPager(request);
+   const fieldListing = pager === "entity_offset" || pager === "none";
+   if (fieldListing && request.offset > 0) {
+      return pager === "entity_offset"
+         ? "Invalid offset: offset counts sources, and this is a field listing (entity targets with no search_text). Fix: send the previous response's next_entity_offset as entity_offset instead."
+         : "Invalid offset: offset counts sources, and this is a field listing (entity targets with no search_text). Fix: set scopes[].source to list one source's fields, which page with entity_offset.";
+   }
+   if (pager !== "entity_offset" && request.entityOffset > 0) {
+      return pager === "none"
+         ? "Invalid entity_offset: entity_offset pages one source's fields, and this listing spans the package. Fix: set scopes[].source to the source whose fields you want."
+         : "Invalid entity_offset: entity_offset pages one source's fields (dimension, measure, view or join targets with no search_text, scoped to a source). Fix: drop entity_offset; a search or a source listing pages with offset.";
+   }
+   return undefined;
+}
+
+/**
+ * Where an entity falls within its source's listing: the source's own row,
+ * then its own fields, then the members of its record columns
+ * (`delivery.city`), then the fields reached through its joins (record
+ * members of a joined source included).
+ */
+function listingGroup(e: Entity): number {
+   if (e.kind === "source") return 0;
+   if (e.joinPath) return 3;
+   return e.recordPath ? 2 : 1;
+}
+
+/**
+ * The order of every listing: sources alphabetically, ignoring case, and
+ * within each source the groups of listingGroup, each alphabetically,
+ * ignoring case. Ties fall to the case-sensitive name, then the model path,
+ * the kind and the entity id, so the order never depends on the model's
+ * declaration order. A ranked search keeps its own order.
+ */
+function listingOrder(a: Entity, b: Entity): number {
+   return (
+      compareNamesIgnoringCase(a.source ?? "", b.source ?? "") ||
+      compareText(a.modelPath, b.modelPath) ||
+      listingGroup(a) - listingGroup(b) ||
+      compareNamesIgnoringCase(a.name, b.name) ||
+      compareText(a.kind, b.kind) ||
+      compareText(a.id, b.id)
+   );
+}
+
+/**
+ * The order the limit keeps rows in: group by group across every source
+ * (every source's own fields, then every record member, then every joined
+ * field), each group in listing order. A cut therefore always drops a
+ * source's last groups, so each source shows a prefix of its full listing,
+ * and a wide record or join cannot spend the limit before another source's
+ * own fields.
+ */
+function keepOrder(a: Entity, b: Entity): number {
+   return listingGroup(a) - listingGroup(b) || listingOrder(a, b);
 }
 
 /** Tier 3: nothing to rank, so enumerate what the targets name. */
@@ -161,47 +248,44 @@ function runListing(
    const warningsFor = makeWarningsFor(ctx);
    // A drill-down (sourceName set) lists every entity the named source
    // offers, not just the source row the caller already has.
-   // collectEntities pushes a source ahead of its own fields and Array.from
-   // keeps that order, so toSourceResults sees the source before the
-   // entities that nest under it.
-   const matching = Array.from(byId.values()).filter(
+   const cardKey = (e: Entity) => sourceContextKey(e.modelPath, e.source ?? "");
+   const scoped = Array.from(byId.values()).filter(
       (e) =>
          // A scoped source's own row always survives: it becomes the
          // card rather than competing for an entity slot.
          ((sourceName && e.kind === "source" && e.source === sourceName) ||
             request.kinds.has(e.kind)) &&
-         matchesScope(e, request) &&
-         // A source the caller cannot enter spends no slot and is not counted.
-         !droppedSources.has(sourceContextKey(e.modelPath, e.source ?? "")),
+         matchesScope(e, request),
    );
-   // A record's members (`delivery.city`) after everything else, so a wide
-   // record cannot spend the cap before the source's other fields, joins and
-   // views. Every member still follows its source's row.
-   const inScope = [
-      ...matching.filter((e) => !e.recordPath),
-      ...matching.filter((e) => e.recordPath),
-   ];
-   // The limit caps entities; a drill-down's source row becomes the card and
-   // does not spend a slot. Only a pure browse has a stable order, so only it
-   // honours `offset`.
-   const paged = request.pureSourceListing
-      ? inScope.slice(request.offset)
-      : inScope;
-   let entityBudget = request.limit;
-   const capped = paged.filter((e) => {
-      if (sourceName && e.kind === "source") return true;
-      if (entityBudget <= 0) return false;
-      entityBudget -= 1;
-      return true;
-   });
-   /**
-    * Rows the cap spends from: the unit both sides of the truncation warning
-    * are counted in. A scoped source's own row is excluded from both counts,
-    * not subtracted from one, because it may not exist.
-    */
-   const spendable = (rows: typeof inScope) =>
-      sourceName ? rows.filter((e) => e.kind !== "source").length : rows.length;
-   const cappable = spendable(inScope);
+   // A source the caller cannot enter spends no slot and is not counted.
+   const matching = scoped.filter((e) => !droppedSources.has(cardKey(e)));
+   // Which rows a page keeps (keepOrder): every source's own fields, then
+   // its record members, then its joined fields, so a wide record or join
+   // cannot spend the limit before another source's own fields. The rows a
+   // page keeps are then sent in listing order (listingOrder), below.
+   const inScope = matching.sort(keepOrder);
+   // A listing is alphabetical, so it pages: a source browse by `offset`
+   // (sources), one source's fields by `entity_offset` (fields). A field
+   // listing across a package is capped at `limit`, not paged. The order
+   // holds for a loaded package; a reload between pages can shift it. A field
+   // drill-down's source row becomes the card on every page, so it is not a
+   // row to page. In a source browse the source rows are what `offset`
+   // pages, scoped to one source or not.
+   const pager = listingPager(request) ?? "none";
+   const isCard = (e: (typeof inScope)[number]) =>
+      pager !== "offset" && Boolean(sourceName) && e.kind === "source";
+   const pageable = inScope.filter((e) => !isCard(e));
+   const skip =
+      pager === "offset"
+         ? request.offset
+         : pager === "entity_offset"
+           ? request.entityOffset
+           : 0;
+   const page = new Set(pageable.slice(skip, skip + request.limit));
+   const capped = inScope
+      .filter((e) => isCard(e) || page.has(e))
+      .sort(listingOrder);
+   const next = skip + page.size;
    const sources = toSourceResults(
       capped.map((e) => projectEntity(e, environmentName, packageName)),
       sourceContext,
@@ -211,37 +295,55 @@ function runListing(
       request.includeCode,
       droppedSources,
    );
-   // A listing is catalog order, not a ranking: it names the ordering and
-   // omits a score rather than inventing one. Both counts are in cards (one
-   // per model path resolving a source), the unit the payload is made of.
-   const consumed = request.offset + sources.length;
-   // Distinct (model path, source) pairings, so the count stays right even
-   // for an entity whose own source row was filtered out.
-   const cardsInScope = sourceName
-      ? new Set(
-           inScope.map((e) => sourceContextKey(e.modelPath, e.source ?? "")),
-        ).size
-      : inScope.length;
+   // A listing is alphabetical (listingOrder), not a ranking: it names the
+   // ordering and omits a score rather than inventing one. Both counts are in
+   // cards (one per model path resolving a source), the unit the payload is
+   // made of. Distinct (model path, source) pairings, so the count stays
+   // right for a field listing, whose rows are fields, and for an entity
+   // whose own source row was filtered out.
+   const cardsInScope = new Set(
+      inScope.map((e) => sourceContextKey(e.modelPath, e.source ?? "")),
+   ).size;
    const listingEnvelope = {
       ranking: "prominence" as const,
       total_available: cardsInScope,
       returned: sources.length,
-      ...(request.pureSourceListing && consumed < inScope.length
-         ? { next_offset: consumed }
+      ...(next < pageable.length && pager === "offset"
+         ? { next_offset: next }
+         : {}),
+      ...(next < pageable.length && pager === "entity_offset"
+         ? { next_entity_offset: next }
          : {}),
    };
    // The package loaded (a failed load throws from packageIndex), so an
    // empty listing is a curation gap, not an empty database; say so. Not when
    // `kinds` is empty: then every target named an unindexed type and
-   // unsupportedTargetWarnings has already explained it.
-   if (sources.length === 0 && !sourceName && request.kinds.size > 0) {
+   // unsupportedTargetWarnings has already explained it. Counted before
+   // paging, so an offset past the end is not mistaken for one.
+   if (inScope.length === 0 && !sourceName && request.kinds.size > 0) {
+      // A package that publishes sources but none of the kinds asked for (no
+      // named queries, say) is not a curation gap.
+      const publishesSources = Array.from(byId.values()).some(
+         (e) =>
+            e.kind === "source" &&
+            matchesScope(e, request) &&
+            !droppedSources.has(cardKey(e)),
+      );
       return jsonResource(uri, {
          sources,
          ...listingEnvelope,
          ...(ctx.packageInfo ? { package_info: ctx.packageInfo } : {}),
          ...skillsFor(ctx),
          ...warningsFor(
-            "This package loaded but exposes no sources. That is a curation gap, not an empty database: check what the package's index.malloy exports (its export { ... }), and call get_status for load errors and stale packages.",
+            // When the caller's locks hid every source this listing would
+            // have shown, the answer is about access, not a curation gap.
+            // (A deny-all source has no entities here, so it is not counted.)
+            scoped.length > 0 &&
+               scoped.every((e) => pkgIndex.lockedSources?.has(cardKey(e)))
+               ? "No source in this package admits the givens sent: each one's #(authorize) lock refuses them, or reads a #(secure) given that was not sent. Nothing is wrong with the package; send the givens this caller holds."
+               : publishesSources
+                 ? `This package publishes sources but no ${[...request.kinds].join(" or ")} matches. Nothing is wrong with the package: list its sources and their views with a source or view target.`
+                 : "This package loaded but exposes no sources. That is a curation gap, not an empty database: check what the package's index.malloy exports (its export { ... }), and call get_status for load errors and stale packages.",
          ),
       });
    }
@@ -251,9 +353,13 @@ function runListing(
       ...(ctx.packageInfo ? { package_info: ctx.packageInfo } : {}),
       ...skillsFor(ctx),
       ...warningsFor(
-         request.pureSourceListing
-            ? listingPageWarning(sources.length, inScope.length)
-            : truncationWarning(spendable(capped), cappable),
+         listingPageWarning({
+            pager,
+            unit: pager === "offset" ? "sources" : "entities",
+            skipped: skip,
+            returned: page.size,
+            total: pageable.length,
+         }),
       ),
    });
 }
@@ -307,24 +413,18 @@ async function runContextQuery(
       "get-context",
    );
 
-   // A ranked result is held for a while (retrieval/search/pages.ts), so `offset`
-   // resumes it. A listing other than the catalog browse has no order to
-   // resume from.
-   if (
-      resolved.offset > 0 &&
-      resolved.listingOnly &&
-      !resolved.pureSourceListing
-   ) {
-      // Refused rather than ignored: silently ignoring the offset would hand
-      // back page 1 as if it were page 2.
+   // Each listing pages by one control, in one unit: a source browse and a
+   // held ranked result by `offset` (sources), a field listing by
+   // `entity_offset` (rows). The other is refused rather than ignored:
+   // ignoring it would hand back page 1 as if it were page 2.
+   const pagingError = misusedOffset(resolved);
+   if (pagingError) {
       return contextError(
          uri,
          `${environmentName}/${packageName}`,
          // InvalidArgumentError, not a bare Error: an unclassified throw is
          // reported by classifyToolError as an internal fault.
-         new InvalidArgumentError(
-            "Invalid offset: paging works on a ranked search (a target with search_text) and on a pure source listing (every search_target of type `source`, none with search_text). Fix: drop `offset`, or add search_text to a target.",
-         ),
+         new InvalidArgumentError(pagingError),
       );
    }
 
@@ -339,10 +439,15 @@ async function runContextQuery(
    // dropped set is wider. See service/discovery_lock.ts.
    if (resolved.givens) {
       const locked = await lockedSourceKeys(pkgIndex.pkg, resolved.givens);
-      if (locked.size > 0) {
+      // A deny-all source is already dropped, and is not the lock's doing.
+      const byLock = new Set(
+         [...locked].filter((key) => !pkgIndex.droppedSources.has(key)),
+      );
+      if (byLock.size > 0) {
          pkgIndex = {
             ...pkgIndex,
-            droppedSources: new Set([...pkgIndex.droppedSources, ...locked]),
+            droppedSources: new Set([...pkgIndex.droppedSources, ...byLock]),
+            lockedSources: byLock,
          };
       }
    }
@@ -369,8 +474,15 @@ async function runContextQuery(
       if (built.warning) ctx.warnings.push(built.warning);
    }
 
-   // Nothing to rank -> enumerate what the targets name.
-   if (resolved.listingOnly) return runListing(ctx, uri);
+   // Nothing to rank -> enumerate what the targets name. A given no source
+   // in scope declares is refused here as a search refuses it (box 1).
+   if (resolved.listingOnly) {
+      const refusal = undeclaredGivensRefusal(
+         checkDeclaredInputs(resolved, pkgIndex),
+      );
+      if (refusal) return searchResource(uri, refusal);
+      return runListing(ctx, uri);
+   }
 
    return searchResource(
       uri,
@@ -414,6 +526,14 @@ export function registerGetContextTool(
       GET_CONTEXT_DESCRIPTION,
       convergedContextShape,
       async (params: GetContextParams, extra?: RequestExtra) => {
+         const invalidExamples = exampleValuesError(params.search_targets);
+         if (invalidExamples) {
+            return contextError(
+               buildMalloyUri({}, "get-context"),
+               "search_targets",
+               new InvalidArgumentError(invalidExamples),
+            );
+         }
          let level: LevelOutcome;
          try {
             level = await resolveLevel(params, environmentStore);

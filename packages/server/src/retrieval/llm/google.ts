@@ -90,6 +90,7 @@ export class GeminiChat implements RawChat {
       private readonly baseUrl: string,
       private readonly apiKey: string,
       private readonly fetchFn: FetchFn,
+      private readonly extraHeaders: Record<string, string> = {},
    ) {}
 
    async send(req: RawChatRequest): Promise<ChatResult> {
@@ -98,11 +99,12 @@ export class GeminiChat implements RawChat {
          fetchFn: this.fetchFn,
          url,
          headers: { "x-goog-api-key": this.apiKey },
+         extraHeaders: this.extraHeaders,
          body: geminiGenerateBody(req),
          signal: req.signal,
          timeoutMs: req.timeoutMs,
          secrets: [this.apiKey],
-         authHint: "LLM_API_KEY",
+         authHint: "PUBLISHER_RETRIEVAL_LLM_API_KEY",
          what: "Chat request",
       });
       return parseGeminiReply(reply, url);
@@ -116,6 +118,8 @@ export function geminiEmbedChunk(args: {
    apiKey: string;
    dimensions?: number;
    fetchFn: FetchFn;
+   /** Extra request headers; they never replace the client's own. */
+   headers?: Record<string, string>;
 }): EmbedChunkFn {
    const name = bareModelName(args.model);
    const url = `${args.baseUrl}/${GEMINI_API_VERSION}/models/${name}:batchEmbedContents`;
@@ -124,6 +128,7 @@ export function geminiEmbedChunk(args: {
          fetchFn: args.fetchFn,
          url,
          headers: { "x-goog-api-key": args.apiKey },
+         ...(args.headers ? { extraHeaders: args.headers } : {}),
          body: {
             requests: inputs.map((text) => ({
                model: `models/${name}`,
@@ -136,7 +141,7 @@ export function geminiEmbedChunk(args: {
          signal,
          timeoutMs,
          secrets: [args.apiKey],
-         authHint: "EMBEDDING_API_KEY",
+         authHint: "PUBLISHER_RETRIEVAL_EMBEDDING_API_KEY",
          what: "Embedding request",
       })) as { embeddings?: { values?: unknown }[] };
       const embeddings = reply?.embeddings;

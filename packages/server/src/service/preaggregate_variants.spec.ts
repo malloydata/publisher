@@ -1,24 +1,17 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-// `#(preaggregate)` over a real package (materialization v2, phase 4): the build
+// `#(rollup)` over a real package (materialization v2, phase 4): the build
 // plan lists each rollup once however many models import its base (review bug
-// 8), a malformed declaration is refused at publish, a rollup over a stored
+// 8), a malformed declaration fails the load, a rollup over a stored
 // base is planned (#6293), and with the switch off nothing of it runs.
-import {
-   afterAll,
-   afterEach,
-   beforeAll,
-   beforeEach,
-   describe,
-   expect,
-   it,
-} from "bun:test";
+import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import * as fs from "fs/promises";
 import * as os from "os";
 import * as path from "path";
 
 import { formatPublishRejections } from "./publish_checks";
+import { BadRequestError } from "../errors";
 import { Environment } from "./environment";
 import type { Package } from "./package";
 import { parsePackageName } from "./identity";
@@ -26,19 +19,11 @@ import { writePackageFiles } from "../test_helpers/temp_package";
 import { installSettings } from "../test_helpers/settings_env";
 import { tempBuildPlanPackages } from "../test_helpers/incremental_test_harness";
 import { usePackageLoadPool } from "../test_helpers/temp_package";
-import { compilePackageBuildPlan } from "./materialization/plan/build_plan_compile";
 
 const buildPlanPackages = tempBuildPlanPackages();
 
 // The switch is on for the whole file, set before this file's load worker
 // starts: a worker keeps the settings it started with.
-let fileSettings: (() => void) | undefined;
-beforeAll(() => {
-   fileSettings = installSettings({
-      env: { PUBLISHER_MATERIALIZE: "true", PERSIST_STORAGE_MODE: "on" },
-   }).restore;
-});
-afterAll(() => fileSettings?.());
 
 let rootDir: string;
 let envPath: string;
@@ -57,12 +42,9 @@ afterEach(async () => {
    await fs.rm(rootDir, { recursive: true, force: true }).catch(() => {});
 });
 
-function switchOn(on: boolean): void {
+function switchOn(_on: boolean): void {
    restore = installSettings({
-      env: {
-         PUBLISHER_MATERIALIZE: on ? "true" : "false",
-         PERSIST_STORAGE_MODE: "on",
-      },
+      env: {},
    }).restore;
 }
 
@@ -78,20 +60,20 @@ async function loadPackage(files: Record<string, string>): Promise<Package> {
 const ORDERS = `source: orders is duckdb.sql("""
   SELECT * FROM (VALUES (10, 'A', 'x'), (20, 'B', 'y')) AS t(amount, category, region)
 """) extend {
-  #(preaggregate) grain=["category"]
+  #(rollup) grain=["category"]
   measure: total is amount.sum()
-  #(preaggregate) grain=["category"]
+  #(rollup) grain=["category"]
   measure: n is count()
 }
 `;
 
 function rollups(pkg: Package) {
    return Object.entries(pkg.getBuildPlan()?.sources ?? {}).filter(
-      ([, s]) => s.origin === "preaggregate",
+      ([, s]) => s.origin === "rollup",
    );
 }
 
-describe("#(preaggregate) in a package", () => {
+describe("#(rollup) in a package", () => {
    usePackageLoadPool();
    it(
       "lists a rollup once, under its declaring model, however many models import its base",
@@ -117,17 +99,17 @@ describe("#(preaggregate) in a package", () => {
    );
 
    it(
-      "plans a storage= rollup over a storage= base instead of leaving it out (#6293)",
+      "plans a rollup over a stored base instead of leaving it out (#6293)",
       async () => {
          switchOn(true);
          const pkg = await loadPackage({
             "m.malloy": `##! experimental.persistence
-#@ persist storage="lake"
+#@ persist
 source: daily is duckdb.sql("SELECT 10 AS amount, 'A' AS category") -> {
   group_by: category
   aggregate: amount_sum is amount.sum()
 } extend {
-  #(preaggregate) grain=["category"] storage="lake"
+  #(rollup) grain=["category"]
   measure: total is amount_sum.sum()
 }
 `,
@@ -144,24 +126,26 @@ source: daily is duckdb.sql("SELECT 10 AS amount, 'A' AS category") -> {
    );
 
    it(
-      "refuses a malformed declaration at publish, and warns at load",
+      "fails the load for an invalid declaration, with its code",
       async () => {
          switchOn(true);
-         const pkg = await loadPackage({
-            "m.malloy": `source: orders is duckdb.sql("SELECT 10 AS amount, 'A' AS category") extend {
-  #(preaggregate) grain=["category"]
+         let error: unknown;
+         try {
+            await loadPackage({
+               "m.malloy": `source: orders is duckdb.sql("SELECT 10 AS amount, 'A' AS category") extend {
+  #(rollup) grain=["category"]
   measure: average is amount.avg()
 }
 `,
-         });
-         expect(rollups(pkg)).toEqual([]);
-         const warning = pkg
-            .annotationFindingWarnings()
-            .find((w) => w.code === "preaggregate-not-mergeable");
-         expect(warning?.severity).toBe("error");
-         expect(formatPublishRejections(pkg)).toContain(
+            });
+         } catch (e) {
+            error = e;
+         }
+         expect(error).toBeInstanceOf(BadRequestError);
+         expect((error as Error).message).toContain(
             "its partials cannot be merged",
          );
+         expect((error as Error).message).toContain("[rollup-not-mergeable]");
       },
       { timeout: 60000 },
    );
@@ -174,7 +158,7 @@ source: daily is duckdb.sql("SELECT 10 AS amount, 'A' AS category") -> {
             "m.malloy": `source: carriers is duckdb.sql("SELECT 'A' AS code, 3 AS fleet") extend { primary_key: code }
 source: orders is duckdb.sql("SELECT 10 AS amount, 'A' AS category, 'A' AS carrier") extend {
   join_one: carriers with carrier
-  #(preaggregate) grain=["category"]
+  #(rollup) grain=["category"]
   measure: fleet is carriers.fleet.sum()
 }
 `,
@@ -182,27 +166,14 @@ source: orders is duckdb.sql("SELECT 10 AS amount, 'A' AS category, 'A' AS carri
          expect(rollups(pkg)).toEqual([]);
          const warning = pkg
             .annotationFindingWarnings()
-            .find((w) => w.code === "preaggregate-join-level");
+            .find((w) => w.code === "rollup-not-built");
          expect(warning?.severity).toBe("warn");
+         expect(
+            Object.values(pkg.getBuildPlan()?.refusedSources ?? {}).map(
+               (r) => r.reason,
+            ),
+         ).toEqual(["join_not_in_grain"]);
          expect(formatPublishRejections(pkg)).toBeUndefined();
-      },
-      { timeout: 60000 },
-   );
-
-   it(
-      "does nothing with the switch off, and says #(preaggregate) is not read",
-      async () => {
-         switchOn(false);
-         // Compiled on this thread: a load worker already running keeps the
-         // settings it started with.
-         const plan = await compilePackageBuildPlan(
-            await buildPlanPackages.create({ "orders.malloy": ORDERS }),
-         );
-         expect(Object.keys(plan.preaggregatePlans ?? {})).toEqual([]);
-         const pkg = await loadPackage({ "orders.malloy": ORDERS });
-         expect(pkg.annotationFindingWarnings().map((w) => w.code)).toContain(
-            "annotation-near-miss",
-         );
       },
       { timeout: 60000 },
    );

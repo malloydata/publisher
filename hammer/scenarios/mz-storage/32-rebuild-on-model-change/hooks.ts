@@ -9,8 +9,8 @@ import type { HookApi } from "../../../lib/scenario_md";
 import type { Assert } from "../../framework";
 
 export async function captureEid1(api: HookApi, assert: Assert): Promise<void> {
-   const on = await api.use("on");
-   const eid = (await on.sourceEntityIds("rmc"))["daily"];
+   const rest = await api.use();
+   const eid = (await rest.sourceEntityIds("rmc"))["daily"];
    api.state.eid1 = eid;
    assert.ok("v1 has a content address", !!eid, JSON.stringify(eid));
 }
@@ -19,8 +19,8 @@ export async function assertEidChanged(
    api: HookApi,
    assert: Assert,
 ): Promise<void> {
-   const on = await api.use("on");
-   const eid2 = (await on.sourceEntityIds("rmc"))["daily"];
+   const rest = await api.use();
+   const eid2 = (await rest.sourceEntityIds("rmc"))["daily"];
    assert.ne(
       "model change ⇒ new content address (not skip-if-unchanged)",
       eid2,

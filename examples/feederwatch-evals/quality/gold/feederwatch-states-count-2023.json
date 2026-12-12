@@ -1,0 +1,21 @@
+{
+ "qid": "feederwatch-states-count-2023",
+ "truthQuery": "run: t_observations -> { where: PROJ_PERIOD_ID = 'PFW_2024'; aggregate: value is count(SUBNATIONAL1_CODE) }",
+ "verifyQuery": "run: t_observations -> { where: PROJ_PERIOD_ID = 'PFW_2024' and SUBNATIONAL1_CODE is not null; group_by: SUBNATIONAL1_CODE } -> { aggregate: value is count() }",
+ "truthRows": [
+  {
+   "value": 65
+  }
+ ],
+ "verifyRows": [
+  {
+   "value": 65
+  }
+ ],
+ "agreement": {
+  "agree": true,
+  "note": "agree on value"
+ },
+ "derivedAt": "2026-12-08",
+ "truthPackage": "feederwatch-truth"
+}

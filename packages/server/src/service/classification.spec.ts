@@ -5,7 +5,7 @@
  * `#(classification) <class>` on a field, and the two package warnings it
  * drives: `classification-coverage` on a published source with unclassified
  * fields once any field in the package carries a class, and
- * `classification-malformed` on an annotation that names no single class.
+ * `classification-unread` on an annotation that names no single class.
  * Drives `Package.create` on the worker path, as the other warnings specs do.
  */
 import { DuckDBConnection } from "@malloydata/db-duckdb";
@@ -26,11 +26,11 @@ import {
    PackageLoadPool,
    __setPackageLoadPoolForTests,
 } from "../package_load/package_load_pool";
-import { BadRequestError } from "../errors";
+import { BadRequestError, internalErrorToHttpError } from "../errors";
 import {
    CLASSIFICATION_COVERAGE,
    CLASSIFICATION_DOWNGRADE,
-   CLASSIFICATION_MALFORMED,
+   CLASSIFICATION_UNREAD,
    isClassificationLine,
    readCarries,
    readClassification,
@@ -392,7 +392,7 @@ source: totals is ${ROWS} extend {
       const found = await warnings();
       expect(found).toHaveLength(1);
       expect(found[0]).toMatchObject({
-         code: CLASSIFICATION_MALFORMED,
+         code: CLASSIFICATION_UNREAD,
          model: "orders.malloy",
          subject: "orders",
          severity: "warn",
@@ -415,7 +415,7 @@ source: totals is ${ROWS} extend {
       const found = await warnings();
       expect(found).toHaveLength(1);
       expect(found[0]).toMatchObject({
-         code: CLASSIFICATION_MALFORMED,
+         code: CLASSIFICATION_UNREAD,
          subject: "orders",
       });
       expect(found[0].message).toContain("2 malformed");
@@ -487,6 +487,11 @@ source: orders is ${ROWS} include { internal: id, region, ssn, amount } extend {
          await warnings();
       } catch (error) {
          expect(error).toBeInstanceOf(BadRequestError);
+         // A load check's refusal, not a compile error: publish and reload
+         // answer 400 (docs/classification.md), where a compile error is 424.
+         expect(
+            internalErrorToHttpError(error as Error, { log: false }).status,
+         ).toBe(400);
          return (error as Error).message;
       }
       throw new Error(
@@ -527,6 +532,33 @@ export { research }
       );
       expect(message).not.toContain("exposes spend");
       expect(message).not.toContain("exposes area");
+   });
+
+   it("enforces #(carries) over a class, or a list, written in a spaced or cased spelling", async () => {
+      for (const [classified, carries] of [
+         ['#( classification ) "pii.direct_identifier"', '#(carries) ["none"]'],
+         ['#(Classification) "pii.direct_identifier"', '#(carries) ["none"]'],
+         ['#(classification) "pii.direct_identifier"', '#( carries ) ["none"]'],
+      ]) {
+         write(
+            "orders.malloy",
+            `##! experimental.access_modifiers
+${carries}
+source: orders is ${ROWS} include { internal: id, region, ssn, amount } extend {
+   ${classified}
+   dimension: social is ssn
+}
+`,
+         );
+         const message = await loadError();
+         expect({ classified, carries, refused: message }).toMatchObject({
+            classified,
+            carries,
+            refused: expect.stringContaining(
+               "carries [none] but exposes social, classified pii.direct_identifier",
+            ),
+         });
+      }
    });
 
    it("refuses the load when a #(carries) surface exposes an unclassified field", async () => {
@@ -1620,7 +1652,7 @@ export { s0 }
 `,
       );
       expect(
-         (await warnings()).filter((w) => w.code === CLASSIFICATION_MALFORMED),
+         (await warnings()).filter((w) => w.code === CLASSIFICATION_UNREAD),
       ).toEqual([]);
    });
 

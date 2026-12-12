@@ -2,13 +2,16 @@
 // SPDX-License-Identifier: MIT
 
 import { afterEach, describe, expect, it } from "bun:test";
+import { randomUUID } from "node:crypto";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import { INTERRUPTED_RUN_ERROR, StorageManager } from "./StorageManager";
-import { ResourceRepository } from "./DatabaseInterface";
+import { StorageManager } from "./StorageManager";
+import { INTERRUPTED_RUN_ERROR, ResourceRepository } from "./DatabaseInterface";
 import { DuckDBConnection } from "./duckdb/DuckDBConnection";
+import { createRunLeasePolicy } from "./duckdb/run_lease";
 import { initializeSchema } from "./duckdb/schema";
+import { forgetMigrationLedger } from "../test_helpers/pre_ledger_store";
 
 /**
  * Characterizes the persistence layer end to end against a real in-memory
@@ -102,7 +105,12 @@ describe("StorageManager settles the runs a previous process left unsettled", ()
 
    /** A store on disk, so a second StorageManager is a restart over it. */
    async function open(file: string): Promise<StorageManager> {
-      const sm = new StorageManager({ type: "duckdb", duckdb: { path: file } });
+      // Each open is its own boot, as a restart is: a run left by another
+      // boot of this pid is one nothing will settle.
+      const sm = new StorageManager(
+         { type: "duckdb", duckdb: { path: file } },
+         { policy: createRunLeasePolicy({ bootId: randomUUID() }) },
+      );
       managers.push(sm);
       await sm.initialize();
       return sm;
@@ -524,6 +532,7 @@ describe("initializeSchema", () => {
          `INSERT INTO materializations (id, environment_id, package_name, status, created_at, updated_at)
           VALUES ('m', 'e', 'p', 'FAILED', now(), now())`,
       );
+      await forgetMigrationLedger(db);
       await initializeSchema(db);
       expect(await columnNames(db, "materializations")).toContain("manifest");
       expect(await db.all("SELECT * FROM materializations")).toHaveLength(1);

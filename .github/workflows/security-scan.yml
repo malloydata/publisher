@@ -6,7 +6,7 @@ name: Security Scan
 # Trivy filesystem + config + secret scans of the source tree.
 #
 # - `vulns` job: scans the working tree for language-package CVEs in lockfiles
-#   (bun.lock, package-lock.json, pyproject.toml, etc.). Uploads results as SARIF
+#   (bun.lock, package-lock.json, etc.). Uploads results as SARIF
 #   to the Code Scanning UI.
 # - `config` job: scans the Dockerfiles for security misconfigurations. Trivy's
 #   misconfiguration scanner has no GitHub Actions support, so the workflows are
@@ -65,7 +65,7 @@ concurrency:
 jobs:
   vulns:
     name: Trivy filesystem scan (vulnerabilities)
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.CREDIBLE_RUNNERS == 'true' && 'credible-ubuntu-24.04' || 'ubuntu-latest' }}
     timeout-minutes: 30
     steps:
       - name: Checkout
@@ -129,7 +129,7 @@ jobs:
 
   config:
     name: Trivy config scan (Dockerfiles)
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.CREDIBLE_RUNNERS == 'true' && 'credible-ubuntu-24.04' || 'ubuntu-latest' }}
     timeout-minutes: 20
     steps:
       - name: Checkout
@@ -173,7 +173,7 @@ jobs:
 
   secret-scan:
     name: Trivy secret scan
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.CREDIBLE_RUNNERS == 'true' && 'credible-ubuntu-24.04' || 'ubuntu-latest' }}
     timeout-minutes: 20
     steps:
       # Working-tree scan only. Trivy's `fs` secret scanner reads files on disk, not

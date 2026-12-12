@@ -5,6 +5,8 @@ import { useQuery } from "@tanstack/react-query";
 import type * as Malloy from "@malloydata/malloy-interfaces";
 import { extractCompiledModelGivens, type GivenInfo } from "./modelGivens";
 import { extractSourceAccess, type SourceAccess } from "./sourceAccess";
+import { blockNoteCloser } from "../../utils/annotationRoute";
+import { closesBlock } from "../../utils/malloyText";
 import { getModelDocString } from "./docAnnotations";
 import { useServer } from "../ServerProvider";
 
@@ -83,11 +85,28 @@ export function modelDocOf(
       }
    }
    if (!sourceText) return undefined;
-   const lines = sourceText
-      .split("\n")
-      .filter((line) => /^##(\(doc\)|")/.test(line.trim()))
-      .map((value) => ({ value }));
-   return getModelDocString(lines);
+   const lines = sourceText.split("\n");
+   const notes: { value: string }[] = [];
+   for (let i = 0; i < lines.length; i++) {
+      if (!lines[i].trim().startsWith("##")) continue;
+      // A block note is one annotation: its lines up to its closer, as
+      // Malloy's annotation value holds it.
+      // The closer sits at the opener's own column, as Malloy's lexer reads it.
+      let end = i + 1;
+      const closer = blockNoteCloser(lines[i]);
+      const column = lines[i].length - lines[i].trimStart().length;
+      const block = closer !== undefined;
+      while (
+         closer &&
+         end < lines.length &&
+         !closesBlock(lines[end], column, closer)
+      )
+         end += 1;
+      notes.push({ value: lines.slice(i, end).join("\n") });
+      // Past the block's closer, or on to the next line.
+      i = block ? end : end - 1;
+   }
+   return getModelDocString(notes);
 }
 
 /**
@@ -102,6 +121,7 @@ export async function fetchCompiledModel(
    modelPath: string,
    versionId?: string,
    includeHiddenFilesAndSources?: boolean,
+   signal?: AbortSignal,
 ): Promise<CompiledModelData> {
    const response = await apiClients.models.getModel(
       projectName,
@@ -109,6 +129,8 @@ export async function fetchCompiledModel(
       modelPath,
       versionId,
       includeHiddenFilesAndSources,
+      undefined,
+      { signal },
    );
    const sourceText = readSourceText(response.data);
    return {
@@ -131,8 +153,9 @@ function readSourceText(data: unknown): string | undefined {
 }
 
 /**
- * The viewer's cache key for a compiled model, for a host that reads the same
- * model (and shares the one compile), or refreshes it after a republish.
+ * The start of the viewer's cache key for a compiled model, for a host that
+ * refreshes it after a republish: the viewer ends the key with the server
+ * (see {@link compiledModelQuery}), so invalidate by it as a prefix.
  * A hidden file's read is its own entry: the curated read's 404 must never be
  * served in its place, nor its text to a reader who can't edit the package.
  */
@@ -157,9 +180,13 @@ export function modelQueryKey(
  * A compiled model's query: its one cache key and fetch, for every reader of a
  * compiled model. Compiling is server work, so
  * a pinned version — which can't change — is kept for the page's life; `latest`
- * goes stale like any other read.
+ * goes stale like any other read. The key ends with the server, as the
+ * viewer's other reads do: the query client is shared, so a host that moves
+ * to another server must not be served the first one's model. A key from
+ * {@link modelQueryKey} is its prefix, so invalidating by it still matches.
  */
 export function compiledModelQuery(
+   server: string,
    apiClients: ReturnType<typeof useServer>["apiClients"],
    projectName: string,
    packageName: string,
@@ -168,14 +195,18 @@ export function compiledModelQuery(
    includeHiddenFilesAndSources = false,
 ) {
    return {
-      queryKey: modelQueryKey(
-         projectName,
-         packageName,
-         modelPath,
-         versionId,
-         includeHiddenFilesAndSources,
-      ),
-      queryFn: () =>
+      queryKey: [
+         ...modelQueryKey(
+            projectName,
+            packageName,
+            modelPath,
+            versionId,
+            includeHiddenFilesAndSources,
+         ),
+         server,
+      ],
+      // The signal cancels a read a key change or an unmount has abandoned.
+      queryFn: ({ signal }: { signal?: AbortSignal }) =>
          fetchCompiledModel(
             apiClients,
             projectName,
@@ -183,6 +214,7 @@ export function compiledModelQuery(
             modelPath,
             versionId,
             includeHiddenFilesAndSources,
+            signal,
          ),
       ...(versionId && versionId !== "latest" ? { staleTime: Infinity } : {}),
    };
@@ -206,10 +238,11 @@ export function useModelSources(
     *  edit the package; anyone else is refused. */
    includeHiddenFilesAndSources = false,
 ) {
-   const { apiClients } = useServer();
+   const { server, apiClients } = useServer();
 
    const query = useQuery({
       ...compiledModelQuery(
+         server,
          apiClients,
          projectName,
          packageName,
@@ -229,7 +262,9 @@ export function useModelSources(
       modelDoc: query.data?.modelDoc,
       hasImports: query.data?.hasImports ?? false,
       isLoading: query.isLoading,
-      isError: query.isError,
+      // Only a failure with nothing loaded: a background refetch that fails
+      // keeps the model already shown, as every other page does.
+      isLoadingError: query.isLoadingError,
       error: query.error as Error | null,
       // Exposed so the model pane's failure can offer a Retry: it replaces the
       // whole surface, which guide §6a says owns its error and its way out.

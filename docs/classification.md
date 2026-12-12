@@ -53,10 +53,10 @@ permits, is the policy's to say and a review's to check. A dotted path is the co
 
 The content after the route is read by Malloy's own tag parser, so a malformed value is a parse
 error with its reason, never a silent split: an unquoted class (`#(classification) phi.clinical`),
-a space-delimited list, or a list missing a comma warns `classification-malformed` and names the
+a space-delimited list, or a list missing a comma warns `classification-unread` and names the
 form to write. Write the value after the route, not inside it: Malloy ends an annotation's route at
-the first whitespace, so `#(classification "phi.clinical")` compiles with a `malformed-route`
-warning and declares nothing.
+the first whitespace, so `#(classification "phi.clinical")` declares nothing: the compile warns
+`malformed-route` and the package load warns `annotation-malformed-route`.
 
 ## Lineage: a derived field takes the class of what it reads
 
@@ -120,12 +120,18 @@ own declaration replaces it.
 **What refuses and what warns.** These two annotations add to a package and change nothing about
 the ones already there. Only `#(carries)` refuses, and only for what a query or a source can reach:
 a leak from a carried source, or a read of one that Publisher cannot complete. `#(classification)`
-labels and warns (`classification-malformed`, `classification-downgrade`,
+labels and warns (`classification-unread`, `classification-downgrade`,
 `classification-coverage`). `#(authorize)`, `#(access_filter)` and givens load exactly as in 0.11.2,
 with one added `join-bypass` warning when an author join reaches a stricter gate than the entry
 source's (see [Gates are edge controls](authorize.md#gates-are-edge-controls)). Publisher refuses
 a join bypass in no package, including one that declares `#(carries)`; the hard stop is a
 [compliance review](compliance-review.md) run in CI, which fails on each `join-bypass` warning.
+
+| Code | Severity | Means |
+|---|---|---|
+| `classification-unread` | warn | A `#(classification)` line with no class, unquoted, or that does not parse; the field reads as declaring nothing, so it carries only what it infers from the fields it reads. |
+| `classification-downgrade` | warn | A field declares a lower class than the fields it reads. |
+| `classification-coverage` | warn | A published source has a dimension or measure with no class while some field in the package has one. |
 
 **A leak refuses the package load.** When a dimension, measure or view reachable from a
 `#(carries)` source, its own, inherited, inferred, or reached through a join, carries any class not
@@ -159,8 +165,10 @@ from the source, derive one of a class the source carries and declare it, or add
 An unclassified field on a `#(carries)` source is a leak too, since it has no class to be on
 the list; on such a source every field must be classified. A `#(carries)` that names nothing is
 refused rather than enforced, because it would make every field a leak. A refused load is a 400
-on publish and reload, and the package is absent from `list_packages` and reported in
-`get_status`'s `loadErrors` with the message, like any other load failure.
+on publish and reload (a compile error is a 424; this is not one), reported in `get_status`'s
+`loadErrors` with the message, like any other load failure. On a first load the package is then
+absent from `list_packages`. On a reload of a package already serving, it stays listed and keeps
+serving the model it loaded before, and its `loadErrors` entry carries `stale: true`.
 
 ## The classification summary
 
@@ -217,9 +225,15 @@ in the review's control register, where a check proves it.
   in `GET …/packages/{pkg}` `warnings` and so in `get_status`. The point is the one an access
   policy makes: anything unclassified is data the policy has nothing to say about.
 - **A malformed note warns.** A `#(classification)` line with no class, unquoted, or that does
-  not parse warns `classification-malformed` with the fix, whether or not coverage is in force;
+  not parse warns `classification-unread` with the fix, whether or not coverage is in force;
   the usable lines beside it still count. A source gets one such warning however many of its
-  fields are malformed, naming up to twelve of them and counting the rest.
+  fields are malformed, naming up to twelve of them and counting the rest. It only warns, never
+  refuses: the field reads as declaring nothing, so it carries the classes it infers from the
+  fields it reads, as any field without a note does. With none to infer, it is unclassified:
+  coverage names it, and a source whose `#(carries)` reaches it has a leak, which refuses the load
+  as for any unclassified field. A
+  malformed `#(carries)` is stricter: it still counts as declared, so a query that reads past it
+  is refused.
 
 ## The ceiling is checked per query
 
@@ -254,6 +268,10 @@ source research carries [none, phi.clinical]; this query reads x, which is class
   is held to the list like the first stage's, against what the stage before it returned. A
   `compose(…)` source is held to the ceiling of the member Malloy resolved for the query as well as
   its own.
+- A query on an array (`items -> { aggregate: t is price.sum() }`) reads the array, with its
+  class, and the fields of its elements under it (`items.price`). A join written inside one reads
+  a source no check here can follow, so a model that declares `#(carries)` or `#(classification)`
+  refuses it, at load and per query.
 - What counts as a read: every field the query selects, aggregates, groups, filters, nests or
   indexes on, a field a caller's `extend:` adds with the classes of what it reads, and each
   reference in the `on` of a join the caller writes. An `internal:` field is not exempt here; it
@@ -265,13 +283,11 @@ source research carries [none, phi.clinical]; this query reads x, which is class
 - A source with no `#(carries)` is not checked, and neither is a request carrying the
   data-management bypass.
 - The check reads the compile that answers. A query answered from a materialized source's
-  stored table through the served copy ([materialization](materialization.md#the-served-copy-in-development-publisher_materialize))
+  stored table through the served copy ([materialization](materialization.md#the-served-copy-materialization-v2))
   is checked on the served copy's own compile, which is your text re-rooted on the stored
   tables with every `#(classification)` and `#(carries)` kept, and on the live compile as well
-  whenever that compiles. This is what lets a clean query through a join between sources on
-  two connections be served once both sides are stored: such a model loads live with that join
-  left out, so the query does not compile live. Anything the served copy's compile cannot show
-  is refused, and a served answer that falls back to live is checked against live.
+  whenever that compiles. Anything the served copy's compile cannot show is refused, and a
+  served answer that falls back to live is checked against live.
 
 This is breaking for a query that reads past a `#(carries)` source's list, which 0.12.0 served.
 
@@ -294,6 +310,9 @@ Both follow what a caller can reach, not what a file declares:
   is never reachable. A caller's own query can re-expose an `internal:` field through `extend`, so
   `#(carries)` is enforced again per query, on what the query reads: classify any `internal:` field a
   caller could read (see [The ceiling is checked per query](#the-ceiling-is-checked-per-query)).
+  Since `#(carries)` holds what a caller can reach, a hidden column of a class the list leaves out
+  may be stored in a materialized table, where anyone with direct access to the warehouse can read
+  it.
 - A source locked with `#(authorize) false` publishes nothing a caller can read, so coverage does
   not report its own fields (its fields reached through a join from an open source are). A
   `#(carries)` on it is still enforced.
@@ -301,7 +320,11 @@ Both follow what a caller can reach, not what a file declares:
   fields it reads. A join names a relationship and is not classified.
 - A record or array dimension is a field. One built by an expression (`{ v is ssn }`, `[ssn]`)
   carries what the expression reads, and each of its parts carries the same. A struct column is
-  charged the union of its parts. A part that cannot be resolved fails closed.
+  charged the union of its parts, and a part of a classified record or array column
+  (`purchases.ssn`, under `#(classification) "phi.direct_identifier" rename: purchases is items`)
+  carries the classes of the nearest column around it that declares some, read directly or inside
+  a query on the array (`purchases -> { select: ssn }`). A read of the whole column lists only the
+  column. A part that cannot be resolved fails closed.
 
 ## Known gaps
 

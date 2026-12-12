@@ -12,59 +12,38 @@ SPDX-License-Identifier: MIT
 
 The settings registry reads every boolean setting with one reader: `true/false`,
 `1/0`, `yes/no` and `on/off`, in any case (docs/configuration.md). This holds it
-end to end, on a setting fixed at process start: `PERSIST_COLLISION_ENFORCE`
-spelled `Yes` makes a publisher refuse a colliding publish, and spelled `OFF`
-leaves it warn-only (see `collision-enforce-refuses-publish`, which uses `true`).
+end to end, on a setting fixed at process start: `PUBLISHER_FROZEN_CONFIG`
+spelled `Yes` makes a publisher refuse a publish through the API, and spelled
+`OFF` lets the same publish through.
 
-`alpha` and `beta` both declare `name="sbs_dup" storage=lake`, the collision.
 
-Package versioning is off on both publishers: `## Republish` re-publishes in place (`POST /packages` with no location), which a versioned package refuses with `PACKAGE_IS_VERSIONED`. This scenario is about how a boolean setting is read, not versions.
+## Publisher frozen
 
-## Publisher strict
-
-- PERSIST_STORAGE_MODE: on
-- PUBLISHER_PACKAGE_VERSIONING: off
-- PERSIST_COLLISION_ENFORCE: Yes
+- PUBLISHER_FROZEN_CONFIG: Yes
 
 ## Data orders_pg.sbs_orders
 
-| order_id:int | order_date:date | region:text | amount:num |
-| ------------ | --------------- | ----------- | ---------- |
-| 1            | 2026-01-01      | US          | 100        |
-| 2            | 2026-01-02      | EU          | 200        |
+| order_id:int | order_date:date | amount:num |
+| ------------ | --------------- | ---------- |
+| 1            | 2026-01-01      | 100        |
+| 2            | 2026-01-02      | 200        |
 
 ## Model sbs.malloy
 
 ```malloy
-##! experimental.persistence
-
 source: orders is orders_pg.table('public.sbs_orders')
-
-#@ persist name="sbs_dup" storage=lake
-source: alpha is orders -> {
-  group_by: order_date
-  aggregate: n is count()
-}
-
-#@ persist name="sbs_dup" storage=lake
-source: beta is orders -> {
-  group_by: region
-  aggregate: total is amount.sum()
-}
 ```
 
 ## Republish refused sbs
 
-`Yes` is on: publishing the colliding package is rejected.
+`Yes` is on: the config is frozen, so the publish is refused.
 
-cites: resolve to the same materialized table
+cites: frozenConfig
 
-## Publisher lax
+## Publisher open
 
-- PERSIST_STORAGE_MODE: on
-- PUBLISHER_PACKAGE_VERSIONING: off
-- PERSIST_COLLISION_ENFORCE: OFF
+- PUBLISHER_FROZEN_CONFIG: OFF
 
 ## Republish sbs
 
-`OFF` is off: the same package publishes, with the collision as a warning.
+`OFF` is off: the same package publishes.

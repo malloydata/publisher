@@ -1,7 +1,27 @@
 {
-  "droppedPersistSources": [],
   "internal": {
-    "annotationFindings": [],
+    "annotationFindings": [
+      {
+        "code": "deprecated-persist-keys",
+        "key": "name",
+        "message": "#@ persist source \"a\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written. This will fail the load in a future release",
+        "model": "prt.malloy",
+        "outcome": "deprecated",
+        "rewrite": "write `#(materialize) name=\"prt_a\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "route": "@",
+        "subject": "a"
+      },
+      {
+        "code": "deprecated-persist-keys",
+        "key": "name",
+        "message": "#@ persist source \"b\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written. This will fail the load in a future release",
+        "model": "prt.malloy",
+        "outcome": "deprecated",
+        "rewrite": "write `#(materialize) name=\"prt_b\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "route": "@",
+        "subject": "b"
+      }
+    ],
     "builds": [
       {
         "connectionName": "orders_pg",
@@ -17,7 +37,10 @@
         ]
       }
     ],
-    "droppedPersistSources": [],
+    "kinds": {
+      "a@<hammer>/prt/prt.malloy": "persist",
+      "b@<hammer>/prt/prt.malloy": "persist"
+    },
     "materializePlans": {},
     "rollupPlans": {},
     "sourceGateOutcomes": {
@@ -36,7 +59,6 @@
     }
   },
   "rollupsKeepingGates": [],
-  "rollupsOverStoredBase": [],
   "wirePlan": {
     "graphs": [
       {
@@ -63,8 +85,7 @@
     "sources": {
       "a@<hammer>/prt/prt.malloy": {
         "annotationFields": {
-          "name": "prt_a",
-          "storage": "lake"
+          "name": "prt_a"
         },
         "columns": [
           {
@@ -84,6 +105,12 @@
         "origin": "persist",
         "preaggregate": null,
         "queryMetadata": null,
+        "reads": [
+          {
+            "connectionName": "orders_pg",
+            "table": "public.prt_orders"
+          }
+        ],
         "refresh": null,
         "sourceEntityId": "ef59ef604cf0537e4feb3033b52a659cc58b225653ea5d6099bcba3c226073a9",
         "sourceID": "a@<hammer>/prt/prt.malloy",
@@ -91,8 +118,7 @@
       },
       "b@<hammer>/prt/prt.malloy": {
         "annotationFields": {
-          "name": "prt_b",
-          "storage": "lake"
+          "name": "prt_b"
         },
         "columns": [
           {
@@ -108,6 +134,12 @@
         "origin": "persist",
         "preaggregate": null,
         "queryMetadata": null,
+        "reads": [
+          {
+            "connectionName": "orders_pg",
+            "table": "public.prt_orders"
+          }
+        ],
         "refresh": null,
         "sourceEntityId": "ba0a6a4fc6cc47b06d9a4c4f8e5b1f1c1012b5c693a95b860fdf8cb33b2c0c70",
         "sourceID": "b@<hammer>/prt/prt.malloy",

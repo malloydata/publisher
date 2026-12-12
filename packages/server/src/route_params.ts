@@ -8,15 +8,21 @@
 
 import type { Request } from "express";
 import { BadRequestError, PackageVersionError } from "./errors";
-import { invalidBooleanMessage, parseBooleanParam } from "./query_param_utils";
+import {
+   invalidBooleanMessage,
+   invalidIntegerMessage,
+   invalidLimitMessage,
+   parseBooleanParam,
+   parseIntegerParam,
+   parseLimitParam,
+} from "./query_param_utils";
 import { VersionRef } from "./service/identity";
 import { LATEST_VERSION_ALIAS } from "./service/versions/version_service";
 
 /**
  * Read a boolean query param, keeping absent distinct from `false`, and throw
  * a {@link BadRequestError} for an unusable value. Only for params that need
- * the distinction, such as `bypass_filters`, whose Deprecation header fires on
- * `!== undefined`; otherwise use {@link booleanParam}.
+ * the distinction; otherwise use {@link booleanParam}.
  */
 export function optionalBooleanParam(
    req: Pick<Request, "query" | "path" | "method">,
@@ -30,6 +36,44 @@ export function optionalBooleanParam(
       );
    }
    return raw === undefined ? undefined : parsed.value;
+}
+
+/**
+ * A list route's `limit`, or undefined when none was asked for. A value the
+ * API spec does not allow (an integer of at least 1) is a 400, never an
+ * unbounded list (`?limit=abc`) or an empty one (`?limit=0`).
+ */
+export function limitParam(
+   req: Pick<Request, "query" | "path" | "method">,
+): number | undefined {
+   const parsed = parseLimitParam(req.query.limit);
+   if (!parsed.ok) {
+      throw new BadRequestError(
+         invalidLimitMessage(req.query.limit, req.method, req.path),
+      );
+   }
+   return parsed.value;
+}
+
+/**
+ * A list route's `offset`, or undefined when none was asked for. A value that
+ * is not a whole number of 0 or more is a 400 quoting it, never the first page.
+ */
+export function offsetParam(
+   req: Pick<Request, "query" | "path" | "method">,
+): number | undefined {
+   const parsed = parseIntegerParam(req.query.offset);
+   if (!parsed.ok) {
+      throw new BadRequestError(
+         invalidIntegerMessage(
+            "offset",
+            req.query.offset,
+            req.method,
+            req.path,
+         ),
+      );
+   }
+   return parsed.value;
 }
 
 /** Read a boolean query param (absent is `false`); throw a 400 for an unusable value. */
@@ -53,6 +97,40 @@ export function assertNoCollectionReload(
    throw new BadRequestError(
       `Reload recompiles one named resource, and this endpoint lists them. ` +
          `Use GET ${perResourceRoute}?reload=true instead.`,
+   );
+}
+
+/**
+ * Refuse `dropTables=true` on a materialization delete. A delete is
+ * record-only: it never drops a table, and the caller drops the tables it
+ * wants gone through the connection. Ignoring `true` would answer 204 to a
+ * caller who believes its tables went with the record. Absent and `false`
+ * (which older clients send on every delete) ask for exactly what a delete
+ * does, and pass. Any other value is refused with a 400 of its own, whose
+ * fix is to omit the parameter: the malformed-boolean message would suggest
+ * `dropTables=true`, which is refused too, and a client following it would
+ * loop.
+ */
+export function assertNoDropTables(
+   req: Pick<Request, "query" | "path" | "method">,
+): void {
+   const raw = req.query.dropTables;
+   const parsed = parseBooleanParam(raw);
+   if (!parsed.ok) {
+      throw new BadRequestError(
+         `Invalid dropTables value ${JSON.stringify(raw)}: a materialization ` +
+            `delete is record-only and takes no dropTables. Fix: ` +
+            `${req.method} ${req.path} (omit dropTables, or send ` +
+            `dropTables=false).`,
+      );
+   }
+   if (!parsed.value) return;
+   throw new BadRequestError(
+      "dropTables=true is no longer supported: deleting a materialization " +
+         "is record-only and never drops a table. Delete without dropTables, " +
+         "and drop any table you want gone yourself through its connection, " +
+         "after checking that no remaining run, of any version, names a table " +
+         "with that name in any place.",
    );
 }
 
@@ -83,12 +161,11 @@ export function assertListingTakesNoVersionId(versionId: unknown): void {
 }
 
 /**
- * The version a model query names: in the body, or in the URL as on every
- * other package route. Both may be given only if they agree.
+ * The version a request names in its body or its URL (`?versionId=`): the
+ * body's when it names one, else the URL's, else undefined. Both may be given
+ * only if they agree; an empty value names none.
  */
-export function queryVersionRefOf(
-   req: Pick<Request, "body" | "query">,
-): VersionRef {
+function bodyOrUrlVersionId(req: Pick<Request, "body" | "query">): unknown {
    const fromBody = req.body?.versionId;
    const fromUrl = req.query.versionId;
    const named = (value: unknown) =>
@@ -99,5 +176,59 @@ export function queryVersionRefOf(
          "The body and the URL name different versions; name one, or the same one.",
       );
    }
-   return VersionRef.parse(named(fromBody) ? fromBody : fromUrl);
+   if (named(fromBody)) return fromBody;
+   return named(fromUrl) ? fromUrl : undefined;
+}
+
+/**
+ * The version a model query names: in the body, or in the URL as on every
+ * other package route. Both may be given only if they agree.
+ */
+export function queryVersionRefOf(
+   req: Pick<Request, "body" | "query">,
+): VersionRef {
+   return VersionRef.parse(bodyOrUrlVersionId(req));
+}
+
+/**
+ * A materialization create's body, carrying the version its URL names when
+ * the body names none. Both may be given only if they agree, as on a model
+ * query; the controller checks the value itself.
+ */
+export function createBodyWithVersionId(
+   req: Pick<Request, "body" | "query">,
+): Record<string, unknown> {
+   const body = (req.body || {}) as Record<string, unknown>;
+   const versionId = bodyOrUrlVersionId(req);
+   return versionId === undefined ? body : { ...body, versionId };
+}
+
+/**
+ * Read a list-valued `include` query param (`include=a,b`): each part must be
+ * one of `allowed`, and the param must appear at most once. Anything else is
+ * a {@link BadRequestError} quoting the value, so a misspelled part never
+ * reads as an empty include. Absent is the empty set.
+ */
+export function includeParam<T extends string>(
+   req: Pick<Request, "query" | "path" | "method">,
+   allowed: readonly T[],
+   name = "include",
+): ReadonlySet<T> {
+   const raw = req.query[name];
+   if (raw === undefined) return new Set();
+   if (typeof raw !== "string") {
+      throw new BadRequestError(
+         `${req.method} ${req.path}: '${name}' may be given once, as a comma-separated list of ${allowed.join(", ")}.`,
+      );
+   }
+   const parts = raw.split(",").map((part) => part.trim());
+   const unknown = parts.filter(
+      (part) => !(allowed as readonly string[]).includes(part),
+   );
+   if (unknown.length > 0) {
+      throw new BadRequestError(
+         `${req.method} ${req.path}: '${name}=${raw}' names ${unknown.map((u) => `'${u}'`).join(", ")}; it takes ${allowed.join(", ")}.`,
+      );
+   }
+   return new Set(parts as T[]);
 }

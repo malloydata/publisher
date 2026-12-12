@@ -159,6 +159,11 @@ const FILTER_TYPES: ReadonlySet<string> = new Set([
    "less_than",
 ]);
 
+/**
+ * One `#(filter)` body, read as the server reads it (service/filter.ts): keys
+ * and flags in any case, a value quoted with `"` or `'`, and a note with an
+ * unknown key or flag, or an unknown type, makes no filter.
+ */
 function parseFilterBody(body: string): SourceFilter | null {
    let name: string | undefined;
    let dimension: string | undefined;
@@ -166,60 +171,56 @@ function parseFilterBody(body: string): SourceFilter | null {
    let implicit = false;
    let required = false;
    for (const token of tokenizeFilterBody(body)) {
-      if (token === "implicit") {
-         implicit = true;
-         continue;
-      }
-      if (token === "required") {
-         required = true;
-         continue;
-      }
       const eq = token.indexOf("=");
-      if (eq <= 0) continue;
-      const key = token.slice(0, eq).trim();
-      let value = token.slice(eq + 1).trim();
-      if (value.length >= 2 && value.startsWith('"') && value.endsWith('"')) {
-         value = value.slice(1, -1);
+      if (eq < 0) {
+         const flag = token.toLowerCase();
+         if (flag === "implicit") implicit = true;
+         else if (flag === "required") required = true;
+         else return null;
+         continue;
       }
+      const key = token.slice(0, eq).toLowerCase();
+      const value = token.slice(eq + 1);
       if (key === "name") name = value;
       else if (key === "dimension") dimension = value;
       else if (key === "type" && FILTER_TYPES.has(value)) {
          type = value as SourceFilter["type"];
-      }
+      } else return null;
    }
    if (!dimension || !type) return null;
    return { name: name ?? dimension, dimension, type, implicit, required };
 }
 
-/** Splits on whitespace, keeping a double-quoted run (`key="a b"`) together. */
+/** Splits on spaces and tabs, a `"` or `'` run kept together and its quotes dropped. */
 function tokenizeFilterBody(body: string): string[] {
    const tokens: string[] = [];
    let current = "";
-   let inQuotes = false;
+   let quote = "";
    for (const c of body) {
-      if (c === '"') {
-         inQuotes = !inQuotes;
-         current += c;
-         continue;
-      }
-      if (!inQuotes && /\s/.test(c)) {
+      if (quote) {
+         if (c === quote) quote = "";
+         else current += c;
+      } else if (c === '"' || c === "'") {
+         quote = c;
+      } else if (c === " " || c === "\t") {
          if (current) tokens.push(current);
          current = "";
-         continue;
+      } else {
+         current += c;
       }
-      current += c;
    }
    if (current) tokens.push(current);
    return tokens;
 }
 
 /**
- * The `#(index)` / `#(index_values)` tag, with or without parameters
- * (`#(index freshness.window="24h")`). `\b` keeps `#(indexed)` from matching.
+ * The `#(index)` tag, with or without keys (`#(index) freshness.window="24h"`):
+ * the one spelling the server reads. The lookahead keeps `#(indexed)` and a
+ * glued `#(index)x` from matching.
  */
-const INDEX_ANNOTATION = /^#\(index(_values)?\b/;
+const INDEX_ANNOTATION = /^#\(index\)(?=\s|$)/;
 
-/** True if the field carries an `#(index_values)` or `#(index)` annotation. */
+/** True if the field carries an `#(index)` annotation. */
 export function isFieldIndexed(field: Malloy.FieldInfo): boolean {
    if (!("annotations" in field) || !field.annotations) return false;
    return field.annotations.some((annotation) =>

@@ -78,10 +78,11 @@ when another workspace still declares the old range, so move every declaring
 workspace, then check for leftover copies with the scan.
 
 Moving one copy can split a pair that must match. In `packages/server/k6-tests`,
-moving `@stoplight/spectral-core` gave it a nested `ajv` 8.20.0 while the hoisted
-`ajv-errors` still resolved the root `ajv` 8.17.1, and `bun run generate-clients`
-died with "Unexpected token ':'" in `ajv`'s compiled code. Unifying `ajv` the same
-way fixed it. Run the consumer after every refresh, not only at the end.
+back when it carried a client generator, moving `@stoplight/spectral-core` gave it a
+nested `ajv` 8.20.0 while the hoisted `ajv-errors` still resolved the root `ajv`
+8.17.1, and client generation died with "Unexpected token ':'" in `ajv`'s compiled
+code. Unifying `ajv` the same way fixed it. Run the consumer after every refresh, not
+only at the end.
 
 Two approaches that look equivalent and are not:
 
@@ -113,13 +114,17 @@ forced version. `fast-xml-parser` sat on two majors: 4.x via `snowflake-sdk` 2.3
 3. **Record the evidence in the PR description.** The resolution alone does not explain why the
    major move is safe.
 
-### A production dependency that should not ship
+### A package that ships when it should not
 
-`bun install --production` skips devDependencies but still installs the peers of production
-dependencies. `@vitejs/plugin-react` in `packages/app` `dependencies` pulled `vite` and `esbuild`
-(whose Go binary carries a stdlib CVE) into the image; `bun why esbuild` inside the image showed the
-path. Moving the build-time package to `devDependencies` removes it and its peers from the image.
-Confirm nothing imports it at runtime first: grep outside `node_modules` and `dist`.
+The image installs only the closure of the server's externals (`packages/server/externals.ts`), not
+the workspaces' production dependencies, so a package is in `/publisher/node_modules` only if an
+external depends on it. Find the edge with `bun why <pkg>` in the checkout: the image carries no
+lockfile. In the image, the `find` in SKILL.md step D.4
+lists every installed copy, nested ones included. Code compiled into the server bundle or the
+Console is not a package there; it is listed in the bundled-code SBOM (SKILL.md step E). Removing
+it means removing the import for the server bundle, and the dependency (or its parent) from
+`packages/app` or `packages/sdk` for the Console, whose entries are their dependency closure, so a
+listed package is not proof that its code ships.
 
 ## Standalone lockfiles
 
@@ -129,23 +134,20 @@ root workspaces. They fail the filesystem gate but never reach the image. Put `r
 consumes it; for `packages/server/k6-tests`:
 
 ```bash
-cd packages/server/k6-tests && bun install --frozen-lockfile && bun run generate-clients
+bun install --frozen-lockfile   # root first: perf/ imports @duckdb/node-api from it
+cd packages/server/k6-tests && bun install --frozen-lockfile && bun run typecheck:perf
 ```
 
-`bun run generate-clients` exits 0 even when it writes no files, so count the generated files. For a
-codegen tool, also diff the generated output against the previous version: orval 7.18 -> 7.21
-changed the generated clients from `import http from "k6/http"` to `import * as http from
+For a codegen tool, count the generated files (a generator can exit 0 having written none) and diff
+the output against the previous version. When `packages/server/k6-tests` still generated clients
+with orval, 7.18 -> 7.21 changed them from `import http from "k6/http"` to `import * as http from
 "k6/http"`, which was verified safe with a one-line `k6 run` script printing `typeof http.get`.
 
 Before accepting a finding here, confirm the fix is unreachable, not merely un-upgraded:
 `npm view <pkg> dist-tags`, `npm view <parent>@latest dependencies.<pkg>`, and a real attempt at
-forcing the fixed version through the consumer. The orval entries in `.trivyignore.yaml` are the
-worked example.
-
-## pip
-
-If a finding lands in `packages/python-client`, raise the pin in its `pyproject.toml`, re-resolve,
-and re-scan; the same rules apply.
+forcing the fixed version through the consumer. The orval entries that `.trivyignore.yaml` carried
+until the generator behind them was retired were the worked example;
+`git log -S orval -- .trivyignore.yaml` finds them.
 
 ## Dockerfile / config findings (`DS-*`, `AVD-DS-*`)
 
@@ -187,8 +189,9 @@ job is red, as CI does (SKILL.md step A), before concluding anything.
   it.
 - **Prebuilt Go binaries report `stdlib` CVEs.** A Go binary is scanned against the Go version it
   was compiled with, so the finding moves only when the binary is rebuilt upstream. Find which
-  package ships the binary (`bun why <pkg>` inside the image) and ask whether the image needs it at
-  all -- the `esbuild` case above was fixed by removing it.
+  package ships the binary (`bun why <pkg>` in the checkout, then the `find` in step D.4 in the image) and
+  ask whether the image needs it at all -- `esbuild`, pulled in through `@vitejs/plugin-react`,
+  was fixed by removing it.
 
 After any `Dockerfile` change, confirm the component is actually gone from the built image, then
 re-scan the image.

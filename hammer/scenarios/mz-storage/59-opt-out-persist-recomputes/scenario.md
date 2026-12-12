@@ -15,24 +15,22 @@ The persistence experiment documents an opt-out annotation:
 > `#@ -persist` — Opt out: recomputes the query instead of using the pre-built
 > table
 
-Nothing in the publisher tests it, on either tier, and nothing in the storage
-serve path could honor it: serve bindings are keyed by source NAME and re-declare
-the persisted base as a virtual source, so every reader of that base picks up the
-stored table whether or not it asked to opt out. Whether that is wrong depends on
-what the annotation is supposed to do, and the two available accounts disagree —
-the documentation says the query is recomputed, while malloy's own
-`findPersistentDependencies` flattens a non-persistent source so its persistent
-dependencies "bubble up," which reads as the parent's table still being
-substituted underneath.
+When this scenario was written, nothing in the publisher tested it on either tier,
+and the serve path looked unable to honor it: serve bindings were keyed by
+source NAME and re-declared the persisted base as a virtual source, so every reader
+of that base appeared to pick up the stored table whether or not it asked to opt out.
+The two available accounts of the annotation also disagreed — the documentation says
+the query is recomputed, while malloy's own `findPersistentDependencies` flattens a
+non-persistent source so its persistent dependencies "bubble up," which reads as the
+parent's table still being substituted underneath.
 
 The documentation's account is the one that holds, and the annotation is doing real
-work rather than being a no-op: a PLAIN extension of the same source, probed the
-same way, reads the stored snapshot (measured, but not pinned here — a plain
-extension also trips the duplicate-build-target bug in
-`extended-source-inherits-persist`, which would make this scenario red for an
-unrelated reason).
+work rather than being a no-op: a PLAIN extension of the same source reads the stored
+snapshot instead. That contrast is pinned by `extended-source-inherits-persist-database`, where a
+plain extension is served from its base's table (`servedFrom: database`), and by
+`extend-routes-to-the-base-table`, which proves the same read by mutating the warehouse.
 
-`daily` is persisted into the lake; `daily_optout` extends it under `#@ -persist`.
+`daily` is persisted; `daily_optout` extends it under `#@ -persist`.
 After the build, the live source is mutated, so a STALE answer means the reader was
 served from the stored snapshot and a FRESH one means it was recomputed.
 
@@ -40,15 +38,12 @@ Two things are asserted separately, because the annotation could plausibly affec
 one and not the other: that `daily_optout` is not a build target, and that querying
 it returns fresh rather than stored rows.
 
-Related: `extended-source-inherits-persist` pins that a PLAIN extension of a
-persisted source wrongly becomes a duplicate build target (malloy PR 3012). If
-`#@ -persist` suppresses that, it is the documented workaround for it — which is
-why assertion 1 is worth having on its own. A plain extension is deliberately
-absent here so that known-red does not confound this scenario.
+Assertion 1 does not distinguish the opt-out from a plain extension on its own: since the
+persist flip (rule E1, `docs/persist-v2-native-design.md` §3.3) a plain extension with no
+annotation of its own is not a build target either. What the opt-out alone changes is
+assertion 2, the serve path.
 
 ## Publisher
-
-- PERSIST_STORAGE_MODE: on
 
 ## Data orders_pg.nop_orders
 
@@ -68,7 +63,7 @@ documentation's own example uses — but opts out of the pre-built table.
 
 source: orders is orders_pg.table('public.nop_orders')
 
-#@ persist name="nop_daily" storage=lake
+#@ persist name="nop_daily"
 source: daily is orders -> {
   group_by: order_date
   aggregate: total is amount.sum()
@@ -82,7 +77,7 @@ source: daily_optout is daily extend {
 
 ## Publish nop
 
-expect binding: daily -> lake
+expect binding: daily -> orders_pg
 
 ## Build targets
 
@@ -119,7 +114,7 @@ INSERT INTO nop_orders VALUES (4, '2026-01-01', 1000);
 
 ## Query base (again)
 
-The base still serves the stored snapshot — confirms storage routing is active
+The base still serves the stored snapshot — confirms stored-table routing is active
 for this package at the moment the opt-out is probed.
 
 Expect:

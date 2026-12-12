@@ -1,11 +1,14 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import { assertEnvironmentWritable } from "./logs/builtin_environment";
 import { components } from "../api";
-import { ConnectionNotFoundError, FrozenConfigError } from "../errors";
+import { ConnectionNotFoundError } from "../errors";
 import { logger } from "../logger";
 import { buildEnvironmentMalloyConfig } from "./connection";
 import { mergeConnectionUpdate } from "./connection_public_view";
+import { refuseListedDestinationSchema } from "./destination_overlap";
+import { connectionDialectOf } from "./dialects";
 import type { ConnectionAdmin } from "./environment_ports";
 import { parseEnvironmentName } from "./identity";
 
@@ -20,7 +23,6 @@ type ConnectionUpdateEnvironment = {
    ) => void;
    deleteConnection?: (connectionName: string) => Promise<void>;
    deleteDuckDBConnection?: (connectionName: string) => Promise<void>;
-   deleteDuckLakeConnection?: (connectionName: string) => Promise<void>;
 };
 
 async function runEnvironmentConnectionUpdate<T>(
@@ -50,18 +52,10 @@ function buildDeletedConnectionCleanup(
    deletedConnection: ApiConnection,
    connectionName: string,
 ): ReleaseCallback | undefined {
-   if (
-      deletedConnection.type === "duckdb" &&
-      typeof environment.deleteDuckDBConnection === "function"
-   ) {
-      return () => environment.deleteDuckDBConnection!(connectionName);
-   }
-
-   if (
-      deletedConnection.type === "ducklake" &&
-      typeof environment.deleteDuckLakeConnection === "function"
-   ) {
-      return () => environment.deleteDuckLakeConnection!(connectionName);
+   // The type's own release of its local file, when the environment has it.
+   const cleanup = connectionDialectOf(deletedConnection.type)?.fileCleanup;
+   if (cleanup !== undefined && typeof environment[cleanup] === "function") {
+      return () => environment[cleanup]!(connectionName);
    }
 
    return undefined;
@@ -104,13 +98,18 @@ export class ConnectionService {
    public async addConnection(
       environmentName: string,
       connectionName: string,
-      connection: ApiConnection,
+      payload: ApiConnection,
    ): Promise<void> {
+      // Stored under the name the caller addressed (the controller refuses a
+      // body naming another).
+      const connection: ApiConnection = { ...payload, name: connectionName };
       await this.environmentStore.finishedInitialization;
 
-      if (this.environmentStore.publisherConfigIsFrozen) {
-         throw new FrozenConfigError();
-      }
+      await assertEnvironmentWritable(
+         this.environmentStore,
+         environmentName,
+         "adding a connection",
+      );
 
       logger.info(
          `Adding connection "${connectionName}" to environment "${environmentName}"`,
@@ -146,6 +145,12 @@ export class ConnectionService {
          const nextMalloyConfig = buildEnvironmentMalloyConfig(
             [...existingConnections, connection],
             environment.metadata.location || "",
+            false,
+            { destinations: environment.listStorageDestinations() },
+         );
+         refuseListedDestinationSchema(
+            nextMalloyConfig.apiConnections,
+            environment.listStorageDestinations(),
          );
 
          await this.environmentStore.addConnection(
@@ -169,9 +174,11 @@ export class ConnectionService {
    ): Promise<void> {
       await this.environmentStore.finishedInitialization;
 
-      if (this.environmentStore.publisherConfigIsFrozen) {
-         throw new FrozenConfigError();
-      }
+      await assertEnvironmentWritable(
+         this.environmentStore,
+         environmentName,
+         "updating a connection",
+      );
 
       logger.info(
          `Updating connection "${connectionName}" in environment "${environmentName}"`,
@@ -210,6 +217,11 @@ export class ConnectionService {
             updatedConnections,
             environment.metadata.location || "",
             true,
+            { destinations: environment.listStorageDestinations() },
+         );
+         refuseListedDestinationSchema(
+            nextMalloyConfig.apiConnections,
+            environment.listStorageDestinations(),
          );
 
          await this.environmentStore.updateConnection(
@@ -232,9 +244,11 @@ export class ConnectionService {
    ): Promise<void> {
       await this.environmentStore.finishedInitialization;
 
-      if (this.environmentStore.publisherConfigIsFrozen) {
-         throw new FrozenConfigError();
-      }
+      await assertEnvironmentWritable(
+         this.environmentStore,
+         environmentName,
+         "deleting a connection",
+      );
 
       logger.info(
          `Deleting connection "${connectionName}" from environment "${environmentName}"`,
@@ -272,6 +286,8 @@ export class ConnectionService {
          const nextMalloyConfig = buildEnvironmentMalloyConfig(
             updatedConnections,
             environment.metadata.location || "",
+            false,
+            { destinations: environment.listStorageDestinations() },
          );
          const deleteConnectionFilesAfterRelease =
             buildDeletedConnectionCleanup(

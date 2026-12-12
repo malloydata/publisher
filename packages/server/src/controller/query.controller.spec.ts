@@ -49,18 +49,21 @@ function controllerWith({
    result = plain,
    model = true,
    carriesReportTag = false,
+   path,
 }: {
    result?: Malloy.Result;
    model?: boolean;
    carriesReportTag?: boolean;
+   path?: unknown;
 } = {}) {
    const runQuery = sinon.stub().resolves({
+      ...(path ? { path } : {}),
       result,
       serializedResult: "SERIALIZED",
       rowLimit: 10,
       rowLimitSource: "server_default",
       queryCorrelationId: "corr-1",
-      servedFrom: "storage",
+      servedFrom: "database",
       executionTimeMs: 12,
       queryCostBytes: 345,
    });
@@ -97,8 +100,6 @@ function run(controller: QueryController, opts: Partial<QueryRequest> = {}) {
       environmentName: "env",
       packageName: "pkg",
       modelPath: "m.malloy",
-      sourceName: "s",
-      queryName: "",
       query: "run: s -> { group_by: a }",
       identity: {},
       ...opts,
@@ -106,6 +107,36 @@ function run(controller: QueryController, opts: Partial<QueryRequest> = {}) {
 }
 
 describe("QueryController.getQuery", () => {
+   it("keeps the SQL that read the table out of a compact response, and in the full one", async () => {
+      const path = {
+         query: { sourceName: "s" },
+         servedBy: {
+            kind: "materialized",
+            tier: "database",
+            tableId: "t1",
+            mode: "simulated",
+            measuredOn: "live",
+            tableSql: "SELECT region FROM pg.t1",
+         },
+         considered: [],
+         notConsidered: [],
+         warnings: [],
+      };
+      const { controller } = controllerWith({ path });
+      const compact = await run(controller, { compactJson: true });
+      expect(compact.path?.servedBy).toEqual({
+         kind: "materialized",
+         tier: "database",
+         tableId: "t1",
+         mode: "simulated",
+         measuredOn: "live",
+      });
+      expect(JSON.stringify(compact)).not.toContain("tableSql");
+      const full = await run(controller);
+      expect(full.path?.servedBy.tableSql).toBe("SELECT region FROM pg.t1");
+      expect(full.path?.servedBy.mode).toBe("simulated");
+   });
+
    it.each([
       ["a non-object queryMetadata", { queryMetadata: "team=x" }],
       ["a non-string metadata value", { queryMetadata: { team: 1 } }],
@@ -145,6 +176,7 @@ describe("QueryController.getQuery", () => {
       const { controller, runQuery } = controllerWith();
       await run(controller, {
          query: null as unknown as string,
+         sourceName: "s",
          queryName: "q",
       });
       expect(runQuery.called).toBe(true);
@@ -167,7 +199,7 @@ describe("QueryController.getQuery", () => {
          queryRowLimit: 10,
          queryRowLimitSource: "server_default",
          queryCorrelationId: "corr-1",
-         servedFrom: "storage",
+         servedFrom: "database",
          executionTimeMs: 12,
          queryCostBytes: 345,
       });

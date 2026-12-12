@@ -27,17 +27,17 @@ import {
 const PKG = "reports-anywhere";
 
 const grid = (title: string, importPath: string) =>
-   `## artifact { layout=grid title="${title}" tiles=["orders -> by_brand"] }\n` +
+   `## artifact { layout="grid" title="${title}" tiles=["orders -> by_brand"] }\n` +
    `import { orders } from "${importPath}"\n`;
 
 /** The retired cell format: a linear tag with no `tiles`, and a `run:`. */
 const CELLS =
-   `## artifact { layout=linear title="Cells" }\n` +
+   `## artifact { layout="linear" title="Cells" }\n` +
    `import { orders } from "orders.malloy"\n` +
    `run: orders -> by_brand\n`;
 
 const BROKEN_TAG =
-   `## artifact { layout=grid title="Broken" tiles: ["orders -> by_brand"] }\n` +
+   `## artifact { layout="grid" title="Broken" tiles: ["orders -> by_brand"] }\n` +
    `import { orders } from "orders.malloy"\n`;
 
 describe("PUT model source: reports anywhere (E2E)", () => {
@@ -93,7 +93,7 @@ describe("PUT model source: reports anywhere (E2E)", () => {
       // so the write is refused before anything touches disk.
       const res = await put("rolled/back/x.malloy", {
          source:
-            "/*\n## artifact { layout=grid }\n*/\nsource: s is duckdb.sql('select 1 as x')\n",
+            "/*\n## artifact { layout=\"grid\" }\n*/\nsource: s is duckdb.sql('select 1 as x')\n",
       });
       expect(res.status).toBe(400);
       expect(fsSync.existsSync(served("rolled"))).toBe(false);
@@ -101,7 +101,7 @@ describe("PUT model source: reports anywhere (E2E)", () => {
 
    it("switches a report's layout with one property, and keeps it served", async () => {
       const before = grid("Root", "orders.malloy");
-      const after = before.replace("layout=grid", "layout=linear");
+      const after = before.replace('layout="grid"', 'layout="linear"');
       expect((await put("new_root.malloy", { source: before })).status).toBe(
          201,
       );
@@ -155,8 +155,8 @@ describe("PUT model source: reports anywhere (E2E)", () => {
       expect((await reportsByPath())["old_cells.malloy"]).toBeUndefined();
       const res = await put("old_cells.malloy", {
          source: grid("Converted", "orders.malloy").replace(
-            "layout=grid",
-            "layout=linear",
+            'layout="grid"',
+            'layout="linear"',
          ),
          expectedHash: hashOf(CELLS),
       });

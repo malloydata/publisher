@@ -23,11 +23,14 @@ type ApiConnection = components["schemas"]["Connection"];
 describe("StorageDestinationController", () => {
    let envPath: string;
    let controller: StorageDestinationController;
+   let declared: ApiConnection;
 
    beforeEach(() => {
+      declared = { name: "lake", type: "duckdb" } as ApiConnection;
       envPath = mkdtempSync(join(tmpdir(), "dest-controller-"));
       mkdirSync(storageDestinationRoot(envPath), { recursive: true });
       const environment = {
+         getEnvironmentName: () => "env",
          getEnvironmentPath: () => envPath,
          getStorageDestination: (name: string): ApiConnection => {
             if (name !== "lake") {
@@ -35,7 +38,7 @@ describe("StorageDestinationController", () => {
                   `Storage destination ${name} not found`,
                );
             }
-            return { name: "lake", type: "duckdb" } as ApiConnection;
+            return declared;
          },
       };
       const store = fakeOf<PackageLookup>({
@@ -58,24 +61,17 @@ describe("StorageDestinationController", () => {
       }
    }
 
-   it("lists and drops through the named schema", async () => {
+   it("lists through the named schema", async () => {
       await seed(
          "CREATE TABLE daily__g001 AS SELECT 1 AS x; " +
             "CREATE SCHEMA analytics; " +
-            "CREATE TABLE analytics.daily__g001 AS SELECT 1 AS x;",
+            "CREATE TABLE analytics.daily__g002 AS SELECT 1 AS x;",
       );
       expect(await controller.listTables("env", "lake", "main")).toEqual([
          { name: "daily__g001" },
       ]);
-
-      // A non-`main` schema qualifies the name, so the same table name in `main`
-      // is left alone.
-      await controller.dropTable("env", "lake", "analytics", "daily__g001");
-      expect(await controller.listTables("env", "lake", "analytics")).toEqual(
-         [],
-      );
-      expect(await controller.listTables("env", "lake", "main")).toEqual([
-         { name: "daily__g001" },
+      expect(await controller.listTables("env", "lake", "analytics")).toEqual([
+         { name: "daily__g002" },
       ]);
    });
 
@@ -90,11 +86,6 @@ describe("StorageDestinationController", () => {
    // Every identifier reaches DDL, so anything that could quote out of an
    // identifier or address another schema is refused before any session opens.
    for (const [label, call] of [
-      ["table", () => controller.dropTable("env", "lake", "main", 'x"; DROP')],
-      [
-         "dotted table",
-         () => controller.dropTable("env", "lake", "main", "a.b"),
-      ],
       ["schema", () => controller.listTables("env", "lake", "main.x")],
       ["destination", () => controller.listTables("env", "la ke", "main")],
    ] as const) {

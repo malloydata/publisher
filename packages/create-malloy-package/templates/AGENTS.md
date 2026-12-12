@@ -18,6 +18,11 @@ Everything below talks to a running server, so start it before anything else:
 {{startCommand}}
 ```
 
+It needs Node.js 24 or newer. If the user selected Node 24 with a version manager
+(`nvm use`, `mise`) in their own terminal, your shell does not inherit that: select it
+in your own shell too, for example by putting that version's `bin` directory first on
+`PATH` for each command. Any other terminal that starts the server needs it as well.
+
 That is *meant* to run Publisher on http://localhost:{{port}} (web UI and REST) with
 the MCP endpoint on http://localhost:{{mcpPort}}/mcp, and to mount this workspace's
 packages in watch mode so model edits recompile. Meant to, because only some of that
@@ -25,17 +30,33 @@ is written in the command, and this paragraph cannot see what yours says. Go and
 read it, and where it is an `npm` script, read the script `package.json` runs for it.
 Five flags decide whether the rest of this file is true:
 
-- `--port` and `--mcp_port` are absent from a command that uses the defaults above,
+- `--port` and `{{mcpPortFlag}}` are absent from a command that uses the defaults above,
   which is the usual case. Where either one is present, it moves every URL here.
 - `--watch-env` is not a default, so watch mode is on only if you can see it. Without
   it, each package is published at boot as the immutable version its `publisher.json`
   declares, and an edit on disk is never picked up, reload or not: to ship one, bump
   that `version` and publish the package again.
-- `--server_root` and `--config` say which workspace is being served. Pointing either
+- `--root` and `--config` say which workspace is being served. Pointing either
   one outside this directory serves a different workspace entirely, and then nothing
   below describes what you are talking to.
 - `--host` decides whether the endpoint is reachable from off this machine. That one
   has a section of its own further down; read it before you assume this is private.
+
+One more flag changes what a materialized source does here, not where anything is.
+`--materialize-simulate`, which the generated start and reset commands carry beside
+`--watch-env`, simulates materialization for the watched packages: each `#(materialize)`
+source is planned and its build simulated, so `/status`, the materialization summary
+and each query's path report show what publishing would build and serve
+(`mode: "simulated"`), while every row comes back live and no table is written. To run
+without it, add `--no-materialize-simulate` at the end of the command, after npm's `--`
+separator where the command is an npm script; the last flag wins. While simulation is
+on, every materialization write (a `malloy-pub materialize`, or creating or dropping a
+materialization over REST) answers 409 `SIMULATION_ACTIVE`; to build a real local
+table, start without it as above. Simulation still runs small, bounded reads on the
+package's connection on each save that compiles (a describe of the build SQL, a
+collation read, one aggregate per key check; 15 seconds each, 2 minutes per package),
+which matters once the package points at a warehouse. A server older than the setting
+warns that the flag is unknown and starts as before.
 
 The server settles all of it on boot, printing
 `Publisher server listening at http://<address>:<port>` and a
@@ -132,7 +153,7 @@ the config, then go back to the normal start:
 Stop the running server first. It wants the ports and the `publisher.db` the live
 one already holds, so with the server up it fails twice over: `EADDRINUSE` on both
 ports, then `Could not set lock on file "publisher.db"` (which names the PID holding
-it). If you moved the ports above, add the same `--port` and `--mcp_port` flags to
+it). If you moved the ports above, add the same `--port` and `{{mcpPortFlag}}` flags to
 this command as well, spelled exactly the way the port-override command above spells
 them, `--` separator and all where that command carries one; nothing carries them
 over for you. Note also that `--init` clears persisted runtime state, so materialized
@@ -164,7 +185,8 @@ surface, and a model it does not export is refused with a 404 that reads the sam
 model that does not exist. Address queries to the surface file, and take the model names
 from the package listing below rather than from the filenames. After a
 model-file edit `GET /api/v0/environments/<env>/packages/<package>?reload=true` recompiles
-the package and comes back 424 with the compile errors when it does not compile. Any other
+the package and comes back 424 with the compile errors when it does not compile, or 400
+when a load check refuses it (a field whose class is outside a source's `#(carries)`). Any other
 non-2xx is a failed check too, and its `message` says what went wrong: a 404 for a package
 name this server does not serve, a 503 for a package it could not load at all. This lists
 what the server has loaded:

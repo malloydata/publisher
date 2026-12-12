@@ -1,0 +1,21 @@
+{
+ "qid": "feederwatch-places-5000-checklists-2020",
+ "truthQuery": "run: t_observations -> { where: PROJ_PERIOD_ID = 'PFW_2021'; group_by: SUBNATIONAL1_CODE; aggregate: n is count(SUB_ID) } -> { where: n >= 5000; aggregate: value is count() }",
+ "verifyQuery": "run: t_observations -> { where: PROJ_PERIOD_ID = 'PFW_2021'; group_by: SUBNATIONAL1_CODE, SUB_ID } -> { group_by: SUBNATIONAL1_CODE; aggregate: n is count() } -> { aggregate: value is count() { where: n >= 5000 } }",
+ "truthRows": [
+  {
+   "value": 20
+  }
+ ],
+ "verifyRows": [
+  {
+   "value": 20
+  }
+ ],
+ "agreement": {
+  "agree": true,
+  "note": "agree on value"
+ },
+ "derivedAt": "2026-12-09",
+ "truthPackage": "feederwatch-truth"
+}
