@@ -203,7 +203,10 @@ alias views, which the swap repoints (names pending: Kyle).
   none does. Planned snapshots are outside the batch, since they are never part of a generation.
 - **Carried forward by `dbt clone`.** Nodes the run did not select, and incremental nodes, are
   carried into the new schema with [`dbt clone`](https://docs.getdbt.com/reference/commands/clone),
-  so the generation is complete without rebuilding them. What that rests on:
+  so the generation is complete without rebuilding them. A selected incremental node is cloned
+  first and then built in the new schema, so its incremental run starts from the previous
+  generation's rows and processes the new input; its build's final outcome is its entry in the
+  batch. What that rests on:
   - `dbt clone` makes a zero-copy clone only where the warehouse has one (Snowflake, BigQuery,
     Databricks). Elsewhere it makes pointer views, and on Databricks it also makes views for
     row-filtered or masked tables. dbt-databricks clones are shallow.
@@ -337,7 +340,10 @@ of a generation, and its rows are never rebuilt from current state.
   recorded row count for: it refuses the run if that snapshot's relation is missing or its count
   is below the one recorded. A snapshot with no recorded count, one that has never run, passes; its
   first run creates the relation, and Publisher records the count after it. After the run, it compares counts again and reports a
-  shrink (code name pending: Kyle), like the ingest design's row-drop guard. `hard_deletes` needs
+  shrink (code name pending: Kyle), like the ingest design's row-drop guard. A snapshot that shrank
+  during the run is failed, whatever dbt reported: it is out of `changed[]` and in `failed[]`, and
+  its readers' stored tables stay held until it is recovered ([inputs §6](inputs.md#6-drift-and-recovery)).
+  `hard_deletes` needs
   no exception: its documented modes (`ignore`, `invalidate`, `new_record`) close out or add rows
   and never remove them, so any shrink is data loss
   ([hard_deletes](https://docs.getdbt.com/reference/resource-configs/hard-deletes)).

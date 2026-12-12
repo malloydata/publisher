@@ -576,13 +576,19 @@ stored table that reads any relation in `failed[]` keeps serving its last good t
 another of its inputs is in `changed[]`, so a partial write never reaches a rebuild. Two
 refinements, relayed, to confirm with Kyle:
 
-- **The hold outlasts the batch.** It stays on until the failed relation is shown complete: a
+- **The hold outlasts the batch.** A relation that failed only because its generation did not
+  bind was never seen by readers, so its hold lifts as soon as a later generation binds with it,
+  rebuilt or cloned. For a relation dbt wrote in place, the hold stays on until it is shown complete: a
   later run that reprocesses what failed, not merely one that succeeds. A schema re-check does not
   lift it, and neither does an ordinary incremental run, which can succeed while earlier failed
   microbatch batches older than its `lookback` stay unwritten. dbt's own means are `dbt retry` for
   the failed batches, or a backfill of their time range with `--event-time-start` and
   `--event-time-end`; who runs that recovery is open ([dbt §11](dbt.md#11-open-decisions),
   Decision 6).
+- **Views over selected relations count as selected.** A dbt view the run did not select but
+  that reads a selected relation (found from the committed manifest's dependencies) changes when
+  that relation does, so the holds below cover it, and the batch names it in `changed[]` or
+  `failed[]` with the relation it reads.
 - **A dbt child run holds what reads its relations.** Before the child writes, Publisher waits
   for every stored-table build already in progress that reads a relation the run selected to
   finish, so no build reads a relation while dbt writes it. While the run is in progress, such a
