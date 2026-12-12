@@ -36,7 +36,6 @@ import {
    sourceDefOf,
 } from "../../governance/ir/compiled_model";
 import type {
-   BuildTarget,
    Connection as MalloyConnection,
    DocumentLocation,
    Model as MalloyModel,
@@ -74,9 +73,7 @@ import {
    type PackageAnnotationFinding,
    routeDeletesKey,
    routeGroup,
-   routeOfNote,
 } from "../../annotation_reader";
-import { declaredNotes } from "../../governance/ir/declared_notes";
 import {
    materializeNotes,
    readNotesIfAny,
@@ -523,18 +520,6 @@ export interface BuildPlanParts {
    persistedViews: Record<string, PersistedViewName>;
    /** See {@link CompiledBuildPlan.persistedQueries}. */
    persistedQueries: Record<string, PersistedQueryName>;
-   /**
-    * Each `#@ persist` source the `#(materialize)` leg refused at plan, as
-    * Malloy's own walk of the author's model plans it: not a table, but a
-    * member of its address's name fold ({@link foldDistinctTableNames}), as
-    * it was when the persist leg planned it, so a sibling that shares its
-    * build keeps the address its table had. Never leaves the plan's
-    * derivation.
-    */
-   foldSiblings: Record<
-      string,
-      { source: PersistSource; target?: BuildTarget }
-   >;
    /** See {@link CompiledBuildPlan.omittedSources}. */
    omittedSources: Omission[];
    /** See {@link CompiledBuildPlan.accessReads}: every model's, merged. */
@@ -551,7 +536,6 @@ export function emptyBuildPlanParts(): BuildPlanParts {
       modelGateLines: noModelGateLines(),
       persistedViews: {},
       persistedQueries: {},
-      foldSiblings: {},
       omittedSources: [],
       accessReads: [],
       servedThroughFreshness: {},
@@ -579,7 +563,6 @@ export function mergeBuildPlanParts(
    into.modelGateLines.nameProblems.push(...from.modelGateLines.nameProblems);
    Object.assign(into.persistedViews, from.persistedViews);
    Object.assign(into.persistedQueries, from.persistedQueries);
-   Object.assign(into.foldSiblings, from.foldSiblings);
    into.accessReads = [
       ...new Set([...into.accessReads, ...from.accessReads]),
    ].sort();
@@ -671,53 +654,6 @@ function gateDepsFor(
 }
 
 /**
- * Each refused source Malloy's own walk of the author's model plans (a
- * `#@ persist` source: the walk plans no other), as a fold sibling
- * ({@link BuildPlanParts.foldSiblings}). On the persist leg such a source
- * was a table, refused only after the name fold, so a source sharing its
- * build was folded with it; keeping it in the fold keeps that address.
- */
-async function addFoldSiblings(
-   parts: BuildPlanParts,
-   refused: readonly { sourceID?: string; sourceName?: string }[],
-   args: { runtime?: Runtime; malloyModel: MalloyModel; modelPath: string },
-): Promise<void> {
-   const ids = new Set(
-      refused.flatMap((r) => (r.sourceID === undefined ? [] : [r.sourceID])),
-   );
-   if (ids.size === 0 || !args.runtime) return;
-   let targets: Awaited<ReturnType<Runtime["getBuildTargets"]>>;
-   try {
-      targets = await args.runtime.getBuildTargets(args.malloyModel);
-   } catch (error) {
-      // Not fail-closed: the refused sources are refused either way, and a
-      // sibling that loses its fold only moves address (rebuilt once), never
-      // answers wrong. Said, so a moved address is never silent.
-      reportPlanDiagnostic(
-         "warn",
-         "fold_siblings_unplanned",
-         "The #@ persist sources of a model could not be planned, so refused ones are left out of the name fold; a source sharing a build with one may move address and rebuild once",
-         {
-            modelPath: args.modelPath,
-            sources: refused
-               .flatMap((r) => (r.sourceName ? [r.sourceName] : []))
-               .sort(),
-            code: errorCodeOf(error),
-         },
-      );
-      return;
-   }
-   for (const source of plannedSources(targets)) {
-      if (!ids.has(source.sourceID)) continue;
-      const target = plannedTargetOf(source);
-      parts.foldSiblings[source.sourceID] = {
-         source,
-         ...(target ? { target } : {}),
-      };
-   }
-}
-
-/**
  * Add the generated `#(materialize)` build sources of one author model to
  * `parts`, as the rollup companion's are added: whole builds (so a generated
  * source orders after a persisted source it reads), and only the generated
@@ -778,26 +714,6 @@ async function collectGeneratedMaterialize(
          .map((r) => materializeRefusalFinding(r, args.modelPath)),
       omitted,
       { failure, modelPath: args.modelPath },
-   );
-   // Only a `#@ persist` synonym was ever in a name fold: an explicit
-   // `#(materialize)` refusal needs no walk, and no fold warning.
-   const contents = (authorDef.contents ?? {}) as Record<string, unknown>;
-   await addFoldSiblings(
-      parts,
-      refused.filter((r) => {
-         const def = Object.values(contents).find(
-            (d) =>
-               (d as { sourceID?: unknown } | null)?.sourceID === r.sourceID,
-         );
-         return (
-            def !== undefined &&
-            !declaredNotes(
-               def as Parameters<typeof declaredNotes>[0],
-               contents,
-            ).some((note) => routeOfNote(note.text) === "materialize")
-         );
-      }),
-      args,
    );
    if (!generated) return undefined;
    for (const [key, compile] of generated.checkCompilers) {
@@ -2761,21 +2677,11 @@ export function finishBuildPlan(
          ? { keyCheckCompilers: ctx.keyCheckCompilers }
          : {}),
    };
-   const { foldSiblings, ...planned } = plan;
-   // A refused `#@ persist` source stays in its address's name fold, as on
-   // the persist leg (foldSiblings), but is no table of the plan.
-   const tableFolds = Object.fromEntries(
-      Object.entries(
-         foldDistinctTableNames({
-            ...planned,
-            tables: { ...foldSiblings, ...planned.tables },
-         }),
-      ).filter(([sourceID]) => sourceID in planned.tables),
-   );
+   const tableFolds = foldDistinctTableNames(plan);
    const full = {
-      ...planned,
+      ...plan,
       tableFolds,
-      addresses: planAddresses({ ...planned, tableFolds }),
+      addresses: planAddresses({ ...plan, tableFolds }),
    };
    type Full = typeof full;
    return applyRefusals<Full>(full, [

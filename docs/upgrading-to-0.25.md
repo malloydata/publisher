@@ -43,7 +43,7 @@ has the detail.
 
 | Written | 0.24.x | 0.25.0 | What to do |
 | --- | --- | --- | --- |
-| A query-shaped `#@ persist` source | Built by the persist leg | Built by the `#(materialize)` leg, at the same content address: nothing rebuilds. One exception: when a model's `#@ persist` sources cannot be planned for the name fold, a source sharing a build with a refused one may move address and rebuild once, logged and counted as `fold_siblings_unplanned` | Nothing. Moving the line to `#(materialize)` rebuilds it once |
+| A query-shaped `#@ persist` source | Built by the persist leg | Built by the `#(materialize)` leg, at the same content address: nothing rebuilds, except in one shape [below](#one-rule-for-stored-bases-across-files-pr) | Nothing. Moving the line to `#(materialize)` rebuilds it once |
 | A table-shaped `#@ persist` source (a filtered pass-through, a table with added fields, a source with a reference join) | Failed the load, `persist-not-materializable` | Builds | Nothing; remove the annotation if you did not want a table. To store a join's columns, write `#(materialize) inline=[…]`: `#@ persist inline=` still fails the load (`persist-unknown-key`) |
 | A `#@ persist` source whose `#@ persist` extension inherits its given-reading `where:`, when the two do not write two different `name=`s: both bare, a keyed source with a bare extension, or one `name=` on both | Both refused, `inherited_where_with_given` | The source builds, its `where:` applied at read; the extension is still refused | Nothing |
 | One bare `#@ persist` statement declaring a source and an extension that inherits its given-reading `where:` | The extension planned at the source's address, served from its table | The extension is refused (`inherited_where_with_given`, `materialize-not-built`) and answered live, with the same answers; the source keeps its address | Nothing; or give the extension its own declaration without the inherited `where:` |
@@ -57,8 +57,9 @@ has the detail.
 
 A downstream (a persisted view, a named query, a rollup) reads a stored base's table only when its
 own model imports the base's file; a stored source is planned only when its file exports it and is
-not under a dot-directory. Each case below was planned on 0.24.x and is now refused or left
-unplanned, and answered live: never recomputed from the warehouse, never read from a wrong table.
+not under a dot-directory. Each case below but one was planned on 0.24.x and is now refused or
+left unplanned, and answered live: never recomputed from the warehouse, never read from a wrong
+table. The one other case rebuilds a table once, with the same answers.
 
 | Written | 0.24.x | 0.25.0 | What to do |
 | --- | --- | --- | --- |
@@ -66,6 +67,7 @@ unplanned, and answered live: never recomputed from the warehouse, never read fr
 | A `#(rollup)` whose `#(materialize)` base it reaches only through another file's refinement | Built from its base's definition, recomputing the base from the warehouse | **Stricter:** refused, `upstream_table_unusable`, and answered live, as a persisted view there is | As above |
 | A downstream that reads a stored base both through its own model's import of the base's file and through another file's refinement of it | Built over the base's table (under `#(materialize)`, the other file's refinement recomputed the base beside it) | **Stricter:** refused, `upstream_table_unusable`, and answered live | Read the base through one path: refine it in the downstream's own model |
 | A stored source (`#@ persist` or `#(materialize)`) that its file's `export { … }` list leaves out | `#@ persist`: planned; `#(materialize)`: not built | **Stricter:** not planned under either spelling: refused, `generated_build_failed` ("its file's `export { … }` list leaves it out"), with a `materialize-not-built` warning, and answered live, as is an extension built over it | Add the source to the file's `export { … }` list |
+| A keyed `#@ persist` source whose keyed `#@ persist` extension, under another `name=`, inherits its given-reading `where:` | The source built at an address folded with its refused extension's | **Rebuilds once:** the source moves to its own address (a refused source is no member of its build's name fold); the extension is refused, as before. Its answers do not change | Nothing |
 | A stored source (`#@ persist` or `#(materialize)`) under a dot-directory (`.shared/…`, `..shared/…`) that a model reaches | `#@ persist`: planned; `#(materialize)`: not planned on a server | **Stricter:** not planned under either spelling: a `materialize-not-built` warning ("its file is under a dot-directory"), and the source is answered live. An extension or a persisted view, named query or rollup over it is refused (`upstream_table_unusable`) and answered live; a query-shaped source over it is built from the warehouse. A source there that writes both annotations no longer fails the load | Move the file out of the dot-directory to store the source |
 
 ## 2. API clients and hosts
@@ -116,10 +118,7 @@ unplanned, and answered live: never recomputed from the warehouse, never read fr
 - **Metrics.** The `kind` and `origin` labels of a `#@ persist` source's build, refusal and plan
   metrics read `materialize`. Update dashboards and alerts that filter on `persist` (#2395).
 - **Rebuilds.** None on upgrade: a query-shaped `#@ persist` source keeps its content address, and
-  a bound table keeps serving, also when a source sharing its build is refused (#2395). The one
-  exception: when a model's `#@ persist` sources cannot be planned for the name fold, a source
-  sharing a build with a refused one may move address and rebuild once, logged and counted as the
-  plan finding `fold_siblings_unplanned`. A source
+  a bound table keeps serving (#2395). The one exception: a keyed `#@ persist` source whose keyed extension, under another `name=`, inherits its given-reading `where:` (and is refused) moves to its own address and rebuilds once (#PR). A source
   that had no table before (a table-shaped one, or one whose extension was refused with it, in the
   shapes listed in section 1) is built for the first time on the next run. Moving a line to
   `#(materialize)` rebuilds that source once.

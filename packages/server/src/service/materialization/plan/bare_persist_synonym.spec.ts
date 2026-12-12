@@ -536,15 +536,14 @@ source: raw is duckdb.sql("SELECT 1 AS a, 2 AS b, TIMESTAMP '2026-01-01' AS ts")
 });
 
 /**
- * A refused `#@ persist` source stays in the name fold of the address it
- * shares, as it did when the persist leg planned it (a table refused only
- * after the fold), so its sibling keeps the address its table had. Here `q`
- * inherits `p`'s given-reading `where:` and is refused
- * (`inherited_where_with_given`); `p` and `q` compile to one build, and
- * their two `name=`s fold each into its own address. Main's address,
- * computed on origin/main (the persist leg) under the fixture's digest.
+ * A refused `#@ persist` source is no table, and no member of its build's
+ * name fold. Here `q` inherits `p`'s given-reading `where:` and is refused
+ * (`inherited_where_with_given`); `p` and `q` compile to one build. On main
+ * their two `name=`s folded each into its own address
+ * (`001e1b43…`), so `p` now moves to a lone `p`'s address and rebuilds once;
+ * every other shape keeps its address. Addresses under the fixture's digest.
  */
-describe("a #@ persist source keeps its address when a sibling on its build is refused", () => {
+describe("a #@ persist source whose sibling on its build is refused", () => {
    const packages = planPackages();
    const RAW = `##! experimental { persistence givens }
 source: raw is duckdb.sql("SELECT 1 AS a, 2 AS b, TIMESTAMP '2026-01-01' AS ts")
@@ -574,7 +573,7 @@ given: G :: number is 1
       };
    };
 
-   it("keyed, with a keyed extension: main's address", async () => {
+   it("keyed, with a keyed extension: moves to a lone p's address, rebuilt once", async () => {
       expect(
          await outcome(chain('#@ persist name="p1"', '#@ persist name="p2"')),
       ).toEqual({
@@ -582,7 +581,7 @@ given: G :: number is 1
             [
                "p",
                "materialize",
-               "001e1b43246dfef5e5b13cf87196356c3f809dae3d1976cfd0bc46892dce8f47",
+               "d28a06eaadbf978e156db863b9e9eb1e2b1194d998d66711381c86d372b47513",
             ],
          ],
          refused: [["q", "inherited_where_with_given"]],

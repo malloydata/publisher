@@ -49,10 +49,7 @@ its copy, never live. `#@ persist` on a view or a named query is unchanged.
 always held it, and the dimensions its `extend` block adds are computed when it is read. Its build is
 the source itself, so its table keeps its content address: a bound table keeps serving, and an
 incremental source does not seed again. Moving the line to `#(materialize)` rebuilds the source once,
-since `#(materialize)` also stores the `extend` block's dimensions. One exception: when a model's
-`#@ persist` sources cannot be planned for the name fold, a source that shares a build with a
-refused one may move address and rebuild once. It is never silent: the plan logs and counts
-`fold_siblings_unplanned` ([configuration.md](configuration.md), plan findings).
+since `#(materialize)` also stores the `extend` block's dimensions. One exception: a keyed `#@ persist` source whose keyed extension, under another `name=`, inherits its given-reading `where:` (and is refused) moves to its own address and rebuilds once (a refused source is no member of its build's name fold).
 
 **Nothing is answered live that was served from its table, with one exception.** A stored source
 whose trailing `extend` writes `rename:` is served from its table, as before. The exception is an
@@ -103,7 +100,8 @@ planned a `#@ persist` one. Move the file out of the dot-directory to store the 
   when the two do not write two different `name=`s (both bare, a keyed source with a bare
   extension, or one `name=` on both): both were refused; now the source builds, its `where:`
   applied at read, and only the extension is refused (`inherited_where_with_given`). With a
-  different `name=` on each, the source kept its table and keeps its address.
+  different `name=` on each, the source kept its table, and now moves to its own address and
+  rebuilds once.
 - **A rollup on an extension of a stored source that declares its own gate** is planned over the
   base's table with its gate applied at read, as over a `#(materialize)` base.
 
