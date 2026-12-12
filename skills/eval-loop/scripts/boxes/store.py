@@ -133,6 +133,10 @@ class Store:
             "statuses_json": j(sc.statuses), "totals_json": j(t), "items": t.get("items"),
             "ready": t.get("ready"), "shaky": t.get("shaky"), "miss": t.get("miss"),
             "undecided": t.get("undecided"), "recall_exact": t.get("recall_exact"), "at": sc.at}])
+        if sc.instrument == "answer":
+            from boxes import score_answer
+            score_answer.write_verdicts(self, sc)
+            return sc.id
         self.put("search_verdict", sc.id, [{
             "scorecard_id": sc.id, "measurement_id": sc.measurement_id, "target": self.target, "qid": v["qid"],
             "seq": n, "status": v["status"], "score": v["score"], "recall": v["recall"], "why": v["why"],
@@ -213,6 +217,9 @@ class Store:
 
     def scorecard(self, sid: str) -> values.Scorecard:
         r = self.one("scorecard", "scorecard", scorecard_id=sid)
+        if r["instrument"] == "answer":
+            from boxes import score_answer
+            return score_answer.scorecard_of(self, r)
         needs: dict[str, list[dict[str, Any]]] = {}
         for n in self.rows("retrieval_need", scorecard_id=sid):
             needs.setdefault(n["qid"], []).append({k: n[k] for k in ("need", "kind", "found", "delivery",

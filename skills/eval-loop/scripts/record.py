@@ -1052,6 +1052,15 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         ("qid", "varchar", V), ("seq", "integer", V), ("base_status", "varchar", V), ("candidate_status", "varchar", V),
         ("base_score", "double", V), ("candidate_score", "double", V),
         ("moved", "varchar", ("gained", "lost", "same", "undecided"))]),
+    # The answer run's verdict on one item (boxes/score_answer.py): its
+    # status, the settled judge verdict, whether the key is doubted, and the
+    # verdict whole (`verdict_json`).
+    "answer_verdict": (("scorecard_id", "qid"), [
+        ("scorecard_id", "varchar", V), ("measurement_id", "varchar", V), ("workflow_run_id", "varchar", V),
+        ("target", "varchar", V), ("qid", "varchar", V), ("seq", "integer", V),
+        ("status", "varchar", ("pass", "near", "fail", "undecided")), ("score", "double", V),
+        ("verdict", "varchar", V), ("gold_status", "varchar", V), ("doubted", "boolean", V),
+        ("split", "varchar", V), ("verdict_json", "varchar", V)]),
 }
 
 # The package that holds every target's history in an environment (the history
