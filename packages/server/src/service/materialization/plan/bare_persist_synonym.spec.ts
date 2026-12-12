@@ -454,7 +454,7 @@ source: s is a extend {
    }
 
    for (const spelling of ["#@ persist", "#(materialize)"]) {
-      it(`plans a ${spelling} source the file does not export`, async () => {
+      it(`refuses a ${spelling} source the file does not export`, async () => {
          const { c } = await packages.plan({
             "m.malloy": `##! experimental { persistence }
 source: t is duckdb.sql("SELECT 1 AS a, 2 AS b")
@@ -470,8 +470,13 @@ export { r }
             Object.values(plan?.sources ?? {})
                .map((s) => s.name)
                .sort(),
-         ).toEqual(["q", "r"]);
-         expect(Object.values(plan?.refusedSources ?? {})).toEqual([]);
+         ).toEqual(["r"]);
+         expect(
+            Object.values(plan?.refusedSources ?? {}).map((r) => [
+               r.name,
+               r.reason,
+            ]),
+         ).toEqual([["q", "generated_build_failed"]]);
       });
    }
 

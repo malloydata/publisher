@@ -70,15 +70,11 @@ source and an extension inheriting its given-reading `where:` (`#@ persist sourc
 from its table. It is now refused (`inherited_where_with_given`, a `materialize-not-built` warning)
 and answered live, with the same answers. The source keeps its address.
 
-**A known limit, refused alone and answered live:** a model file with an `export { … }` list that
-leaves out one of its own stored sources still plans that source. To do that, Publisher exports
-it to the build it generates, and to nothing else. A file that imports such a model without a
-name list (`import "a.malloy"`), declares its own source under the unexported stored source's
-name, and also extends a source of that model, can collide with it in its own build. Each of its
-stored sources whose build meets the collision is refused (`generated_build_failed`, "the
-model's export list hides '…', which an importing model redefines") and answered live, with the
-same answers. Rename one of the two sources, or import
-the model with a name list (`import { a } from "a.malloy"`).
+**A stored source must be exported by its file.** A model file with an `export { … }` list that
+leaves out one of its own stored sources does not plan it: the build Publisher generates imports
+the source from its file, as any importer does. The source is refused (`generated_build_failed`,
+"its file's `export { … }` list leaves it out") and answered live, and so is an extension built
+over it; 0.24.x planned a `#@ persist` one. Add the source to the list to store it.
 
 **What now loads or builds that did not:**
 

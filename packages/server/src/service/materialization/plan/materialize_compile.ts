@@ -82,8 +82,7 @@ import {
    type SynthesizedRuntimeFactory,
 } from "../text/generated_files";
 import {
-   exportListsWith,
-   exportsAddedTo,
+   exportListedNames,
    persistBlankedText,
 } from "../text/persist_blanking";
 import { stepsOutside } from "../../../path_safety";
@@ -220,9 +219,11 @@ export async function tryCompileMaterializeCompanion(args: {
          args.contents,
       );
       refused.push(...planned.refused);
+      const exported = await exportedOnly(planned.plans, modelFile, args);
+      refused.push(...exported.refused);
       plannedIDs = planned.plans.map((p) => p.sourceID);
       const foreign = await crossFileParents(
-         planned.plans,
+         exported.plans,
          args,
          modelFile,
       ).catch((error: unknown): CrossFileParents => {
@@ -238,7 +239,7 @@ export async function tryCompileMaterializeCompanion(args: {
             },
          );
          const unchained = crossFileEntries(
-            planned.plans,
+            exported.plans,
             args.contents,
             modelContextOf(args),
          )
@@ -261,7 +262,7 @@ export async function tryCompileMaterializeCompanion(args: {
             );
          const ids = new Set(unchained.map((r) => r.sourceID));
          return {
-            plans: planned.plans.filter((p) => !ids.has(p.sourceID)),
+            plans: exported.plans.filter((p) => !ids.has(p.sourceID)),
             parents: new Map(),
             refused: unchained,
          };
@@ -353,49 +354,43 @@ export async function tryCompileMaterializeCompanion(args: {
 type CompanionArgs = Parameters<typeof tryCompileMaterializeCompanion>[0];
 
 /**
- * `authorFiles` with each source `plans` keeps in `modelFile` exported from
- * it, so the companion imports it whether the author exported it or not; no
- * other name is added (not one whose build was refused or left out), so a
- * file that imports the model binds what it always did.
+ * `plans`, the sources `modelFile` declares, without those its
+ * `export { … }` lists leave out, each refused (`generated_build_failed`): a generated
+ * build imports a stored source from its file, so a stored source must be
+ * exported by its file. Refused, it is answered live.
  */
-async function withPlannedExported(
-   authorFiles: Map<string, string>,
+async function exportedOnly(
    plans: readonly MaterializePlan[],
    modelFile: string,
-   generatedFiles: GeneratedFiles,
-): Promise<void> {
-   const modelKey = overlayKey(pathToFileURL(modelFile));
-   const modelText =
-      authorFiles.get(modelKey) ??
-      (await generatedFiles.readIfAny(pathToFileURL(modelFile)));
-   const exported =
-      modelText === undefined
-         ? undefined
-         : exportListsWith(modelText, namesPlannedIn(plans, modelFile));
-   if (exported !== undefined && exported !== modelText) {
-      authorFiles.set(modelKey, exported);
-   }
-}
-
-/**
- * The names of the sources `plans` keeps that `modelFile` declares: what its
- * companion must be able to import from it.
- */
-function namesPlannedIn(
-   plans: readonly MaterializePlan[],
-   modelFile: string,
-): string[] {
-   return plans.flatMap((p) => {
-      const url = parseSourceID(p.sourceID)?.url;
-      if (url === undefined) return [];
-      try {
-         return path.resolve(fileURLToPath(url)) === modelFile
-            ? [p.sourceName]
-            : [];
-      } catch {
-         return [];
+   args: Pick<CompanionArgs, "getRuntime">,
+): Promise<{ plans: MaterializePlan[]; refused: MaterializeRefusal[] }> {
+   // Unread or unlexed, nothing is refused here: the companion's compile
+   // still refuses a source it cannot import.
+   const text = await GeneratedFiles.over(args.getRuntime)
+      .readIfAny(pathToFileURL(modelFile))
+      .catch(() => undefined);
+   const listed = text === undefined ? null : exportListedNames(text);
+   if (!listed) return { plans: [...plans], refused: [] };
+   const kept: MaterializePlan[] = [];
+   const refused: MaterializeRefusal[] = [];
+   for (const plan of plans) {
+      if (listed.has(plan.sourceName)) {
+         kept.push(plan);
+         continue;
       }
-   });
+      refused.push({
+         sourceName: plan.sourceName,
+         sourceID: plan.sourceID,
+         outcome: {
+            refused: { reason: "generated_build_failed", tier: "database" },
+         },
+         reason:
+            `its file's \`export { … }\` list leaves it out, so its build ` +
+            `cannot import it: a stored source must be exported by its file; ` +
+            `add '${plan.sourceName}' to the list`,
+      });
+   }
+   return { plans: kept, refused };
 }
 
 /**
@@ -495,19 +490,15 @@ function companionCompiler(
    const files = GeneratedFiles.over(args.getRuntime);
    let modelText: Promise<string> | undefined;
    const readModelText = () =>
-      (modelText ??= files.read(pathToFileURL(modelFile)).then((text) => {
-         const blanked = persistBlankedText(
-            { contents: args.contents },
-            pathToFileURL(modelFile).href,
-            text,
-         );
-         return (
-            exportListsWith(
-               blanked,
-               namesPlannedIn(foreign.plans, modelFile),
-            ) ?? blanked
-         );
-      }));
+      (modelText ??= files
+         .read(pathToFileURL(modelFile))
+         .then((text) =>
+            persistBlankedText(
+               { contents: args.contents },
+               pathToFileURL(modelFile).href,
+               text,
+            ),
+         ));
    // A build copy compiled on its own, beside the author's model, so its
    // imports resolve as the author's do; never run. The hidden-field check
    // reads which hidden fields the copy lets the build select off it.
@@ -856,7 +847,6 @@ async function compileCompanion(
    const authorFiles =
       (await generatedFiles.blanked({ contents: args.contents })) ??
       new Map<string, string>();
-   await withPlannedExported(authorFiles, plans, modelFile, generatedFiles);
    const overlay = new Map([...authorFiles, [url.href, text]]);
    const dir = path.dirname(modelFile);
    // The companions of the files a cross-file parent is declared in, which
@@ -1503,22 +1493,6 @@ function withGivenImports(
  * the source each build copy is for by its URL, and, when known outright, the
  * failing source.
  */
-/**
- * The name a companion compile failed to redefine when that name is one a
- * model's export list hides and the generated build alone exports
- * ({@link exportsAddedTo}): a documented limit, not a Publisher bug.
- */
-function hiddenNameRedefined(error: CompanionCompileError): string | undefined {
-   const name = /Cannot redefine '([^']+)'/.exec(
-      compileProblemOf(error).message,
-   )?.[1];
-   if (name === undefined) return undefined;
-   for (const text of error.overlay.values()) {
-      if (exportsAddedTo(text).includes(name)) return name;
-   }
-   return undefined;
-}
-
 class CompanionCompileError extends Error {
    constructor(
       readonly error: unknown,
@@ -1824,13 +1798,10 @@ function nextRound(
       return plans.filter((p) => p !== plan);
    }
    if (plan) {
-      const hidden = hiddenNameRedefined(error);
       reportPlanDiagnostic(
-         hidden === undefined ? "error" : "warn",
+         "error",
          "generated_build_failed",
-         hidden === undefined
-            ? "A #(materialize) source's generated build did not compile; it is not built, and the model's other sources are"
-            : "A #(materialize) source's generated build collides with a name its model's export list hides; it is not built, and the model's other sources are",
+         "A #(materialize) source's generated build did not compile; it is not built, and the model's other sources are",
          {
             modelPath,
             sourceName: plan.sourceName,
@@ -1848,11 +1819,8 @@ function nextRound(
             },
          },
          reason:
-            hidden === undefined
-               ? "its generated build did not compile, so it is not built " +
-                 `(a Publisher bug; please report it): ${compileProblemOf(error).message}`
-               : `the model's export list hides '${hidden}', which an importing ` +
-                 `model redefines; select the names you import, or rename one`,
+            "its generated build did not compile, so it is not built " +
+            `(a Publisher bug; please report it): ${compileProblemOf(error).message}`,
       });
       return plans.filter((p) => p !== plan);
    }
