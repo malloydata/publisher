@@ -42,7 +42,7 @@ version reads is its **inputs**, and the read that lists them is `…/inputs` ([
 | **Input, output and column contract** | an **input contract** is this page's contract: what a source requires of a table it reads; unqualified, "contract" here means one. An **output contract** is what a build promises of the table it writes. A **column contract** ([materialization](materialization.md#the-column-contract-and-what-a-bind-checks)) is the columns a build recorded for a stored table, which a bind checks: an output contract. A **runtime contract** ([materialization architecture](materialization-architecture.md)) is an API shape, such as a plan entry or a manifest, not a table's contract |
 | **Interface** | a declared contract written as a Malloy `type:`: fields and their Malloy types. A field may carry `#(column) compare=`. It never names a producer, a connection, a table or a refresh policy |
 | **Injection point** | a source that names a handle and its contract: `source: orders is lake.virtual('shop.orders')::OrdersT`. Every `conn.table('t')` is one too, with handle `t` |
-| **Provider** | what supplies a relation for a handle: a test fixture, the package's own `#(ingest)`, `#(dbt)` or `#(extract) into=`, an environment binding, the runtime default, or the refusal provider ([§3](#3-resolution-and-binding)) |
+| **Provider** | what supplies a relation for a handle: a test fixture, the package's own `#(pipeline)` (`dlt=` or `dbt=`) or `#(extract) into=`, an environment binding, the runtime default, or the refusal provider ([§3](#3-resolution-and-binding)) |
 | **Binding record** | one row per `{version, handle}`: provider, target, reason and time |
 | **Refusal provider** | a provider that is not a table. A handle bound to it answers "refused, with this finding", and no statement reaches the warehouse |
 | **Drift** | a bound table that no longer satisfies its binding contract |
@@ -74,7 +74,7 @@ type: OrdersT is {
 ##! experimental.virtual_source
 import "contracts/orders.malloy"
 
-#(dbt) unique_id="model.jaffle_shop.orders"
+#(pipeline) dbt="model.jaffle_shop.orders"
 source: orders is shop.virtual('model.jaffle_shop.orders')::OrdersT extend {
   primary_key: order_id
   measure: revenue is order_total.sum()
@@ -182,8 +182,8 @@ sits on the query that produces it.
 | Provider | Declared | Handle | Scope | Who may set it |
 | --- | --- | --- | --- | --- |
 | **Test fixture** | a file, `tests/fixtures/<set>/<connection>.<handle>.<ext>` | the handle it is named for | one test run | the package author. Never on a request against a production environment |
-| **Package provider: ingest** | `#(ingest)` on the injection point | `<sync>.<stream>`, which is also the physical table in the sync's load schema | the package; the table is shared ([ownership](#ownership)) | whoever publishes the package |
-| **Package provider: dbt** | `#(dbt) unique_id="…"` on the injection point | by [§2](#2-contracts)'s one rule: in the `conn.table()` form, the table path; only in the literal `conn.virtual()` form, the dbt `unique_id` (`model.jaffle_shop.orders`), which is unique across the project, so those handles cannot collide. A dbt model's relation is an input with a contract, whether dbt ran in Publisher's [dbt child](dbt.md) or elsewhere. Under the dbt child, the provider resolves the handle to the relation the run actually wrote (`results[].relation_name` in `run_results.json`), in place and in generations mode alike; in generations mode that is the relation in the bound generation (a snapshot's handle excepted: a snapshot is never part of a generation, so its handle binds to the relation in its own stable schema, [dbt §6](dbt.md#6-snapshots)), and a node carried forward by `dbt clone`, which has no build result, takes its relation from the run's own parse under the generated target ([dbt §4](dbt.md#4-plan-run-and-manifest)) | the package; a relation shared by packages has one owner ([ownership](#ownership)) | whoever publishes the package |
+| **Package provider: ingest** | `#(pipeline) dlt=` on the injection point | `<sync>.<stream>`, which is also the physical table in the sync's load schema | the package; the table is shared ([ownership](#ownership)) | whoever publishes the package |
+| **Package provider: dbt** | `#(pipeline) dbt="…"` on the injection point | by [§2](#2-contracts)'s one rule: in the `conn.table()` form, the table path; only in the literal `conn.virtual()` form, the dbt `unique_id` (`model.jaffle_shop.orders`), which is unique across the project, so those handles cannot collide. A dbt model's relation is an input with a contract, whether dbt ran in Publisher's [dbt child](dbt.md) or elsewhere. Under the dbt child, the provider resolves the handle to the relation the run actually wrote (`results[].relation_name` in `run_results.json`), in place and in generations mode alike; in generations mode that is the relation in the bound generation (a snapshot's handle excepted: a snapshot is never part of a generation, so its handle binds to the relation in its own stable schema, [dbt §6](dbt.md#6-snapshots)), and a node carried forward by `dbt clone`, which has no build result, takes its relation from the run's own parse under the generated target ([dbt §4](dbt.md#4-plan-run-and-manifest)) | the package; a relation shared by packages has one owner ([ownership](#ownership)) | whoever publishes the package |
 | **Package provider: extract** | `#(extract) into="<connection>.<target>"` on a query-shaped target | `<target>` on `<connection>` | the package. An extract's address includes its environment and package, so two packages may each own a target `orders` | whoever publishes the package |
 | **Environment binding** | the host's environment configuration: `{connection, handle} → table path` | any handle no package provides | the environment | environment admins, as an admin-only write. Never on a query, compile, load or MCP request; a host's placement, bind and reload relay the configured targets (I16), which creates none |
 | **Runtime default** | nothing | the handle, read as a table path (identity) | any handle no earlier step resolves | nobody: the runtime applies it, and records it with reason `runtime-default` |
@@ -206,7 +206,7 @@ For each `{connection, handle}` a version reads, the first match wins:
    cross-connection join error ([§9](#9-decided-and-open), item 22). Rebinding to a fixture of
    another dialect (Snowflake to DuckDB, say) is unprobed (I15), and a source whose model uses
    dialect-specific SQL cannot run against a fixture of another dialect.
-2. **The package's own provider** of that handle: its `#(ingest)`, `#(dbt)` or `#(extract)`.
+2. **The package's own provider** of that handle: its `#(pipeline)` (`dlt=` or `dbt=`) or `#(extract)`.
 3. **An environment binding.**
 4. **The runtime default**: the handle read as a table path. This is the runtime's explicit choice,
    written to the binding record like any other, so no handle is ever left unbound.

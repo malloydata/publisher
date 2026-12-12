@@ -157,7 +157,7 @@ with a reason.**
 a pipeline run, an ingest or a dbt run of the [dbt child](dbt.md), is a plan entry of its own
 package's run, as [dbt roadmap S6](dbt-roadmap.md#the-open-source-primitives) describes, with its
 instruction, manifest entry and status in the same shapes as the others. For dbt the plan entry is
-per `#(dbt)` injection point, and its run status and manifest entries come from `run_results.json`
+per `#(pipeline) dbt=` injection point, and its run status and manifest entries come from `run_results.json`
 per node ([dbt §4](dbt.md#4-plan-run-and-manifest), relayed, to confirm with Kyle); what stays open is
 whether both runners share every shape, as [external pipelines §3](external-pipelines.md#3-one-origin-kind-for-pipelines)
 proposes.

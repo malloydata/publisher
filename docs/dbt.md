@@ -83,7 +83,7 @@ This reverses the roadmap's earlier ground rule that Publisher never runs dbt
   fqn it prefixes (`fqn:shop.orders` matches `shop.orders.daily`), so before writing anything the
   wrapper checks each criterion, the build's and a snapshot step's, against the committed manifest
   and refuses the run when a criterion's `fqn:` part, before the `+`, matches any node other than
-  the one it was written for (code name pending: Kyle; relayed, to confirm with Kyle). The parents
+  the one it was written for (code name pending: Kyle; decided). The parents
   the `+` adds are intended, unplanned parents included, and are never a reason to refuse. Refinement, relayed, to confirm with Kyle: the
   wrapper adds `--indirect-selection eager` on the command line, which overrides a
   `flags.indirect_selection` in the project, because the test gate ([§5](#5-tests)) needs every
@@ -162,7 +162,7 @@ This reverses the roadmap's earlier ground rule that Publisher never runs dbt
 
 dbt writes where its project says, with its own materializations, incremental models included.
 Each dbt model's relation is an **input** with a contract, as [inputs](inputs.md#2-contracts)
-defines it: the `#(dbt) unique_id` source is its injection point, and the `#(dbt)` provider resolves
+defines it: the `#(pipeline) dbt=` source is its injection point, and the `#(pipeline) dbt=` provider resolves
 its handle to the relation the run actually wrote (`results[].relation_name` in
 `run_results.json`). Package versions share these relations, as they do today (relayed, to
 confirm with Kyle). The binding files follow the layout the semantic-interop design sets out (its
@@ -236,7 +236,7 @@ How a generation's schema is named, and when an unbound generation is reclaimed,
 
 - **The origin.** dbt is the `dbt` runner of the one pipeline origin kind
   ([external pipelines §3](external-pipelines.md#3-one-origin-kind-for-pipelines)).
-- **The plan entry is per `#(dbt)` injection point,** keyed by its dbt node's `unique_id`. Decided:
+- **The plan entry is per `#(pipeline) dbt=` injection point,** keyed by its dbt node's `unique_id`. Decided:
   the plan decides injection points only; the run's selection is a superset ([§2](#2-the-dbt-child)). A
   parent that is itself an injection point, though not in this run's plan, is rebuilt all the
   same (in place, or in generations mode in the new generation, binding with it), so it gets a manifest entry and a `changed[]` item exactly as a planned one does. A
@@ -367,9 +367,9 @@ persisted query) may read a dbt output.
 
 **Relayed, to confirm with Kyle:**
 
-- **One cadence rule for dbt and ingest.** A dbt-provided source's cadence is set on its `#(dbt)`
+- **One cadence rule for dbt and ingest.** A dbt-provided source's cadence is set on its `#(pipeline) dbt=`
   injection point with whatever key [freshness](freshness.md#5-open-decisions) Decision 3 picks
-  for `#(ingest)` (Decision 2). There is no `dbt.schedule` key.
+  for `#(pipeline) dlt=` (Decision 2). There is no `dbt.schedule` key.
 - **`dataAsOf` is the run's start** (freshness Decision 10; [§4](#4-plan-run-and-manifest)).
 - **Past the bound,** in either mode, is freshness Decision 13 (open).
 
@@ -439,18 +439,18 @@ stale a dependent's answer may be.
   it does not catch that either. The window closes for a pair once both have run under their real
   targets.
 - **How the second package binds** while its runs are held (decided). It reads no other package's provider
-  ([inputs](inputs.md#the-resolution-order)). In place, its `#(dbt)` handles resolve to the
+  ([inputs](inputs.md#the-resolution-order)). In place, its `#(pipeline) dbt=` handles resolve to the
   relations its own committed manifest names under its generated target, read as they stand, as
   on the external path; they are the owner's writes, checked against the second package's own
   contracts. In generations mode it has no bound generation of its own, so its dbt-provided
   sources answer as before a provider's first build ([inputs §5](inputs.md#5-serving-and-refusal))
   until it can run. Its committed manifest may have been parsed under another target, so
-  (relayed, to confirm with Kyle) the names it binds are those its own parse-only child resolves
+  (decided) the names it binds are those its own parse-only child resolves
   under its generated target, the step [checking at run time](#10-ownership) defines, run at its
   first load and again when its target changes; that step writes nothing. Standalone, Publisher
   starts it as it starts any child; hosted, where it runs and how its result reaches the package
   loader is open ([§11](#11-open-decisions), Decision 5). Until it has run, the
-  package's `#(dbt)` handles answer as before a provider's first build.
+  package's `#(pipeline) dbt=` handles answer as before a provider's first build.
 - **Ownership moves** only when the owner is unpublished, or retargeted so its relations no longer
   overlap (or switched to `external`); the second package's runs then start. They start only once
   no run of the old owner is in flight (relayed, to confirm with Kyle): Publisher, or the host for
@@ -486,9 +486,9 @@ lives, so `persist_docs` cannot rewrite it.
 
 **Decision 5 (open, for the maintainers): the held package's load-time parse, hosted.** Parsing
 never runs on a serving worker ([§9](#9-hosted)), so a hosted held package's parse-only child
-([§10](#10-ownership), relayed, to confirm with Kyle) needs: the component that starts it at load,
+([§10](#10-ownership), decided) needs: the component that starts it at load,
 the runner or process that runs it, and how its names reach the package loader. Until this is
-decided, a hosted held package's `#(dbt)` handles keep answering as before a provider's first
+decided, a hosted held package's `#(pipeline) dbt=` handles keep answering as before a provider's first
 build.
 
 **Decision 6 (open, for the maintainers): recovering a partially written relation.** A relation
@@ -514,7 +514,7 @@ New keys, codes and fields this page introduces, each pending (name pending: Kyl
   collides; [§1](#1-two-ways-a-dbt-run-reaches-publisher)); under `child`, `dbt.target` becomes the
   target Publisher generates, and `dbt.manifest`, `dbt.semanticManifest` and `dbt.catalog` become
   overrides of the paths a run writes ([S1](dbt-roadmap.md#the-open-source-primitives)).
-- `#(dbt)`: the cadence key, once freshness Decision 3 picks it.
+- `#(pipeline)`: the cadence key, once freshness Decision 3 picks it (the annotation and its `dbt=` key are decided; [external pipelines §3](external-pipelines.md#3-one-origin-kind-for-pipelines)).
 - Codes: `dbt-manifest-stale`; the ambiguous-selection refusal's code; the deps lock and tree-hash check's code; the snapshot shrink guard's code; the
   two-packages-one-project ownership warning's code.
 - Manifest: `dbt { relation, runId, manifestHash }`, `generation`.

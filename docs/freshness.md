@@ -18,8 +18,8 @@ Every annotation that carries a freshness or a schedule:
 | `#(extract)` | `freshness.window` (a signal that a refresh is due), `freshness.max` (the hard expiry) | [extracts](extracts.md#the-build-plan) |
 | `#(index)` | `freshness.window`, `freshness.fallback` in its index policy | [API overview](api-overview.md#key-endpoints) (`indexPolicy`) |
 | `publisher.json` `materialization` | `freshness.*` as the package layer; `schedule` (a cron) and `scope` | [materialization](materialization.md#the-persistence-policy-the-publish-gate) |
-| `#(ingest)` (proposed) | `freshness.window`, as the ingest design sketches it | [dbt roadmap](dbt-roadmap.md#who-fills-a-shape) |
-| `#(dbt)` (proposed) | the cadence key Decision 3 picks for `#(ingest)` (Decision 2); dependents refresh on dbt runs through S6, whether Publisher's [dbt child](dbt.md) ran it or it ran elsewhere | [dbt](dbt.md#8-freshness-and-scheduling), [dbt roadmap](dbt-roadmap.md#the-open-source-primitives) |
+| `#(pipeline) dlt=` (proposed) | `freshness.window`, as the ingest design sketches it | [dbt roadmap](dbt-roadmap.md#who-fills-a-shape) |
+| `#(pipeline) dbt=` (proposed) | the cadence key Decision 3 picks for a `#(pipeline) dlt=` source (Decision 2); dependents refresh on dbt runs through S6, whether Publisher's [dbt child](dbt.md) ran it or it ran elsewhere | [dbt](dbt.md#8-freshness-and-scheduling), [dbt roadmap](dbt-roadmap.md#the-open-source-primitives) |
 
 For each, this pass settles the key names, what each key means to a reader (tolerance), what makes a
 rebuild happen (trigger) and how a rebuild is done (mode).
@@ -68,7 +68,7 @@ Read the cited sections for the rules. In brief:
   dependents' builds while a run is in progress, is open for an external run and needless for a
   run of Publisher's [dbt child](dbt.md) (proposed); the run's start time used as `dataAsOf` is
   Decision 10.
-  `#(ingest) freshness.window` is the ingest design's author cadence, pending this pass
+  `#(pipeline) dlt=` source's `freshness.window` is the ingest design's author cadence, pending this pass
   ([who fills a shape](dbt-roadmap.md#who-fills-a-shape)).
 
 **The host's half.** When a host drives builds, how it fires a refresh, retries and backs off is
@@ -143,22 +143,22 @@ is possible (Decision 6);
 (c) other names, chosen once and applied to every annotation in §1.
 
 **Decision 2 (decided, relayed, to confirm with Kyle): a dbt schedule key, or the host's refresh stream.**
-A `#(dbt)` provider's tables are rebuilt by dbt, wherever it runs. Options:
+A `#(pipeline) dbt=` provider's tables are rebuilt by dbt, wherever it runs. Options:
 (a) no Publisher key: dependents rebuild on S6's "new data arrived", and any cadence belongs to
 whoever runs dbt;
-(b) a Publisher key (`refresh.cron`, say) on the `#(dbt)` injection point that Publisher or the host
+(b) a Publisher key (`refresh.cron`, say) on the `#(pipeline) dbt=` injection point that Publisher or the host
 reads;
 (c) leave it to each host's refresh stream, with nothing in the package.
 Decided: (b), as one cadence rule for dbt and ingest: the cadence key is whatever Decision 3 picks
-for `#(ingest)`, written on the `#(dbt)` injection point. It is read by Publisher's standalone
+for `#(pipeline) dlt=`, written on the `#(pipeline) dbt=` injection point. It is read by Publisher's standalone
 scheduler when Publisher runs dbt in its [dbt child](dbt.md#8-freshness-and-scheduling), and by the
 host under a control plane. There is no `dbt.schedule` key. If Decision 3 picks a cron trigger,
-Decision 5 (schedule beside freshness) applies to `#(dbt)` as it does to `#(ingest)`. On an
+Decision 5 (schedule beside freshness) applies to `#(pipeline) dbt=` as it does to `#(pipeline) dlt=`. On an
 external run, the cadence is the external scheduler's, and the `freshness.*` keys still set the
 dependents' tolerance.
 
 **Decision 3 (open, for the maintainers): ingest cadence.** The ingest (dlt) design proposes
-`#(ingest) freshness.window` as the author's cadence
+`#(pipeline) dlt=` source's `freshness.window` as the author's cadence
 ([dbt roadmap](dbt-roadmap.md#who-fills-a-shape)). Options:
 (a) `freshness.window` is both tolerance and cadence, as the ingest design proposes;
 (b) `freshness.window` is tolerance only, and cadence is a trigger key (`refresh.cron`) or the
@@ -251,7 +251,7 @@ what such a source answers past it is Decision 13.
 
 **Decision 13 (open, for the maintainers): a dbt-provided source past its bound.** Raised with
 dbt as a pipeline origin ([dbt](dbt.md#3-where-the-data-lands); relayed, to confirm with Kyle).
-A dbt-provided source's bound comes from the `freshness.*` keys on its `#(dbt)` injection point
+A dbt-provided source's bound comes from the `freshness.*` keys on its `#(pipeline) dbt=` injection point
 (Decision 2), with Decision 12's default when it sets a window and no bound. In place there is no
 past-bound question: a plain source over an in-place dbt relation reads that relation live while
 its contract check passes, and is refused when the check fails
@@ -267,7 +267,7 @@ Decision 6 reads for a stored table.
 
 ## 6. Pending names
 
-The cadence key on `#(dbt)` (Decision 2) is pending with the [dbt](dbt.md#12-the-names) names. Every
+The cadence key on `#(pipeline) dbt=` (Decision 2) is pending with the [dbt](dbt.md#12-the-names) names. Every
 name in §4 is pending: `refresh.cron`, `refresh.on`, `refresh.check`, `refresh.paused`,
 `refresh.mode`, `freshness.max` on stored tables, and the skip reasons `no_new_data`, `paused`,
 `upstream_late`, `inside_window` and `test_failed`. So is the code of the 0.24.0 load warning for a

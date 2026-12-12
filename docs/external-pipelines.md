@@ -58,6 +58,16 @@ user, the child can read `publisher.config.json`, including any literal password
 
 ## 3. One origin kind for pipelines
 
+**Decided: one annotation, `#(pipeline)`.** A source a pipeline fills carries `#(pipeline)` with
+exactly one tool key, checked at load: `dbt="…"` names a dbt node by its `unique_id`
+(`#(pipeline) dbt="model.shop.orders"`), and `dlt="…"` names a `<sync>.<stream>` handle
+(`#(pipeline) dlt="shop_sync.orders"`). A note with no tool key, or with both, fails the load.
+Keys every tool shares (cadence, freshness, tests and the like) are defined once for the
+annotation, not per tool; any shared key's name beyond what [dbt](dbt.md) and
+[freshness](freshness.md) already describe is pending (name pending: Kyle). `#(pipeline)` replaces
+the reserved, unread `#(dbt)` and `#(ingest)` routes; reserving it and retiring those two with a
+rewrite hint is a separate code change to the annotation registry.
+
 **Relayed, to confirm with Kyle:** a pipeline is one origin kind, with a `runner` of `dbt` or `dlt`
 (final names pending: Kyle). A plan entry, an instruction, a run status and a manifest entry for a
 pipeline are the shapes every built table uses
