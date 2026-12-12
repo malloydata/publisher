@@ -77,7 +77,7 @@ export const server = [
       default: true,
       description:
          "Refuse the sources of a published version whose inputs fail their binding check.",
-      notes: "A published version compiles against its stored input contract and holds each table it reads to it on every load (docs/inputs.md). On, an input whose check fails is bound to the refusal provider: the sources that read it, and everything that depends on them, answer 409 `SOURCE_REFUSED`, and the rest of the version serves; the source answers again, with no reload, once the check passes. Off is the observe mode of 0.25: every load compiles against the live tables, as before contracts, and the check only reports (`/status` `inputFindings`). It is the switch that turns drift refusal off if it misbehaves.",
+      notes: "A published version compiles against its stored input contract and holds each table it reads to it on every load (docs/inputs.md). On, an input whose check fails is bound to the refusal provider: the sources that read it, and everything that depends on them, answer 409 `SOURCE_REFUSED`, and the rest of the version serves; the source answers again, with no reload, once the check passes. Off is observe mode: every load compiles against the live tables, as before contracts, and the check only reports (`/status` `inputFindings`). It is the switch that turns drift refusal off if it misbehaves.",
    }),
    setting({
       key: "strictPublish",

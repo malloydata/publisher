@@ -6,7 +6,8 @@ SPDX-License-Identifier: MIT
 # Upgrading to 0.25.0
 
 0.25.0 is a breaking minor: `#@ persist` on a source is read as `#(materialize)`, some
-materialization values change, and a few package shapes build, refuse or fail the load differently.
+materialization values change, a few package shapes build, refuse or fail the load differently, and
+a published version's inputs are held to its contract, so a drifted input refuses its sources.
 This guide lists every change by who has to act:
 
 1. [Package authors](#1-package-authors-models): what a model now builds, refuses or warns.
@@ -23,7 +24,7 @@ Each row cites the pull request that made the change. The release notes on the
 Every change below has merged to `main` and ships in 0.25.0. This guide is filled in as changes
 merge, so a section with no rows is not yet a statement that nothing changed there: until the
 release, the [Next release](https://github.com/malloydata/publisher/issues/2227) issue's notes are
-the full list. Each row cites the pull request that made it: #2363, #2395, #2452, #2459, #2482, #2485, #2486; and, since 0.24.0, #2472
+the full list. Each row cites the pull request that made it: #2363, #2395, #2452, #2459, #2482, #2485, #2486, #2501; and, since 0.24.0, #2472
 (released in 0.24.1).
 
 ## 1. Package authors (models)
@@ -68,6 +69,22 @@ the parent by delta only when it defines the watermark as the parent does.
 | An incremental extension whose computed watermark has its incremental parent's name, but which the extension defines differently: it declares the field again with another expression (`loaded_at is event_time` over the parent's `loaded_at is ingest_time`), or redefines a field, join or join key the watermark reads | Refreshed by delta from the parent's start, a value of the parent's column: the rows the parent restated were not re-read, and a late row below the extension's own start was missed | **Builds differently:** rebuilt in full over the parent's table whenever that table changed, with the package warning `materialize-extension-full-refresh` ("has the name of the parent's watermark but not its definition"). Its address is unchanged | Rows a delta already missed stay missing from its table until its next full rebuild, which runs the next time the parent's table changes. To recover them at once, rebuild it once with `reseed`. On a server that builds its own tables, run `malloy-pub materialize --environment <env> --package <pkg> --source <name> --reseed`: it also rebuilds in full the incremental sources the extension is built over, its parent among them (without `--source`, every incremental source in the package). A host that builds the package's tables sets `BuildInstruction.reseed` on that source alone; the CLI's local run is refused for a package bound to a host manifest. To refresh it by delta again, make its watermark read as the parent's does: inherit the watermark, and the fields and joins it reads, as the parent defines them, keeping any other computation under another name |
 | An extension that inherits the parent's computed watermark unchanged, or declares it again with the same definition, or a watermark that is a plain column of the same name | Delta | Delta, unchanged | Nothing |
 
+### A drifted input refuses its sources (#2452, #2501)
+
+A published version compiles against its stored contract, and every load and re-check holds each
+table it reads to it ([inputs](inputs.md#5-serving-and-refusal)).
+
+| Change after publish | 0.24.x | 0.25.0 | What to do |
+| --- | --- | --- | --- |
+| A column a model reads is dropped or retyped | The file that reads it failed to compile on the next load (424), or compiled the new type | The version compiles from its contract; the sources that read the input, and everything that extends, joins or queries them, answer `409 SOURCE_REFUSED` with the finding, and the rest of the version serves | Restore the column (the source answers again on the next check, with no reload), or republish to adopt the change |
+| A table a model reads is dropped | As above | `409 SOURCE_REFUSED` with `load-table-missing`, for every source on it | As above |
+| A column widens (`INT` to `BIGINT`) | Compiled the new type | Served, with the warning `load-type-field-widened` | Nothing; republish to adopt it |
+| The origin of an `#(extract)` cannot be described (its table is dropped) | Its file failed to compile on a restart, taking its other sources with it | Only the extract's readers are refused; the file compiles from the version's contract, even a definition that names one of the extract's columns, and its other sources serve | Restore the origin, or republish |
+| A query reads none of the changed columns of a refused source (`count()`) | Answered | Refused: refusal is whole-source, never per field | Nothing |
+
+A version published before 0.25.0 has its contract captured on its first load, from the tables as
+they are then.
+
 ### A BigQuery build that reads two dataset locations (#2452)
 
 | Written | 0.24.x | 0.25.0 | What to do |
@@ -80,6 +97,10 @@ the parent by delta only when it defines the watermark as the parent does.
 
 | Request | 0.24.x | 0.25.0 | PR |
 | --- | --- | --- | --- |
+| A query that reaches a refused source (section 1) | Answered, or a compile error (424) | `409`, `reason: SOURCE_REFUSED`, with `finding` (the caller's form, no operator `detail`). Checked after the access boundary and the gates: a caller a gate denies still gets the gate's 403 | #2501 |
+| `POST …/packages` with `strict` (default: the `strictPublish` setting, on) | No `strict` | A strict publish whose inputs fail their binding check answers `424`, `reason: INPUTS_REFUSED`, with every finding in `inputFindings`; a warning never refuses. `strict=false` publishes anyway, with those sources refused | #2501 |
+| `GET …/versions/{v}/inputs` | Not served | One row per input, with `verdict` (`bound` or `refused`) and the check's findings | #2501 |
+| `POST …/versions/{v}/checks` with `{"mode": "refused"}` | Not served | Checks the version's inputs again, reading each fresh; a refused input that passes heals with no reload. `mode: gates` answers 400 in this release | #2501 |
 | An admin API request (`PUBLISHER_ADMIN_PORT`) whose `Host` is not `localhost`, an address in `127.0.0.0/8`, `[::1]` or a name in `admin.allowedHosts` (an empty `Host` and `0.0.0.0` included; the name is matched without its port, in any case, and with or without one trailing dot) | Answered | `403 HOST_NOT_ALLOWED`. One exception: a request to `/health*` (or `/metrics` on an admin-only process) with neither `Origin` nor `Sec-Fetch-Site` is answered when its `Host` is an IP literal, `0.0.0.0` included, as a probe or scrape by pod IP sends | #2459 |
 | An admin API request whose `Host` passes the check above, carrying an `Origin` other than the listener's own, or a `Sec-Fetch-Site` other than `same-origin` or `none` (a browser page from another origin, such as a dev server on `localhost:3000`, or a browser request that carries an `Origin` from behind a TLS-terminating proxy) | Answered | `403 CROSS_ORIGIN_REFUSED`. A request with neither header, as `curl`, a script or a control plane sends, passes this check, but the `Host` check in the row above still applies to it | #2459 |
 | An admin table `PUT` that replaces a table, or a load into one, when a materialization build marked the table as its own | Wrote the table, and the package then served what was written | `409 TABLE_OWNED_ELSEWHERE`, nothing written; the message names the package that built it. Write another table. To remove the build's table, follow [Dropping a run's tables](materialization.md#dropping-a-runs-tables) on the serving API, not the admin API's table `DELETE`: its drop route refuses while a run still uses the table, but it sees only this server, so rule out other servers and readers first | #2459 |
@@ -102,7 +123,9 @@ the parent by delta only when it defines the watermark as the parent does.
 | `cause` on a 503 `QUERY_RESOURCES_EXHAUSTED` body (REST), and in an MCP tool error's `details` | Absent: the one reason covered both a query that ran out of memory and one whose spill to disk a package sandbox refused | `memory` (DuckDB ran out of the memory available to the query, which the queries on one instance share, so a query that fits alone can get it; also when a spill outgrew the space it may use) or `spill_refused` (the query needed to spill to disk, and a package's sandboxed DuckDB may not), a stable set | Nothing required. A client that advises its user can branch on it. For either cause, retrying unchanged succeeds only if other queries were holding the memory (for a `memory` from a spill that outgrew its temp space, the spill space); otherwise narrow the query or ask the operator to raise the limit the message names | #2485 |
 | `RefusedSource.reason` | No `cross_connection_location` | `cross_connection_location`: a BigQuery build whose reads span two dataset locations (section 1) | A client that switches over the reason handles the new value | #2452 |
 | A publish's answer and its dry run (`POST …/packages`) | No input contract | Additive: `inferredContracts`, `inputs` (each with `findings`) and, from a load that captured one, `contract` (`contractsMalloy` and `schema`, the machine form). See [inputs.md](inputs.md) | Nothing | #2452 |
-| `/status` | No `inputFindings` | `inputFindings`: each loaded version's binding-check findings (`load-type-field-*`, `load-table-*`, `load-connection-unavailable`, `load-contract-large`), reported only: in this release nothing is refused | Nothing; watch it for a version whose inputs drifted | #2452 |
+| `/status` | No `inputFindings` | `inputFindings`: each loaded version's binding-check findings (`load-type-field-*`, `load-table-*`, `load-connection-unavailable`, `load-contract-large`, `load-contract-unreadable`, `load-check-incomplete`, `load-nothing-servable`); an error refuses its input's sources. `degraded`: each version serving with refused sources, those a caller may query named, hidden ones counted | Watch both; alert on `degraded` | #2452, #2501 |
+| `PackageInput` | Absent | `reason` (`runtime-default`, `refused`, `healed`) and `verdict` (`bound`, `refused`) | Nothing | #2501 |
+| `LoadFinding.cause` | Absent | `model_text`, `origin`, `connection`, `contract` | Nothing | #2501 |
 | `contractLocation` on a publish body, a manifest bind (`PUT …/versions/{v}/manifest`) and a reload (`GET …/packages/{pkg}?reload=true`); `strict=true` on a reload | Not accepted | Accepted: where a host keeps a version's contract, read in place of a capture; `?reload=true&strict=true` is the one-time capture load of a version with no contract. A location must be under the environment's package storage or a `contractLocationRoots` root, or the request is a 400 | A host that keeps contracts stores the `contract` a capturing load returns and names it as `contractLocation`; nothing otherwise | #2452 |
 
 ## 3. Operators
@@ -159,7 +182,7 @@ file); with it unset or `0` nothing here changes.
   migration is compatible with 0.24.x, which ignores the table.
 - **More catalog reads per load.** A version's first load reads each table's native types from
   its catalog to capture its contract; each later load reads its inputs again, fresh, for the
-  binding check. Those reads are the check's own: they never change what a load compiles or plans.
+  binding check. Those reads are the check's own: they never change what a load plans.
 - **A package over 5000 columns warns.** A version whose inferred contract holds more columns than
   `contractLargeColumns` (5000 by default) now carries the `load-contract-large` warning, which
   fails `check` under `--check-fail-on-warnings`. Raise the setting, or narrow what the package
@@ -167,6 +190,25 @@ file); with it unset or `0` nothing here changes.
 - **A host-owned version with no contract compiles live** and is not checked until the host runs
   its one-time capture load (`GET …/packages/{pkg}?reload=true&strict=true`) and names the
   contract it returns as `contractLocation`.
+- **Refusal is on by default: `refuseOnDrift`** (`PUBLISHER_REFUSE_ON_DRIFT`,
+  `--refuse-on-drift`, default on). Off is observe mode: every load compiles against the live
+  tables, as on 0.24.x, and the check only reports. It is the switch to turn refusal off if it
+  misbehaves. **`strictPublish`** (`PUBLISHER_STRICT_PUBLISH`, `--strict-publish`, default on): a
+  publish refuses on an error finding; a request's `strict` overrides it.
+- **A contract that cannot be read is never captured again on its own.** It reports
+  `load-contract-unreadable` and the version compiles live, unchecked; a reload with `strict=true`
+  captures it again.
+- **A check that cannot finish by the load's deadline** reports `load-check-incomplete` and keeps
+  the input's verdict: a refused source stays refused until a check completes.
+- **A query the warehouse rejects** because a column or table it read is gone starts a re-check of
+  the version in the background, at most once a minute per version.
+- **New metrics:** `publisher_source_refused_total` (label `queryClass`),
+  `publisher_input_refused_handles`, `publisher_input_check_duration_seconds` (label `trigger`) and
+  `publisher_input_check_incomplete_total`. Alert on `publisher_input_refused_handles` above 0.
+- **A capture load** (`GET …?reload=true&strict=true`) is admitted like any load: under memory
+  pressure it answers 503.
+- **DuckDB 2.0.** An untyped `NULL` column, which DuckDB 2.0 reports as `"NULL"` and 1.x as
+  `INTEGER`, compares as `INTEGER`, so a contract captured on 1.x holds on 2.0.
 - **New settings.** `contractLargeColumns` (`PUBLISHER_CONTRACT_LARGE_COLUMNS`,
   `--contract-large-columns`, default 5000): the column count above which a contract warns
   `load-contract-large`. `contractLocationRoots` (`PUBLISHER_CONTRACT_LOCATION_ROOTS`,
@@ -216,3 +258,8 @@ file); with it unset or `0` nothing here changes.
    tables, `malloy-pub materialize --environment <env> --package <pkg> --source <name> --reseed`
    (which also rebuilds in full the incremental sources it is built over); a host sets
    `BuildInstruction.reseed` on that source alone.
+10. **Read `/status` `inputFindings` before the upgrade, on a 0.25.0 preview** of each published
+    package: every error finding there refuses its sources once 0.25.0 serves it. Restore the
+    tables, or republish the versions, first; or start 0.25.0 with `refuseOnDrift=false` and turn
+    it on once the list is empty. Make clients treat `409 SOURCE_REFUSED` as not retryable on
+    another replica, as `EXTRACT_REFUSED` is not.

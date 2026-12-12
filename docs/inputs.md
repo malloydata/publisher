@@ -1,9 +1,10 @@
 # Inputs: contracts, providers and one resolution order
 
 > **Status: partly built.** 0.25.0 captures each published version's contract, compiles against
-> it and checks its inputs (observe mode, I1 to I6, I12, I14). 0.26.0 enforces it: an input whose
-> check fails refuses the sources that read it (I7, I9, `refuseOnDrift`, on by default), and stored
-> tables under the contract and the per-version push (I8, I13) follow in the same release. The
+> it and checks its inputs (I1 to I6, I12, I14), and enforces it: an input whose check fails
+> refuses the sources that read it (I7, I9, `refuseOnDrift`, on by default). Stored tables under
+> the contract, the per-version push and I16's whole binding record (I8, I13, I16) ship in the same
+> release. The
 > rest is a design: every tag, code, route and event not named as built is a sketch until it is
 > built. It is the one rule that the [testing design](testing-design.md), the
 > [dbt roadmap](dbt-roadmap.md), dlt ingestion and [extracts](extracts.md) use for supplying a
@@ -370,7 +371,7 @@ no stored table satisfies. The freshness keys follow the annotation pass
   computes the same instant from the same binding record, so expiry needs no report between
   replicas and no retry on another replica.
 
-**A periodic check, standalone.** `POST …/checks` with `mode: refused` ships in 0.26.0; `mode:
+**A periodic check, standalone.** `POST …/checks` with `mode: refused` ships in 0.25.0; `mode:
 gates` answers 400 there until gate collations are read on a re-check. A crontab
 that re-checks refused handles every 15 minutes, and gate collations every hour:
 
@@ -529,7 +530,7 @@ when the broken binding is upstream, the input a build reads:
 
 `refuse` changes only the case where no stored table satisfies the contract: within the bound,
 the table still answers, marked stale past the window ([freshness](freshness.md), Decision 6).
-`stale_ok` is retired in 0.26.0 (decided 2026-12-12; earlier drafts said 0.24.0, which did not ship
+`stale_ok` is retired in 0.25.0 (decided 2026-12-12; earlier drafts said 0.24.0, which did not ship
 it): it is read as `refuse` past the bound, with the load warning `freshness-stale-ok-retired`
 telling the author to write `refuse`; within the bound the table serves stale
 anyway.
@@ -551,7 +552,7 @@ upstream is healthy, and is refused under `refuse`; an extract or ingest source 
 binding record, so no replica answers differently and nothing is retried on another replica.
 Staleness stays separate: past the window and within the bound, the table still serves, marked
 stale on the serve verdict, and the handle stays bound ([§1](#1-the-rule-and-its-terms)). An
-extract follows the same rule: in 0.26.0 its `EXTRACT_EXPIRED`, and that answer's retry on another
+extract follows the same rule: in 0.25.0 its `EXTRACT_EXPIRED`, and that answer's retry on another
 replica, are replaced by this refusal.
 
 **A source heals** when the check passes again: the runtime binds the handle back to its resolved
@@ -855,7 +856,7 @@ Open:
 Decision 2, re-pointing a handle through the schema answer, was probed and confirmed; it is decided
 item 22.
 
-Decided 2026-12-12, for the enforcing release (0.26.0):
+Decided 2026-12-12, for the enforcing release (0.25.0):
 
 23. **Two pull requests:** enforcement (I7, I9, F-58 isolation and the items held from observe
     mode), then stored tables under the contract and the push (I8, I13), with I10 and I11 as their
@@ -872,7 +873,7 @@ Decided 2026-12-12, for the enforcing release (0.26.0):
     allowed for it.
 27. **`MODEL_REFUSED` applies only where there is no previous model.** A reload whose file fails to
     compile keeps serving the model it compiled before, stale, as today.
-28. **I8's breaking changes ship in 0.26.0:** `stale_ok` retired, `EXTRACT_EXPIRED` replaced by
+28. **I8's breaking changes ship in 0.25.0:** `stale_ok` retired, `EXTRACT_EXPIRED` replaced by
     `SOURCE_REFUSED` with `load-table-expired`.
 29. **The whole binding record, with its generation, travels on the placement** (I16), not only
     the environment targets, so a new replica starts converged.
@@ -888,7 +889,7 @@ Decided 2026-12-12, for the enforcing release (0.26.0):
 34. **Standalone, the binding record is recomputed on each load,** which checks anyway: no table.
 35. **A capture load is admitted as any load is:** memory admission, then a package-load worker.
 36. **`strictPublish` and `refuseOnDrift`** are registry settings, both on by default;
-    `refuseOnDrift=false` is 0.25's observe mode, the switch that turns refusal off.
+    `refuseOnDrift=false` is observe mode (report only), the switch that turns refusal off.
 37. **Past its bound, a warehouse-backed source over a broken upstream is refused,** never
     answered live.
 38. **DuckDB 2.0's `"NULL"` type reads as 1.x's `INTEGER`** in the native-type comparison, so a
@@ -928,7 +929,7 @@ code upper-cased.
 Query answers: `409 SOURCE_REFUSED`, `409 MODEL_REFUSED`, the existing `409 EXTRACT_AWAITING_BUILD`
 and `409 EXTRACT_REFUSED`, and a gate's own 403. An extract or ingest source past its
 freshness bound answers `SOURCE_REFUSED` with `load-table-expired`; a warehouse-backed source answers live under `live` with a healthy upstream, and is refused under `refuse` or with a broken upstream ([§5](#5-serving-and-refusal),
-"Expiry is a contract break"); in 0.26.0 this replaces `409 EXTRACT_EXPIRED` and its retry on
+"Expiry is a contract break"); in 0.25.0 this replaces `409 EXTRACT_EXPIRED` and its retry on
 another replica. Load answers: [§4](#4-the-binding-check). "Binding" already names
 other things in Publisher, so it appears in no code. Provider codes (`ingest-*`, `dbt-*`,
 `extract-*`) cover only a provider's own declaration and build failures, and `fixture-*` a
