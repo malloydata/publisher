@@ -93,19 +93,23 @@ something to check, not a fact.
    answers to that question again under the new key, and later candidates
    compare with those. It prints how often the base passed it before and
    after: that is the repair's gain, reported apart from any edit's.
-   1. For a rubric or key: write the new golden object as JSON: `kind`,
-      `value`, `rubric`, `canonicalQuery` and the rest of the golden as it
+   1. For a rubric or key: write the new key object as JSON: `kind`,
+      `value`, `rubric`, `canonicalQuery` and the rest of the key as it
       was, with your change. No `question`, no `status`.
       - **A new value or query** needs an independent derivation. Start a
         fresh agent and give it only the question's text and the raw tables
         the model reads: their names and columns, queried through
-        `truth_query.py` with a query of its own over the tables. Never the
-        target model, its docs, the old key or your query. It returns its
-        query and rows. Write the derivation record beside the golden:
+        `truth_query.py` with a query of its own over the tables, and the
+        names the answer's columns take (the key's value columns, such as
+        `n`; never a value). Never the target model, its docs, the old key or
+        your query. It returns its query and rows. Write the derivation record beside the key:
         `truthQuery` and `truthRows` (yours), `independent: {"saw":
         ["question", "tables"], "query": "...", "rows": [...]}` (its),
         `derivedAt`, `truthPackage`. `R repair` compares the two sets of rows
-        itself, column names aside. When they differ, the key is not changed:
+        itself (`scripts/boxes/key_rules.py`, `rows_agree`): the key's value
+        columns must carry the same names in both, other columns pair by
+        name, rows in any order, and numbers within the one tolerance. When
+        they differ, the key is not changed:
         hold the question (3, below) with both derivations in the reason. It
         goes in the run's report for a person.
       - **A new rubric** only widens to accept a labelled reading: one the
@@ -133,10 +137,14 @@ something to check, not a fact.
    value without an independent derivation that agrees, a rubric with no
    reading or one that passes a wrong answer, and a repair while a candidate
    is open. Do not work around those: hold the question. A second repair of
-   one question, or a third repair in one workflow run, also stops, unless
-   `--why "..."` says why this run needs it; the reason is stored with the
-   key. Use it when the conductor asks, for example when the judge check
-   cannot get under its limit otherwise. Else hold the question. Do not load the rows yourself: the conductor's `R push` at
+   one question, or a third repair in one workflow run (the limits are
+   `key_rules.MAX_REPAIRS_PER_QUESTION` and `MAX_REPAIRS_PER_RUN`), also
+   stops, unless `--why "..."` says why this run needs it; the reason is
+   stored with the key. Only a person or the conductor gives that reason:
+   use it when the conductor asks, for example when the judge check cannot
+   get under its limit otherwise. Else hold the question. An automatic
+   repair (the run starting you on its own) never goes past a limit: past
+   the per-run one, `R` holds the key for a person without starting you. Do not load the rows yourself: the conductor's `R push` at
    the end of the run loads every batch in `<out>`, yours included.
 
    A repair can change what the question needs: the fields, sources and
@@ -187,11 +195,15 @@ something to check, not a fact.
 in the environment; `eval.py optimize` always sets one),
 `R decide` starts the repair agent for each question the keep rule held for
 repair or halted on, as soon as the candidate is decided. Nobody waits for
-it. The agent replies with the new golden and three derivations: its own on
+it. The agent replies with the new key and three derivations: its own on
 the truth model, an independent agent's that saw only the question and the
 raw tables, and a direct query of the raw data. `R` stores the key as
-`repaired` only when all three return the same rows. Otherwise it holds the
-question for a person. Either way the run goes on. Each repair is still a
+`repaired` only when all three return the same rows. A manual repair needs
+two; this one needs three because nobody reads the evidence before it is
+stored (`key_rules.REPAIR_DERIVATIONS_AUTOMATIC`). Otherwise it holds the
+question for a person. It counts against the run's repair limits like any
+repair, and past them the question is held without starting the agent.
+Either way the run goes on. Each repair is still a
 person's to approve: it is listed in the run's pull request with its
 reason, and `R review --accept` or `--reject` settles it.
 

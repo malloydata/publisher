@@ -426,7 +426,7 @@ class QuestionDrift(unittest.TestCase):
             asked="the reach frequency distribution")])
         self.assertEqual(len(got), 1)
         self.assertIn("questionSha", got[0])
-        self.assertIn("new qid", got[0])
+        self.assertIn("R repair --question", got[0])
 
     def test_a_non_string_stamp_is_a_finding_not_a_crash(self):
         # `len(stamp)` on a number raised TypeError, and the top-level handler

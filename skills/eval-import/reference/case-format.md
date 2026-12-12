@@ -3,7 +3,7 @@
 # Reading an arriving question list
 
 `reference/ledger-schema.md` in `skill:eval-answer` defines `set.json`,
-`cases.jsonl` and every golden field. This covers two things it does not: what
+`cases.jsonl` and every field of a key. This covers two things it does not: what
 an arriving item maps onto, and how the four formats break.
 
 ## What an import fills in
@@ -15,11 +15,11 @@ On the case:
 | `qid` | their id, if they gave one, prefixed with the set name | derive from the question: a slug of its first words plus a counter. Stable, because scores are keyed on it |
 | `question` | the question text, byte for byte. One exception: a source hard-wrapped at a column width cannot be one line byte for byte, so a line break inside a question becomes one space, the seal is on the unwrapped text, and `sourceNote` says so | it is not a case. Do not reconstruct a question from a criterion |
 | `questionSha` | never from the source | stamped at conversion by `import_cases.py --stamp` |
-| `split` | rarely present | you choose, and freeze it at import: under about 100 questions every case is `dev`, or about 2/3 `dev` and 1/3 `holdout` to show that edits carry over; from about 100, by family, balanced by pattern (`skill:eval-loop` `reference/sizing-a-set.md`) |
+| `split` | rarely present | you choose, and freeze it at import: under about 100 questions every case is `dev` (working), or about 70/30 working and `holdout` (at least 20) to show that edits carry over; from about 100, by family, balanced by pattern (`skill:eval-loop` `reference/sizing-a-set.md`). After import it moves only from holdout or test to working |
 | `patterns` | almost never present; their `category` or `tags` may suggest it | propose a list of pattern names the question exercises, such as `["rank", "bird-sum", "season"]`, from the model's surface, and show them to the person. The set audit reads them |
 | `family` | almost never present | propose the template the question was written from, shared by its paraphrases and other instances, such as `top-species`. A family never spans two splits |
 | `source` | how it arrived: the filename, or the log query | say `unknown` rather than guessing a provenance |
-| `golden` | see the classification table in `SKILL.md` | absent. A case with no golden is legitimate |
+| `golden` | see the classification table in `SKILL.md` | absent. A case with no key is legitimate |
 | `expectedEntities` | almost never present | leave it out. Guessing which fields an answer needs invents a retrieval expectation nobody stated, and it scores as a retrieval miss forever. The one exception is a key you derived yourself (`SKILL.md`, Deriving a key yourself): then you are not guessing, you are recording what you used |
 | `searchTargets` | almost never present | leave it out on arrival, for the same reason. Propose it only when you derive a key yourself (`SKILL.md`, Proposing search targets) |
 
@@ -31,7 +31,7 @@ On `set.json`: `name`, `description`, `datasetVersion: 1`,
 `targetModelPath`, `targetPackage` (the package under test -- it arms the
 guard that refuses a "truth" server also serving it), and a `sourceNote` saying
 where the questions came from and what shape they arrived in. `truthPackage` is
-usually absent at import, and until it exists no golden can reach `verified`;
+usually absent at import, and until it exists no key can reach `verified`;
 `verify_goldens.py --promote` is what takes it there afterwards. `init_truth_package.py` in
 `skill:eval-answer` scaffolds one.
 
@@ -79,7 +79,7 @@ trusting a name that looks familiar, and write down the mapping you used in
 | theirs | usually means | trap |
 |---|---|---|
 | `prompt`, `query`, `input`, `nl_question` | the question | `query` is the trap: in half of these it is the SQL or Malloy they ran, not the question |
-| `answer`, `expected`, `output`, `ground_truth` | a golden value, prose, or both mixed in one string | a paragraph under `answer` is criteria, not a value. Classify it, do not store it as a number |
+| `answer`, `expected`, `output`, `ground_truth` | a key value, prose, or both mixed in one string | a paragraph under `answer` is criteria, not a value. Classify it, do not store it as a number |
 | `sql`, `malloy`, `gold_query` | their derivation | Malloy: run it (`SKILL.md` step 3). SQL: keep it as evidence of how they got the number, but do not run it; derive the number in Malloy over the truth package instead. Either way, this is the field that upgrades a typed number into something checkable |
 | `criteria`, `rubric`, `assertions`, `must_include` | prose criteria | apply the query test in `SKILL.md` step 4 to EACH one, not to the field |
 | `id`, `case_id`, `uuid` | their id | keep it, prefixed. Two sets from one customer collide otherwise |
@@ -123,7 +123,7 @@ de-duplicate near-identical prompts before you import 40 of one question;
 strip the parts that are not the question (a system preamble, a UI-injected
 scope line, a pasted table); and keep the trace or request id on the case as
 `source`, so a case can be taken back to the session it came from. Almost
-none of these arrive with a golden, which is fine: bare questions are a
+none of these arrive with a key, which is fine: bare questions are a
 coverage measurement. One kind gets a key from the data itself: a question
 about something the data does not hold (a season after its last one). Once two
 different queries confirm the gap, the key is `kind: unanswerable`, with a

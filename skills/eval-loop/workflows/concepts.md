@@ -49,21 +49,26 @@ Two things about a target can be optimized:
   `<set>`, which `pull_set.py` writes as `cases.jsonl`, `gold/`, `set.json`
   and `slices.json`, with the holdout and test keys in `held-out/` (Who
   reads which key, below). Only a question whose state is `selected` is measured
-  (Set states, below). Each question has a **split**, chosen once and never
-  moved:
-  - **dev**: the working set: the failures you read, keys included, to
+  (Set states, below). Each question is in one **group** (its `split`),
+  given once when it enters the set:
+  - **working** (`split: dev`): the failures you read, keys included, to
     choose an edit;
   - **holdout**: scored, its key never read; it guards the keep rule;
-  - **test**: reported on every run, its key never read, never used to
-    choose or keep an edit.
-  Under about 100 questions, every question is usually dev, and the
-  holdout checks skipped (`../reference/sizing-a-set.md`).
-- **golden**: a question's answer key; the history app calls it a **key**.
-  It is scored only once it is verified (Set states, below). You read the
-  dev keys and never a holdout or test key (Who reads which key, below). A
-  question whose golden is not verified is
-  **not scorable**: a run does not answer it (`eval.py run` skips it and
-  says how many it skipped; `--include-unscorable` answers them anyway).
+  - **test**: measured and reported on every run, its key never read, never
+    used to choose or keep an edit.
+  A question moves one way only: from holdout or test to working, as a new
+  revision of the set; never back. Under about 100 questions, every question
+  is usually working, and the holdout checks skipped
+  (`../reference/sizing-a-set.md`; the rules are in
+  `scripts/boxes/collect_rules.py`).
+- **key**: a question's answer key, the case's `golden` field. It is scored
+  when its status is `verified` or `repaired` (`scripts/boxes/key_rules.py`,
+  `scorable`; Set states, below); a key with no status reads as
+  `provisional`. You read the working keys and never a holdout or test key
+  (Who reads which key, below). A question whose key is not scorable, or
+  that has none, is **not scorable**: a run does not answer it (`eval.py
+  run` skips it and says how many it skipped; `--include-unscorable`
+  answers them anyway).
 - **stored table**: a table `R` writes in storage. Its name is
   `opt_<table>__<batch>` (one batch) or `opt.<table>` (the keyed table
   every batch is merged into by key). Only the history package's model may name one.
@@ -442,9 +447,10 @@ inconclusive one is no reason to avoid an edit.
 
 ## Set states
 
-A question and its answer key each move through states, and each move has one
+A question and its key each move through states, and each move has one
 writer: a command, never a hand edit, and never a revision you number
-yourself. The states, the commands and what each number counts meanwhile are
+yourself. (The golden side door's hand patch is for a set kept only as
+files, with no `R`: `../reference/golden-side-door.md`.) The states, the commands and what each number counts meanwhile are
 in `reference/set-states.md`. Read it when a set changes: a review, a repair,
 a new or a retired question.
 

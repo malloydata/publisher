@@ -21,7 +21,10 @@ question is. After that, a mismatch means somebody edited a question, which is
 the one edit an eval set must never absorb silently -- narrowing a question to
 match what an answerer keeps doing deletes the case's whole purpose and reads
 as a pass. `--stamp` refuses to overwrite an existing stamp for the same
-reason. A question that genuinely has to change gets a new `qid`.
+reason. A question changes only when it is wrong (it names something the data
+does not hold, or says something false): `R repair --question` rewords it,
+keeps its `qid`, re-stamps the seal and records the old one. A question is
+never reworded to settle an ambiguity.
 
 WHAT IT REFUSES
 
@@ -275,8 +278,9 @@ def check_case(case: dict[str, Any], where: str) -> tuple[list[str], list[str]]:
         findings.append(
             f"{where} {qid}: the question does not match its `questionSha`. "
             "Either the question was edited after import, which is never "
-            "allowed, or the stamp is wrong. Fix: restore the question, or "
-            "give the new wording a new qid")
+            "allowed, or the stamp is wrong. Fix: restore the question; a "
+            "question that is wrong is reworded only by R repair --question, "
+            "which keeps its qid and re-stamps the seal")
 
     findings += search_target_findings(case, where, qid)
 

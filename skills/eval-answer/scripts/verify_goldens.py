@@ -1177,9 +1177,10 @@ def question_drift_findings(cases: list[dict[str, Any]]) -> list[str]:
             out.append(
                 f"{c['qid']}: question does not match its questionSha. It was "
                 "edited after import, or the stamp is wrong. Fix: restore the "
-                "question, or give the new wording a new qid -- a changed "
-                "question is a different stimulus and its old scores are not "
-                "comparable")
+                "question. A question that is wrong is reworded only by R "
+                "repair --question, which keeps its qid, re-stamps the seal "
+                "and sets it aside in every comparison with a run scored on "
+                "the old wording")
     return out
 
 

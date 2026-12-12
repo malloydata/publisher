@@ -57,7 +57,7 @@ scored as a fact.
 
 | what arrived | write | scorable on day one |
 |---|---|---|
-| the question only | a case with **no `golden`** | no. It measures coverage and discoverability, which is a real measurement |
+| the question only | a case with **no `golden`** | no. A run does not answer it until it has a key (it is counted as not scorable); derive one (below) |
 | question + their query + a number | `golden.value`, their query as `canonicalQuery`, `verifiedBy: authored_query`, `status: provisional` | after step 3 agrees |
 | question + a number, no query | `golden.value`, `status: provisional`, no `verifiedBy` | no. Somebody typed a number |
 | question + prose criteria | see step 4 | depends on what the criterion is |
@@ -73,7 +73,9 @@ around.
 It is also not a dead end, and it used to read like one. The way out is
 `verify_goldens.py --promote`, which marks a `provisional` golden `verified`
 once its value re-derives cleanly from the truth package and a second
-derivation exists. It is the only thing anywhere that writes `golden.status`.
+derivation has been run and agrees (both derivations' rows stored in
+`gold/<qid>.json`; a `verification` note alone is not one). It is the only
+thing that promotes a provisional key to `verified`.
 Tell the user that command when you hand over a set of provisionals, because
 until it is run the set scores nothing. A set that arrives with 60 typed numbers genuinely has 60 unverified
 numbers, and the number it can honestly produce on day one is a coverage score.
@@ -97,9 +99,10 @@ whole key, and importing it as `criteria` on a case with a value would make a
 refusal fail.
 
 **A question with no golden is a case, not a reject.** Do not hold questions
-back until somebody derives keys. A set of bare questions already measures
-whether the model can express an answer at all, and the answers it produces
-are what the keys get derived from.
+back until somebody derives keys. A run does not answer a bare question (it
+is counted as not scorable; `--include-unscorable` answers it anyway, and
+scores nothing), but the set records what people asked, and it is where the
+keys get derived from.
 
 ### Deriving a key yourself, when nothing arrived with the question
 
@@ -404,16 +407,25 @@ conversion about what the question is. From then on, `verify_goldens.py`
 compares the stamp against the question in `cases.jsonl` on every audit, and a
 mismatch means somebody edited a question after it was imported.
 
-A question that genuinely has to change gets a **new `qid`**, not a new stamp.
-A changed question is a different stimulus, and scores on the old wording must
-not roll into the new one.
+A question changes in one case only: it is wrong (it names a field, period or
+entity the data does not hold, or says something false). Then `R repair
+--question` rewords it (`skill:eval-loop` `reference/repair-agent.md`): it
+keeps the `qid`, re-stamps the seal, records the old one, and sets the
+question aside in every comparison with a run scored on the old wording. A
+question that reads two ways is never reworded: the model settles it.
 
 ## Step 6: freeze the split
 
-Every case gets `split`: `dev`, `holdout` or `test`. `test` is optional: its cases are never diagnosed and decide nothing in the acceptance check, so their pass rate is the one number the loop has not been tuned on, and the one to quote. Diagnose and improve read dev only;
-the acceptance check runs both, and a set that is all dev cannot defend an
-accept. `skill:eval-loop` owns the rule; import is where it is frozen, because
-a split chosen after the first failures is not a holdout.
+Every case gets `split`: `dev` (the working group), `holdout` or `test`.
+`test` is optional: its cases are measured and reported on every run, never
+diagnosed, and decide nothing in the acceptance check, so their pass rate is
+the one number the loop has not been tuned on, and the one to quote.
+Diagnose and improve read working cases only. A set in one working group
+(the default under about 100 questions) is guarded by other means
+(`skill:eval-loop` `reference/sizing-a-set.md`, "Under about 100
+questions"). `skill:eval-loop` owns the rule; import is where it is frozen,
+because a split chosen after the first failures is not a holdout. After
+import a case moves only from holdout or test to working, never back.
 
 Prefer variety over volume. Cases differing in grain, source, filter shape and
 phrasing are what move a measurement.
@@ -421,9 +433,9 @@ phrasing are what move a measurement.
 Propose `patterns` and a `family` for each case as you import it
 (`reference/case-format.md`), and choose the split by family, balanced by
 pattern: a paraphrase and its original always share a split. Under about 100
-questions, put every case in one working group (`dev`), or use dev and
-holdout to show that edits carry over; from about 100, use dev and holdout,
-about 70/30. Then run
+questions, put every case in one working group (`dev`), or use working and
+holdout, about 70/30 with at least 20 in the holdout, to show that edits
+carry over; from about 100, working and holdout, about 70/30. Then run
 `python3 skills/eval-loop/scripts/set_audit.py --set <set>` and fix what it
 names. `skill:eval-loop` `reference/sizing-a-set.md` has the sizes, the
 audit, and how to grow a set that is too small for the claim wanted.
