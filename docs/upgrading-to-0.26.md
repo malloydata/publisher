@@ -14,13 +14,13 @@ This guide lists every change by who has to act:
 3. [Operators](#3-operators): the engine, its files, threads, extensions and rollback.
 4. [Check before you upgrade](#4-check-before-you-upgrade): find what changes first.
 
-Each row cites the pull request that made the change. The release notes on the
+Every change here is #2500. The release notes on the
 [GitHub Release](https://github.com/malloydata/publisher/releases) carry the full note for each.
 
 ## What 0.26.0 includes
 
 The DuckDB engine moves from 1.5.5 to 2.0.1 (`@duckdb/node-api` 2.0.1-r.1), in the server, the Docker
-image's DuckDB CLI and the extensions it bakes (#TBD).
+image's DuckDB CLI and the extensions it bakes (#2500).
 
 ## 1. Package authors (models)
 
