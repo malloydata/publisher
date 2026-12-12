@@ -82,7 +82,7 @@ class Mode(unittest.TestCase):
             ev += [{"kind": "issue", "issue_id": i["id"], "qids": i["qids"], "owner": i["owner"],
                     "component": i.get("component")},
                    {"kind": "issue_status", "issue_id": i["id"], "status": i.get("status", "open")}]
-        (self.run / "events.jsonl").write_text("".join(json.dumps(e) + "\n" for e in ev))
+        (self.run / "findings.jsonl").write_text("".join(json.dumps(e) + "\n" for e in ev))
 
     def steps(self, accepted=True, edit=True, improve_exit=0):
         """What each step would have done: the agent's edit, and accept's record."""
@@ -613,7 +613,7 @@ class Speed(Base):
                "component": "performance", "primary_code": "TABLE-NOT-BUILT",
                "evidence": {"source": "events"}}]
         ev += [{"kind": "issue_status", "issue_id": e["issue_id"], "status": "open"} for e in list(ev)]
-        (self.run / "events.jsonl").write_text("".join(json.dumps(e) + "\n" for e in ev))
+        (self.run / "findings.jsonl").write_text("".join(json.dumps(e) + "\n" for e in ev))
         (self.run / "summary.json").write_text(json.dumps({"by_source": {
             "orders": {"weighted_ms": 400.0, "total_ms": 10.0},
             "items": {"weighted_ms": 90.0, "total_ms": 90.0},

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import pathlib
 import sys
 import tempfile
@@ -250,3 +251,40 @@ class RunConfigFieldsTest(unittest.TestCase):
         allowed = (ledger.RUN_REQUIRED | ledger.RUN_OPTIONAL
                    | getattr(ledger, "RUN_RECOMMENDED", set()))
         self.assertEqual(sorted(keys - allowed), [])
+
+
+class Findings(unittest.TestCase):
+    """Diagnose's findings live in the run's findings.jsonl, never in events.jsonl."""
+
+    def run_dir(self) -> pathlib.Path:
+        d = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, d, True)
+        (d / "run.json").write_text(json.dumps({"runId": "r", "target": "t", "answererModel": "m",
+                                                "phase": "baseline", "started": "now"}))
+        (d / "events.jsonl").write_text(json.dumps({"kind": "score", "qid": "a", "sample": 1,
+                                                    "phase": "baseline", "verdict": "match",
+                                                    "reason": "ok"}) + "\n")
+        return d
+
+    def test_append_replace_and_read(self):
+        d = self.run_dir()
+        issue = ledger.event("issue", issue_id="r:c1", qids=["a"], primary_code="MISSING",
+                             component="get_context/model", owner="model", diagnosis="d")
+        ledger.append_findings(d, [issue, ledger.event("issue_status", issue_id="r:c1", status="open")])
+        ledger.replace_findings(d, keep=lambda e: e.get("kind") != "issue_status",
+                                new=[ledger.event("diagnoser", model="opus", cost_usd=1.5)])
+        self.assertEqual([e["kind"] for e in ledger.read_findings(d)], ["issue", "diagnoser"])
+        self.assertEqual(ledger.diagnoser(d)["cost_usd"], 1.5)
+        self.assertEqual(ledger.validate_run(d)[0], [])
+
+    def test_only_findings_go_in_the_file(self):
+        with self.assertRaisesRegex(ValueError, "not score"):
+            ledger.append_findings(self.run_dir(), [{"kind": "score"}])
+
+    def test_an_issue_in_events_jsonl_is_an_error(self):
+        d = self.run_dir()
+        with (d / "events.jsonl").open("a") as f:
+            f.write(json.dumps({"kind": "issue", "issue_id": "x"}) + "\n")
+        errors, _ = ledger.validate_run(d)
+        self.assertIn("events.jsonl:2: a issue event belongs in findings.jsonl "
+                      "(eval-loop's convert_record.py moves it)", errors)

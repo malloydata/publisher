@@ -136,7 +136,7 @@ class ConductorConsole(unittest.TestCase):
             out = self.console(diagnose.main, ["--run", str(self.run), "--set", str(self.set_dir),
                                                "--no-role-skills", "--no-effort"])
         self.assertIn("season-window", out)
-        self.assertIn("UNDEFINED-TERM", (self.run / "events.jsonl").read_text())
+        self.assertIn("UNDEFINED-TERM", (self.run / "findings.jsonl").read_text())
         self.assertIn("term(s) the model does not define", out)
         self.assertNotIn(SENTINEL, out)
 

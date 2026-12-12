@@ -45,9 +45,9 @@ python3 $S/review_transcripts.py --out /tmp/review --run <run-dir> --set <set-di
 ```
 
 It writes `facts.jsonl`, `reviews.jsonl`, `summary.json` and `summary.md` to
-`--out`. `--ledger <run>/events.jsonl` also appends one `issue` event per failed
-check and owner, so the improve step reads model findings the same way it reads
-eval-diagnose's.
+`--out`. `--findings <run>` also writes one open `issue` event per failed check
+and owner into the run's `findings.jsonl`, so the improve step reads model
+findings the same way it reads eval-diagnose's.
 
 ## The facts come first
 

@@ -848,13 +848,12 @@ def run(argv: list[str] | None, started: dict[str, Any]) -> int:
             f"--watch-env {a.environment} --reinit`, then pass --watch-mode. Or pass "
             f"--experiment <name>, which needs neither")
 
-    events = read_jsonl(a.run / "events.jsonl")
     cases = {c["qid"]: c for c in ledger.read_cases(a.set_dir)}
     a.prior = attempts.read(a.set_dir)
     a.keys, a.golden_queries, a.accepted = golden_keys(cases, a.set_dir)
 
     # The open findings an edit may act on: Propose's rule.
-    issues = propose_rules.open_findings(events)
+    issues = propose_rules.open_findings(ledger.read_findings(a.run))
     if a.only:
         want = {x.strip() for x in a.only.split(",")}
         issues = [i for i in issues if i["issue_id"] in want]

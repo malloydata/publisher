@@ -203,6 +203,12 @@ EVENTS: dict[str, dict[str, set[str]]] = {
         "required": {"issue_id", "status"},
         "optional": {"at"},
     },
+    # One per diagnosis pass of a run, in its findings.jsonl: the model that
+    # diagnosed it, the skills it held, and what the pass cost.
+    "diagnoser": {
+        "required": {"model"},
+        "optional": {"manifest", "cost_usd", "at"},
+    },
     "candidate": {
         "required": {"issue_ids", "files", "diffSummary", "probes", "edit"},
         "optional": {"qids", "editTier", "disagreement", "compiled",
@@ -247,7 +253,7 @@ RUN_OPTIONAL = {"label", "effort", "environment", "package", "modelPath",
                 # The eval.toml the servers and names were read from, and what
                 # it said, so a run shows where its settings came from.
                 "evalConfig",
-                "serverVersion", "diagnoserModel", "improverModel",
+                "serverVersion", "improverModel",
                 # The cases judging failed on (a judge error or an unreadable
                 # reply): no verdict, counted with the voided cases.
                 "judgeErrors",
@@ -291,10 +297,6 @@ RUN_OPTIONAL = {"label", "effort", "environment", "package", "modelPath",
                 # consecutive attempts errored or found the server dead) or
                 # `max_cost` (answerers reached --max-cost-usd).
                 "abortReason",
-                # What diagnosing this run cost: every per-case agent and the
-                # clustering call. Written by diagnose.py, so a run's whole
-                # model spend can be read off its run.json.
-                "diagnoseCostUsd",
                 # Where this run's attempts CAME FROM. `spawned` is an
                 # answerer this harness ran; `logs` is a transcript rebuilt
                 # from a host's request logs for a session that ran elsewhere.
@@ -326,7 +328,7 @@ RUN_OPTIONAL = {"label", "effort", "environment", "package", "modelPath",
                 # is the ORIGINAL judging spend rather than this run's zero.
                 "judgeCostCopiedFrom",
                 "skillsRoot", "harnessVersion",
-                "judgeSkills", "diagnoserManifest",
+                "judgeSkills",
                 "improverManifest", "doubtedGoldens",
                 "packageSha", "servedRevision", "datasetSha",
                 # A latency replay's workload file, hashed: what it timed.
@@ -703,10 +705,54 @@ def replace_events(path: pathlib.Path,
     write_events(path, list(fresh) + list(new))
 
 
+# --- findings -------------------------------------------------------------------
+#
+# What Diagnose wrote about a run lives in the run's own findings.jsonl: its
+# `issue` and `issue_status` events and one `diagnoser` event per pass.
+# events.jsonl holds only what Measure and Score wrote, and run.json nothing
+# Diagnose wrote. Every writer and reader of findings goes through these.
+
+FINDINGS = "findings.jsonl"
+FINDING_KINDS = ("issue", "issue_status", "diagnoser")
+
+
+def findings_path(run_dir: pathlib.Path) -> pathlib.Path:
+    return pathlib.Path(run_dir) / FINDINGS
+
+
+def _findings_only(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    wrong = sorted({str(e.get("kind")) for e in events} - set(FINDING_KINDS))
+    if wrong:
+        raise ValueError(f"findings.jsonl holds only {', '.join(FINDING_KINDS)} events, "
+                         f"not {', '.join(wrong)}")
+    return events
+
+
+def read_findings(run_dir: pathlib.Path) -> list[dict[str, Any]]:
+    """A run's findings, in the order written; empty when it has none."""
+    p = findings_path(run_dir)
+    return read_jsonl(p) if p.is_file() else []
+
+
+def append_findings(run_dir: pathlib.Path, events: Iterable[dict[str, Any]]) -> None:
+    append_events(findings_path(run_dir), _findings_only(list(events)))
+
+
+def replace_findings(run_dir: pathlib.Path, keep: Callable[[dict[str, Any]], bool],
+                     new: Iterable[dict[str, Any]]) -> None:
+    """A diagnosis pass replacing its own earlier findings (replace_events)."""
+    replace_events(findings_path(run_dir), keep, _findings_only(list(new)))
+
+
+def diagnoser(run_dir: pathlib.Path) -> dict[str, Any]:
+    """The run's latest `diagnoser` event, or {} when nobody diagnosed it."""
+    got = [e for e in read_findings(run_dir) if e.get("kind") == "diagnoser"]
+    return got[-1] if got else {}
+
+
 def update_run(run_dir: pathlib.Path, **pins: Any) -> dict[str, Any]:
-    """Merge pins into run.json -- the one mutable file. Later stages record
-    their own model here (diagnoserModel, improverModel) so the run names
-    every LLM that touched it."""
+    """Merge pins into run.json -- the one mutable file. Measure and Score
+    write it; Diagnose never does (its model and cost go in findings.jsonl)."""
     unknown = sorted(pins.keys() - RUN_REQUIRED - RUN_OPTIONAL)
     if unknown:
         raise ValueError(f"run.json unknown fields {unknown}")
@@ -841,6 +887,22 @@ def validate_run(run_dir: pathlib.Path) -> tuple[list[str], list[str]]:
                 errors.append(f"events.jsonl:{n}: second score for {key} -- "
                               f"every attempt gets exactly one")
             seen_scores.add(key)
+        if kind in FINDING_KINDS:
+            errors.append(f"events.jsonl:{n}: a {kind} event belongs in {FINDINGS} "
+                          f"(eval-loop's convert_record.py moves it)")
+    fp = findings_path(run_dir)
+    for n, line in enumerate(fp.read_text().splitlines() if fp.is_file() else [], 1):
+        if not line.strip():
+            continue
+        try:
+            e = json.loads(line)
+        except json.JSONDecodeError:
+            errors.append(f"{FINDINGS}:{n}: unparseable line")
+            continue
+        if e.get("kind") not in FINDING_KINDS:
+            errors.append(f"{FINDINGS}:{n}: a {e.get('kind')} event does not belong here")
+            continue
+        errors += [f"{FINDINGS}:{n}: {p}" for p in _check(e["kind"], {k: v for k, v in e.items() if k != "kind"})]
     return errors, warnings
 
 

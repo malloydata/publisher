@@ -744,9 +744,11 @@ class ModelGaps(unittest.TestCase):
         with mock.patch("builtins.print"):
             self.assertEqual(diagnose.main(["--run", str(run), "--set", str(set_dir),
                                             "--no-role-skills"]), 0)
-        kinds = [json.loads(l)["kind"] for l in (run / "events.jsonl").read_text().splitlines()]
-        self.assertEqual(kinds.count("issue"), 1)
-        self.assertEqual(kinds.count("issue_status"), 1)
+        kinds = [json.loads(l)["kind"] for l in (run / "findings.jsonl").read_text().splitlines()]
+        self.assertEqual(kinds, ["issue", "issue_status"])
+        # The run's own ledger keeps only what Measure and Score wrote.
+        self.assertEqual([json.loads(l)["kind"] for l in (run / "events.jsonl").read_text().splitlines()],
+                         ["score"])
 
 
 class Effort(unittest.TestCase):

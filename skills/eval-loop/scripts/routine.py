@@ -146,7 +146,7 @@ def quality_number(run: pathlib.Path, set_dir: pathlib.Path | None = None) -> di
             "recovered": meta.get("recovered") or [],
             "costUsd": {"answerer": meta.get("answererCostUsd"),
                         "judge": meta.get("judgeCostUsd"),
-                        "diagnose": meta.get("diagnoseCostUsd")},
+                        "diagnose": ledger.diagnoser(run).get("cost_usd")},
             **secondary(run, set_dir)}
 
 

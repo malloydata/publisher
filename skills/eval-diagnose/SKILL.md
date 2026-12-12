@@ -1,6 +1,6 @@
 ---
 name: eval-diagnose
-description: 'Diagnose why a scored answer failed and who owns the fix, then cluster the failures by shared root cause. Walk dataset, agent-call, get_context/model, get_context/retrieval, construction, then model-definition. Append issue events to the file ledger, linked by traceId, one per cluster. Use after eval-answer, when triaging a run, or before changing a model. Does not edit the model (eval-improve).'
+description: 'Diagnose why a scored answer failed and who owns the fix, then cluster the failures by shared root cause. Walk dataset, agent-call, get_context/model, get_context/retrieval, construction, then model-definition. Write issue events to the run's findings.jsonl, linked by traceId, one per cluster. Use after eval-answer, when triaging a run, or before changing a model. Does not edit the model (eval-improve).'
 ---
 
 # Diagnose One Answer
@@ -388,12 +388,16 @@ Three requirements, before a probe becomes a finding:
 A diagnose pass at this precision is a lead generator, not a verdict. Every
 model-owned finding deserves a probe of its own before it justifies an edit.
 
-## Step 4: Append issue events, then stop
+## Step 4: Write issue events, then stop
 
-Append to `<workdir>/runs/<runId>/events.jsonl` with `kind: issue`
-(shapes in `skill:eval-answer` `reference/ledger-schema-events.md`):
+Write them to the run's own `<workdir>/runs/<runId>/findings.jsonl`, with
+`kind: issue` (shapes in `skill:eval-answer` `reference/ledger-schema-events.md`;
+`ledger.py` owns the file and its read, append and replace helpers). Never
+write to the run's `events.jsonl` or `run.json`: those hold only what the
+answer run and its scoring wrote.
 
 - `issue_id`, affected `qids`, `primary_code`, `contributing_codes`
+- `subject`: the field, term or source the finding is about
 - `component`, `owner`, `severity`, `confidence`
 - `sufficiency` (`sufficient` / `insufficient` / `unknown`)
 - `traceId`s, not copied trace payloads
@@ -403,7 +407,7 @@ Append to `<workdir>/runs/<runId>/events.jsonl` with `kind: issue`
 Then `issue_status` with `status: open`. Status is always an event. Readers
 take the latest `issue_status` for that `issue_id`.
 
-The issue backlog in the event log is the output, not per-question prose.
+The issue backlog in `findings.jsonl` is the output, not per-question prose.
 Diagnose reads dev cases only; a holdout case with a bad score stays
 undiagnosed so the acceptance check keeps something the improve step never saw.
 

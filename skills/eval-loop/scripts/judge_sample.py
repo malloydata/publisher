@@ -378,7 +378,7 @@ def judgments(run: pathlib.Path, cases: list[dict[str, Any]], now: str) -> list[
         if r.get("recall") is not None:
             recall[c["qid"]] = r["recall"]
     issues: dict[str, dict[str, Any]] = {}
-    for e in events:
+    for e in ledger.read_findings(run):
         if e.get("kind") == "issue":
             for q in e.get("qids") or []:
                 issues.setdefault(q, e)

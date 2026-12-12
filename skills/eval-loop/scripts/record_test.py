@@ -244,7 +244,7 @@ class FakeEval:
             return 0, ""
         if words[:2] == ["EVAL", "diagnose"]:
             d = self.work / "runs" / flag("--run")
-            with (d / "events.jsonl").open("a") as f:
+            with (d / "findings.jsonl").open("a") as f:
                 f.write(json.dumps({"kind": "issue", "issue_id": "i1", "qids": ["q1", "q2"],
                                     "primary_code": "MISSING", "owner": "model", "subject": "orders:season"}) + "\n")
                 f.write(json.dumps({"kind": "issue_status", "issue_id": "i1", "status": "open"}) + "\n")
@@ -817,7 +817,7 @@ class CandidateChecksTest(ModelRepoBase):
         self.baseline()
         st = self.state()
         run = self.work / "runs" / st["checks"][str(st["baseline_check"])]["a"][0]
-        with (run / "events.jsonl").open("a") as f:
+        with (run / "findings.jsonl").open("a") as f:
             for e in ({"kind": "issue", "issue_id": "x:skill", "qids": ["q1"], "owner": "agent-skill",
                        "component": "construction", "primary_code": "SYNTAX", "diagnosis": "d"},
                       {"kind": "issue", "issue_id": "x:model", "qids": ["q2"], "owner": "model",

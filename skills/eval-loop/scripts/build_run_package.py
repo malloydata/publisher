@@ -339,13 +339,13 @@ def build(run_dirs: list[pathlib.Path], set_dir: pathlib.Path,
         # event has neither: the schema gives it `qids` (a LIST of affected
         # cases) and keeps status in separate `issue_status` events whose
         # latest wins for an issue_id (both in ledger-schema-events.md).
-        # Copying the raw event left both columns blank, i.e. the backlog with
-        # no case linkage and no open/closed state.
+        # Both are in the run's findings.jsonl (ledger.read_findings).
+        findings = ledger.read_findings(rd)
         latest_status: dict[str, str] = {}
-        for e in events:
+        for e in findings:
             if e.get("kind") == "issue_status" and e.get("issue_id"):
                 latest_status[e["issue_id"]] = e.get("status")
-        for e in events:
+        for e in findings:
             if e.get("kind") != "issue":
                 continue
             row = {"run_id": run_id, **e,

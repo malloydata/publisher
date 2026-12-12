@@ -6,8 +6,10 @@ JSON object per line, with an optional `at` ISO timestamp. Case-scoped kinds
 run-level kinds do not. (An earlier draft of this document nested fields under
 a `payload` with a `caseId`; no writer ever did that, and 23 run directories
 exist in the flat shape, so the flat shape is the contract.) `kind` is one of:
-`attempt`, `tool_call`, `score`, `retrieval_score`, `issue`, `issue_status`,
-`candidate`, `acceptance_check`, `checkpoint`.
+`attempt`, `tool_call`, `score`, `retrieval_score`, `candidate`,
+`acceptance_check`, `checkpoint`. The three kinds Diagnose writes, `issue`,
+`issue_status` and `diagnoser`, have the same shape and live in the run's
+`findings.jsonl` instead (`ledger.read_findings`).
 
 ### `attempt`
 
@@ -209,6 +211,11 @@ Run-level metrics fall out by counting:
 | `sufficiency` | string | `sufficient` / `insufficient` / `unknown`. |
 | `traceIds` | list | |
 | `diagnosis` | string | Written before any edit exists. |
+
+### `diagnoser`
+
+One per diagnosis pass: `model`, `manifest` (the skills it held, or null) and
+`cost_usd` (each per-case agent and the clustering call).
 
 ### `issue_status`
 

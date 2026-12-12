@@ -1487,7 +1487,7 @@ def store_events(path: pathlib.Path, events: list[dict[str, Any]],
     Only the lines this script owns (OWN_EVENT_KINDS) for the cases it just
     derived are replaced. A case it did not derive keeps its lines, and another
     stage's lines are kept for every case: a full `--rebuild` used to write the
-    file from scratch and dropped the `issue` events eval-diagnose had added.
+    file from scratch and dropped the `candidate` events eval-improve had added.
     The write goes through a temporary file and a rename, so a crash mid-write
     leaves the old ledger whole.
     """

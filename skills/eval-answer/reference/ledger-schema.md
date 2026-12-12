@@ -7,9 +7,15 @@ writes these files directly; the stages share them as their contract.
 `eval-retrieval` skill, which does not ship here, writes `retrieval_score` and
 `probe`; both stay in this contract so one validator covers every run
 directory.
-`eval-diagnose` writes `issue` and `issue_status`. `eval-improve` writes
-`candidate`. `eval-loop` writes `acceptance_check`, further `issue_status`, and
+`eval-improve` writes `candidate`. `eval-loop` writes `acceptance_check` and
 `checkpoint`.
+
+Diagnose's output is not in `events.jsonl`. `eval-diagnose`, `perf_findings.py`
+and transcript review write `issue`, `issue_status` and one `diagnoser` event
+(the model, its skills and what the pass cost) to the run's own
+`findings.jsonl`, through `ledger.read_findings`, `append_findings` and
+`replace_findings`. `run.json` holds nothing Diagnose wrote. `ledger.py
+validate` refuses an `issue` event found in `events.jsonl`.
 
 **The contract is code: `eval-answer/scripts/ledger.py`.** Every script that
 writes `run.json` or `events.jsonl` builds its lines through that module, so a
@@ -57,9 +63,10 @@ Rules that make the ledger trustworthy:
 
 - `events.jsonl` is append-only. Never edit a line. To void one, append a new
   event whose payload marks the old one `voided`. One sanctioned exception: a
-  re-runnable stage (diagnose, improve) replaces ITS OWN prior events, keyed by
-  issue id, through `ledger.replace_events()` -- so a crash-and-rerun does not
-  duplicate issues. A stage never touches another stage's lines.
+  re-runnable stage (improve) replaces ITS OWN prior events, keyed by issue id,
+  through `ledger.replace_events()` -- so a crash-and-rerun does not duplicate
+  candidates. Diagnose does the same in `findings.jsonl`
+  (`ledger.replace_findings()`). A stage never touches another stage's lines.
 - A stage never rewrites another stage's fields.
 - One artifact directory per attempt (`qid` plus `sample`). Never overwrite a
   previous attempt's prediction CSV.

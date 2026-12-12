@@ -67,9 +67,8 @@ def commit(repo: pathlib.Path, message: str, *args: str) -> bool:
 def open_issues(run: pathlib.Path) -> list[dict[str, Any]]:
     """The clusters an edit to the model's repository can close, largest first.
     Speed issues are the other routine's."""
-    events = read_jsonl(run / "events.jsonl") if (run / "events.jsonl").is_file() else []
     # Which findings are open, and which an edit may act on: Propose's rule.
-    got = propose_rules.open_findings(events, kind="quality")
+    got = propose_rules.open_findings(ledger.read_findings(run), kind="quality")
     return sorted(got, key=lambda i: (-len(i.get("qids") or []), i["issue_id"]))
 
 
@@ -508,7 +507,6 @@ def speed_issues(run: pathlib.Path) -> list[dict[str, Any]]:
     each of its queries' time by how often it ran. `TABLE-NOT-BUILT` and
     `LIVE-FALLBACK` need a build or a look at the server, not an edit.
     """
-    events = read_jsonl(run / "events.jsonl") if (run / "events.jsonl").is_file() else []
     try:
         by_source = json.loads((run / "summary.json").read_text()).get("by_source") or {}
     except (OSError, ValueError):
@@ -517,7 +515,7 @@ def speed_issues(run: pathlib.Path) -> list[dict[str, Any]]:
     def cost(i: dict[str, Any]) -> float:
         s = by_source.get((i.get("evidence") or {}).get("source")) or {}
         return s.get("weighted_ms") or s.get("total_ms") or 0.0
-    got = propose_rules.open_findings(events, kind="performance", owners=("model",))
+    got = propose_rules.open_findings(ledger.read_findings(run), kind="performance", owners=("model",))
     return sorted(got, key=lambda i: (-cost(i), i["issue_id"]))
 
 
@@ -804,7 +802,8 @@ def for_a_person(run: pathlib.Path, set_dir: pathlib.Path,
     doubted, and failures diagnosed as the eval's own (dataset)."""
     cases = {c["qid"]: c for c in ledger.read_cases(set_dir)} if (
         set_dir / "cases.jsonl").is_file() else {}
-    events = read_jsonl(run / "events.jsonl") if (run / "events.jsonl").is_file() else []
+    events = (read_jsonl(run / "events.jsonl") if (run / "events.jsonl").is_file() else []) \
+        + ledger.read_findings(run)
     out = []
     for q, c in cases.items():
         st = (c.get("golden") or {}).get("status")
@@ -814,7 +813,7 @@ def for_a_person(run: pathlib.Path, set_dir: pathlib.Path,
     for e in events:
         # Codes and qids only. The judge's reason and note, and a diagnosis,
         # describe the key, and this body is published with the branch and
-        # named to the conductor. The text stays in events.jsonl.
+        # named to the conductor. The text stays in events.jsonl and findings.jsonl.
         if e.get("kind") == "score" and e.get("verdict") == "needs_human":
             out.append(f"`{e['qid']}`: the judge would not decide")
         elif e.get("kind") == "score" and e.get("gold_status") in ("suspect", "verified_wrong"):
@@ -907,7 +906,8 @@ def pr_body(R: Any, imp: dict[str, Any]) -> str:
     lines += ["", "## For a person to settle", ""]
     lines += [f"- {x}" for x in people] or ["- Nothing."]
     if people:
-        lines += ["", f"Why, for each: the score and issue events in run `{R.label}`'s `events.jsonl`. "
+        lines += ["", f"Why, for each: the score events in run `{R.label}`'s `events.jsonl` and the "
+                      f"issue events in its `findings.jsonl`. "
                       f"They quote the answer keys, so an agent must not read them."]
     lines += ["", "Every edit tried, accepted or not, is in the set's attempts file "
               f"(`{__import__('attempts').FILE}`)."]

@@ -117,9 +117,10 @@ class Collect(unittest.TestCase):
         ev = [{"kind": "attempt", "qid": "p-a", "answer_text": "Top is X.", "final_query": "run: q"},
               {"kind": "attempt", "qid": "p-b", "answer_text": "", "final_query": "run: q"},
               {"kind": "score", "qid": "p-a", "verdict": "match"},
-              {"kind": "score", "qid": "p-b", "verdict": "no_match"},
-              {"kind": "issue", "qids": ["p-b"], "primary_code": "MISSING", "component": "model-definition",
-               "owner": "model"}]
+              {"kind": "score", "qid": "p-b", "verdict": "no_match"}]
+        (run / "findings.jsonl").write_text(json.dumps(
+            {"kind": "issue", "qids": ["p-b"], "primary_code": "MISSING", "component": "model-definition",
+             "owner": "model"}) + "\n")
         (run / "events.jsonl").write_text("".join(json.dumps(e) + "\n" for e in ev))
         cases = [{"qid": "p-a", "source": "a", "sourceFields": {"group": "g1", "members": ["a", "a2", "a3"]}},
                  {"qid": "p-b", "source": "b", "sourceFields": {"signal": "correction"},

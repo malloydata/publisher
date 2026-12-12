@@ -131,10 +131,11 @@ class DrillDown(History):
                "rankedSummary": {"entityIds": [f"measure:s:m{i}" for i in range(14)]}},
               {"kind": "tool_call", "qid": "a", "tool": "execute_query", "query": "run: s -> v",
                "error": "boom"},
-              {"kind": "score", "qid": "a", "verdict": "no_match", "reason": "Wrong total."},
-              {"kind": "issue", "issue_id": "r4:x", "qids": ["a", "b"], "owner": "model",
-               "diagnosis": "Undocumented."}]
+              {"kind": "score", "qid": "a", "verdict": "no_match", "reason": "Wrong total."}]
         (d / "events.jsonl").write_text("".join(json.dumps(e) + "\n" for e in ev))
+        (d / "findings.jsonl").write_text(json.dumps(
+            {"kind": "issue", "issue_id": "r4:x", "qids": ["a", "b"], "owner": "model",
+             "diagnosis": "Undocumented."}) + "\n")
         (d / "artifacts" / "a").mkdir(parents=True)
         (d / "artifacts" / "a" / "answerer.jsonl").write_text("x" * (build_history.TRANSCRIPT_CHARS + 10))
         (self.cfg.set_dir / "cases.jsonl").write_text(json.dumps({

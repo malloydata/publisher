@@ -248,8 +248,9 @@ def quality_rows(path: pathlib.Path, cases: dict[str, dict[str, Any]]) -> dict[s
                         if ranked else None,
             "n_returned": len(ranked) if ranked else None, "retrieval_mode": e.get("retrieval_mode"),
             "error": e.get("error") if isinstance(e.get("error"), str) else export_run.as_text(e.get("error"))})
-    status = {e.get("issue_id"): e.get("status") for e in events if e.get("kind") == "issue_status"}
-    for e in events:
+    findings = ledger.read_findings(path)
+    status = {e.get("issue_id"): e.get("status") for e in findings if e.get("kind") == "issue_status"}
+    for e in findings:
         if e.get("kind") != "issue":
             continue
         for q in e.get("qids") or [None]:

@@ -137,8 +137,8 @@ class Kinds(unittest.TestCase):
 
     def test_a_failed_package_keeps_the_diagnosis_cost(self):
         def diagnosed():
-            meta = json.loads((self.run_dir / "run.json").read_text())
-            (self.run_dir / "run.json").write_text(json.dumps({**meta, "diagnoseCostUsd": 1.8}))
+            (self.run_dir / "findings.jsonl").write_text(
+                json.dumps({"kind": "diagnoser", "model": "m", "cost_usd": 1.8}) + "\n")
         code, ran, r, _ = self.go("quality", {"package": 1},
                                   {"run": lambda: self.answer_run(self.run_dir), "diagnose": diagnosed})
         self.assertEqual((code, ran[-1]), (1, "package"))

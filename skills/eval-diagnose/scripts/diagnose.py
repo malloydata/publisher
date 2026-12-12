@@ -5,8 +5,9 @@
   # the model directory comes from [model] repo in the set's eval.toml
 
 Tier 1 spawns one agent per failed case. Tier 2 spawns one agent over all of
-tier 1's diagnoses to cluster them. Both load `skill:eval-diagnose` natively and
-append to the run's `events.jsonl`.
+tier 1's diagnoses to cluster them. Both load `skill:eval-diagnose` natively.
+The findings go in the run's own `findings.jsonl` (ledger.py owns the file),
+never in its `events.jsonl` or `run.json`, which are Measure's and Score's.
 
 WHAT THIS SCRIPT DOES NOT DO
 
@@ -816,8 +817,8 @@ def gap_issues(events: list[dict[str, Any]], cases: dict[str, dict[str, Any]],
 
 def write_gap_issues(run: pathlib.Path, gaps: list[dict[str, Any]]) -> None:
     """Replace this run's model-gap issues with `gaps`, leaving every other issue."""
-    ledger.replace_events(
-        run / "events.jsonl",
+    ledger.replace_findings(
+        run,
         keep=lambda e: (e.get("kind") not in ("issue", "issue_status")
                         or not str(e.get("issue_id", "")).startswith(f"{run.name}:model-gap-")),
         new=gaps)
@@ -1235,14 +1236,13 @@ def main(argv: list[str] | None = None) -> int:
         new.append(ledger.event("issue_status", issue_id=issue_id,
                                 status="open", at=ledger.now()))
 
-    ledger.replace_events(
-        a.run / "events.jsonl",
-        keep=lambda e: (e.get("kind") not in ("issue", "issue_status")
-                        or not str(e.get("issue_id", ""))
+    ledger.replace_findings(
+        a.run,
+        keep=lambda e: (e.get("kind") == "issue_status" and not str(e.get("issue_id", ""))
+                        .startswith(f"{a.run.name}:")) or (
+                        e.get("kind") == "issue" and not str(e.get("issue_id", ""))
                         .startswith(f"{a.run.name}:")),
         new=new + gaps)
-    ledger.update_run(a.run, diagnoserModel=a.model,
-                      diagnoserManifest=a.manifest if a.role_skills else None)
     (a.run / "diagnoses.jsonl").write_text(
         "".join(json.dumps(i) + "\n" for i in issues))
 
@@ -1275,11 +1275,13 @@ def main(argv: list[str] | None = None) -> int:
                 "proposedEdit": "", "confidence": c.get("confidence"),
                 "source": "diagnose",
             }) + "\n")
-    ev_path = a.run / "events.jsonl"
+    ev_path = ledger.findings_path(a.run)
 
     spend = sum(i.get("cost_usd") or 0 for i in issues) + \
         (clusters.get("_cost_usd") or 0)
-    ledger.update_run(a.run, diagnoseCostUsd=round(spend, 4))
+    ledger.append_findings(a.run, [ledger.event(
+        "diagnoser", model=a.model, manifest=a.manifest if a.role_skills else None,
+        cost_usd=round(spend, 4), at=ledger.now())])
     print(f"\n{len(good)}/{len(to_diagnose)} diagnosed, "
           f"{len(clusters.get('clusters', []))} clusters, "
           f"{len(new) // 2} issues in {ev_path}")

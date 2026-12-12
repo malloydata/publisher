@@ -2854,9 +2854,7 @@ def cmd_exec(a) -> int:
     rc, _, _ = command_step(a, st, words, run_id=diagnosed.name if diagnosed else "")
     # A diagnosis adds issues to a run: record them, as ids and codes only.
     if diagnosed and rc == 0:
-        run = diagnosed
-        if (run / "events.jsonl").is_file():
-            write_issues(a, st, run, f"{run.name}_d")
+        write_issues(a, st, diagnosed, f"{diagnosed.name}_d")
     return rc
 
 
@@ -3336,8 +3334,9 @@ def write_searches(out: pathlib.Path, base: dict, rid: str, run: pathlib.Path, c
 
 
 def write_issues(a, st: State, run: pathlib.Path, batch: str) -> None:
-    from ledger import read_jsonl
-    events = read_jsonl(run / "events.jsonl")
+    """The run's findings (its findings.jsonl) as issue rows."""
+    import ledger
+    events = ledger.read_findings(run)
     write(a.out, "issue", batch, [{
         **base_row(st), "run_id": run.name, "issue_id": e.get("issue_id"), "qid": q,
         "code": diagnose_rules.stored_code(e.get("primary_code")),
@@ -3439,8 +3438,8 @@ def record_measurement(a, st: State, run: pathlib.Path, seq: int, kind: str, rol
             "no_golden": r["qid"] in q["no_golden"],
             **q["detail"].get((r["qid"], r.get("sample")), {})} for r in rows])
         if (run / "events.jsonl").is_file():
-            write_issues(a, st, run, rid)
             write_searches(a.out, base_row(st), rid, run, sc)
+        write_issues(a, st, run, rid)
         out.update({k: v for k, v in q.items() if k not in ("rows", "detail")})
     else:
         timings, calls = timing_rows(base_row(st), rid, run, meta)
@@ -5420,16 +5419,16 @@ def non_dev_targets(set_dir: pathlib.Path, targets: list[str]) -> list[str]:
 
 def base_findings(a, labels: list[str]) -> list[dict] | None:
     """The open quality findings of the base's runs that an edit may act on
-    (propose_rules.open_findings): from each run's events when its folder is
-    here, else from the stored issue rows. None when none of the runs was
-    diagnosed."""
+    (propose_rules.open_findings): from each run's findings.jsonl when its
+    folder is here, else from the stored issue rows. None when none of the
+    runs was diagnosed."""
+    import ledger
     found, diagnosed = [], False
     stored = None
     for label in labels:
         rd = run_dir(a, label)
-        if (rd / "events.jsonl").is_file():
-            from ledger import read_jsonl
-            events = read_jsonl(rd / "events.jsonl")
+        if rd.is_dir():
+            events = ledger.read_findings(rd)
             diagnosed = diagnosed or (rd / "clusters.jsonl").is_file() or any(
                 e.get("kind") == "issue" for e in events)
             found += propose_rules.open_findings(events, kind="quality")

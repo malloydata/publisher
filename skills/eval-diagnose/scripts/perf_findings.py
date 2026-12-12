@@ -26,8 +26,8 @@ a quality finding has. The codes are skill:eval-diagnose's, its speed codes
 A finding names the cause. Which table to put forward, if any, is the improve
 step's (eval-loop's simulate.py and workflows/improve-latency.md).
 
-The issues are appended to the replay's events.jsonl, replacing any this script
-wrote before, so it can be re-run.
+The issues go in the replay's findings.jsonl (ledger.replace_findings),
+replacing any this script wrote before, so it can be re-run.
 """
 from __future__ import annotations
 
@@ -185,15 +185,15 @@ def hot_source(rows: list[dict[str, Any]], persisted: set[str], named: set[Any]
 def write(run: pathlib.Path) -> list[dict[str, Any]]:
     issues = findings(run)
     mine = {i["issue_id"] for i in issues}
-    old = {e.get("issue_id") for e in ledger.read_jsonl(run / "events.jsonl")
-           if e.get("kind") == "issue" and e.get("diagnosedBy") == BY} if (run / "events.jsonl").is_file() else set()
+    old = {e.get("issue_id") for e in ledger.read_findings(run)
+           if e.get("kind") == "issue" and e.get("diagnosedBy") == BY}
     # Each finding opens with a status, as a quality finding does, so "open"
     # means one thing to every reader (propose_rules.open_findings).
     status = [ledger.event("issue_status", issue_id=i, status="open", at=ledger.now()) for i in sorted(mine)]
-    ledger.replace_events(run / "events.jsonl",
-                          lambda e: not ((e.get("kind") == "issue" and e.get("diagnosedBy") == BY)
-                                         or (e.get("kind") == "issue_status" and e.get("issue_id") in mine | old)),
-                          issues + status)
+    ledger.replace_findings(run,
+                            lambda e: not ((e.get("kind") == "issue" and e.get("diagnosedBy") == BY)
+                                           or (e.get("kind") == "issue_status" and e.get("issue_id") in mine | old)),
+                            issues + status)
     return issues
 
 
@@ -205,4 +205,4 @@ def report(run: pathlib.Path, issues: list[dict[str, Any]]) -> None:
               "LIVE-FALLBACK, GATE-BLOCKED, HOT-SOURCE) still are.")
     for i in issues:
         print(f"  {i['primary_code']:18s} {i['issue_id']:32s} {', '.join(i['qids'])[:60]}")
-    print(f"{len(issues)} speed issue(s) written to {run / 'events.jsonl'}")
+    print(f"{len(issues)} speed issue(s) written to {ledger.findings_path(run)}")

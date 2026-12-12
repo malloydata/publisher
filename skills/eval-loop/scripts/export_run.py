@@ -35,7 +35,8 @@ upload step that reads `manifest.json`.
 The tables are also the run itself. `eval_runs.run_json`, `eval_events.event`
 and `eval_files.text` hold run.json, each line of events.jsonl and each record
 file exactly as written, so `import_run.py` rebuilds the run directory from
-them, byte for byte, wherever the tables were loaded. `eval_improve_attempts`
+them, byte for byte, wherever the tables were loaded. Diagnose's findings.jsonl
+is a record file like any other, so it travels in eval_files. `eval_improve_attempts`
 is not part of the run directory and is not imported back: it is the record
 of what was tried, kept beside the run so a team can query it.
 
@@ -289,7 +290,7 @@ def rows_summary(run: pathlib.Path, meta: dict[str, Any], index_row: dict[str, A
     for split in ("dev", "holdout", "test"):
         p, d = by.get(split, (None, None))
         row[f"{split}_passed"], row[f"{split}_decided"] = p, d
-    row["diagnose_cost_usd"] = meta.get("diagnoseCostUsd")
+    row["diagnose_cost_usd"] = ledger.diagnoser(run).get("cost_usd")
     try:
         row["weighted_ms"] = json.loads((run / "summary.json").read_text()).get("weighted_ms")
     except (OSError, ValueError):

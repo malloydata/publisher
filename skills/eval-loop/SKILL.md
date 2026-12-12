@@ -71,7 +71,7 @@ produces a confident wrong answer rather than an error.
 |---|---|---|
 | **a. scrape / run** | Put cases in the ledger; spawn a blind answerer | cases; `attempt`, `tool_call` |
 | **b. eval** | Judge the answer; score which required entities retrieval delivered | `score` |
-| **c. diagnose** | Why it failed, who owns it | `issue` / `issue_status`. Stop. Do not edit. |
+| **c. diagnose** | Why it failed, who owns it | `issue` / `issue_status`, in the run's `findings.jsonl`. Stop. Do not edit. |
 | **d. improve** | One smallest model edit, then the acceptance check | improve writes `candidate`; you write `acceptance_check`. Revert on reject. |
 | **e. checkpoint** | Git commit after an accepted acceptance check | `checkpoint` event, then the commit |
 

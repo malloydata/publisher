@@ -2282,7 +2282,7 @@ class NarrowedRebuildKeepsTheLedger(unittest.TestCase):
                     {"kind": "score", "qid": "a", "verdict": "match"},
                     {"kind": "attempt", "qid": "b", "sample": 1},
                     {"kind": "score", "qid": "b", "verdict": "no_match"},
-                    {"kind": "issue", "qid": "b", "id": "i1"}]
+                    {"kind": "candidate", "qid": "b", "id": "i1"}]
         self.path.write_text("".join(json.dumps(e) + "\n" for e in self.old))
 
     def tearDown(self):
@@ -2339,12 +2339,12 @@ class NarrowedRebuildRecordsTheWholeRun(unittest.TestCase):
             (d / "answer.md").write_text("x")
             (d / "judge.md").write_text('{"verdict": "match", "reason": "ok", "confidence": 9}')
         self.main("--rebuild")
-        # What later stages add: a judge cost per score, and a diagnosed issue.
+        # What later stages add: a judge cost per score, and an improve candidate.
         ev = [json.loads(l) for l in (self.out / "events.jsonl").read_text().splitlines()]
         for e in ev:
             if e["kind"] == "score":
                 e["judge_cost_usd"] = {"a": 0.01, "b": 0.02, "c": 0.04}[e["qid"]]
-        ev.append({"kind": "issue", "qid": "b", "id": "i1"})
+        ev.append({"kind": "candidate", "qid": "b", "id": "i1"})
         (self.out / "events.jsonl").write_text("".join(json.dumps(e) + "\n" for e in ev))
 
     def main(self, *flags):
@@ -2361,7 +2361,7 @@ class NarrowedRebuildRecordsTheWholeRun(unittest.TestCase):
         return (sorted({(e["kind"], e.get("qid")) for e in ev}),
                 {k: r.get(k) for k in ("status", "truncated", "answererCostUsd")})
 
-    WHOLE = ([("attempt", "a"), ("attempt", "b"), ("attempt", "c"), ("issue", "b"),
+    WHOLE = ([("attempt", "a"), ("attempt", "b"), ("attempt", "c"), ("candidate", "b"),
               ("score", "a"), ("score", "b"), ("score", "c")],
              {"status": "incomplete", "truncated": ["c"], "answererCostUsd": 0.7})
 
