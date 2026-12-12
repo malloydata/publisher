@@ -1179,7 +1179,9 @@ paths:
             new `manifestLocation` records the location before the version loads, and a load that then runs out of
             time leaves it recorded; the message says so. A client that disconnects cancels it the same way until it
             commits: once such a publish has recorded its `manifestLocation`, its bind runs to the end despite a
-            disconnect, so the location never names a binding the version did not adopt."
+            disconnect, so the location never names a binding the version did not adopt. A bind of a version already
+            loaded that runs out of time is not this 504: as any bind failure, the publish answers 200 with
+            `manifestBindingStatus` `bind_failed`, and the location stays recorded."
 
 
   /environments/{environmentName}/packages/{packageName}/versions/{versionId}:reload:

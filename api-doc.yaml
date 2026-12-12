@@ -2043,7 +2043,10 @@ paths:
             leaves it recorded; the message says so. A client that disconnects
             cancels the publish the same way, and is answered nothing, until it
             commits: once such a publish has recorded its `manifestLocation`,
-            its bind runs to the end despite a disconnect.
+            its bind runs to the end despite a disconnect. A bind of a version
+            already loaded that runs out of time is not this 504: as any bind
+            failure, the publish answers 200 with `manifestBindingStatus`
+            `bind_failed`, and the location stays recorded.
           content:
             application/json:
               schema:
