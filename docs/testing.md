@@ -350,8 +350,11 @@ defaulted `audience=`: a test lowered to `warn` is for maintainers.
 
 ## Tests of the tests
 
-**Coverage.** Every fixture run ends with a line naming the published sources
-and named queries no test is written on:
+**Coverage.** Every fixture run ends with a line naming the sources and named
+queries the package's model files export that no test is written on. It
+counts each file's exports, not the narrower set an `index.malloy` or
+`explores` publishes, so a source a model exports for another to import is
+counted too:
 
 ```
   coverage  shop/tested-shop: sources 2/3, named queries 1/2; no test on regions, by_region
@@ -409,9 +412,13 @@ read them: no connection is opened.
 
 **Only what a change reaches.** Every test has a content address: a hash of
 its declaration, every model file it reaches through `import`, its golden
-file, its fixture set's files and the runner's version. `changed` runs the
-tests whose address differs from their last green result, and the tests that
-have none; `last-failed` reruns the tests whose last result did not pass.
+file, its fixture set's files and the runner's version, and on a data run
+the `publisher.json` givens and the environment's connection settings.
+`changed` runs the tests whose address differs from their last green result,
+and the tests that have none; `last-failed` reruns the tests whose last
+result did not pass. On data, `changed` follows the code and the
+connection, not the rows: new rows in the same database do not change an
+address, so a data run that must see them runs without `changed`.
 Both read the state file a run writes: keep the main branch's in your CI
 cache and a pull request runs only what it touched.
 
@@ -443,16 +450,23 @@ A serving server runs a package version's data tests (`on="data"` and
 caller takes:
 
 ```bash
+# A trusted operator's run, with the bypass header: its results become the
+# version's latest, which test-results serves.
 curl -X POST localhost:4000/api/v0/environments/shop/packages/tested-shop/test-runs \
+  -H "x-publisher-bypass-authorize: $PUBLISHER_AUTHORIZE_BYPASS_SECRET" \
   -H "content-type: application/json" -d '{"versionId": "1.0.0", "select": ["source:orders"]}'
 # 201 {"id": "8f0c…", "status": "running", "versionId": "1.0.0", …}
 
-curl localhost:4000/api/v0/environments/shop/packages/tested-shop/test-runs/8f0c…
-# {"status": "completed", "passed": false, "counts": {…}, "results": [{"name": "orders.unique", "status": "failed", …}]}
+curl -H "x-publisher-bypass-authorize: $PUBLISHER_AUTHORIZE_BYPASS_SECRET" \
+  localhost:4000/api/v0/environments/shop/packages/tested-shop/test-runs/8f0c…
+# {"status": "completed", "passed": false, "recorded": true, "counts": {…}, "results": [{"name": "orders.unique", "status": "failed", …}]}
 
 curl localhost:4000/api/v0/environments/shop/packages/tested-shop/test-results
 # the latest result of every test of the version
 ```
+
+A run without the header reports to its caller in the run's own record and
+leaves `test-results` as it was (`recorded: false`).
 
 | Route | What it does |
 |---|---|
@@ -583,9 +597,13 @@ question too.
 
 A run that rebuilds a source anyway (`forceRefresh`, or a table stored as of
 its build) keeps the source's previous entry when the gate refuses it, so the
-previous table serves, never a live answer. A host's orchestrated run does
-the same: the manifest it hands the host carries the previous entry, from
-the package's most recent run at that address. A run in which every source
+gate itself never sends the source live: the previous table serves. The
+kept entry keeps its own `dataAsOf`, and freshness and the other serving
+checks still apply to it, so a table past its freshness window with
+`freshness.fallback="live"` answers live as it would without the refused
+build. A host's orchestrated run does the same: the manifest it hands the
+host carries the previous entry, from the manifest the host bound, else the
+package's most recent run at that address. A run in which every source
 fails builds nothing and fails whole, so whatever was bound before stays
 bound. A source with no previous entry at its address, on its first build or
 after a definition change moved its address, has nothing to carry: it is
@@ -683,6 +701,7 @@ The check format's `--check-format json|junit` would replace
 | `test-not-applicable` | the object is outside the package's published set |
 | `test-file-not-run` | a server run's `warn` problem: a test file holds `#(test)` notes, which run in CI and from the CLI, never on a server |
 | `test-selection-empty` | a selection that picks no test: the run does not pass |
+| `test-import-invalid` | a serving model that imports a test file, which a serving load refuses; a test run reports it, since it loads test files |
 | `fixture-set-incomplete` | a fixture set that lacks a handle a tested source reads, naming every missing one |
 | `test-golden-orphan`, `test-golden-pending` | a golden no test names; an unreviewed `.new` under CI |
 | `test-override-unmatched` | a `publisher.json` override that names no test |

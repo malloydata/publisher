@@ -13360,6 +13360,9 @@ components:
           type: string
         line:
           type: integer
+          description: >-
+            The 1-based line of the note that declares the test, as the
+            CLI's `<file>:<line>:` text and the Console show it.
         caseName:
           type: string
           description: The case of a `cases=` test this result is for.

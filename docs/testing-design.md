@@ -807,7 +807,8 @@ warehouse. The checks below are proposed.
   `failedTests` naming each test with its counts. A run that rebuilds a source anyway
   (`forceRefresh`, or a table stored as of its build) carries the source's previous entry
   forward, so the gate never sends a source live, and so does a host's orchestrated run, into the
-  manifest it hands the host. A run in which every source fails builds nothing and fails whole,
+  manifest it hands the host. The kept entry is held to freshness and the other serving checks as
+  before, so one past its window with a live fallback answers live as it would anyway. A run in which every source fails builds nothing and fails whole,
   so the manifest bound before stands. A source with no previous entry at its address (its first
   build, or a definition change that moved its address) has nothing to carry: it is refused, and
   answers by its tier's rule for a table not built. A `warn` test on the output runs and reports,
