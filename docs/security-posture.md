@@ -458,7 +458,7 @@ is what makes them reviewable in a pull request and agent-authorable. Keeping th
 deliberate property, not an accident of scope. It is not absolute today: gap 3 below is where a
 declarative artifact still carries author-controlled HTML.
 
-**Ingest's dlt sources (proposed, not shipped; [ingest](ingest.md#8-execution-and-security)).** Once ingest lands,
+**Ingest's dlt sources (proposed, not shipped; [ingest](ingest-design.md#8-execution-and-security)).** Once ingest lands,
 a dlt child runs Python, but never a package's: a sync names its source as `builtin:<name>`, inside the `-dlt`
 image, or as a file inside `sync.sourcesDir`, a launch setting the operator sets by environment variable or flag,
 never by the config file, REST or a push. A path is refused when the sync is written, and with the setting unset
