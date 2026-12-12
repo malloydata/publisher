@@ -789,7 +789,7 @@ export class PackageController {
                download,
                bodyLocation,
                body,
-               strict ?? strictPublishDefault(),
+               strict,
             );
          } else {
             result = await environment.addPackage(packageName, {
@@ -842,7 +842,8 @@ export class PackageController {
       download: (stagingPath: string) => Promise<void>,
       location: string,
       body: ApiPackage,
-      strict: boolean,
+      /** The request's `strict`; the `strictPublish` setting when absent, read only when it matters. */
+      strict: boolean | undefined,
    ): Promise<Package> {
       const { manifestLocation, contractLocation } =
          versionedPublishFields(body);
@@ -858,7 +859,10 @@ export class PackageController {
             // A strict publish refuses inputs that fail their binding
             // check, with every finding (424); a warning never refuses.
             const findings = pkg.getInputFindings();
-            if (strict && findings.some((f) => f.severity === "error")) {
+            if (
+               findings.some((f) => f.severity === "error") &&
+               (strict ?? strictPublishDefault())
+            ) {
                throw new InputsRefusedError(findings.map(statusFinding));
             }
             return undefined;

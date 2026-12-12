@@ -1006,6 +1006,7 @@ describe("PackageController.addPackage manifestLocation", () => {
       formatInvalidExplores: () => "",
       formatInvalidPersistencePolicy: () => "",
       formatLoadGateText: () => "",
+      getInputFindings: () => [],
    };
 
    function addPackageController(environment: object) {
@@ -1184,6 +1185,7 @@ describe("PackageController.addPackage from a location", () => {
       formatInvalidExplores: () => "",
       formatInvalidPersistencePolicy: () => "",
       formatLoadGateText: () => "",
+      getInputFindings: () => [],
    };
 
    afterEach(() => {
