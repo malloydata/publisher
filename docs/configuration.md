@@ -1087,8 +1087,9 @@ stops depends on the driver:
 This covers the model query route, MCP `execute_query` and the report panel, and the raw SQL routes
 `sqlQuery`, `sqlSource` and `sqlTemporaryTable`. `sqlSource` and `sqlTemporaryTable` run a driver call
 that takes no abort, so only DuckDB stops their statement; elsewhere they answer at the deadline or
-the disconnect while the database finishes. `publisher_query_cancelled_total` counts each one, with
-`cancelled_at_driver` saying which happened.
+the disconnect while the database finishes. Where the statement runs to its end, a `504` does not
+mean it was undone: a raw write may have been applied. `publisher_query_cancelled_total` counts each
+one, with `cancelled_at_driver` saying which happened.
 
 ## Core operation metrics, logs and traces
 

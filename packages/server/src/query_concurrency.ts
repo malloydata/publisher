@@ -172,12 +172,14 @@ export class QuerySlots {
     * memory. Complements the per-response row/byte caps, the memory governor,
     * and the query timeout.
     *
-    * The timeout does not reach every slot holder: compile and the sqlSource
-    * routes have no `abortSignal` upstream, so there is nothing to cancel, and
-    * releasing their slot early would let the pod run more work than it has
-    * slots. They are bounded by the HTTP server timeout (`close` releases the
-    * slot); the MCP compile tool releases in a `finally`, so a client that
-    * disconnects mid-compile holds its slot until the compile finishes.
+    * The timeout does not reach every slot holder: compile has no
+    * `abortSignal` upstream, so there is nothing to cancel, and releasing its
+    * slot early would let the pod run more work than it has slots. It is
+    * bounded by the HTTP server timeout (`close` releases the slot); the MCP
+    * compile tool releases in a `finally`, so a client that disconnects
+    * mid-compile holds its slot until the compile finishes. The sqlSource
+    * routes run under the query timeout and the disconnect, but only DuckDB
+    * stops their describe; elsewhere it runs on after the slot is released.
     *
     * It does NOT queue: a queue hides load and inflates p99, while failing fast
     * hands the caller a 503 it can retry. Where several replicas sit behind a

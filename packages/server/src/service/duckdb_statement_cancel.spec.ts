@@ -13,7 +13,10 @@ import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import { QueryCancelledError } from "../errors";
+import { QueryCancelledError, QueryTimeoutError } from "../errors";
+import { runWithQueryTimeout } from "../query_timeout";
+import { resetInstrumentsForTesting } from "../telemetry";
+import { startMetricsHarness } from "../test_helpers/metrics_harness";
 import { streamSqlWithBudget } from "../stream_helpers";
 import { installDuckDBStatementGate } from "./duckdb_statement_gate";
 import { withStatementAbort } from "./statement_cancel";
@@ -143,6 +146,58 @@ describe("a DuckDB statement whose signal aborts", () => {
       expect((await connection.runSQL("SELECT 4 AS w", ALL)).rows).toEqual([
          { w: 4 },
       ]);
+   });
+
+   it("is counted as cancelled at the driver, whether the timer or the client aborts it", async () => {
+      const harness = await startMetricsHarness();
+      resetInstrumentsForTesting();
+      try {
+         const labels = {
+            surface: "model",
+            dialect: "duckdb",
+            // DuckDB's runSQL ignores the signal: only the interrupt counts.
+            signalReachesDriver: false,
+         } as const;
+         await expect(
+            runWithQueryTimeout(
+               (signal) =>
+                  connection.runSQL(SLOW, { ...ALL, abortSignal: signal }),
+               100,
+               undefined,
+               labels,
+            ),
+         ).rejects.toBeInstanceOf(QueryTimeoutError);
+         const client = new AbortController();
+         setTimeout(() => client.abort(new Error("client disconnected")), 100);
+         await expect(
+            runWithQueryTimeout(
+               (signal) =>
+                  connection.runSQL(SLOW, { ...ALL, abortSignal: signal }),
+               0,
+               client.signal,
+               labels,
+            ),
+         ).rejects.toBeInstanceOf(QueryCancelledError);
+         expect(
+            await harness.collectAttributes("publisher_query_cancelled_total"),
+         ).toEqual([
+            {
+               reason: "timeout",
+               surface: "model",
+               dialect: "duckdb",
+               cancelled_at_driver: "true",
+            },
+            {
+               reason: "client",
+               surface: "model",
+               dialect: "duckdb",
+               cancelled_at_driver: "true",
+            },
+         ]);
+      } finally {
+         await harness.shutdown();
+         resetInstrumentsForTesting();
+      }
    });
 
    it("never runs when its signal fires while it waits for the gate", async () => {

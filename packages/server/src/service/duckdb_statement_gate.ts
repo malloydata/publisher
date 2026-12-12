@@ -89,7 +89,8 @@ import {
 import { DUCKDB_FATAL_ERROR } from "./duckdb_fatal";
 import { DUCKDB_STATEMENT_SEPARATOR } from "./single_select";
 import {
-   noteInterruptedAtDriver,
+   type CancelRecord,
+   currentCancelRecord,
    outsideStatementAbort,
    statementAbortSignal,
    withStatementAbort,
@@ -216,6 +217,9 @@ async function* runSQLStreamDraining(
       await this.runDuckDBQuery(statements[0]);
       statements.shift();
    }
+   // An abort during the split statements reached an idle connection, whose
+   // interrupt the next statement drops: do not start the main one.
+   if (abortSignal?.aborted) return;
    // Read here, after the split statements, as db-duckdb does.
    const handle = this.connection as NativeHandle;
    const result = await handle.stream(
@@ -397,12 +401,15 @@ export async function withStatementGate<T>(
  * only while the caller holds the connection's gate, so the statement is the
  * caller's. Never on an abandoned instance, whose handles are held for good.
  */
-function interruptFor(connection: Internals): void {
+function interruptFor(
+   connection: Internals,
+   record: CancelRecord | undefined,
+): void {
    const handle = connection.connection;
    if (!handle || isOnAbandonedDuckDBInstance(handle)) return;
    try {
       handle.interrupt();
-      noteInterruptedAtDriver();
+      if (record) record.interruptedAtDriver = true;
    } catch {
       // A handle closed under us has no statement left to stop.
    }
@@ -429,8 +436,9 @@ async function interruptible<T>(
 ): Promise<T> {
    if (signal.aborted) throw statementCancelled(signal);
    let running = true;
+   const record = currentCancelRecord();
    const onAbort = () => {
-      if (running) interruptFor(connection);
+      if (running) interruptFor(connection, record);
    };
    signal.addEventListener("abort", onAbort, { once: true });
    try {
@@ -508,8 +516,9 @@ export function installDuckDBStatementGate(): void {
             );
          } finally {
             // Not awaited: the caller does not wait for the work after the
-            // statement, which holds the session until it is done.
-            void release();
+            // statement, which holds the session until it is done. That work
+            // (the storage read log) is shared, so it runs outside the signal.
+            void outsideStatementAbort(release);
          }
       })();
    };
@@ -531,8 +540,9 @@ export function installDuckDBStatementGate(): void {
       const hold = { connection: this, held: true, stream: true };
       // From the gate to the stream's end, its first chunk included: the
       // statement runs inside `stream()` and the fetches, not between rows.
+      const record = currentCancelRecord();
       const onAbort = () => {
-         if (hold.held) interruptFor(this);
+         if (hold.held) interruptFor(this, record);
       };
       signal?.addEventListener("abort", onAbort, { once: true });
       try {
@@ -567,8 +577,9 @@ export function installDuckDBStatementGate(): void {
          signal?.removeEventListener("abort", onAbort);
          hold.held = false;
          // Not awaited: the stream's caller does not wait for the work after
-         // it, which holds the session until it is done.
-         void release();
+         // it, which holds the session until it is done; shared, so outside
+         // any statement signal.
+         void outsideStatementAbort(release);
       }
    };
    active = true;

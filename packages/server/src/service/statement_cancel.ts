@@ -62,10 +62,13 @@ export function withCancelRecord<T>(
    return cancelRecords.run(record, () => fn(record));
 }
 
-/** Note that a driver interrupted this query's statement. */
-export function noteInterruptedAtDriver(): void {
-   const record = cancelRecords.getStore();
-   if (record) record.interruptedAtDriver = true;
+/**
+ * This query's cancel record, read when its statement starts: the abort that
+ * later interrupts it is dispatched from another context (the timer, the
+ * response's `close`), where the record is not in scope.
+ */
+export function currentCancelRecord(): CancelRecord | undefined {
+   return cancelRecords.getStore();
 }
 
 /** Name how to read this query's dialect, if nobody named it yet. */
