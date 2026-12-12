@@ -22,7 +22,6 @@ import {
 import { BadRequestError, UnsupportedCatalogFormatError } from "../../errors";
 import { logger } from "../../logger";
 import { redactSecrets } from "../../redaction";
-import { errMessage } from "../../utils";
 import { duckDBErrorLogFields } from "../duckdb_fatal";
 import { attachCloudStorage } from "../cloud_storage_secret";
 import {
@@ -516,25 +515,6 @@ async function preflightDuckLakeCatalogFormat(
    return "present";
 }
 
-/** How many times an attach that lost a catalog-create race is tried in all. */
-export const DUCKLAKE_INIT_RACE_ATTEMPTS = 3;
-
-/**
- * Whether `error` is a DuckLake attach that lost a race to create the same
- * catalog. DuckLake creates its metadata tables with a plain CREATE TABLE, so
- * when two sessions (two builds, on one server or two) attach a catalog that
- * does not exist yet, both create it and Postgres refuses the slower one: a
- * duplicate key on `pg_type`, or the relation already existing.
- */
-export function isDuckLakeInitRace(error: unknown): boolean {
-   const message = errMessage(error);
-   return (
-      message.includes("Failed to initialize DuckLake") &&
-      (message.includes("already exists") ||
-         message.includes("duplicate key value"))
-   );
-}
-
 /**
  * Whether a database is attached under `alias`, compared as DuckDB resolves
  * it: case-insensitively. An `ATTACH OR REPLACE … AS "lake"` over `"Lake"`
@@ -554,36 +534,6 @@ async function isAliasAttached(
       return rows.length > 0;
    } catch {
       return false;
-   }
-}
-
-/**
- * Run a DuckLake ATTACH, trying again, up to `attempts` tries in all, when it
- * lost a race to create the catalog. Postgres reports the duplicate only once
- * the other create has committed, so the catalog exists by then and the next
- * attach opens it as any attach of an existing catalog does. Any other failure,
- * and the last try's, is thrown.
- */
-async function runDuckLakeAttach(
-   connection: DuckDBConnection,
-   dbName: string,
-   attachCommand: string,
-   attempts: number,
-): Promise<void> {
-   for (let attempt = 1; ; attempt++) {
-      try {
-         await connection.runSQL(attachCommand);
-         return;
-      } catch (error) {
-         if (!isDuckLakeInitRace(error) || attempt >= attempts) {
-            throw error;
-         }
-         logger.info(
-            "Another session created the DuckLake catalog first; attaching it again",
-            { dbName, attempt },
-         );
-         await new Promise((resolve) => setTimeout(resolve, 25 * attempt));
-      }
    }
 }
 
@@ -698,21 +648,16 @@ async function attachDuckLakeWithMode(
    logger.debug(
       `Attaching DuckLake database using command: ${redactSecrets(attachCommand, "operator")}`,
    );
-   // A create (the admin API's, the only caller with first-attach settings)
-   // that lost is not tried again: the retry would open the other creator's
-   // catalog, with that creator's settings and data path, and the create
-   // would report it as its own. It fails, and the caller answers that the
-   // catalog exists.
+   // A create: the admin API's, the only caller with first-attach settings.
+   // Two attaches that both create one new catalog no longer race: DuckLake
+   // (duckdb/ducklake#1595, in DuckDB 2.0's) opens the catalog the first one
+   // made. The admin create serializes its creates so it never reports that
+   // one as its own (catalog_admin.ts).
    const creating =
       options.encrypted !== undefined ||
       options.dataInliningRowLimit !== undefined;
    try {
-      await runDuckLakeAttach(
-         connection,
-         dbName,
-         attachCommand,
-         creating ? 1 : DUCKLAKE_INIT_RACE_ATTEMPTS,
-      );
+      await connection.runSQL(attachCommand);
       // Origin and instance tell apart two attaches logged in one
       // millisecond: a connection's and a destination's, or two on one
       // instance (which single-flighting should make impossible).
@@ -728,15 +673,13 @@ async function attachDuckLakeWithMode(
          await applyDuckLakeTargetFileSize(connection, dbName);
       }
    } catch (error) {
-      // Skipped only when the alias really is attached. A catalog create that
-      // lost a race also says "already exists", and skipping that one left
-      // nothing attached: the build's next statement failed with "Schema with
-      // name <alias> does not exist".
+      // Skipped only when the alias really is attached: an attach that says
+      // "already exists" and attached nothing would fail the build's next
+      // statement with "Schema with name <alias> does not exist".
       if (
          error instanceof Error &&
          (error.message.includes("already exists") ||
             error.message.includes("already attached")) &&
-         !isDuckLakeInitRace(error) &&
          (await isAliasAttached(connection, dbName))
       ) {
          logger.info(

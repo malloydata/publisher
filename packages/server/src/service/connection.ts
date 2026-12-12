@@ -94,7 +94,6 @@ import {
 import { connectionDialectOf, type CoreConnectionEntry } from "./dialects";
 import {
    DUCKLAKE,
-   isDuckLakeInitRace,
    managedSearchPathSql,
 } from "./dialects/ducklake";
 import type { DestinationAttachMode } from "./dialects/types";
@@ -258,12 +257,7 @@ export async function isDatabaseAttached(
 }
 
 function handleAlreadyAttachedError(error: unknown, dbName: string): void {
-   if (
-      error instanceof Error &&
-      error.message.includes("already exists") &&
-      // A DuckLake catalog create that lost a race attached nothing.
-      !isDuckLakeInitRace(error)
-   ) {
+   if (error instanceof Error && error.message.includes("already exists")) {
       logger.info(`Database ${dbName} is already attached, skipping`);
    } else {
       throw error;

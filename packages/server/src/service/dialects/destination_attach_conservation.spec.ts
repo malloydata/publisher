@@ -19,8 +19,8 @@ import { connectionDialectOf } from ".";
  * The DuckLake catalog attach, run on a recording connection: every
  * statement each of the four exported attaches sends on one config,
  * recorded in destination_attach.golden.json; how each attach ends under
- * the session answers that change its path (catalog absent, a lost create
- * race, an alias already attached, an unsupported catalog version, no
+ * the session answers that change its path (catalog absent, a failed attach,
+ * an alias already attached, an unsupported catalog version, no
  * catalog config); and, for every connection type, a prototype name and an
  * unknown one, whether a destination attach of that type exists and what it
  * sends. The attach text for each storage and catalog config is pinned in
@@ -67,8 +67,8 @@ const S3_CONFIG = {
 } as DucklakeConnection;
 const NO_CATALOG = { catalog: {} } as DucklakeConnection;
 
-const RACE = new Error(
-   'Failed to initialize DuckLake: duplicate key value violates unique constraint "pg_type"',
+const ATTACH_FAILED = new Error(
+   "IO Error: Failed to attach DuckLake MetaData at path the catalog",
 );
 
 /** Session answers: what each read returns, and which statements fail. */
@@ -78,12 +78,8 @@ const SESSIONS: Record<string, (sql: string, n: number) => Rows> = {
       sql.startsWith("SELECT count(*) AS n FROM duckdb_tables()")
          ? [{ n: 0 }]
          : [],
-   "race once": (sql, n) => {
-      if (sql.startsWith("ATTACH OR REPLACE") && n === 0) throw RACE;
-      return present(sql);
-   },
-   "race always": (sql) => {
-      if (sql.startsWith("ATTACH OR REPLACE")) throw RACE;
+   "attach fails once": (sql, n) => {
+      if (sql.startsWith("ATTACH OR REPLACE") && n === 0) throw ATTACH_FAILED;
       return present(sql);
    },
    "already attached": (sql) => {
@@ -214,19 +210,19 @@ describe("the DuckLake catalog attach", () => {
          )) as Outcome;
          return error ?? value;
       };
-      const race = RACE.message;
+      const failed = ATTACH_FAILED.message;
       const versioned =
          "DuckLake catalog 'lake' has format version 999, which is outside the range";
       expect(await outcome("read-write", "absent")).toBeNull();
-      expect(await outcome("read-write", "race once")).toBeNull();
-      expect(await outcome("read-write", "race always")).toBe(race);
+      // No attach is tried again: DuckDB 2.0's DuckLake lets two creates of
+      // one catalog both open it (duckdb/ducklake#1595).
+      expect(await outcome("read-write", "attach fails once")).toBe(failed);
       expect(await outcome("read-write", "already attached")).toBeNull();
       expect(await outcome("read-write", "versioned")).toStartWith(versioned);
-      expect(await outcome("read-only", "race once")).toBeNull();
+      expect(await outcome("read-only", "attach fails once")).toBe(failed);
       expect(await outcome("read-only if present", "present")).toBe(true);
       expect(await outcome("read-only if present", "absent")).toBe(false);
-      // A create does not retry a lost race: the winner's catalog is not its.
-      expect(await outcome("create", "race once")).toBe(race);
+      expect(await outcome("create", "attach fails once")).toBe(failed);
       expect(await outcome("create", "versioned")).toStartWith(versioned);
       for (const entry of Object.keys(ENTRY_POINTS)) {
          expect(

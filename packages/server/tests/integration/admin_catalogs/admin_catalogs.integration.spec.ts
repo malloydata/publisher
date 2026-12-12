@@ -1001,8 +1001,9 @@ describe.skipIf(!SUPERUSER)(
       });
 
       it("refuses the slower of two concurrent creates of one catalog, rather than reporting the other's catalog as its own", async () => {
-         // Both pass the existence check before either creates, so DuckLake's
-         // own create decides, and the one that loses must not attach the
+         // DuckDB 2.0's DuckLake lets the slower create open the faster one's
+         // catalog (duckdb/ducklake#1595), so the admin create serializes
+         // creates of one name: the one that loses must not attach the
          // winner's catalog and answer as if it had made it with its settings.
          const results = await Promise.allSettled(
             [true, false].map((encrypted) =>
