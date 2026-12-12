@@ -3687,6 +3687,10 @@ class NamesTest(unittest.TestCase):
         names += [record.table_name("check_run", record.check_batch(wf, 12, "confirm", 3, "unverified"))]
         names += [record.table_name(t, f"{record.slug(TARGET)}_seed_0123abcd") for t in ("case", "golden", "set_meta")]
         names.append(record.table_name("target", record.target_batch("e" * 128, "p" * 128, 9_999_999_999)))
+        # The boxes name each batch by its value's id (boxes/store.py).
+        names += [record.table_name(t, "xx-0123456789abcdef") for t in (
+            "workload", "workload_item", "subject", "measurement_item", "scorecard", "search_verdict",
+            "comparison", "comparison_item")]
         for n in names:
             self.assertLessEqual(len(n), 63, n)
         self.assertEqual({n.split("__")[0][4:] for n in names}, set(record.SCHEMA))

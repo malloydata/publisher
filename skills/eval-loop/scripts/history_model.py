@@ -3009,6 +3009,40 @@ source: measurement_voids is {db}.sql(\"\"\"{measurement_void}\"\"\") extend {{
   primary_key: run_id
 }}
 
+// The boxes' values (eval-loop/reference/boxes.md), one source per stored
+// table, each row naming the ids it came from. No app page reads them yet.
+source: workloads is {db}.sql(\"\"\"{workload}\"\"\") extend {{
+  primary_key: workload_id
+}}
+
+source: workload_items is {db}.sql(\"\"\"{workload_item}\"\"\") extend {{
+  primary_key: `key`
+}}
+
+source: subjects is {db}.sql(\"\"\"{subject}\"\"\") extend {{
+  primary_key: subject_id
+}}
+
+source: measurement_items is {db}.sql(\"\"\"{measurement_item}\"\"\") extend {{
+  primary_key: `key`
+}}
+
+source: scorecards is {db}.sql(\"\"\"{scorecard}\"\"\") extend {{
+  primary_key: scorecard_id
+}}
+
+source: search_verdicts is {db}.sql(\"\"\"{search_verdict}\"\"\") extend {{
+  primary_key: `key`
+}}
+
+source: comparisons is {db}.sql(\"\"\"{comparison}\"\"\") extend {{
+  primary_key: comparison_id
+}}
+
+source: comparison_items is {db}.sql(\"\"\"{comparison_item}\"\"\") extend {{
+  primary_key: `key`
+}}
+
 source: kind_status is {db}.sql(\"\"\"{kind_status_labelled}\"\"\") extend {{
   primary_key: kind_key
 }}

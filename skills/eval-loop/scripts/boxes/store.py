@@ -1,0 +1,257 @@
+"""The record under the boxes: each value written as rows, and read back by id. Stdlib only.
+
+The rows are record.py's: its SCHEMA, its writer (`record.write`, one CSV
+batch per value, named by the value's id) and its reader (`record.read_rows`).
+Where an existing table already holds a value it is used: a Measurement is a
+`measurement` row and its `tool_call`, `search_target` and `search_hit`
+rows; a Scorecard's needs are `retrieval_need` rows; a Candidate is a
+`candidate` row, its aims `candidate_target` rows and its diff a
+`model_edit` row; a Decision is a `decision` row. What no table held has its
+own table, appended to SCHEMA. Every row names the ids it came from.
+
+Reading back returns a value equal to the one written (the tests check it).
+"""
+from __future__ import annotations
+
+import contextlib
+import io
+import json
+import pathlib
+from typing import Any
+
+from boxes import values
+
+import record  # noqa: E402
+import search_rows  # noqa: E402
+
+# The boxes' Decision words, and the decision table's.
+RESULT_TO_ROW = {"kept": "kept", "dropped": "rejected", "undecided": "inconclusive"}
+ROW_TO_RESULT = {v: k for k, v in RESULT_TO_ROW.items()}
+
+
+def j(x: Any) -> str:
+    return json.dumps(x, sort_keys=True, ensure_ascii=False)
+
+
+def typed(table: str, row: dict[str, str]) -> dict[str, Any]:
+    """A row as read back (all text) in its SCHEMA types. An empty integer,
+    double or boolean is None; an empty text stays ""."""
+    types = {c: t for c, t, _ in record.SCHEMA[table][1]}
+    out: dict[str, Any] = {}
+    for k, v in row.items():
+        t = types.get(k)
+        if t in ("integer", "double", "boolean") and v == "":
+            out[k] = None
+        elif t == "integer":
+            out[k] = int(v)
+        elif t == "double":
+            out[k] = float(v)
+        elif t == "boolean":
+            out[k] = v == "true"
+        else:
+            out[k] = v
+    return out
+
+
+class Store:
+    def __init__(self, out: pathlib.Path, target: str):
+        self.out = pathlib.Path(out)
+        self.target = target
+
+    # ------------------------------------------------------------ write
+    def put(self, table: str, batch: str, rows: list[dict[str, Any]]) -> None:
+        # record.write prints a load line per batch for R's hosted loads; the
+        # boxes print their own line, so it is kept off the terminal.
+        with contextlib.redirect_stdout(io.StringIO()):
+            record.write(self.out, table, batch, rows, strict=False)
+
+    def rows(self, table: str, **where: str) -> list[dict[str, Any]]:
+        got = [typed(table, r) for r in record.read_rows(self.out, table, **where)] \
+            if self.out.is_dir() else []
+        return sorted(got, key=lambda r: r.get("seq") or 0) if got and "seq" in got[0] else got
+
+    def one(self, table: str, what: str, **where: str) -> dict[str, Any]:
+        got = self.rows(table, **where)
+        if not got:
+            k, v = next(iter(where.items()))
+            raise SystemExit(f"Refused: no {what} {v} in {self.out} (table {table}).\n"
+                             f"Fix: pass an id an earlier step printed, with the same --record.")
+        return got[-1]
+
+    def write_workload(self, w: values.Workload) -> str:
+        self.put("workload", w.id, [{"workload_id": w.id, "target": self.target, "set_sha": w.version,
+                                     "set_name": w.set_name, "set_dir": w.set_dir, "items": len(w.items),
+                                     "at": record.now()}])
+        self.put("workload_item", w.id, [{"workload_id": w.id, "target": self.target, "qid": it["qid"], "seq": n,
+                                          "item_json": j(it)}
+                                         for n, it in enumerate(w.items, 1)])
+        return w.id
+
+    def write_subject(self, s: values.Subject) -> str:
+        self.put("subject", s.id, [{"subject_id": s.id, "target": self.target, "content_hash": s.content_hash,
+                                    "environment": s.environment, "package": s.package,
+                                    "model_path": s.model_path, "mcp_url": s.mcp_url, "publisher": s.publisher,
+                                    "search_mode": s.search_mode, "gate": s.gate, "version_id": s.version_id,
+                                    "at": record.now()}])
+        return s.id
+
+    def write_measurement(self, m: values.Measurement, s: values.Subject, w: values.Workload) -> str:
+        self.put("measurement", m.id, [{
+            "run_id": m.id, "target": self.target, "kind": "quality", "content_hash": s.content_hash,
+            "set_sha": w.version, "retrieval_mode": m.search_mode, "started_at": m.started_at,
+            "ended_at": m.ended_at, "status": "complete" if m.finished else "incomplete",
+            "package": s.package, "environment": s.environment, "host": record.host_of(s.publisher),
+            "full": m.finished, "instrument": m.instrument, "subject_id": m.subject_id,
+            "workload_id": m.workload_id}])
+        self.put("measurement_item", m.id, [{
+            "run_id": m.id, "target": self.target, "qid": it["qid"], "seq": n, "latency_s": it["latency_s"],
+            "error": it["error"], "request_json": j(it["request"]), "event_json": j(it["event"])}
+            for n, it in enumerate(m.items, 1)])
+        # The rows an answer run writes for what each search returned, with
+        # the two columns that read a key (is_required, required_returned)
+        # left empty: Measure has no key. Score writes the needs.
+        events = [it["event"] for it in m.items if it["event"]]
+        tables = search_rows.rows(events, {})
+        for r in tables["search_target"]:
+            r["required_returned"] = None
+            r["search_text"] = record.clip("search_target", "search_text", r["search_text"])
+        for r in tables["search_hit"]:
+            r["is_required"] = None
+        for r in tables["tool_call"]:
+            r["arguments"] = record.clip("tool_call", "arguments", r["arguments"])
+            r["error"] = record.clip("tool_call", "error", r["error"])
+        for t in ("tool_call", "search_target", "search_hit"):
+            self.put(t, m.id, [{"run_id": m.id, "target": self.target, **r} for r in tables[t]])
+        return m.id
+
+    def write_scorecard(self, sc: values.Scorecard) -> str:
+        t = sc.totals
+        self.put("scorecard", sc.id, [{
+            "scorecard_id": sc.id, "target": self.target, "measurement_id": sc.measurement_id,
+            "key_id": sc.key_id, "workload_id": sc.workload_id, "workload_version": sc.workload_version,
+            "subject_id": sc.subject_id, "instrument": sc.instrument, "search_mode": sc.search_mode,
+            "statuses_json": j(sc.statuses), "totals_json": j(t), "items": t.get("items"),
+            "ready": t.get("ready"), "shaky": t.get("shaky"), "miss": t.get("miss"),
+            "undecided": t.get("undecided"), "recall_exact": t.get("recall_exact"), "at": sc.at}])
+        self.put("search_verdict", sc.id, [{
+            "scorecard_id": sc.id, "measurement_id": sc.measurement_id, "target": self.target, "qid": v["qid"],
+            "seq": n, "status": v["status"], "score": v["score"], "recall": v["recall"], "why": v["why"],
+            "error": v["error"], "needs": v["needs"], "exact": v["exact"], "weaker": v["weaker"],
+            "missed": v["missed"], "first_hits": v["first_hits"], "first_hits_ok": v["first_hits_ok"],
+            "missed_needs_json": j(v["missed_needs"]), "weaker_needs_json": j(v["weaker_needs"])}
+            for n, v in enumerate(sc.items, 1)])
+        # retrieval_need is keyed on the run, so it is written under the
+        # Measurement, and names the Scorecard it was scored in.
+        self.put("retrieval_need", sc.id, [{
+            "run_id": sc.measurement_id, "scorecard_id": sc.id, "target": self.target, "qid": v["qid"],
+            "attempt": 0, **n} for v in sc.items for n in v["need_rows"]])
+        return sc.id
+
+    def write_candidate(self, c: values.Candidate) -> str:
+        diff = c.diff
+        self.put("candidate", c.id, [{"candidate_id": c.id, "target": self.target, "kind": "quality",
+                                      "title": c.title, "base_subject_id": c.base_subject_id}])
+        self.put("candidate_target", c.id, [{"candidate_id": c.id, "target": self.target, "qid": q}
+                                            for q in c.aims])
+        self.put("model_edit", c.id, [{
+            "edit_id": c.id, "candidate_id": c.id, "target": self.target, "kind": "candidate",
+            "at": record.now(), "diff": diff, "diff_bytes": len(diff.encode()), "truncated": False,
+            "added": sum(1 for l in diff.splitlines() if l.startswith("+") and not l.startswith("+++")),
+            "removed": sum(1 for l in diff.splitlines() if l.startswith("-") and not l.startswith("---"))}])
+        return c.id
+
+    def write_comparison(self, c: values.Comparison) -> str:
+        count = {w: sum(1 for i in c.items if i["moved"] == w) for w in ("gained", "lost", "same", "undecided")}
+        self.put("comparison", c.id, [{
+            "comparison_id": c.id, "target": self.target, "base_scorecard_id": c.base_scorecard_id,
+            "candidate_scorecard_id": c.candidate_scorecard_id, "base_subject_id": c.base_subject_id,
+            "candidate_subject_id": c.candidate_subject_id, "instrument": c.instrument,
+            "workload_version": c.workload_version, "search_mode": c.search_mode, **count,
+            "base_totals_json": j(c.base_totals), "candidate_totals_json": j(c.candidate_totals),
+            "at": record.now()}])
+        self.put("comparison_item", c.id, [{"comparison_id": c.id, "target": self.target, "seq": n, **i}
+                                           for n, i in enumerate(c.items, 1)])
+        return c.id
+
+    def write_decision(self, d: values.Decision, c: values.Comparison) -> str:
+        if not d.candidate_id:
+            raise SystemExit("Refused: a decision is stored under the candidate it decides, and none was named.\n"
+                             "Fix: record the change with `box.py candidate` and pass --candidate.")
+        earlier = [r for r in self.rows("decision", candidate_id=d.candidate_id) if r["decision_id"] != d.id]
+        self.put("decision", d.id, [{
+            "candidate_id": d.candidate_id, "target": self.target, "round": len(earlier) + 1, "at": d.at,
+            "rule": d.rule["name"], "result": RESULT_TO_ROW[d.result],
+            "failed_rules": ",".join(x["name"] for x in d.conditions if x["held"] is False),
+            "gained": sum(1 for i in c.items if i["moved"] == "gained"), "lost": len(d.lost),
+            "net": sum(1 for i in c.items if i["moved"] == "gained") - len(d.lost),
+            "regressions": ",".join(d.lost), "explanation": d.reason, "decision_id": d.id,
+            "comparison_id": d.comparison_id, "instrument": c.instrument, "rule_json": j(d.rule),
+            "conditions_json": j(d.conditions), "aims_json": j(d.aims)}])
+        return d.id
+
+    # ------------------------------------------------------------ read
+    def workload(self, wid: str) -> values.Workload:
+        r = self.one("workload", "workload", workload_id=wid)
+        items = [json.loads(x["item_json"]) for x in self.rows("workload_item", workload_id=wid)]
+        return values.Workload(set_name=r["set_name"], version=r["set_sha"], items=items, set_dir=r["set_dir"])
+
+    def subject(self, sid: str) -> values.Subject:
+        r = self.one("subject", "subject", subject_id=sid)
+        return values.Subject(content_hash=r["content_hash"], environment=r["environment"], package=r["package"],
+                              model_path=r["model_path"], mcp_url=r["mcp_url"], publisher=r["publisher"],
+                              search_mode=r["search_mode"], gate=r["gate"], version_id=r["version_id"] or None)
+
+    def measurement(self, mid: str) -> values.Measurement:
+        r = self.one("measurement", "measurement", run_id=mid)
+        items = [{"qid": x["qid"], "request": json.loads(x["request_json"]), "event": json.loads(x["event_json"]),
+                  "latency_s": x["latency_s"], "error": x["error"] or None}
+                 for x in self.rows("measurement_item", run_id=mid)]
+        return values.Measurement(instrument=r["instrument"], workload_id=r["workload_id"],
+                                  subject_id=r["subject_id"], search_mode=r["retrieval_mode"],
+                                  started_at=r["started_at"], ended_at=r["ended_at"],
+                                  finished=r["status"] == "complete", items=items)
+
+    def scorecard(self, sid: str) -> values.Scorecard:
+        r = self.one("scorecard", "scorecard", scorecard_id=sid)
+        needs: dict[str, list[dict[str, Any]]] = {}
+        for n in self.rows("retrieval_need", scorecard_id=sid):
+            needs.setdefault(n["qid"], []).append({k: n[k] for k in ("need", "kind", "found", "delivery",
+                                                                     "miss_reason", "unmeasured")})
+        items = [{"qid": v["qid"], "status": v["status"], "score": v["score"], "why": v["why"],
+                  "error": v["error"] or None, "needs": v["needs"], "exact": v["exact"], "weaker": v["weaker"],
+                  "missed": v["missed"], "first_hits": v["first_hits"], "first_hits_ok": v["first_hits_ok"],
+                  "missed_needs": json.loads(v["missed_needs_json"]),
+                  "weaker_needs": json.loads(v["weaker_needs_json"]),
+                  "need_rows": needs.get(v["qid"], []), "recall": v["recall"]}
+                 for v in self.rows("search_verdict", scorecard_id=sid)]
+        return values.Scorecard(
+            instrument=r["instrument"], measurement_id=r["measurement_id"], key_id=r["key_id"],
+            workload_id=r["workload_id"], workload_version=r["workload_version"], subject_id=r["subject_id"],
+            search_mode=r["search_mode"], statuses=json.loads(r["statuses_json"]), items=items,
+            totals=json.loads(r["totals_json"]), at=r["at"])
+
+    def candidate(self, cid: str) -> values.Candidate:
+        r = self.one("candidate", "candidate", candidate_id=cid)
+        e = self.one("model_edit", "candidate diff", edit_id=cid)
+        aims = [x["qid"] for x in self.rows("candidate_target", candidate_id=cid)]
+        return values.Candidate(base_subject_id=r["base_subject_id"], diff=e["diff"], aims=aims, title=r["title"])
+
+    def comparison(self, cid: str) -> values.Comparison:
+        r = self.one("comparison", "comparison", comparison_id=cid)
+        items = [{"qid": i["qid"], "base_status": i["base_status"] or None,
+                  "candidate_status": i["candidate_status"] or None, "base_score": i["base_score"],
+                  "candidate_score": i["candidate_score"], "moved": i["moved"]}
+                 for i in self.rows("comparison_item", comparison_id=cid)]
+        return values.Comparison(
+            instrument=r["instrument"], workload_version=r["workload_version"], search_mode=r["search_mode"],
+            base_scorecard_id=r["base_scorecard_id"], candidate_scorecard_id=r["candidate_scorecard_id"],
+            base_subject_id=r["base_subject_id"], candidate_subject_id=r["candidate_subject_id"], items=items,
+            base_totals=json.loads(r["base_totals_json"]), candidate_totals=json.loads(r["candidate_totals_json"]))
+
+    def decision(self, did: str) -> values.Decision:
+        r = self.one("decision", "decision", decision_id=did)
+        return values.Decision(
+            comparison_id=r["comparison_id"], candidate_id=r["candidate_id"], result=ROW_TO_RESULT[r["result"]],
+            rule=json.loads(r["rule_json"]), aims=json.loads(r["aims_json"]),
+            conditions=json.loads(r["conditions_json"]),
+            lost=[q for q in r["regressions"].split(",") if q], reason=r["explanation"], at=r["at"])

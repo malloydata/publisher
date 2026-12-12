@@ -394,6 +394,9 @@ import domains  # noqa: E402
 SET_TABLES = ("case", "golden", "review", "case_ask", "set_meta")
 # What one answer's verdict means: it passed, it failed, the judge said
 # neither (a near match, or a person must decide), or it has no verdict.
+# The boxes' instruments (reference/boxes.md), and the search check's statuses.
+BOX_INSTRUMENTS = ("search", "answer", "simulation", "replay")
+SEARCH_STATUSES = ("ready", "shaky", "miss", "undecided")
 ANSWER_OUTCOMES = ("pass", "fail", "near", "none")
 # What the keep rule decided, as accept.py's result names it, and the part
 # each question played: a target, a regression, held for repair, set aside
@@ -503,7 +506,12 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         # The thresholds a latency replay compared with: a change under
         # `latency_band` (a fraction) or under `min_delta_ms` is noise. From
         # its summary.json `compare`; empty when it compared nothing.
-        ("latency_band", "double", V), ("min_delta_ms", "double", V)]),
+        ("latency_band", "double", V), ("min_delta_ms", "double", V),
+        # Written by the boxes (boxes/, reference/boxes.md): the instrument
+        # that made it, and the ids of the Subject and Workload it measured.
+        # Empty on a row R writes.
+        ("instrument", "varchar", (*BOX_INSTRUMENTS, "")), ("subject_id", "varchar", V),
+        ("workload_id", "varchar", V)]),
     # A measurement that must not count (`R void --run`): who voided it, when
     # and why. The measurement's own rows stay as written; readers leave a
     # voided run out of every number.
@@ -646,7 +654,10 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         ("run_id", "varchar", V), ("workflow_run_id", "varchar", V), ("target", "varchar", V),
         ("qid", "varchar", V), ("attempt", "integer", V), ("need", "varchar", V), ("kind", "varchar", V),
         ("found", "boolean", V), ("delivery", "varchar", ("exact", "alias", "in_docs", "missing", "")),
-        ("miss_reason", "varchar", search_rows.MISS_REASONS), ("unmeasured", "boolean", V)]),
+        ("miss_reason", "varchar", search_rows.MISS_REASONS), ("unmeasured", "boolean", V),
+        # The boxes' Scorecard this need was scored in (`scorecard`); empty
+        # on a row an answer run wrote.
+        ("scorecard_id", "varchar", V)]),
     # The builds a hosted package ran, from the replay folder's host_builds.json
     # (host_build_rows.py): one row per build run, and one per source or index
     # it named. `overlaps_replay`: it ran while the replay did.
@@ -718,7 +729,9 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         ("title", "varchar", V), ("summary", "varchar", V),
         # The gates `R candidate` went past (CANDIDATE_GATES, comma-joined),
         # and the conductor's reason (`--why`).
-        ("gates", "varchar", V), ("why", "varchar", V)]),
+        ("gates", "varchar", V), ("why", "varchar", V),
+        # A Candidate the boxes recorded: the Subject it applies to.
+        ("base_subject_id", "varchar", V)]),
     # `beside_confirm`: the baseline replayed beside a confirm replay on the
     # same host, which that confirm (`paired_with`) is compared with.
     "candidate_run": (("candidate_id", "run_id"), [
@@ -750,7 +763,14 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         ("base_failed", "integer", V), ("base_attempts", "integer", V),
         ("candidate_failed", "integer", V), ("candidate_attempts", "integer", V),
         ("gained", "integer", V), ("lost", "integer", V), ("net", "integer", V),
-        ("regressions", "varchar", V), ("explain_triggers", "varchar", V), ("explanation", "varchar", V)]),
+        ("regressions", "varchar", V), ("explain_triggers", "varchar", V), ("explanation", "varchar", V),
+        # A Decision the boxes made: its id, the Comparison it read, the
+        # instrument, and the keep rule, each condition's outcome and the
+        # aimed items, as JSON. `result` is kept, rejected (the boxes'
+        # "dropped") or inconclusive (their "undecided").
+        ("decision_id", "varchar", V), ("comparison_id", "varchar", V),
+        ("instrument", "varchar", (*BOX_INSTRUMENTS, "")), ("rule_json", "varchar", V),
+        ("conditions_json", "varchar", V), ("aims_json", "varchar", V)]),
     # Each question that decision read: its role (DECISION_ROLES), its
     # failures of attempts on the base and on the candidate, what it did in
     # the score (DECISION_MOVES), and, when it undoes an earlier kept edit,
@@ -972,6 +992,66 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         ("workflow_run_id", "varchar", V), ("at", "timestamp", V),
         ("quality", "boolean", V), ("latency", "boolean", V), ("removed", "boolean", V),
         ("changed_by", "varchar", V)]),
+    # ---- The boxes (boxes/, reference/boxes.md). Every row names the ids of
+    # the values it came from. A value's id is a hash of its content and its
+    # parents' ids (boxes/values.py).
+    # A Workload: the set version it is (set_version.set_sha), and each item
+    # as sent to an instrument, with no key in it.
+    "workload": (("workload_id",), [
+        ("workload_id", "varchar", V), ("workflow_run_id", "varchar", V), ("target", "varchar", V), ("set_sha", "varchar", V),
+        ("set_name", "varchar", V), ("set_dir", "varchar", V), ("items", "integer", V),
+        ("at", "timestamp", V)]),
+    "workload_item": (("workload_id", "qid"), [
+        ("workload_id", "varchar", V), ("workflow_run_id", "varchar", V), ("target", "varchar", V),
+        ("qid", "varchar", V), ("seq", "integer", V), ("item_json", "varchar", V)]),
+    # A Subject: the served model's content hash, the server, and how it searches.
+    "subject": (("subject_id",), [
+        ("subject_id", "varchar", V), ("workflow_run_id", "varchar", V), ("target", "varchar", V), ("content_hash", "varchar", V),
+        ("environment", "varchar", V), ("package", "varchar", V), ("model_path", "varchar", V),
+        ("mcp_url", "varchar", V), ("publisher", "varchar", V), ("search_mode", "varchar", V),
+        ("gate", "varchar", V), ("version_id", "varchar", V), ("at", "timestamp", V)]),
+    # Each item of a boxes Measurement (its `measurement` row is `run_id`):
+    # the request sent and the tool_call event that came back, whole, so the
+    # Measurement reads back as it was. search_hit cannot: it keeps neither a
+    # response's doc text nor which search text a hit matched.
+    "measurement_item": (("run_id", "qid"), [
+        ("run_id", "varchar", V), ("workflow_run_id", "varchar", V), ("target", "varchar", V),
+        ("qid", "varchar", V), ("seq", "integer", V), ("latency_s", "double", V), ("error", "varchar", V),
+        ("request_json", "varchar", V), ("event_json", "varchar", V)]),
+    # A Scorecard: the Measurement and Key it read, what they measured, and
+    # its totals (`totals_json` whole; the search check's as columns too).
+    "scorecard": (("scorecard_id",), [
+        ("scorecard_id", "varchar", V), ("workflow_run_id", "varchar", V), ("target", "varchar", V),
+        ("measurement_id", "varchar", V),
+        ("key_id", "varchar", V), ("workload_id", "varchar", V), ("workload_version", "varchar", V),
+        ("subject_id", "varchar", V), ("instrument", "varchar", BOX_INSTRUMENTS),
+        ("search_mode", "varchar", V), ("statuses_json", "varchar", V), ("totals_json", "varchar", V),
+        ("items", "integer", V), ("ready", "integer", V), ("shaky", "integer", V), ("miss", "integer", V),
+        ("undecided", "integer", V), ("recall_exact", "double", V), ("at", "timestamp", V)]),
+    # The search check's verdict on one item (boxes/score_search.py): its
+    # status, its exact recall (`score`), and its needs by route. The needs
+    # themselves are retrieval_need rows with this scorecard_id.
+    "search_verdict": (("scorecard_id", "qid"), [
+        ("scorecard_id", "varchar", V), ("measurement_id", "varchar", V), ("workflow_run_id", "varchar", V),
+        ("target", "varchar", V), ("qid", "varchar", V), ("seq", "integer", V), ("status", "varchar", SEARCH_STATUSES),
+        ("score", "double", V), ("recall", "double", V), ("why", "varchar", V), ("error", "varchar", V),
+        ("needs", "integer", V), ("exact", "integer", V), ("weaker", "integer", V), ("missed", "integer", V),
+        ("first_hits", "integer", V), ("first_hits_ok", "integer", V),
+        ("missed_needs_json", "varchar", V), ("weaker_needs_json", "varchar", V)]),
+    # A Comparison of two Scorecards, and how each item moved (boxes/compare.py).
+    "comparison": (("comparison_id",), [
+        ("comparison_id", "varchar", V), ("workflow_run_id", "varchar", V), ("target", "varchar", V),
+        ("base_scorecard_id", "varchar", V),
+        ("candidate_scorecard_id", "varchar", V), ("base_subject_id", "varchar", V),
+        ("candidate_subject_id", "varchar", V), ("instrument", "varchar", BOX_INSTRUMENTS),
+        ("workload_version", "varchar", V), ("search_mode", "varchar", V),
+        ("gained", "integer", V), ("lost", "integer", V), ("same", "integer", V), ("undecided", "integer", V),
+        ("base_totals_json", "varchar", V), ("candidate_totals_json", "varchar", V), ("at", "timestamp", V)]),
+    "comparison_item": (("comparison_id", "qid"), [
+        ("comparison_id", "varchar", V), ("workflow_run_id", "varchar", V), ("target", "varchar", V),
+        ("qid", "varchar", V), ("seq", "integer", V), ("base_status", "varchar", V), ("candidate_status", "varchar", V),
+        ("base_score", "double", V), ("candidate_score", "double", V),
+        ("moved", "varchar", ("gained", "lost", "same", "undecided"))]),
 }
 
 # The package that holds every target's history in an environment (the history
