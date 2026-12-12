@@ -312,15 +312,29 @@ export async function passThroughCopies(
       { url: string; text: string; reaches: Set<string> }
    >();
    if (through.size === 0) return out;
-   const importsOf = async (file: string) => {
-      const text = await read(pathToFileURL(file));
-      if (text === undefined) return undefined;
-      const imports: string[] = [];
-      importRewrites(text, (written) => {
-         imports.push(path.resolve(path.dirname(file), written));
-         return undefined;
-      });
-      return { text, imports };
+   // Each file's text and imports, read once; and each file that reached
+   // no base, with the depth it had left then, so a shared import is not
+   // walked again unless a later path reaches it with more depth to spare.
+   const read_ = new Map<
+      string,
+      Promise<{ text: string; imports: string[] } | undefined>
+   >();
+   const missed = new Map<string, number>();
+   const importsOf = (file: string) => {
+      let found = read_.get(file);
+      if (!found) {
+         found = read(pathToFileURL(file)).then((text) => {
+            if (text === undefined) return undefined;
+            const imports: string[] = [];
+            importRewrites(text, (written) => {
+               imports.push(path.resolve(path.dirname(file), written));
+               return undefined;
+            });
+            return { text, imports };
+         });
+         read_.set(file, found);
+      }
+      return found;
    };
    // Whether `file` reaches a file of `through`, copying it on the way.
    const visit = async (
@@ -331,6 +345,8 @@ export async function passThroughCopies(
       const done = out.get(file);
       if (done) return done.reaches;
       if (stack.has(file) || stack.size >= PASS_THROUGH_DEPTH) return undefined;
+      const left = PASS_THROUGH_DEPTH - stack.size;
+      if ((missed.get(file) ?? 0) >= left) return undefined;
       const src = await importsOf(file);
       if (!src) return undefined;
       const next = new Set([...stack, file]);
@@ -347,9 +363,11 @@ export async function passThroughCopies(
                : out.get(imported)!.url,
          );
       }
-      if (targets.size === 0 || file === own) {
-         return targets.size === 0 ? undefined : reaches;
+      if (targets.size === 0) {
+         missed.set(file, Math.max(missed.get(file) ?? 0, left));
+         return undefined;
       }
+      if (file === own) return reaches;
       const rewrites = importRewrites(src.text, (written) => {
          const to = targets.get(path.resolve(path.dirname(file), written));
          return to === undefined

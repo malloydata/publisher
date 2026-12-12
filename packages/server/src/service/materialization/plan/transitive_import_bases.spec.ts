@@ -133,4 +133,44 @@ describe("the pass-through copies between a model and a #@ persist base's file",
       expect(out.get(b)?.text).toContain("./a.malloy.copy.malloy");
       expect(reads.filter((r) => r === b).length).toBeLessThan(3);
    });
+
+   it("reads each file once, though layers of files share their imports", async () => {
+      // Seven layers of six files, each importing every file of the next
+      // layer, none reaching a base: each is read once and given up on once.
+      const layers = 7;
+      const width = 6;
+      const fileOf = (l: number, i: number) =>
+         testFilePath("pkg", `l${l}_${i}.malloy`);
+      const texts = new Map<string, string>();
+      const m = testFilePath("pkg", "m.malloy");
+      const importsOfLayer = (l: number) =>
+         Array.from({ length: width }, (_, i) => `import "l${l}_${i}.malloy"`)
+            .join("\n")
+            .concat("\n");
+      texts.set(m, importsOfLayer(0));
+      for (let l = 0; l < layers; l++) {
+         for (let i = 0; i < width; i++) {
+            texts.set(
+               fileOf(l, i),
+               l + 1 < layers ? importsOfLayer(l + 1) : "",
+            );
+         }
+      }
+      const reads = new Map<string, number>();
+      const a = testFilePath("pkg", "a.malloy");
+      await passThroughCopies(
+         new Map([[a, testFileURL("pkg", "a.malloy.copy.malloy")]]),
+         new Set([a]),
+         m,
+         "k",
+         async (url) => {
+            const file = fileURLToPath(url);
+            reads.set(file, (reads.get(file) ?? 0) + 1);
+            return texts.get(file);
+         },
+         (file, key) => pathToFileURL(`${file}.${key}.copy.malloy`).href,
+      );
+      expect(Math.max(...reads.values())).toBe(1);
+      expect(reads.size).toBe(layers * width + 1);
+   });
 });
