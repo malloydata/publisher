@@ -261,7 +261,7 @@ keeps serving.*
 - **Cadence** is the shared freshness rule ([freshness](freshness.md#5-open-decisions), Decision 3, option (a)). An
   ingest with no window runs on demand.
 - **Failures back off; an ingest parks at once on a deterministic code,** `ingest-credential-rejected`,
-  `ingest-stream-too-large`, `ingest-row-drop-guard`, `ingest-source-account-changed`, or `ingest-staging-full` when
+  `ingest-stream-too-large`, `ingest-row-drop-guard`, `ingest-source-account-changed`, `ingest-plan-invalid`, or `ingest-staging-full` when
   nothing committed (Appendix G). Parked is derived from the last build's failure code and holds while the sync's
   `definitionRevision` is unchanged since that build, so it survives a restart. A write that changes `source`, `settings` or
   `secrets` bumps it and re-arms the ingest, a no-op write or push doesn't, and a manual run re-arms it too. This is an exception to the freshness draft's
@@ -550,7 +550,7 @@ goes in `secrets.url`, read first. An operator's source that reports no account 
 **Rules.**
 - Stateless and pure: nothing is held between runs, and a rerun of one input plans the same ranges.
 - A stream's ranges run in index order, and its first failure ends it. A plan of more than one range must be keyed (the host refuses
-  a `planned` that isn't): a failed range's checked rows may commit outside the boundary, and the next run's keyed
+  a `planned` that isn't, `ingest-plan-invalid`, which parks): a failed range's checked rows may commit outside the boundary, and the next run's keyed
   merge absorbs them. Every row in a range has `from <= cursor < to`,
   or a NULL cursor. For a `date` cursor, `from` is floored to its day after the lag is applied, so a row landing late on
   the boundary's day is pulled again and the keyed merge absorbs the overlap; an incremental's own `lag` on a `date`
