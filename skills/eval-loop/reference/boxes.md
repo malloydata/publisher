@@ -183,9 +183,9 @@ before Pin kept the fields says "unknown".
 
 - up to 10 candidates tried, stopping early at three dropped in a row;
 - `ready` or `shaky` is found;
-- the paid answer check comes only after a real gain: the found share of
-  working items (not held out) rose by at least 5 points and 2 items, with
-  none lost. It comes as soon as the gain is reached;
+- the bar: the found share of working items (not held out) rose by at
+  least 5 points and 2 items, with none lost. It is reported; the search
+  phase runs on while a finding search can test is open;
 - what is still missed is reported for a person.
 
 It reads the Decisions made on one base in order and follows each kept

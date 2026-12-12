@@ -58,8 +58,10 @@ each candidate and what became of it. The stop rules are in `concepts.md`,
    **Three phases, in order.** `R show` names the phase and what comes next.
    1. Search: only edits for findings search can test (not returned, low
       rank, only under a sibling source), each checked by `R measure
-      --search`. It ends at the bar, at the search loop's stop rule, or when
-      no such finding is left untried. Until then `R candidate --skip-search`
+      --search`. A finding stays open, and may be tried again in new words
+      with no `--why`, until an edit aimed at it is kept; its questions are
+      targets. The phase ends at the search loop's stop rule or when no such
+      finding is open, not at the bar. Until then `R candidate --skip-search`
       is refused; `--why "<reason>"` ends the phase early, stored.
    2. The answer check of the edits kept there (step 3); none kept, none.
    3. Diagnose again, then the edits that need an answer run (a missing
