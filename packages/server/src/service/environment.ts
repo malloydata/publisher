@@ -3736,7 +3736,7 @@ export class Environment {
       trigger: "route" | "query" | "handles",
    ): Promise<Package> {
       // One re-check of a version at a time: a second joins it.
-      const key = `${packageName}@${versionId}`;
+      const key = versionInputsKey(packageName, versionId);
       const running = this.rechecks.get(key);
       if (running) return running;
       const started = this.recheckVersionOnce(packageName, versionId, trigger);
@@ -3760,7 +3760,7 @@ export class Environment {
          );
       }
       const started = performance.now();
-      const key = `${packageName}@${versionId}`;
+      const key = versionInputsKey(packageName, versionId);
       const loaded = await this.withPackageLock(packageName, () =>
          versions.withVersionLock(packageName, versionId, async () => {
             const resident = versions.cache.peek(packageName, versionId);
@@ -3800,7 +3800,7 @@ export class Environment {
       packageName: string,
       versionId: string,
    ): void {
-      const key = `${packageName}@${versionId}`;
+      const key = versionInputsKey(packageName, versionId);
       const last = this.queryRecheckAt.get(key);
       const now = Date.now();
       if (last !== undefined && now - last < QUERY_RECHECK_INTERVAL_MS) return;
@@ -4437,10 +4437,10 @@ export class Environment {
                         .peek(packageName, version.versionId)
                         ?.getInputVerdicts() ??
                      this.recheckPrevious.get(
-                        `${packageName}@${version.versionId}`,
+                        versionInputsKey(packageName, version.versionId),
                      ) ??
                      this.lastVerdicts.get(
-                        `${packageName}@${version.versionId}`,
+                        versionInputsKey(packageName, version.versionId),
                      ),
                },
             },
@@ -4449,7 +4449,7 @@ export class Environment {
          // Kept past an eviction, for the next load's check that does not
          // finish.
          const verdicts = loaded.getInputVerdicts();
-         const verdictKey = `${packageName}@${version.versionId}`;
+         const verdictKey = versionInputsKey(packageName, version.versionId);
          if (verdicts) this.lastVerdicts.set(verdictKey, verdicts);
          else this.lastVerdicts.delete(verdictKey);
          // A query the warehouse rejects (a column or table gone) checks the
@@ -8369,4 +8369,9 @@ function decodesAsContract(stored: string): boolean {
    } catch {
       return false;
    }
+}
+
+/** The key a version's input verdicts and re-checks are kept under, per environment. */
+function versionInputsKey(packageName: string, versionId: string): string {
+   return JSON.stringify([packageName, versionId]);
 }
