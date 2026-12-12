@@ -401,10 +401,10 @@ built tables outside a destination's schema: inside one, `SCHEMA_IS_DESTINATION`
 | each `<sync>.<stream>` table whose snapshots carry the skill's commit message | imported as generation 1 (§4, D16); its boundary is the copy's `max(cursor)` |
 | its direct loads | deleted: the package's run, the manifest and the `extracts[]` row take over |
 
-The import has three risks. The skill types columns from values (`SKILL.md:59`), so a column that landed as a bigint but
-is declared `string` needs a cast; a cast that fails a round trip (a bigint over 2^53 declared `number`) fails the
-import until the column is re-declared `string`, a republish; behind a host, the host can keep the old version bound
-until the import commits. The copy crosses catalogs when M1's destination differs from the skill's. A cron line left
+The import has three risks. The skill types columns from values (`SKILL.md:59`), so a bigint column declared `string`
+needs a cast; a cast that fails a round trip (a bigint over 2^53 declared `number`) fails the
+import until the column is re-declared `string`, a republish; behind a host, the old version can stay bound
+until it commits. The import reads only the root's connection: a skill table elsewhere isn't imported, so the first build pulls from the source. A cron line left
 running after `#(ingest)` lands would pull twice: M1 marks the imported table as the package's own, so N1 refuses
 the cron's load, and the skill's docs at M1 remove it. The old table stays until `reset`.
 
