@@ -13,6 +13,7 @@ import {
    targetContainerKey,
 } from "../domain/target_containers";
 import { ConnectionPoolExhaustedError } from "../../../errors";
+import { SessionBroker } from "../../sessions/broker";
 import {
    readTargetContainer,
    readTargetContainerOrUnread,
@@ -349,5 +350,56 @@ describe("a build's container precheck", () => {
       expect(await readTargetContainerOrUnread(failing, target)).toEqual({
          unread: true,
       });
+   });
+
+   it("throws a pool refusal for a build whose check timed out still waiting for a session", async () => {
+      const broker = new SessionBroker(() => ({
+         perDatabase: 1,
+         total: 64,
+         waitMs: 60_000,
+         queueMax: 100,
+         idleMs: 10_000,
+         maxLifetimeMs: 0,
+         loginsPerSecond: 100,
+         loginBurst: 100,
+         statementsPerDatabase: undefined,
+         breaker: true,
+      }));
+      const member = broker.register<object>({
+         databaseKey: "db",
+         groupKey: "g",
+         connectionName: "pg",
+         reuse: true,
+         driver: {
+            open: async () => ({}),
+            reset: async () => undefined,
+            lend: async () => undefined,
+            cancel: async () => undefined,
+            close: () => undefined,
+            broken: () => false,
+            isRefusal: () => false,
+         },
+      });
+      const held = await member.acquire("query", "q");
+      const queued = async () =>
+         ({
+            dialectName: "postgres",
+            // Asks the broker for a session, as a brokered connection does.
+            runSQL: async () => {
+               await member.acquire("metadata", "container");
+               return { rows: [] };
+            },
+         }) as never;
+      try {
+         await expect(
+            readTargetContainerOrUnread(queued, target, {
+               throwPoolExhausted: true,
+               timeoutMs: 50,
+            }),
+         ).rejects.toBeInstanceOf(ConnectionPoolExhaustedError);
+      } finally {
+         held.release();
+         await member.close();
+      }
    });
 });
