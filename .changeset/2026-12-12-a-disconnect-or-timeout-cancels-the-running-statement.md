@@ -1,5 +1,5 @@
 ---
-"@malloy-publisher/server": minor
+"@malloy-publisher/server": patch
 ---
 
 A disconnect or a timeout cancels the running statement, and never answers a late 200
