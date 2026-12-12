@@ -497,11 +497,59 @@ def search_loop_rows(d: pathlib.Path) -> tuple:
     return sc, c, dec
 
 
-# The parts that hold what the boxes wrote, or read it on purpose: every other part must not move.
+def other_instrument_rows(d: pathlib.Path) -> None:
+    """What the boxes write for the other three instruments: an answer run read back (its calls are the
+    search fixture's, so it writes tool_call rows as a real one does), a replay scored against itself,
+    and a simulation of one candidate's table, each compared and decided."""
+    from boxes import compare, decide, fixtures, measure_replay, score_replay, score_simulation, values
+    from boxes.store import Store
+    from simulate_test import OBJ, ROWS
+    st, at = Store(d, "t"), "2026-12-11T00:00:00+00:00"
+    with tempfile.TemporaryDirectory() as t:
+        w, m, _, _ = fixtures.chain(pathlib.Path(t))
+    s = fixtures.SUBJECT
+    m = values.Measurement(instrument="answer", workload_id=w.id, subject_id=s.id, search_mode=s.search_mode,
+                           started_at=at, ended_at=at, finished=True, items=m.items)
+    sc = values.Scorecard(instrument="answer", measurement_id=m.id, key_id="ky-1", workload_id=w.id,
+                          workload_version=w.version, subject_id=s.id, search_mode=s.search_mode,
+                          statuses=["pass", "near", "fail"], totals={"items": len(m.items)}, at=at,
+                          items=[{"qid": i["qid"], "status": "pass", "score": 1.0, "verdict": "match",
+                                  "gold_status": None, "doubted": False, "split": "dev"} for i in m.items])
+    for x in (w, s):
+        (st.write_workload if x is w else st.write_subject)(x)
+    st.write_measurement(m, s, w)
+    st.write_scorecard(sc)
+    rs = values.Subject(content_hash="c0ffee", environment="e", package="p", model_path="m.malloy", mcp_url="",
+                        publisher="http://localhost:2", search_mode="", gate="")
+    items = [{"qid": r["qid"], "query": f"run: order_items -> {r['qid']}", "modelPath": "m.malloy"} for r in ROWS]
+    rw = values.Workload(set_name="q", version="v1", items=items)
+    rm = measure_replay.measurement_of(items, [{**r, "query": i["query"], "givens": None, "error": None,
+                                                "rows_sha": "s1", "served_from": ["none"]}
+                                               for r, i in zip(ROWS, items)],
+                                       {}, rs.id, rw.id, at, at)
+    st.write_workload(rw)
+    st.write_subject(rs)
+    st.write_measurement(rm, rs, rw)
+    replay = score_replay.score(rm, score_replay.keys(rm, rw.id), rw)
+    cand = score_simulation.candidate_of({"option": "rollup", "tables": [{"kind": "rollup", "source": "order_items",
+                                          "grain": ["category"], "measures": ["total_sales"]}]}, rs.id, ["by_category"])
+    before, after = score_simulation.score(rm, rw, OBJ), score_simulation.score(rm, rw, OBJ, cand)
+    st.write_candidate(cand)
+    for x in (replay, before, after):
+        st.write_scorecard(x)
+    for rule, a, b in ((decide.replay_rule(0.2, 10.0), replay, replay), (decide.SIMULATION_RULE, before, after)):
+        c = compare.compare(a, b)
+        st.write_comparison(c)
+        st.write_decision(decide.decide(c, rule, cand.aims, cand.id, at=at), c)
+
+
+# The parts that hold what the boxes wrote, or read it on purpose: every other part must not move. The
+# stored tool_call, search_target, search_hit and model_edit rows move; the parts the app reads do not.
 BOX_PARTS = {"workload", "workload_item", "subject", "measurement_item", "scorecard", "search_verdict", "search_need",
-             "comparison", "comparison_item", "finding", "tool_call", "search_target", "search_hit", "decision",
-             "candidate_target", "model_edit", "measurement_stored", "candidate_stored", "model_edits",
-             "search_scorecards", "search_comparisons"}
+             "comparison", "comparison_item", "finding", "answer_verdict", "box_verdict", "decision",
+             "candidate_target", "model_edit", "measurement_stored", "candidate_stored", "box_runs",
+             "tool_call_stored", "search_target_stored", "search_hit_stored", "search_scorecards",
+             "search_comparisons"}
 
 
 def every_part(d: pathlib.Path) -> dict[str, str]:
@@ -524,18 +572,27 @@ class SearchLoop(unittest.TestCase):
         self.d = pathlib.Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, self.d)
 
-    def test_a_search_check_beside_an_answer_run_moves_no_quality_number(self):
-        """The search check writes measurement, candidate and decision rows; none may read as the answer run's."""
-        three_checks(self.d)
-        before = every_part(self.d)
-        with contextlib.redirect_stdout(io.StringIO()):
-            search_loop_rows(self.d)
-        after = every_part(self.d)
-        moved = sorted(n for n in before if before[n] != after[n])
-        self.assertEqual([n for n in moved if n not in BOX_PARTS], [])
-        # The search check's own sources did see it.
-        self.assertIn("search_scorecards", moved)
-        self.assertNotIn("retrieval_need", moved)
+    def test_every_box_instrument_beside_an_old_run_moves_no_number(self):
+        """The boxes write measurement, candidate, decision and tool_call rows for all four instruments; none
+        may read as an answer run's or a latency run's, and the answer instrument's copy of a run's calls
+        is not counted twice."""
+        for old_run in (three_checks, latency_run):
+            with self.subTest(old_run.__name__):
+                d = pathlib.Path(tempfile.mkdtemp())
+                self.addCleanup(shutil.rmtree, d)
+                old_run(d)
+                before = every_part(d)
+                with contextlib.redirect_stdout(io.StringIO()):
+                    search_loop_rows(d)
+                    other_instrument_rows(d)
+                after = every_part(d)
+                moved = sorted(n for n in before if before[n] != after[n])
+                self.assertEqual([n for n in moved if n not in BOX_PARTS], [])
+                # The boxes' own sources did see them.
+                for n in ("search_scorecards", "answer_verdict", "box_verdict", "tool_call_stored"):
+                    self.assertIn(n, moved)
+                self.assertEqual(run_sql(d, "answer_verdict", "select count(*) from {x}"), "4")
+                self.assertEqual(run_sql(d, "box_verdict", "select count(distinct scorecard_id) from {x}"), "3")
 
     def test_the_search_loop_sources_read_found_share_and_each_decision(self):
         with contextlib.redirect_stdout(io.StringIO()):

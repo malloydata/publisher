@@ -93,6 +93,8 @@ views and lays out what they return:
                                     the search loop: the free search check's found share over
                                     time, each candidate it compared and why it was kept or
                                     dropped, and each Finding. No quality number reads them.
+  answer_verdicts, box_verdicts     the boxes' answer run, replay and simulation verdicts, each
+                                    joined to its scorecard. No quality or latency number reads them.
 
 Views other scripts and agents read: targets -> listed_targets, next_quality,
 next_latency (which target a run that names none takes), candidates -> rejected_candidates,
@@ -139,10 +141,17 @@ KIT = next((d / "malloy-html-data-apps" / "assets" / "data-app" / "kit"
             for d in (_SKILLS, _SKILLS.parent / "publisher-skills")
             if (d / "malloy-html-data-apps" / "assets" / "data-app" / "kit" / "kit.js").is_file()),
            _SKILLS / "malloy-html-data-apps" / "assets" / "data-app" / "kit")
-# The instruments whose measurements are a quality or a latency number: none
-# (a row R writes), the answer run and the latency replay. The search check
-# and the simulation are quick instruments, read only by their own sources.
-FULL_INSTRUMENTS = {"quality": ("", "answer"), "latency": ("", "replay")}
+# The instruments whose measurements are a quality or a latency number: only
+# a row R writes, whose instrument is empty. Every box measurement is left
+# out of those numbers and read by its own sources:
+# - the search check and the simulation are quick instruments;
+# - the boxes' answer run reads a run run_baseline.py already finished, and
+#   R recorded that run's own measurement and answers, so counting the box
+#   row too would count the run twice;
+# - the boxes' replay keeps its times in box_verdict, not in `timing`, so a
+#   latency page would show it as a run with no numbers.
+# A box instrument moves here only once it replaces R's rows for its loop.
+FULL_INSTRUMENTS = {"quality": ("",), "latency": ("",)}
 FULL_INSTRUMENT_SQL = "(" + " or ".join(
     f"(m.kind = '{k}' and coalesce(m.instrument, '') in ({', '.join(repr(i) for i in v)}))"
     for k, v in FULL_INSTRUMENTS.items()) + ")"
@@ -668,16 +677,22 @@ VERSION_WORDS = """(case when m.published = false
 # chart and "latest" leaves it out (`measurement_counted`, `answer_counted`,
 # a check's `voided`, USABLE_REPLAY).
 #
-# Only a full instrument's measurement is read (FULL_INSTRUMENTS): the boxes'
-# quick ones (the search check, the simulation) write `measurement` rows too,
-# and those are not a quality or a latency number. Their own sources read
-# them (search_scorecards and the rest, below).
+# Only R's measurements are read (FULL_INSTRUMENTS): the boxes write
+# `measurement` rows too, and those are not a quality or a latency number.
+# Their own sources read them (search_scorecards and the rest, below).
 MEASUREMENT_READ = """select m.* replace (coalesce(m."full", m.rerun is null
         and coalesce(nullif(m.selection, ''), 'all') = 'all' and {complete}) as "full"),
       v.run_id is not null as voided, v.why as void_why, v."at" as voided_at, v."by" as voided_by
     from ({measurement_stored}) m
     left join ({measurement_void}) v on v.run_id = m.run_id
     where {full_instrument}"""
+
+# What an answer's searches were, without the rows a box measurement wrote:
+# the boxes write tool_call, search_target and search_hit rows under their
+# own measurement id, and the boxes' answer run copies the calls of a run R
+# already recorded. A box's own rows stay in the stored table.
+BOX_RUNS = """select run_id from ({measurement_stored}) where coalesce(instrument, '') <> ''"""
+NOT_A_BOX_RUN = """select * from ({stored}) where run_id not in ({box_runs})"""
 
 # The measurements every number reads: none that was voided.
 MEASUREMENT_COUNTED = """select * from ({measurement_totals}) where not voided"""
@@ -1269,10 +1284,15 @@ BUILT_TABLES = """select b.*, q.queries_answered, q.query_ids
                  and (t.table_id = b.table_id or starts_with(t.table_id, regexp_replace(b.table_id, '^[a-z]+-', '')))) q
       on true"""
 
+# A change a box candidate made is left out until it is a candidate here
+# (CANDIDATE_WITH_TARGETS): every edit row whose candidate is a stored one the
+# `candidate` part does not show.
 MODEL_EDITS = """select e.*, u.candidate_id as undone_by
     from ({model_edit}) e
     left join (select undoes, target, min(candidate_id) as candidate_id from ({model_edit})
-               where undoes is not null group by all) u on u.undoes = e.edit_id and u.target = e.target"""
+               where undoes is not null group by all) u on u.undoes = e.edit_id and u.target = e.target
+    where coalesce(e.candidate_id, '') not in (
+      select candidate_id from ({candidate_stored}) where candidate_id not in (select candidate_id from ({candidate})))"""
 
 LOG_SAMPLES = """select ls.*, coalesce(c.questions, 0) as stored_questions_asked, coalesce(c.asks, 0) as stored_asks
     from ({log_sample}) ls
@@ -3153,6 +3173,23 @@ source: search_needs is {db}.sql(\"\"\"{search_need}\"\"\") extend {{
   primary_key: `key`
 }}
 
+// The boxes' verdicts of the other instruments, each with its Scorecard. None
+// of it is in a quality or latency number above: R's own rows are those.
+//
+// The answer run's verdict on each item (boxes/score_answer.py): pass, near,
+// fail or undecided, whether its key is doubted, and the verdict whole.
+source: answer_verdicts is {db}.sql(\"\"\"{answer_verdict}\"\"\") extend {{
+  primary_key: `key`
+  join_one: scorecards on scorecard_id = scorecards.scorecard_id
+}}
+
+// The replay's and the simulation's verdict on each query (boxes/score_replay.py,
+// boxes/score_simulation.py): its status, its score (minus a time in ms) and why.
+source: box_verdicts is {db}.sql(\"\"\"{box_verdict}\"\"\") extend {{
+  primary_key: `key`
+  join_one: scorecards on scorecard_id = scorecards.scorecard_id
+}}
+
 source: kind_status is {db}.sql(\"\"\"{kind_status_labelled}\"\"\") extend {{
   primary_key: kind_key
 }}
@@ -3425,6 +3462,8 @@ def sources(batches: dict[str, list[str]], target: str | None = None) -> dict[st
     body["check_stored"], body["candidate_stored"] = body["check"], body["candidate"]
     body["answer_stored"] = body["answer"]
     body["measurement_stored"] = body["measurement"]
+    for t in ("tool_call", "search_target", "search_hit"):
+        body[f"{t}_stored"] = body[t]
     needs: dict[str, list[str]] = {}
 
     def part(name: str, template: str, reads: str, **words: str) -> None:
@@ -3435,6 +3474,9 @@ def sources(batches: dict[str, list[str]], target: str | None = None) -> dict[st
                                      scored=SCORED, scored_a="a." + SCORED, **words)
 
     part("check", CHECK_WITH_RUNS, "check_stored check_run measurement_void")
+    part("box_runs", BOX_RUNS, "measurement_stored")
+    for t in ("tool_call", "search_target", "search_hit"):
+        part(t, NOT_A_BOX_RUN.replace("{stored}", "{" + t + "_stored}"), f"{t}_stored box_runs")
     part("measurement", MEASUREMENT_READ, "measurement_stored measurement_void", complete=complete("m.status"),
          full_instrument=FULL_INSTRUMENT_SQL)
     part("answer", ANSWER_WITH_OVERRIDE, "answer_stored answer_override")
@@ -3501,7 +3543,7 @@ def sources(batches: dict[str, list[str]], target: str | None = None) -> dict[st
          days=str(RECENT_DAYS), low=wilson_sql("passed", "n")[0], high=wilson_sql("passed", "n")[1],
          all_low=all_low, all_high=all_high, test_low=test_low, test_high=test_high)
     part("log_samples", LOG_SAMPLES, "log_sample case_ask")
-    part("model_edits", MODEL_EDITS, "model_edit")
+    part("model_edits", MODEL_EDITS, "model_edit candidate_stored candidate")
     part("built_tables", BUILT_TABLES, "build timing")
     part("candidate_runs_all", CANDIDATE_RUNS_ALL, "candidate_run measurement")
     part("candidate_evidence", CANDIDATE_EVIDENCE, "decision_question decision candidate_run answer case",
