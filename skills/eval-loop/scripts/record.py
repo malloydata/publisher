@@ -131,7 +131,9 @@ Exit 0 done, 1 refused or failed, 3 when a command stopped for the turn and
 continues next turn (the step stays open).
 
 SCHEMA in this file is the only declaration of tables, columns, types, keys and
-allowed values. The writers here and history_model.py both read it.
+allowed values. The writers here and history_model.py both read it. A record
+written by an older eval-loop is converted once with convert_record.py, the
+only code that understands old shapes; nothing here reads them.
 
 What is stored, and what is not:
 

@@ -1,0 +1,99 @@
+"""convert_record.py on real old rows: the FeederWatch recording's (testdata/convert_record/rows)
+and run-folder lines from origin/main's test fixtures (testdata/convert_record/runs)."""
+from __future__ import annotations
+
+import contextlib
+import csv
+import io
+import json
+import pathlib
+import shutil
+import sys
+import tempfile
+import unittest
+
+HERE = pathlib.Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+import convert_record  # noqa: E402
+import record  # noqa: E402
+from boxes import diagnose_rules  # noqa: E402
+
+FIXTURE = HERE / "testdata" / "convert_record"
+
+
+def rows(d: pathlib.Path, table: str) -> list[dict]:
+    out = []
+    for f in sorted((d / table).glob("*.csv")):
+        with f.open(newline="") as fh:
+            out += list(csv.DictReader(fh))
+    return out
+
+
+class Convert(unittest.TestCase):
+    def setUp(self):
+        self.root = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.root, True)
+        shutil.copytree(FIXTURE, self.root, dirs_exist_ok=True)
+        self.rows, self.runs = self.root / "rows", self.root / "runs"
+        self.out = io.StringIO()
+        with contextlib.redirect_stdout(self.out):
+            self.assertEqual(convert_record.main([str(self.rows), "--runs", str(self.runs)]), 0)
+
+    def test_every_file_has_todays_columns(self):
+        for f in self.rows.rglob("*.csv"):
+            with f.open(newline="") as fh:
+                self.assertEqual(next(csv.reader(fh)), record.columns(record.table_of(f)), f.name)
+
+    def test_decisions_and_candidate_events_say_three_words_and_a_reason(self):
+        self.assertEqual(sorted((r["result"], r["reason"]) for r in rows(self.rows, "decision")),
+                         [("kept", ""), ("undecided", "more_runs")])
+        got = sorted((r["candidate_id"], r["event"], r["reason"], r["key"]) for r in rows(self.rows, "candidate_event"))
+        self.assertEqual([g[1:3] for g in got], [("dropped", "slower"), ("kept", ""), ("open", ""), ("predicted", ""),
+                                                 ("dropped", "other")])
+        self.assertEqual(got[-1][3], "t_2612100000_c2|dropped")
+
+    def test_an_answer_reads_as_the_judge_scored_it(self):
+        got = {r["verdict"]: (r["outcome"], r["counts"]) for r in rows(self.rows, "answer")}
+        self.assertEqual(got, {"needs_human": ("unsure", "true"), "near_match": ("near", "true"),
+                               "match": ("pass", "true")})
+
+    def test_a_golden_s_new_hash_is_followed_by_the_rows_that_name_it(self):
+        (g,) = rows(self.rows, "golden")
+        (m,) = rows(self.rows, "set_member")
+        self.assertEqual(g["content_sha"], record.content_sha({k: g[k] for k in record.columns("golden")[1:]}))
+        self.assertEqual(m["golden_sha"], g["content_sha"])
+        self.assertTrue(g["key"].endswith(g["content_sha"][:16]))
+        self.assertIn("case or golden content hash(es) computed again", self.out.getvalue())
+
+    def test_findings_flips_and_simulations_store_what_they_mean(self):
+        for r in rows(self.rows, "issue"):
+            self.assertEqual((r["kind"], r["status"]), ("quality", "open"))
+            self.assertEqual(r["issue_key"], diagnose_rules.finding_key(r["target"], r["code"], r["component"], r["subject"]))
+        self.assertNotIn("owner", rows(self.rows, "flip")[0])
+        with_code, without = rows(self.rows, "option_query")
+        self.assertEqual(with_code["missed_code"], with_code["missed_because"].split(":")[0])
+        self.assertEqual(without["missed_code"], "")
+        (d,) = rows(self.rows, "domain_result")
+        self.assertTrue(d["target_missed_because"].startswith("domain "))
+
+    def test_a_run_folder_s_findings_leave_its_events(self):
+        run = self.runs / "r1"
+        kinds = [json.loads(l)["kind"] for l in (run / "events.jsonl").read_text().splitlines()]
+        self.assertEqual(kinds, ["attempt"])
+        self.assertIs(json.loads((run / "events.jsonl").read_text())["contaminated"], False)
+        found = [json.loads(l) for l in (run / "findings.jsonl").read_text().splitlines()]
+        self.assertEqual([e["kind"] for e in found], ["issue", "diagnoser"])
+        self.assertEqual(found[1]["cost_usd"], 1.8)
+        self.assertNotIn("diagnoseCostUsd", json.loads((run / "run.json").read_text()))
+
+    def test_a_converted_folder_is_refused_and_left_alone(self):
+        before = {f: f.read_bytes() for f in self.rows.rglob("*.csv")}
+        err = io.StringIO()
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
+            self.assertEqual(convert_record.main([str(self.rows)]), 1)
+        self.assertIn("is already in the go-forward shape", err.getvalue())
+        self.assertEqual({f: f.read_bytes() for f in self.rows.rglob("*.csv")}, before)
+
+
+if __name__ == "__main__":
+    unittest.main()

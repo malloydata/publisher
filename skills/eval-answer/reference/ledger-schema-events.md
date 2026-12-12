@@ -203,7 +203,7 @@ Run-level metrics fall out by counting:
 |---|---|---|
 | `issue_id` | string | Stable across status events. |
 | `qids` | list | Affected cases. |
-| `primary_code` / `contributing_codes` | string / list | From `skill:eval-diagnose`, verbatim. An event written before the codes were renamed may carry a retired one: `COVERAGE` is now `MISSING`, `NO-DISAMBIG` is `AMBIGUOUS`, and `CONVENTION` is `RULE_UNWRITTEN`. Read those as the new name; nothing rewrites old events. |
+| `primary_code` / `contributing_codes` | string / list | From `skill:eval-diagnose`, verbatim. A run written before the codes were renamed is converted once with eval-loop's `convert_record.py`, which rewrites `COVERAGE` as `MISSING`, `NO-DISAMBIG` as `AMBIGUOUS` and `CONVENTION` as `RULE_UNWRITTEN`; nothing reads the old names. |
 | `component` | string | `dataset` / `agent-call` / `get_context/model` / `get_context/retrieval` / `construction` / `model-definition`. |
 | `owner` | string | One of eval-diagnose's owners (`OWNERS` in `eval-loop/scripts/boxes/diagnose_rules.py`, the one list). Environment failures stop the run; they are never diagnosed, so there is no environment owner. |
 | `subject` | string or absent | What the cause is about: a field, a term or a source. With the code and component it names the same finding in every run (`issue_key`). |

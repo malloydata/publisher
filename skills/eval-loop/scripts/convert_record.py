@@ -1,0 +1,476 @@
+#!/usr/bin/env python3
+"""Convert a record written by an older eval-loop into the go-forward shape. Stdlib only.
+
+  python3 convert_record.py ROWS [--set SET] [--runs DIR] [--workdir DIR] [--dry-run]
+
+ROWS is a record folder: every `<table>/<order>__<batch>.csv` (local storage)
+and every `opt_<table>__<batch>.csv` (R's out folder) under it is read,
+converted and written back with the columns record.SCHEMA names today. This is
+the only code that understands the old shapes; nothing else reads them. Run it
+once per folder. A folder already in the go-forward shape is refused, and a
+second run finds nothing to change, so it is safe to run twice.
+
+`--set` also rewrites the set's stamps (each case's caseSha and goldenSha, in
+cases.jsonl and held-out/cases.jsonl) when a stored row's content hash changed,
+the set's set.json truth package name, and its attempts.jsonl outcome words.
+`--runs` converts each run folder under it (findings out of events.jsonl, old
+event shapes, Diagnose's run.json fields, the judge check report).
+`--workdir` converts its routines/*.json outcome words.
+
+WHAT IT CONVERTS, AND HOW IT READS WHAT AN OLD ROW CANNOT SAY
+
+Decisions. decision.result rejected, inconclusive and more_runs become dropped,
+undecided and undecided, with a new `reason`: the first failed rule in the
+keep rule's order (decision.failed_rules held them sorted by name, so the
+order is the rule table's, not the row's), `more_runs`, or "" for an old
+undecided row, which never said why. Old rule names (no_regression,
+targets_fixed) stay as written: they name rules the keep rule no longer has.
+
+Candidate events. confirmed becomes kept; slower becomes dropped (reason
+slower); answers_changed becomes dropped (reason rows_changed: the old event
+covered a changed row, a failed query and, before 2026-12-11, an unchecked
+answer, and cannot say which, so it is read the way the old app read it);
+rejected becomes dropped with its first reason (the old row held several,
+comma-joined; "other" when none); inconclusive becomes undecided with its
+reason; key_read becomes undecided with reason key_read, and the prose it held
+(which agent read which file) is not kept: it is in the candidate's notes.
+
+Answers. A verdict `wrong` or `refused_wrongly` becomes no_match. outcome is
+read again from the verdict (a needs_human row stored as `near` becomes
+unsure); not_counted stays. `counts` is false only for not_counted.
+`retrieval_recall_exact` cannot be recovered and stays empty. A row with no
+retrieval state gets the one the old history model read from its two entity
+lists: every listed entity needed, so two alternative routes read as short
+when only one came back, as they always did.
+
+Keys and cases. golden_json's needsReviewBecause and verifiedBy, and a case's
+family, patterns and tags in extra_json, move to their columns. A golden with
+no status is provisional. Each case and golden row's content hash is
+computed again, and every row that names it (set_member, answer, review) is
+pointed at the new hash. Question ids are not changed: a qid is named in run
+folders, notes and commits this script does not own.
+
+Findings, flips, simulations. issue codes renamed since (COVERAGE, NO-DISAMBIG,
+CONVENTION, PERSIST-NOT-BUILT, PERSIST-REFUSED) take their new names; a code
+no list knows is OTHER. An issue row gets its kind from its component, its
+subject from its run's events when the run folder is under --runs (else
+empty), status `open` (the old reader read every stored finding as open),
+and its issue_key again. An owner outside Diagnose's list is empty. A flip
+row loses its owner (it follows from its cause). The simulation's why_not
+columns are renamed, and option_query.missed_code is read off the reason's
+prefix; an old reason with no prefix has no code.
+
+Other columns. retrieval_need.scorecard_id is dropped. A step with no
+`command` gets the one the old reader guessed (the step before it has the
+same task). A search hit with no `matched` is matched unless its
+target_index is 0. A simulation Scorecard that named its Candidate in key_id
+names it in candidate_id. A pooled Comparison whose scorecard ids were
+comma-joined gets them as JSON lists, its first id kept in the single
+column. A simulation Candidate whose tables were in its model_edit diff gets
+them in tables_json. A set_meta set.json naming the old per-target history
+package `<target>-opt` names `optimization`, and its truthModel
+`truth/<file>` becomes `truth/<target>/<file>`.
+
+Run folders. issue and issue_status events leave events.jsonl for
+findings.jsonl (renamed codes as above); run.json's diagnoserModel,
+diagnoserManifest and diagnoseCostUsd become one `diagnoser` event there. The
+event kind `gate` becomes acceptance_check; contaminated "true"/"false" become
+booleans. judge_check.json's `stable` becomes `mixed`.
+
+Exit 0 converted, 1 refused (already converted, or nothing to convert).
+"""
+from __future__ import annotations
+
+import argparse
+import csv
+import json
+import pathlib
+import re
+import sys
+from typing import Any
+
+HERE = pathlib.Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+sys.path.insert(0, str(HERE.parent.parent / "eval-answer" / "scripts"))
+import record  # noqa: E402
+import set_store  # noqa: E402
+from boxes import decide_rules, diagnose_rules  # noqa: E402
+
+csv.field_size_limit(sys.maxsize)
+
+# The keep rule's order (reference/keep-rule.md): the first failed rule is the reason.
+RULE_ORDER = ("twice", "one_change", "both_splits", "rows_held", "targets_tried", "regressions",
+              "score_rises", "holdout_held", "no_regression", "targets_fixed")
+DECISION_RESULT = {"rejected": "dropped", "inconclusive": "undecided", "more_runs": "undecided"}
+EVENT = {"confirmed": ("kept", None), "slower": ("dropped", "slower"),
+         "answers_changed": ("dropped", "rows_changed"), "key_read": ("undecided", "key_read")}
+OLD_VERDICTS = {"wrong": "no_match", "refused_wrongly": "no_match"}
+OLD_CODES = {"COVERAGE": "MISSING", "NO-DISAMBIG": "AMBIGUOUS", "CONVENTION": "RULE_UNWRITTEN",
+             "PERSIST-NOT-BUILT": "TABLE-NOT-BUILT", "PERSIST-REFUSED": "TABLE-REFUSED"}
+OLD_OUTCOMES = {"accepted": "kept", "rejected": "dropped", "inconclusive": "undecided"}
+RENAMED = {"option": {"why_not": "infeasible_because"}, "option_query": {"why_not": "missed_because"},
+           "domain_result": {"why_not": "target_missed_because"}}
+
+
+def first_rule(codes: str) -> str:
+    got = [c for c in str(codes or "").split(",") if c]
+    return min(got, key=lambda c: RULE_ORDER.index(c) if c in RULE_ORDER else len(RULE_ORDER)) if got else ""
+
+
+def code(c: str) -> str:
+    return diagnose_rules.stored_code(OLD_CODES.get(c, c))
+
+
+def flat_retrieval(r: dict) -> dict:
+    """The old history model's reading of an answer with no stored retrieval
+    state and a list of needed entities: every one needed."""
+    req = [x for x in str(r.get("entities_required") or "").split(",") if x]
+    if r.get("retrieval") or not req:
+        return {}
+    got = set(str(r.get("entities_delivered") or "").split(","))
+    found = sum(1 for x in req if x in got)
+    return {"retrieval": "complete" if found == len(req) else "short", "retrieval_recall": str(found / len(req)),
+            "retrieval_needed": str(len(req)), "retrieval_found": str(found)}
+
+
+# ------------------------------------------------------------------ rows
+
+def convert_case(r: dict) -> dict:
+    extra = set_store.loads(r.get("extra_json")) or {}
+    for field in ("family",):
+        if field in extra and not r.get(field):
+            r[field] = extra.pop(field) or ""
+    for field in set_store.CASE_LISTS:
+        if field in extra and not r.get(field):
+            r[field] = set_store.joined(r.get("qid"), field, extra.pop(field))
+    r["extra_json"] = set_store.dumps(extra) if extra else ""
+    return r
+
+
+def convert_golden(r: dict) -> dict:
+    g = set_store.loads(r.get("golden_json")) or {}
+    for field, col in set_store.GOLDEN_COLUMNS.items():
+        if field in g and not r.get(col):
+            r[col] = g.pop(field) or ""
+    r["golden_json"] = set_store.dumps(g) if g else ""
+    r["status"] = r.get("status") or "provisional"
+    return r
+
+
+def convert_answer(r: dict) -> dict:
+    r["verdict"] = OLD_VERDICTS.get(r.get("verdict") or "", r.get("verdict") or "")
+    if r.get("outcome") != "not_counted":
+        r["outcome"] = record.answer_outcome(r["verdict"] or None)
+    r["counts"] = "false" if r["outcome"] == "not_counted" else "true"
+    r.update(flat_retrieval(r))
+    return r
+
+
+def convert_row(table: str, r: dict, ctx: dict) -> dict:
+    for old, new in RENAMED.get(table, {}).items():
+        if old in r:
+            r[new] = r.pop(old)
+    if table == "decision":
+        res = r.get("result") or ""
+        if res in DECISION_RESULT:
+            r["reason"] = ("more_runs" if res == "more_runs"
+                           else first_rule(r.get("failed_rules")) or "other" if res == "rejected" else "")
+            r["result"] = DECISION_RESULT[res]
+        elif res == "kept":
+            r.setdefault("reason", "")
+    elif table == "candidate_event":
+        ev = r.get("event") or ""
+        if ev in EVENT:
+            r["event"], why = EVENT[ev]
+            r["reason"] = why or ""
+        elif ev == "rejected":
+            r["event"], r["reason"] = "dropped", first_rule(r.get("reason")) or "other"
+        elif ev == "inconclusive":
+            r["event"] = "undecided"
+    elif table in ("answer", "answer_override"):
+        if table == "answer":
+            r = convert_answer(r)
+        elif r.get("outcome") == "near" and ctx["unsure"].get((r.get("run_id"), r.get("qid"), r.get("attempt"))):
+            r["outcome"] = "unsure"
+    elif table == "case":
+        r = convert_case(r)
+    elif table == "golden":
+        r = convert_golden(r)
+    elif table == "issue":
+        ev = ctx["issues"].get((r.get("run_id"), r.get("issue_id"))) or {}
+        r["code"] = code(ev.get("primary_code") or r.get("code") or "")
+        r["owner"] = r.get("owner") if r.get("owner") in diagnose_rules.OWNERS else ""
+        r["kind"] = diagnose_rules.kind_of({"component": r.get("component")})
+        r["subject"] = r.get("subject") or diagnose_rules.subject_of(ev)
+        r["status"] = r.get("status") or "open"
+        r["issue_key"] = diagnose_rules.finding_key(r.get("target") or "", r["code"], r.get("component"),
+                                                    r["subject"])
+    elif table == "option_query":
+        r["missed_code"] = r.get("missed_code") or record.miss_code(r.get("missed_because")) or ""
+    elif table == "search_hit":
+        if r.get("matched") in (None, ""):
+            r["matched"] = "false" if str(r.get("target_index")) == "0" else "true"
+    elif table == "scorecard":
+        if r.get("instrument") == "simulation" and not r.get("candidate_id") and r.get("key_id"):
+            r["candidate_id"], r["key_id"] = r["key_id"], ""
+    elif table == "comparison":
+        for side in ("base", "candidate"):
+            one = str(r.get(f"{side}_scorecard_id") or "")
+            if "," in one and not r.get(f"{side}_scorecard_ids_json"):
+                ids = [x for x in one.split(",") if x]
+                r[f"{side}_scorecard_ids_json"], r[f"{side}_scorecard_id"] = json.dumps(ids), ids[0]
+    elif table == "candidate":
+        diff = ctx["diffs"].get(r.get("candidate_id"))
+        if not r.get("tables_json") and diff:
+            try:
+                tables = json.loads(diff)["tables"]
+                r["tables_json"] = json.dumps(tables, sort_keys=True)
+            except (ValueError, KeyError, TypeError):
+                pass
+    elif table == "set_meta":
+        r["set_json"] = convert_set_json(r.get("set_json"), r.get("target") or "")
+    return r
+
+
+def convert_set_json(text: str | None, target: str) -> str:
+    meta = set_store.loads(text) or {}
+    if not isinstance(meta, dict) or not str(meta.get("truthPackage") or "").endswith("-opt"):
+        return text or ""
+    meta["truthPackage"] = record.HISTORY_PACKAGE
+    model = str(meta.get("truthModel") or "")
+    if model.startswith("truth/") and model.count("/") == 1 and target:
+        meta["truthModel"] = f"truth/{target}/{model[len('truth/'):]}"
+    return json.dumps(meta, ensure_ascii=False)
+
+
+def fill_commands(rows: list[dict]) -> None:
+    """A step with no `command`: a command when the step before it has the same task."""
+    by_seq: dict[tuple, str] = {}
+    for r in rows:
+        by_seq.setdefault((r.get("workflow_run_id"), int(r.get("seq") or 0)), r.get("task") or "")
+    for r in rows:
+        if r.get("command") in (None, ""):
+            before = by_seq.get((r.get("workflow_run_id"), int(r.get("seq") or 0) - 1))
+            r["command"] = "true" if before is not None and before == r.get("task") else "false"
+
+
+def row_key(table: str, r: dict) -> str:
+    keys = record.SCHEMA[table][0]
+    key = "|".join(str(r.get(k) or "") for k in keys)
+    if table in record.CONTENT_TABLES:
+        key += "|" + r["content_sha"][:16]
+    return key
+
+
+# ------------------------------------------------------------------ the folder
+
+def read_csv(f: pathlib.Path) -> tuple[list[str], list[dict]]:
+    with f.open(newline="") as fh:
+        rd = csv.DictReader(fh)
+        return list(rd.fieldnames or []), list(rd)
+
+
+def convert_rows(folder: pathlib.Path, runs: pathlib.Path | None, dry: bool) -> dict[str, Any]:
+    files = sorted(f for f in folder.rglob("*.csv") if not f.name.startswith(".") and record.table_of(f))
+    data = {f: (record.table_of(f), *read_csv(f)) for f in files}
+    stale = {f for f, (t, head, _) in data.items() if head != record.columns(t)}
+    if not files:
+        raise SystemExit(f"Refused: no record CSV under {folder}. Fix: name the folder that holds "
+                         f"<table>/*.csv or opt_<table>__*.csv.")
+    if not stale:
+        raise SystemExit(f"Refused: {folder} is already in the go-forward shape: every file has the columns "
+                         f"record.SCHEMA names. Nothing to convert.")
+    ctx: dict[str, Any] = {"issues": {}, "unsure": {}, "diffs": {}}
+    for f, (t, _, rows) in data.items():
+        for r in rows:
+            if t == "answer" and r.get("verdict") == "needs_human":
+                ctx["unsure"][(r.get("run_id"), r.get("qid"), r.get("attempt"))] = True
+            if t == "model_edit" and r.get("diff"):
+                ctx["diffs"][r.get("candidate_id") or r.get("edit_id")] = r["diff"]
+    if runs and runs.is_dir():
+        for ev in [*runs.rglob("events.jsonl"), *runs.rglob("findings.jsonl")]:
+            for e in read_jsonl(ev):
+                if e.get("kind") == "issue":
+                    ctx["issues"][(ev.parent.name, e.get("issue_id"))] = e
+    changed: dict[str, int] = {}
+    shas: dict[str, str] = {}
+    # Cases and goldens first: their new hashes are what the other tables name.
+    order = sorted(data, key=lambda f: data[f][0] not in record.CONTENT_TABLES)
+    out = {}
+    for f in order:
+        t, head, rows = data[f]
+        new_rows = []
+        for r in rows:
+            before = dict(r)
+            r = {k: v for k, v in r.items() if k != "key"}
+            r = convert_row(t, r, ctx)
+            if t in record.CONTENT_TABLES:
+                old = r.get("content_sha") or ""
+                r["content_sha"] = record.content_sha({k: r.get(k) for k in record.columns(t)[1:]})
+                if old and old != r["content_sha"]:
+                    shas[old] = r["content_sha"]
+            new_rows.append(r)
+            if {k: v for k, v in r.items() if k in before} != {k: v for k, v in before.items() if k in r}:
+                changed[t] = changed.get(t, 0) + 1
+        if t == "step":
+            fill_commands(new_rows)
+        out[f] = (t, new_rows)
+    for f, (t, rows) in out.items():
+        for r in rows:
+            for col in ("case_sha", "golden_sha"):
+                if r.get(col) in shas:
+                    r[col] = shas[r[col]]
+            r["key"] = row_key(t, r)
+        if not dry:
+            record.write_csv(f, record.columns(t), rows)
+    return {"files": len(files), "stale_files": len(stale), "rows_changed": changed, "hashes": shas}
+
+
+def read_jsonl(p: pathlib.Path) -> list[dict]:
+    return [json.loads(l) for l in p.read_text().splitlines() if l.strip()]
+
+
+def write_jsonl(p: pathlib.Path, rows: list[dict]) -> None:
+    p.write_text("".join(json.dumps(r) + "\n" for r in rows))
+
+
+def convert_run(run: pathlib.Path, dry: bool) -> list[str]:
+    """One run folder: findings out of events.jsonl, old event shapes, Diagnose's run.json fields."""
+    said = []
+    ev = run / "events.jsonl"
+    events = read_jsonl(ev) if ev.is_file() else []
+    keep, findings = [], []
+    for e in events:
+        if e.get("kind") == "gate":
+            e["kind"] = "acceptance_check"
+            said.append("gate event renamed acceptance_check")
+        if isinstance(e.get("contaminated"), str) and e["contaminated"] in ("true", "false"):
+            e["contaminated"] = e["contaminated"] == "true"
+            said.append("contaminated string made a bool")
+        if e.get("kind") in ("issue", "issue_status"):
+            if e.get("kind") == "issue":
+                e["primary_code"] = OLD_CODES.get(e.get("primary_code"), e.get("primary_code"))
+                e["contributing_codes"] = [OLD_CODES.get(c, c) for c in e.get("contributing_codes") or []]
+            findings.append(e)
+        else:
+            keep.append(e)
+    meta_p = run / "run.json"
+    meta = json.loads(meta_p.read_text()) if meta_p.is_file() else {}
+    diag = {k: meta.pop(k) for k in ("diagnoserModel", "diagnoserManifest", "diagnoseCostUsd") if k in meta}
+    if diag:
+        findings.append({"kind": "diagnoser", "model": diag.get("diagnoserModel") or "",
+                         "manifest": diag.get("diagnoserManifest"), "cost_usd": diag.get("diagnoseCostUsd")})
+    if findings:
+        said.append(f"{len(findings)} finding event(s) moved to findings.jsonl")
+    jc = run / "judge_check.json"
+    report = json.loads(jc.read_text()) if jc.is_file() else None
+    if report and any("stable" in x and "mixed" not in x for x in report.get("rows") or []):
+        for x in report["rows"]:
+            if "stable" in x and "mixed" not in x:
+                x["mixed"] = not x.pop("stable")
+        said.append("judge_check.json: stable read as mixed")
+    if said and not dry:
+        if events:
+            write_jsonl(ev, keep)
+        if findings:
+            fp = run / "findings.jsonl"
+            write_jsonl(fp, (read_jsonl(fp) if fp.is_file() else []) + findings)
+        if diag:
+            meta_p.write_text(json.dumps(meta, indent=2))
+        if report is not None and "judge_check.json: stable read as mixed" in said:
+            jc.write_text(json.dumps(report, indent=1) + "\n")
+    return sorted(set(said))
+
+
+def convert_set(set_dir: pathlib.Path, shas: dict[str, str], target: str, dry: bool) -> list[str]:
+    said = []
+    for p in (set_dir / "cases.jsonl", set_dir / "held-out" / "cases.jsonl"):
+        if not p.is_file():
+            continue
+        lines = p.read_text().splitlines()
+        out, n = [], 0
+        for line in lines:
+            if not line.strip():
+                out.append(line)
+                continue
+            c = json.loads(line)
+            for k in ("caseSha", "goldenSha"):
+                if c.get(k) in shas:
+                    c[k], n = shas[c[k]], n + 1
+            out.append(json.dumps(c, ensure_ascii=False) if n else line)
+        if n:
+            said.append(f"{p.relative_to(set_dir)}: {n} stamp(s) pointed at the new hashes")
+            if not dry:
+                p.write_text("\n".join(out) + "\n")
+    sj = set_dir / "set.json"
+    if sj.is_file():
+        new = convert_set_json(sj.read_text(), target)
+        if new != sj.read_text():
+            said.append("set.json: the old <target>-opt truth package renamed optimization")
+            if not dry:
+                sj.write_text(json.dumps(json.loads(new), indent=2) + "\n")
+    att = set_dir / "attempts.jsonl"
+    if att.is_file():
+        rows = read_jsonl(att)
+        n = sum(1 for r in rows if r.get("outcome") in OLD_OUTCOMES)
+        if n:
+            said.append(f"attempts.jsonl: {n} outcome(s) said in kept, dropped, undecided")
+            if not dry:
+                write_jsonl(att, [{**r, "outcome": OLD_OUTCOMES.get(r.get("outcome"), r.get("outcome"))} for r in rows])
+    return said
+
+
+def convert_routines(workdir: pathlib.Path, dry: bool) -> list[str]:
+    said = []
+    for p in sorted((workdir / "routines").glob("*.json")):
+        r = json.loads(p.read_text())
+        imp = r.get("improve") or {}
+        edits = imp.get("edits") or []
+        n = sum(1 for e in edits if e.get("outcome") in OLD_OUTCOMES) + ("accepted" in imp)
+        if not n:
+            continue
+        for e in edits:
+            e["outcome"] = OLD_OUTCOMES.get(e.get("outcome"), e.get("outcome"))
+        if "accepted" in imp:
+            imp["kept"] = imp.pop("accepted")
+        said.append(f"routines/{p.name}: {n} outcome word(s)")
+        if not dry:
+            p.write_text(json.dumps(r, indent=1) + "\n")
+    return said
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("rows", type=pathlib.Path, help="the record folder")
+    ap.add_argument("--set", dest="set_dir", type=pathlib.Path)
+    ap.add_argument("--runs", type=pathlib.Path, help="a folder of run folders")
+    ap.add_argument("--workdir", type=pathlib.Path)
+    ap.add_argument("--dry-run", action="store_true", help="say what would change, write nothing")
+    a = ap.parse_args(argv)
+    try:
+        got = convert_rows(a.rows, a.runs, a.dry_run)
+    except SystemExit as e:
+        print(e, file=sys.stderr)
+        return 1
+    verb = "would change" if a.dry_run else "changed"
+    print(f"{got['stale_files']} of {got['files']} file(s) had old columns; rows whose values it {verb}, by table:")
+    for t, n in sorted(got["rows_changed"].items()):
+        print(f"  {t}: {n}")
+    if got["hashes"]:
+        print(f"  {len(got['hashes'])} case or golden content hash(es) computed again; every row naming one follows")
+    targets = {r.get("target") for f in a.rows.rglob("*.csv") if record.table_of(f) == "set_meta"
+               for r in read_csv(f)[1]} - {None, ""}
+    for run in sorted({p.parent for p in a.runs.rglob("run.json")} if a.runs else []):
+        for line in convert_run(run, a.dry_run):
+            print(f"  run {run.name}: {line}")
+    if a.set_dir:
+        for line in convert_set(a.set_dir, got["hashes"], next(iter(targets), ""), a.dry_run):
+            print(f"  set: {line}")
+    if a.workdir:
+        for line in convert_routines(a.workdir, a.dry_run):
+            print(f"  workdir: {line}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
