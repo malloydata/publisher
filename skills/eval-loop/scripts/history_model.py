@@ -902,9 +902,9 @@ SCORED = "outcome in ('pass', 'fail')"
 # model (content hash, else version) and set version of the latest
 # measurement of the model in use (`in_use`: a baseline, a plain measure, or
 # a kept change's own check), and every such measurement of that same model
-# and set. Only runs that completed (`complete`). `stable_pass` passed every scored try, `stable_fail` failed every one,
-# `unstable` did both; `held` has no scored try or a golden the judge doubted.
-# 100% means every question is a stable pass.
+# and set. Only runs that completed (`complete`). `always_pass` passed every scored try, `always_fail` failed every
+# one, `unstable` did both; `held` has no scored try or a golden the judge doubted. With no minimum of tries, so
+# always_pass is not the keep rule's stable pass (boxes/compare_rules.py stable_pass), which needs three.
 QUESTION_STABILITY = """with m as (
       select m.run_id, m.target, coalesce(nullif(m.content_hash, ''), m.base_version) as model_key, m.set_sha,
         m.started_at
@@ -917,8 +917,8 @@ QUESTION_STABILITY = """with m as (
           join latest l on l.target = m.target and l.model_key = m.model_key
             and l.set_sha is not distinct from m.set_sha)
     select s.*, s.target || '|' || s.qid as stability_key, c.question,
-      case when s.tries = 0 or s.doubted then 'held' when s.passes = s.tries then 'stable_pass'
-           when s.passes = 0 then 'stable_fail' else 'unstable' end as stability
+      case when s.tries = 0 or s.doubted then 'held' when s.passes = s.tries then 'always_pass'
+           when s.passes = 0 then 'always_fail' else 'unstable' end as stability
     from (select target, qid, max(model_key) as model_key, count(distinct run_id) as runs,
                  count(*) filter (where {scored}) as tries, count(*) filter (where outcome = 'pass') as passes,
                  coalesce(bool_or(doubted), false) as doubted
@@ -1954,12 +1954,12 @@ source: question_stability is {db}.sql(\"\"\"{question_stability}\"\"\") extend 
   primary_key: stability_key
   measure:
     question_count is count()
-    stable_pass_count is count() {{ where: stability = 'stable_pass' }}
-    stable_fail_count is count() {{ where: stability = 'stable_fail' }}
+    always_pass_count is count() {{ where: stability = 'always_pass' }}
+    always_fail_count is count() {{ where: stability = 'always_fail' }}
     unstable_count is count() {{ where: stability = 'unstable' }}
     held_count is count() {{ where: stability = 'held' }}
   view: totals is {{
-    aggregate: question_count, stable_pass_count, stable_fail_count, unstable_count, held_count, runs is max(runs)
+    aggregate: question_count, always_pass_count, always_fail_count, unstable_count, held_count, runs is max(runs)
   }}
   view: by_question is {{
     select: qid, question, stability, passes, tries, runs, doubted

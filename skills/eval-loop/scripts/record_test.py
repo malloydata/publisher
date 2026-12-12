@@ -4104,7 +4104,7 @@ class RetrievalSplitTest(unittest.TestCase):
     def test_an_aborted_run_does_not_make_a_question_unstable(self):
         # q1 passed in both complete runs and failed in the aborted one.
         got = {r["qid"]: (r["runs"], r["stability"]) for r in self.sql("question_stability", "qid, runs, stability")}
-        self.assertEqual(got["q1"], (2, "stable_pass"))
+        self.assertEqual(got["q1"], (2, "always_pass"))
 
 
 class TwoTargetTest(unittest.TestCase):
@@ -4561,7 +4561,7 @@ class StabilityTest(Base):
                             f"select qid, runs, tries, passes, stability from ({body}) where qid in ('q0', 'q1', 'q3') order by qid"],
                            capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertEqual(r.stdout.splitlines(), ["q0|2|2|2|stable_pass", "q1|2|2|1|unstable", "q3|2|2|0|stable_fail"])
+        self.assertEqual(r.stdout.splitlines(), ["q0|2|2|2|always_pass", "q1|2|2|1|unstable", "q3|2|2|0|always_fail"])
 
 
     def test_a_valid_baseline_check_is_the_sets_measured_noise(self):

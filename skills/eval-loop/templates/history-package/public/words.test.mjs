@@ -87,9 +87,9 @@ test('a candidate’s questions are said by how they changed', () => {
   assert.equal(changeLine([ch('q1', 'fixed'), ch('q2', 'same'), ch('q8', 'unstable'), ch('q9', 'unstable')]),
     'Same 4 questions on both. 1 fixed, 1 unchanged, 2 unstable (q8, q9), 0 regressed.')
   assert.equal(changeLine([]), '')
-  assert.equal(stabilityLine({ question_count: 15, stable_pass_count: 11, stable_fail_count: 2, unstable_count: 2, held_count: 0 }),
+  assert.equal(stabilityLine({ question_count: 15, always_pass_count: 11, always_fail_count: 2, unstable_count: 2, held_count: 0 }),
     '15 questions: 11 always pass, 2 always fail, 2 unstable')
-  assert.equal(stabilityLine({ question_count: 3, stable_pass_count: 1, stable_fail_count: 0, unstable_count: 1, held_count: 1 }),
+  assert.equal(stabilityLine({ question_count: 3, always_pass_count: 1, always_fail_count: 0, unstable_count: 1, held_count: 1 }),
     '3 questions: 1 always pass, 0 always fail, 1 unstable, 1 held')
   assert.equal(stabilityLine({ question_count: 0 }), '')
 })

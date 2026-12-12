@@ -201,7 +201,7 @@ class ModelInUse(unittest.TestCase):
         write(self.d, "answer", [{"run_id": r, "qid": "q9", "attempt": 0, "outcome": o}
                                  for r, o in (("s1", "fail"), ("s2", "pass"), ("s3", "fail"))])
         out = run_sql(self.d, "question_stability", "select model_key, runs, stability from {x} where qid = 'q9'")
-        self.assertEqual(out, "h1,1,stable_pass")
+        self.assertEqual(out, "h1,1,always_pass")
 
     def test_the_latest_retrieval_point_is_the_kept_candidates_try(self):
         out = run_sql(self.d, "retrieval_points", "select run_id from {x} where is_latest")

@@ -323,6 +323,8 @@ FOCUS_MIN_SET = 30
 FOCUS_MIN_TARGETS = 3
 FALLBACK_LABEL = {"small_set": f"the set has fewer than {FOCUS_MIN_SET} questions",
                   "few_targets": f"the candidate names fewer than {FOCUS_MIN_TARGETS} targets",
+                  # The stored code says "stable pass"; it means passed both runs of
+                  # the check, not compare_rules.stable_pass (three tries or more).
                   "no_holdout_stable_pass": "no holdout question passed both runs of the baseline check",
                   "no_holdout": "No holdout: this set has one group, so every question is answered",
                   "base_kept_on_all": "the candidate it builds on was measured on every question"}
@@ -3109,19 +3111,21 @@ def choose_selection(a, st: State, role: str, cand: int | None) -> dict:
         return every("base_kept_on_all")
     va = side_verdicts(a, origin["a"], st.get("rows_dir"))
     vb = side_verdicts(a, origin["b"], st.get("rows_dir"))
-    stable = {q for q in set(va) & set(vb)
-              if flip_table.outcome(va[q]) == "pass" and flip_table.outcome(vb[q]) == "pass"}
+    # The guard: questions that passed both runs of the baseline check. Two
+    # tries, so not the keep rule's stable pass (compare_rules.stable_pass).
+    passed_both = {q for q in set(va) & set(vb)
+                   if flip_table.outcome(va[q]) == "pass" and flip_table.outcome(vb[q]) == "pass"}
     split = case_splits(a.set_dir)
     if "holdout" not in split.values():
         return every("no_holdout")
-    holdout = sorted(q for q in stable if split.get(q) == "holdout")
+    holdout = sorted(q for q in passed_both if split.get(q) == "holdout")
     if not holdout:
         return every("no_holdout_stable_pass")
-    # As many dev stable passes as holdout ones, drawn by a hash seeded with
+    # As many dev questions that passed both runs as holdout ones, drawn by a hash seeded with
     # the workflow run: every candidate of this run gets the same guard, and
     # only its targets differ.
     seed = st.wf
-    dev = sorted((q for q in stable if split.get(q) == "dev"),
+    dev = sorted((q for q in passed_both if split.get(q) == "dev"),
                  key=lambda q: hashlib.sha256(f"{seed}|{q}".encode()).hexdigest())[:len(holdout)]
     members = sorted(set(targets) | set(holdout) | set(dev))
     params = {"requested": "focus", "seed": seed, "members": len(members), "targets": len(targets),
@@ -8307,7 +8311,7 @@ def parser() -> argparse.ArgumentParser:
     m = P("measure", "one quality run or one latency replay")
     m.add_argument("--select", choices=("all", "focus"), default=None,
                    help="quality: the questions this check answers. all (the default) is every question; focus "
-                        "is the open candidate's targets plus a guard of baseline stable passes, and falls back "
+                        "is the open candidate's targets plus a guard of questions that passed both baseline runs, and falls back "
                         "to all, with its reason stored, when it would be too thin. Run b answers run a's "
                         "questions; naming another selection for it is refused")
     m.add_argument("--slice", default=None, help="quality: one slice of the set (half-a, half-b)")

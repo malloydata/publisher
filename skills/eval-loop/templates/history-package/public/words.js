@@ -372,7 +372,7 @@ export function changeLine(rows, name = (q) => q) {
 export function stabilityLine(t) {
   if (!t || !t.question_count) return ''
   const held = t.held_count ? `, ${t.held_count} held` : ''
-  return `${t.question_count} question${t.question_count === 1 ? '' : 's'}: ${t.stable_pass_count} always pass, ${t.stable_fail_count} always fail, ${t.unstable_count} unstable${held}`
+  return `${t.question_count} question${t.question_count === 1 ? '' : 's'}: ${t.always_pass_count} always pass, ${t.always_fail_count} always fail, ${t.unstable_count} unstable${held}`
 }
 /** A stored error as one line a person reads: the message inside an HTTP error's JSON, else its first line. */
 export function errorText(error) {
