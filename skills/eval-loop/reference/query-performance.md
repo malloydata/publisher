@@ -226,8 +226,9 @@ python3 skills/eval-loop/scripts/flip_table.py --a <runs>/perf-01 --b <runs>/per
 
 Rows first. A query whose rows changed, or that ran before and now errors,
 **blocks**: the exit status is 1, and each one goes to the judge against its
-golden before anything is accepted. Two floats within a relative 1e-9 are the
-same answer, checked on the rows each replay kept. A query the baseline ran and
+golden before anything is accepted. Two floats within Score's tolerance are the
+same answer, checked on the rows each replay kept (`score_rules.rows_close`; its
+digits and tolerance are defined there). A query the baseline ran and
 this replay did not also blocks, unless `--only` or a slice left it out on
 purpose. A query whose rows already moved between calls of one replay is marked
 unstable (a tie under a limit, say), and a changed hash on it is listed but does
