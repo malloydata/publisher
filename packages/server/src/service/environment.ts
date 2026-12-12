@@ -1,6 +1,22 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import { settings } from "../settings";
+import {
+   contractsMalloyText,
+   decodeContract,
+   type PackageLoadInputs,
+   type VersionContract,
+} from "./inputs/contract";
+import {
+   assertContractLocationAllowed,
+   readContractLocation,
+} from "./inputs/contract_location";
+import { statusFinding, type LoadFinding } from "./inputs/binding_check";
+import type {
+   StoredVersionContract,
+   VersionContractStore,
+} from "../storage/DatabaseInterface";
 import type { TransactionQueries } from "../storage/duckdb/DuckDBConnection";
 import {
    type DigestPeers,
@@ -37,6 +53,7 @@ import {
 import {
    BadRequestError,
    BuildPlanRefreshingError,
+   ConflictError,
    ConnectionNotFoundError,
    DatabaseBusyError,
    DestinationNotFoundError,
@@ -149,6 +166,7 @@ import {
    PackageLoadTracker,
    type StaleCompileError,
 } from "./package_lifecycle";
+import { trackBackgroundWork } from "./background_work";
 import type { PackageMemoryGovernor } from "./package_memory_governor";
 import {
    compileSource,
@@ -1356,13 +1374,16 @@ export class Environment {
          const retryFailed = this.planRefreshRetrying.delete(next);
          this.planRefreshesRunning++;
          const connections = this.lastChangedConnections;
-         next
-            .refreshBuildPlan({
+         // Counted for the memory governor: a re-derivation compiles in the
+         // load pool outside any package load.
+         trackBackgroundWork(() =>
+            next.refreshBuildPlan({
                retryFailed,
                // A version's files never change; only the unversioned package
                // a reload replaces can serve an older model than its files.
                isStale: () => this.servesOlderModel(next),
-            })
+            }),
+         )
             .then((derived) => {
                if (derived) {
                   const backoff = this.planRefreshBackoff.get(next);
@@ -1979,10 +2000,12 @@ export class Environment {
       const generation = this.connectionGeneration;
       const tracked = async (): Promise<T> => {
          let result: T | undefined;
+         Environment.loadsRunning++;
          try {
             result = await fn();
             return result;
          } finally {
+            Environment.loadsRunning--;
             // Before the load is marked settled: what it committed or
             // changed in place, for /status.
             this.settleStatusSnapshot(packageName, result);
@@ -2406,6 +2429,17 @@ export class Environment {
    public setMemoryGovernor(governor: PackageMemoryGovernor | null): void {
       this.memoryGovernor = governor;
    }
+
+   /**
+    * Package loads running in this process, in every environment, including
+    * one whose environment was deleted while it ran (its download is not
+    * cancelled): what the memory governor's stuck rule reads.
+    */
+   public static packageLoadsRunning(): number {
+      return Environment.loadsRunning;
+   }
+
+   private static loadsRunning = 0;
 
    /**
     * Attach (or detach with `null`) a callback run each time a package enters
@@ -3519,12 +3553,15 @@ export class Environment {
             packageName: string,
             tx: TransactionQueries,
          ): Promise<void>;
+         /** Where a standalone server keeps its versions' input contracts. */
+         contracts?: VersionContractStore;
       },
    ): VersionService<Package> {
       if (this.versionService && this.boundEnvironmentId === environmentId) {
          return this.versionService;
       }
       this.boundEnvironmentId = environmentId;
+      this.contractStore = hooks.contracts;
       this.versionService = new VersionService<Package>(
          registry,
          environmentId,
@@ -3537,6 +3574,7 @@ export class Environment {
                      versionPath,
                      version,
                      options?.refreshSchemas === true,
+                     options?.contractLocation,
                   ),
                ),
             trackPublish: (packageName, fn) =>
@@ -3596,6 +3634,28 @@ export class Environment {
                ? (packageName, tx) =>
                     hooks.purgeWithPackageRow!(packageName, tx)
                : undefined,
+            discardVersionContract: async (packageName, versionId) => {
+               const store = this.contractStore;
+               if (!store) return;
+               await store
+                  .deleteVersionContract(environmentId, packageName, versionId)
+                  .catch((error) =>
+                     logger.warn(
+                        "Could not discard a refused publish's contract",
+                        {
+                           packageName,
+                           versionId,
+                           code: errorCodeOf(error),
+                        },
+                     ),
+                  );
+            },
+            recordContractLocation: (packageName, version, location) =>
+               this.recordVersionContractLocation(
+                  packageName,
+                  version,
+                  location,
+               ),
             packageRemoved: (packageName, purgeAttempted) => {
                for (const key of this.hostOwnedVersionKeys) {
                   if (key.startsWith(`${packageName}@`)) {
@@ -3625,6 +3685,467 @@ export class Environment {
    }
 
    private boundEnvironmentId: string | null = null;
+   /** Where this server keeps its versions' input contracts; none without a store. */
+   private contractStore: VersionContractStore | undefined;
+   /** `/status` `inputFindings` for this environment's loaded versions. */
+   public inputFindingsForStatus(): {
+      package: string;
+      versionId: string;
+      findings: LoadFinding[];
+   }[] {
+      // Read off the copies the cache holds: a version is reported only
+      // while an accepted copy of it is served (a refused publish's copy
+      // never enters the cache; an evicted or deleted one leaves it).
+      return (this.versionService?.cache.entries() ?? []).flatMap(
+         ([packageName, versionId, loaded]) => {
+            const findings = loaded.getInputFindings();
+            return findings.length > 0
+               ? [
+                    {
+                       package: packageName,
+                       versionId,
+                       findings: findings.map(statusFinding),
+                    },
+                 ]
+               : [];
+         },
+      );
+   }
+
+   /**
+    * Record where a version's host keeps its input contract, named on a bind
+    * or a reload (docs/inputs.md, §2): read now, so a location that does not
+    * hold a contract is refused, and read in place of capturing at the
+    * version's next load. A server with no store keeps none. Returns what
+    * puts the version's row back as it was, for a caller whose request fails
+    * after the location is recorded.
+    */
+   public async recordVersionContractLocation(
+      packageName: string,
+      version: { versionId: string; contentHash: string },
+      location: string,
+      /** Already checked and read by the caller, which need not be again. */
+      validated = false,
+   ): Promise<() => Promise<void>> {
+      if (!validated) {
+         await this.readContractLocationFor(location);
+      }
+      const store = this.contractStore;
+      const environmentId = this.boundEnvironmentId;
+      if (!store || environmentId === null) return async () => {};
+      const previous = await store.getVersionContract(
+         environmentId,
+         packageName,
+         version.versionId,
+      );
+      await store.setVersionContractLocation(
+         environmentId,
+         packageName,
+         version.versionId,
+         location,
+         version.contentHash,
+      );
+      // Restores only what this request wrote: a row that names another
+      // location now holds a newer write, which is never undone, and a row a
+      // capture filled since keeps its contract.
+      return async () => {
+         const current = await store.getVersionContract(
+            environmentId,
+            packageName,
+            version.versionId,
+         );
+         if (!current || current.contractLocation !== location) return;
+         if (previous === null && current.contract === null) {
+            await store.deleteVersionContract(
+               environmentId,
+               packageName,
+               version.versionId,
+            );
+            return;
+         }
+         await store.setVersionContractLocation(
+            environmentId,
+            packageName,
+            version.versionId,
+            previous?.contractLocation ?? null,
+            previous?.contentHash ?? version.contentHash,
+         );
+      };
+   }
+
+   /**
+    * The contract at `location`, which must be under this environment's
+    * package storage or a `contractLocationRoots` root
+    * (`assertContractLocationAllowed`): read at the path that was checked.
+    * Anything else is a 400.
+    */
+   public async readContractLocationFor(
+      location: string,
+   ): Promise<VersionContract> {
+      const resolved = await assertContractLocationAllowed(location, {
+         storageRoot: this.environmentPath,
+         roots: settings.get("contractLocationRoots"),
+      });
+      return readContractLocation(resolved);
+   }
+
+   /**
+    * A reload's input-contract requests for one published version (docs/
+    * inputs.md, §2): record the `contractLocation` its host names, then,
+    * with `strict`, run the capture load; a capture that fails puts the
+    * previous location back. Under the package's lock and then the
+    * version's (the order a publish takes them), so a record, a capture and
+    * its restore never interleave with another reload's, a manifest bind's
+    * or a placement's write of the same version's location.
+    */
+   public async reloadVersionInputs(
+      packageName: string,
+      version: { versionId: string; contentHash: string; hostOwned: boolean },
+      inputs: { strict?: boolean; contractLocation?: string },
+   ): Promise<ReturnType<Package["inputsAnswer"]>> {
+      const versions = this.versionService;
+      const locked = <T>(fn: () => Promise<T>): Promise<T> =>
+         this.withPackageLock(packageName, () =>
+            versions
+               ? versions.withVersionLock(packageName, version.versionId, fn)
+               : fn(),
+         );
+      return locked(async () => {
+         // Re-read under the locks: a version deleted and published again
+         // under the same id while this request waited is other content,
+         // and a location named for the content resolved before is not its.
+         if (versions) {
+            const now = await versions.getVersion(
+               packageName,
+               version.versionId,
+            );
+            if (now.contentHash !== version.contentHash) {
+               throw new ConflictError(
+                  `Version ${version.versionId} of package ${packageName} was published again while this reload waited; send it again.`,
+               );
+            }
+         }
+         const restoreLocation = inputs.contractLocation
+            ? await this.recordVersionContractLocation(
+                 packageName,
+                 version,
+                 inputs.contractLocation,
+              )
+            : undefined;
+         if (!inputs.strict) return {};
+         try {
+            return await this.captureVersionContractLocked(
+               packageName,
+               version,
+            );
+         } catch (error) {
+            await restoreLocation?.().catch((restoreError) =>
+               logger.error(
+                  "Could not restore a version's contract location after its capture load failed",
+                  {
+                     packageName,
+                     versionId: version.versionId,
+                     error: restoreError,
+                  },
+               ),
+            );
+            throw error;
+         }
+      });
+   }
+
+   /**
+    * A host's capture load (docs/inputs.md, §2 and §4): a one-time strict
+    * load of a published version that has no contract yet, from its own
+    * folder, which captures the contract and returns it, in both forms, for
+    * the host to keep and name as `contractLocation` from then on. The
+    * version being served is left as it is. Refused for a version that has a
+    * contract, stored or at a location.
+    */
+   public async captureVersionContract(
+      packageName: string,
+      version: { versionId: string; contentHash: string; hostOwned: boolean },
+   ): Promise<ReturnType<Package["inputsAnswer"]>> {
+      // Under the package's lock, so two capture loads of one version
+      // cannot both find no contract and both store one.
+      return this.withPackageLock(packageName, () =>
+         this.captureVersionContractLocked(packageName, version),
+      );
+   }
+
+   private async captureVersionContractLocked(
+      packageName: string,
+      version: { versionId: string; contentHash: string; hostOwned: boolean },
+   ): Promise<ReturnType<Package["inputsAnswer"]>> {
+      const { versionId } = version;
+      const stored = await this.storedContractOf(packageName, versionId);
+      if (stored === "unread") {
+         throw new Error(
+            `Could not read whether version ${versionId} of package ${packageName} has a contract; retry.`,
+         );
+      }
+      // Checked before the version is loaded: a standalone version's first
+      // load captures its contract, which is this request's capture, not
+      // one it had before.
+      const resident = this.versionService?.cache.peek(packageName, versionId);
+      // A host's version has a contract once its host names where it keeps
+      // it; until then a capture load may run again (its answer may have
+      // been lost). Standalone, once one is stored.
+      // A resident standalone copy that captured a contract the store never
+      // kept (its write failed) is no baseline yet: kept now, strictly, and
+      // answered, so a retry after storage recovers succeeds.
+      if (
+         !version.hostOwned &&
+         !stored?.contractLocation &&
+         !stored?.contract &&
+         resident?.capturedInputContract() &&
+         resident.getInputContract() !== undefined
+      ) {
+         await this.keepVersionContract(
+            packageName,
+            version,
+            resident,
+            undefined,
+            true,
+         );
+         return resident.inputsAnswer();
+      }
+      const hasContract =
+         Boolean(stored?.contractLocation) ||
+         (!version.hostOwned &&
+            (Boolean(stored?.contract) ||
+               resident?.getInputContract() !== undefined));
+      if (hasContract) {
+         throw new BadRequestError(
+            `Version ${versionId} of package ${packageName} already has a contract; strict=true reloads only a version with none.`,
+         );
+      }
+      const served = (
+         await this.versionService?.getLoaded(packageName, versionId)
+      )?.loaded;
+      if (!served) {
+         throw new Error(
+            `Version ${versionId} of package ${packageName} is not published here.`,
+         );
+      }
+      // The load just above captured it (a standalone version's first load):
+      // that is the capture, kept before it is answered.
+      if (
+         !version.hostOwned &&
+         served.capturedInputContract() &&
+         served.getInputContract() !== undefined
+      ) {
+         await this.keepVersionContract(
+            packageName,
+            version,
+            served,
+            undefined,
+            true,
+         );
+         return served.inputsAnswer();
+      }
+      const capture = await Package.create(
+         this.environmentName,
+         packageName,
+         served.getPackagePath(),
+         () => this.malloyConfig.malloyConfig,
+         false,
+         {
+            dryRun: true,
+            versionId,
+            extracts: this.extractEnvironment(),
+            refreshSchemas: true,
+            inputs: { capture: true },
+         },
+      );
+      try {
+         const answer = capture.inputsAnswer();
+         if (!answer.contract) {
+            throw new Error(
+               `Version ${versionId} of package ${packageName} loaded, but no contract was captured.`,
+            );
+         }
+         // The host keeps a host's version's contract; this server keeps a
+         // standalone one.
+         if (!version.hostOwned) {
+            await this.keepVersionContract(
+               packageName,
+               version,
+               capture,
+               undefined,
+               true,
+            );
+         }
+         return answer;
+      } finally {
+         await Environment.releasePackageConnections(
+            capture,
+            `capture load of ${packageName} ${versionId}`,
+         );
+      }
+   }
+
+   /**
+    * The input contract a version loads with (docs/inputs.md, §2): the one
+    * its host keeps at a `contractLocation` (named on this placement, or on
+    * an earlier placement, bind or reload), else the one this server stored
+    * for the version's content. With neither, a standalone server's load
+    * captures one; a version a host owns is loaded live, since a worker never
+    * infers a host's contract (the host's capture load does).
+    */
+   private async versionContractFor(
+      packageName: string,
+      version: {
+         versionId: string;
+         hostOwned: boolean;
+         contentHash?: string;
+         manifestPath: string | null;
+      },
+      contractLocation: string | undefined,
+   ): Promise<{ load: PackageLoadInputs; location?: string }> {
+      // One the request names is the caller's: refused (400) when it is not
+      // allowed or holds no contract, whatever the store holds.
+      if (contractLocation !== undefined) {
+         return {
+            load: {
+               contract: await this.readContractLocationFor(contractLocation),
+            },
+            location: contractLocation,
+         };
+      }
+      const read = await this.storedContractOf(packageName, version.versionId);
+      // A store that could not be read is not a version with no contract:
+      // compile live, and capture nothing that would replace its contract.
+      if (read === "unread") return { load: { capture: false } };
+      const stored = read;
+      // A recorded location is read only for the content it was recorded
+      // for (a publish refused after its load leaves one behind).
+      const recorded =
+         stored?.contractLocation &&
+         stored.contentHash !== null &&
+         version.contentHash !== undefined &&
+         stored.contentHash === version.contentHash
+            ? stored.contractLocation
+            : undefined;
+      // One recorded earlier that cannot be read now compiles live, as
+      // before contracts, and says so (observe mode).
+      if (recorded !== undefined) {
+         try {
+            return {
+               load: {
+                  contract: await this.readContractLocationFor(recorded),
+               },
+               location: recorded,
+            };
+         } catch (error) {
+            logger.warn(
+               "A version's recorded contract location could not be read; it compiles live",
+               {
+                  packageName,
+                  versionId: version.versionId,
+                  code: errorCodeOf(error),
+               },
+            );
+            return { load: { capture: false } };
+         }
+      }
+      if (
+         stored?.contract &&
+         (version.contentHash === undefined ||
+            stored.contentHash === version.contentHash)
+      ) {
+         try {
+            return {
+               load: { contract: decodeContract(JSON.parse(stored.contract)) },
+            };
+         } catch (error) {
+            logger.warn(
+               "A version's stored contract is unreadable; it is captured again",
+               {
+                  packageName,
+                  versionId: version.versionId,
+                  error: errMessage(error),
+               },
+            );
+         }
+      }
+      return { load: { capture: !version.hostOwned } };
+   }
+
+   /** This server's row for the version's contract; none without a store, or on a failed read. */
+   private async storedContractOf(
+      packageName: string,
+      versionId: string,
+   ): Promise<StoredVersionContract | null | "unread"> {
+      const store = this.contractStore;
+      const environmentId = this.boundEnvironmentId;
+      if (!store || environmentId === null) return null;
+      try {
+         return await store.getVersionContract(
+            environmentId,
+            packageName,
+            versionId,
+         );
+      } catch (error) {
+         logger.warn("Could not read a version's stored contract", {
+            packageName,
+            versionId,
+            error: errMessage(error),
+         });
+         return "unread";
+      }
+   }
+
+   /**
+    * Keep what a version's load settled about its contract: the location its
+    * host named, or, standalone, the contract the load captured, for the
+    * content it was captured from. A failed write is logged: the version
+    * still serves, and its next load captures again. `strict` (a capture
+    * load, whose answer promises a stored baseline) throws it instead.
+    */
+   private async keepVersionContract(
+      packageName: string,
+      version: { versionId: string; contentHash?: string },
+      loaded: Package,
+      location: string | undefined,
+      strict = false,
+   ): Promise<void> {
+      const store = this.contractStore;
+      const environmentId = this.boundEnvironmentId;
+      if (!store || environmentId === null) return;
+      try {
+         if (location !== undefined) {
+            await store.setVersionContractLocation(
+               environmentId,
+               packageName,
+               version.versionId,
+               location,
+               version.contentHash ?? null,
+            );
+            return;
+         }
+         const contract = loaded.getInputContract();
+         if (!contract || !loaded.capturedInputContract()) return;
+         await store.putCapturedVersionContract(
+            environmentId,
+            packageName,
+            version.versionId,
+            {
+               contentHash: version.contentHash ?? null,
+               contract: JSON.stringify(contract),
+               contractsMalloy: contractsMalloyText(contract),
+               capturedAt: contract.capturedAt,
+            },
+         );
+      } catch (error) {
+         if (strict) throw error;
+         logger.warn("Could not keep a version's contract", {
+            packageName,
+            versionId: version.versionId,
+            error: errMessage(error),
+         });
+      }
+   }
 
    /**
     * Compile one published version from its own folder. Its files are never
@@ -3639,12 +4160,19 @@ export class Environment {
          manifestPath: string | null;
          sourceLocation: string | null;
          hostOwned: boolean;
+         contentHash?: string;
       },
       refreshSchemas: boolean = false,
+      contractLocation?: string,
    ): Promise<Package> {
       // A failed load names the version's files package-relative, as a
       // failed reload does, never this server's version folder.
       return withPackageRelativeErrors(versionPath, async () => {
+         const inputs = await this.versionContractFor(
+            packageName,
+            version,
+            contractLocation,
+         );
          // Read the manifest while the version compiles, and compile it
          // once: its models hydrate over the database entries, so the bind
          // below binds them without the reload a bind after a plain load
@@ -3696,7 +4224,16 @@ export class Environment {
                   () => undefined,
                ),
                ...(refreshSchemas ? { refreshSchemas } : {}),
+               inputs: inputs.load,
             },
+         );
+         // Only a location this request named: one read from the store is
+         // already recorded, and writing it back could undo a newer one.
+         await this.keepVersionContract(
+            packageName,
+            version,
+            loaded,
+            contractLocation,
          );
          this.attachDeploymentFacts(loaded);
          // The version's serving state lives on its registry row, not in its
@@ -4794,6 +5331,8 @@ export class Environment {
       options: {
          validate?: (pkg: Package) => string | undefined;
          readVersion: boolean;
+         /** A host's contract to load with, in place of a capture. */
+         inputs?: PackageLoadInputs;
          describe: (
             pkg: Package,
             versionId: string | undefined,
@@ -4809,10 +5348,10 @@ export class Environment {
       }
       Environment.dryRunsInFlight++;
       try {
-         return await this.dryRunInstallAdmitted(
-            packageName,
-            downloader,
-            options,
+         // Counted for the memory governor: a dry run's load holds no query
+         // slot and no package-load entry.
+         return await trackBackgroundWork(() =>
+            this.dryRunInstallAdmitted(packageName, downloader, options),
          );
       } finally {
          Environment.dryRunsInFlight--;
@@ -4831,6 +5370,8 @@ export class Environment {
       options: {
          validate?: (pkg: Package) => string | undefined;
          readVersion: boolean;
+         /** A host's contract to load with, in place of a capture. */
+         inputs?: PackageLoadInputs;
          describe: (
             pkg: Package,
             versionId: string | undefined,
@@ -4852,7 +5393,11 @@ export class Environment {
             packageName,
             stagingPath,
             options.validate,
-            { dryRun: true, ...(versionId !== undefined ? { versionId } : {}) },
+            {
+               dryRun: true,
+               ...(versionId !== undefined ? { versionId } : {}),
+               ...(options.inputs ? { inputs: options.inputs } : {}),
+            },
          );
          try {
             // Awaited here: a preview compiles against the staged files.
@@ -4914,7 +5459,11 @@ export class Environment {
       packageName: string,
       treePath: string,
       validate: ((pkg: Package) => string | undefined) | undefined,
-      options: { dryRun: boolean; versionId?: string },
+      options: {
+         dryRun: boolean;
+         versionId?: string;
+         inputs?: PackageLoadInputs;
+      },
    ): Promise<Package> {
       const pkg = await Package.create(
          this.environmentName,
@@ -4934,6 +5483,7 @@ export class Environment {
             // are all explicit, so each reads its tables'
             // columns as the warehouse holds them now.
             refreshSchemas: true,
+            ...(options.inputs ? { inputs: options.inputs } : {}),
          },
       );
       this.attachDeploymentFacts(pkg);
@@ -5553,7 +6103,16 @@ export class Environment {
     * nothing, unless `recompile` is `always`: a PATCH, whose reload also
     * re-reads the publisher.json it just wrote.
     */
-   private async bindManifest(
+   private bindManifest(
+      ...args: Parameters<Environment["bindManifestUncounted"]>
+   ): Promise<void> {
+      // Counted for the memory governor: a bind can recompile the models, and
+      // its retry runs outside any package load.
+      return trackBackgroundWork(() => this.bindManifestUncounted(...args));
+   }
+
+   /** {@link bindManifest}'s body. */
+   private async bindManifestUncounted(
       pkg: Package,
       manifestLocation: string,
       recompile: "always" | "if-changed" = "if-changed",

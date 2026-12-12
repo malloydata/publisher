@@ -15,6 +15,7 @@ import {
    fetchManifestEntries,
    isManifestNotFound,
    ManifestUnusableError,
+   readLocationBounded,
    splitManifestEntries,
 } from "./manifest_loader";
 
@@ -556,5 +557,42 @@ describe("splitManifestEntries: an incremental entry's repeated merge key", () =
          mergeKeys: ["id"],
       });
       expect("mergeKeyNotUnique" in split.tableNameManifest.older!).toBe(false);
+   });
+});
+
+describe("readLocationBounded on a local location", () => {
+   let dir: string;
+   beforeEach(async () => {
+      dir = await fs.mkdtemp(path.join(os.tmpdir(), "bounded-read-"));
+   });
+   afterEach(async () => {
+      await fs.rm(dir, { recursive: true, force: true });
+   });
+
+   it("refuses a FIFO with no writer at once, rather than waiting on its open", async () => {
+      const { execFileSync } = await import("child_process");
+      const fifo = path.join(dir, "contract.json");
+      execFileSync("mkfifo", [fifo]);
+      const started = Date.now();
+      await expect(
+         readLocationBounded(fifo, { maxBytes: 1024, timeoutMs: 5_000 }),
+      ).rejects.toThrow(/not a regular file/);
+      expect(Date.now() - started).toBeLessThan(2_000);
+   });
+
+   it("refuses a directory, and reads a regular file", async () => {
+      await expect(
+         readLocationBounded(dir, { maxBytes: 1024, timeoutMs: 5_000 }),
+      ).rejects.toThrow(/not a regular file/);
+      const file = path.join(dir, "c.json");
+      await fs.writeFile(file, "{}");
+      expect(
+         Buffer.from(
+            await readLocationBounded(file, {
+               maxBytes: 1024,
+               timeoutMs: 5_000,
+            }),
+         ).toString(),
+      ).toBe("{}");
    });
 });

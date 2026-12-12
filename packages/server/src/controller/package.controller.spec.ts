@@ -1514,6 +1514,8 @@ describe("PackageController.dryRunPackage", () => {
       verdicts: unknown[] = [],
       summary: (verdicts: unknown[]) => unknown = () => undefined,
    ) => ({
+      // No contract captured: a dry run adds nothing about its inputs.
+      inputsAnswer: () => ({}),
       materialization: () => ({
          previewServeVerdicts: async () => verdicts,
          materializationSummary: (draft: unknown, judged: unknown[]) => {
@@ -1551,6 +1553,22 @@ describe("PackageController.dryRunPackage", () => {
          location: "gs://bucket/pkg.zip",
       });
       expect(seen[0].readVersion).toBe(true);
+   });
+
+   it("forwards the input contract a dry run's load captured", async () => {
+      const inputs = {
+         inferredContracts: [{ connectionName: "lake", table: "orders" }],
+         inputs: [{ connectionName: "lake", handle: "orders" }],
+         contract: { contractsMalloy: "source: x", schema: { inputs: [] } },
+      };
+      const { controller } = controllerWith(async (options) =>
+         options.describe(
+            { ...loadedPackage, inputsAnswer: () => inputs },
+            undefined,
+         ),
+      );
+      const answer = await controller.dryRunPackage("env", body);
+      expect(answer).toMatchObject(inputs);
    });
 
    // ms2data/service#7090: what a publish would build and serve.
