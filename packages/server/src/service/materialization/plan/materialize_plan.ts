@@ -3189,12 +3189,17 @@ export function sameComputedDefinition(
       const theirs = localDefinition(right, field);
       if (ours.text !== theirs.text) return false;
       pending.push(...ours.reads);
-      for (const join of ours.joins) {
+      const joins = [...ours.joins];
+      while (joins.length > 0) {
+         const join = joins.pop()!;
          if (joinsCompared.has(join)) continue;
          joinsCompared.add(join);
-         if (joinDefinition(left, join) !== joinDefinition(right, join)) {
-            return false;
-         }
+         const oursJoin = joinDefinition(left, join);
+         if (oursJoin.text !== joinDefinition(right, join).text) return false;
+         // What its condition reads by name is the extension's own field
+         // or join, which may be defined differently under the same text.
+         pending.push(...oursJoin.reads);
+         joins.push(...oursJoin.joins);
       }
    }
    return true;
@@ -3202,17 +3207,40 @@ export function sameComputedDefinition(
 
 /**
  * A join's whole definition as text, less where the source text wrote it,
- * or one marked unknown when `name` is no join of the source.
+ * or one marked unknown when `name` is no join of the source; with the
+ * source's computed fields (`reads`) and other joins (`joins`) it names
+ * anywhere in it, such as a condition's `j.k = key_dim`, which the caller
+ * compares by their own definitions. A name the joined source's own fields
+ * happen to share is compared too: at worst a reseed, never a wrong delta.
  */
 function joinDefinition(
    fields: ReadonlyMap<string, FieldLike>,
    name: string,
-): string {
+): { text: string; reads: string[]; joins: string[] } {
+   const reads: string[] = [];
+   const joins: string[] = [];
    const f = fields.get(name);
    if (f === undefined || f.join === undefined) {
-      return JSON.stringify({ unknown: name });
+      return { text: JSON.stringify({ unknown: name }), reads, joins };
    }
-   return JSON.stringify(locationless(f));
+   const walk = (node: unknown): void => {
+      if (Array.isArray(node)) {
+         node.forEach(walk);
+         return;
+      }
+      if (node === null || typeof node !== "object") return;
+      const n = node as Record<string, unknown>;
+      const path = n.node === "field" && Array.isArray(n.path) ? n.path : [];
+      const head = path[0];
+      if (typeof head === "string" && head !== name) {
+         const target = fields.get(head);
+         if (path.length === 1 && target?.e !== undefined) reads.push(head);
+         if (path.length > 1 && target?.join !== undefined) joins.push(head);
+      }
+      Object.values(n).forEach(walk);
+   };
+   walk(f);
+   return { text: JSON.stringify(locationless(f)), reads, joins };
 }
 
 /** `node` with every `at` and `location` left out, its keys in order. */

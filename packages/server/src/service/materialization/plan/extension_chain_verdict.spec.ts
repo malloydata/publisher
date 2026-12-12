@@ -588,6 +588,36 @@ source: same_join is p extend { dimension: big is amount > 1 }
    );
 
    it(
+      "reseeds when a computed key the join's condition reads is redefined",
+      async () => {
+         const { c } =
+            await packages.plan(`source: base is duckdb.sql("select 1 as id, 'a' as code, 2.0 as amount")
+source: dim is duckdb.sql("select 'a' as k, timestamp '2026-01-02' as ts") extend { primary_key: k }
+#(materialize) refresh="incremental" watermark="loaded_at" inline=["j"]
+source: p is base extend {
+  primary_key: id
+  dimension: key_dim is lower(code)
+  join_one: j is dim on j.k = key_dim
+  dimension: loaded_at is j.ts
+}
+#(materialize) refresh="incremental" watermark="loaded_at" inline=["j"]
+source: other_key is p extend {
+  rename: parent_key_dim is key_dim
+  dimension: key_dim is upper(code)
+}
+#(materialize) refresh="incremental" watermark="loaded_at" inline=["j"]
+source: same_key is p extend { dimension: big is amount > 1 }
+`);
+         const modes = modeOf(c);
+         expect([modes.get("other_key"), modes.get("same_key")]).toEqual([
+            REDEFINED,
+            DELTA,
+         ]);
+      },
+      { timeout: 60000 },
+   );
+
+   it(
       "keeps the generic warning when the extension does not store the watermark",
       async () => {
          // Without inline=, the extension's `loaded_at` reads a reference
