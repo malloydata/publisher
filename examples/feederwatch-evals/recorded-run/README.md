@@ -10,7 +10,7 @@ Two improve steps of the eval loop (`skills/eval-loop`) on the FeederWatch refer
 
 1. **Measure** the model on the 88-question set in `../quality/`.
 2. **Improve**: try one edit to the model, and let the keep rule decide.
-3. **A person steps in**: someone who knows the data fixes two answer keys and names three
+3. **A person steps in**: someone who knows the data fixes two goldens and names three
    things the model is missing.
 4. **Improve again**: one candidate with those three edits, decided by the keep rule.
 5. **Measure**: the same 88 questions with both kept edits.
@@ -24,9 +24,9 @@ This folder holds the history app (`feederwatch-optimization/`, downloaded by
 
 - The model: `examples/feederwatch`, served in watch mode so an edit reloads in place.
 - The set: `../quality`, 88 questions in two groups. The loop reads the 63 **working** questions
-  and may target them. It never reads the 25 **holdout** questions, their keys, or why they
-  failed: they show whether an edit carries over to questions nobody tuned against. Holdout keys
-  sit in a separate folder the conducting agent never opened, and a key audit checks that.
+  and may target them. It never reads the 25 **holdout** questions, their goldens, or why they
+  failed: they show whether an edit carries over to questions nobody tuned against. Holdout goldens
+  sit in a separate folder the conducting agent never opened, and a golden audit checks that.
 - Publisher 0.22.2, model server on ports 4911 and 4912, in both workflow runs. Data: the May 2024 files, seasons
   2020-21 to 2023-24, as local Parquet in DuckDB.
 - Retrieval was semantic: an embedding key was set, and a `get_context` call reported
@@ -54,7 +54,7 @@ species can have several codes: Mallard has a separate "Mallard (Domestic type)"
 Sparrow has four subspecies groups. So a filter on one code or one name misses part of the
 count.
 
-The set had changed by one repaired key since its last judge check (which judges every answer
+The set had changed by one repaired golden since its last judge check (which judges every answer
 three times, to see whether the judge agrees with itself). That check had changed 0 of 86 sure
 verdicts. Running it again would have passed the run's spending cap, so the candidate went
 ahead without it, and the reason is stored on the candidate.
@@ -95,15 +95,15 @@ number. It was VALID.
 | After, run a | 84 of 88 (89-98%) | 60 of 63 | 24 of 25 |
 | After, run b | 83 of 88 (87-98%) | 60 of 63 | 23 of 25 |
 
-The judge doubted the key of `woodpecker-share-2023` in both checks, so it was held for repair
+The judge doubted the golden of `woodpecker-share-2023` in both checks, so it was held for repair
 and left out of the keep rule.
 
 ## 3. A person steps in
 
-A person who knows the data read the results and decided two keys were wrong and three things
+A person who knows the data read the results and decided two goldens were wrong and three things
 were missing from the model.
 
-**Two key repairs.** Each new key was derived twice on the truth model, and once more by a fresh
+**Two golden repairs.** Each new golden was derived twice on the truth model, and once more by a fresh
 agent that saw only the question, the definition and the raw tables. All three agreed.
 
 - `states-count-2023`: 65 became **63**. A count of states and provinces counts only US and
@@ -119,7 +119,7 @@ of counting sites that reported cats, and a woodpecker field.
 
 ## 4. Improve again (workflow run `261210152943_6f55a8`)
 
-A new workflow run first measured the step-2 model again under the repaired keys. Its check was
+A new workflow run first measured the step-2 model again under the repaired goldens. Its check was
 VALID: run a 84 of 88 (89-98%; working 60 of 63, holdout 24 of 25), run b 83 of 88 (87-98%;
 working 59 of 63, holdout 24 of 25). Both repaired questions already passed both runs. Still
 failing: `sites-with-cats-2023`, `top-seasons-sites-2016` and `sites-all-time`. Diagnose put the
@@ -171,13 +171,13 @@ The candidate's own check is all 88 questions with both kept edits. It was VALID
 | After, run a | 87 of 88 (94-100%) | 62 of 63 | 25 of 25 |
 | After, run b | 86 of 88 (92-99%) | 61 of 63 | 25 of 25 |
 
-The step-4 baseline scores the step-2 model under the repaired keys, so it is the fair "before"
+The step-4 baseline scores the step-2 model under the repaired goldens, so it is the fair "before"
 for step 4. The holdout went from 24 to 25 of 25 in both runs. The loop never read those
 questions, so that is the honest sign the edits carry over.
 
 Both edits stay in the eval repository's branch for a person to publish; `examples/feederwatch`
-here is unchanged. The key audit read the conducting agent's whole transcript at each decision
-and at the end of both workflow runs, and found 0 reads of a held-out key.
+here is unchanged. The golden audit read the conducting agent's whole transcript at each decision
+and at the end of both workflow runs, and found 0 reads of a held-out golden.
 
 **One fix along the way.** In step 4 the keep rule's first reruns of the base model were wrong.
 R wrote the base files into a folder inside the model folder, so those three reruns answered
@@ -237,8 +237,8 @@ What it changes, each in `rows/<table>/1797000000000001__hand_corrections.csv`:
 - **11 holdout questions showed as working.** Their newest case row was a hand-made resplit of
   2026-12-09 that put all 40 first questions in the working group. The content the runs measured
   is added as revision 3 of each (12 rows, one of them `top-species-birds-2023`).
-- **38 questions had no answer key, or the wrong one.** The 35 new questions had no `golden` row,
-  and three keys repaired in an earlier run (`top-species-birds-2023`,
+- **38 questions had no golden, or the wrong one.** The 35 new questions had no `golden` row,
+  and three goldens repaired in an earlier run (`top-species-birds-2023`,
   `top-species-checklists-2023`, `widespread-species-2023`) showed at revision 1, not the
   revision 2 their answers were scored against. 38 golden rows are added.
 - **Three base reruns showed twice.** Steps 10 to 12 of run `261210152943_6f55a8` are the reruns
@@ -247,11 +247,11 @@ What it changes, each in `rows/<table>/1797000000000001__hand_corrections.csv`:
 
 Not corrected, because no file here says what the right value is:
 
-- `mallard-2022`'s first key (revision 1) is gone; only the repaired revision 2 is shown. It is in
+- `mallard-2022`'s first golden (revision 1) is gone; only the repaired revision 2 is shown. It is in
   git history (commit 40456dad1).
 - Six keep-rule rows name `261209191328_67b9e8_c2`, a candidate of an earlier run the trim
   dropped, as an earlier mover of a question.
-- `../quality/cases.jsonl` still holds the old keys of `states-count-2023` (65) and
+- `../quality/cases.jsonl` still holds the old goldens of `states-count-2023` (65) and
   `woodpecker-share-2023` ("cannot be answered"); the recording holds the repairs (63, about 5.7%).
 - `states-count-2023` still names `state_count` as the field its answer needs, and the repaired
   `woodpecker-share-2023` names none, so search is not scored for it.

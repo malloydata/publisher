@@ -1,6 +1,6 @@
 # storefront-tour
 
-Twelve natural-language questions over the bundled `storefront` package, with
+Fifteen natural-language questions over the bundled `storefront` package, with
 verified goldens, as a worked example of the eval loop (`skill:eval-loop`).
 Run it to see what an evaluation produces: a score, retrieval recall, a
 diagnosis of each failure, and a servable report.
@@ -28,10 +28,14 @@ test.
 
 ## Some of these SHOULD fail
 
-A perfect score here would mean the set was not worth running. Three questions
-ask for business knowledge that `storefront.malloy` does not encode, and
-against the bundled model they are expected to come back wrong. That is the
-measurement, not a defect in the model and not a bug in the set.
+A perfect score here would mean the set was not worth running. Questions here
+fail for two different reasons. Some ask for a definition the model does not
+have. Others use a word the model does not, so search cannot find the field
+that answers them, though the field is there.
+
+Three questions ask for business knowledge that `storefront.malloy` does not
+encode, and against the bundled model they are expected to come back wrong.
+That is the measurement, not a defect in the model and not a bug in the set.
 
 **Do not fix the model to make them pass.** The eval exists to show the gap
 between what the business means and what the model says. Closing it by hand
@@ -73,6 +77,23 @@ leads under more than one measure. Picking one measure, even a stated one, is a
 near match. The key lists who leads under each measure, including customer 395
 on spend without cancelled and returned lines.
 
+### Three words search does not know
+
+Three questions, tagged `search-miss`, name a field with a word a store's
+analyst would use and the model does not. Without an embedding key, search
+matches words, so `get_context` does not return the field for those words.
+Each case stores the searches a careful agent would send. Sending them again
+is free: no answerer, no judge. `eval.py replay` does it (step 2 below), and
+in an improve run `R measure --search` does it with the searches the answerer
+really sent. Both report the three as missed.
+
+Each is fixed by a description edit alone. Finding that edit is the exercise.
+Check again after it: the question should now be found, and no other question
+should lose its field. `R measure --search` also misses one of the first
+twelve, top customer by spend, for the same kind of reason.
+
+Do not fix these by hand before a run either. The miss is the measurement.
+
 ### One wrong doc, left wrong on purpose
 
 `storefront.malloy` documents its `customers` source as "People who have placed
@@ -84,7 +105,7 @@ fixed, if you decide to fix it.
 
 ### What is expected, and not a defect
 
-- `verify` prints `ok=11  skipped=1`, then 19 "rubric figures to review" and
+- `verify` prints `ok=14  skipped=1`, then 27 "rubric figures to review" and
   2 "other review items" on `best-customers`. Both lists are prompts to read a
   rubric against its rows, not failures; the figures are the tolerance band
   each rubric accepts and the wrong answers it names.
@@ -92,6 +113,9 @@ fixed, if you decide to fix it.
   against the model text, and reports that `signup_date` and `retail_price`
   appear nowhere in it. They are columns the sources expose implicitly from the
   parquet, invisible to a grep of the `.malloy`, and both cases pass.
+- `check_findable.py` reports that the stored searches of the three
+  `search-miss` questions do not find their own fields. That is the miss they
+  exist to show.
 - `check_coverage.py` marks `signup-cohort-2025` and `avg-discount` as not
   answerable, for the same reason: it judges from the model text. This drags
   reported coverage down by two and is a limitation of the coverage check, not
@@ -146,7 +170,16 @@ run rather than spending on a drifted key.
 python3 $EVAL verify --set $SET
 ```
 
-**3. Run the arm.** About $3 for twelve cases with sonnet answering and
+To see the search misses, also free, send each case's stored searches again:
+
+```bash
+python3 $EVAL replay --set $SET --label replay-01
+```
+
+It scores the six cases that store searches, and prints recall by tag:
+`search-miss` is the low one.
+
+**3. Run the arm.** About $3 for the first twelve cases with sonnet answering and
 judging. It first measures **coverage** -- whether the model can express an
 answer to each question at all, read from the model with no answerer and no
 warehouse -- because a question the model cannot express was never winnable,
@@ -177,13 +210,16 @@ the case matrix, and the report of aggregate tables.
 python3 $EVAL package --set $SET --label baseline-01
 ```
 
-On the bundled model a run scores about 8 of 12, with best customers a near
-match unless the agent says "best" is not modeled. Summer sales and customer
+On the bundled model a run scored about 8 of the first 12, with best customers
+a near match unless the agent says "best" is not modeled. Summer sales and customer
 count fail, as the section above says they should. Top customer by spend failed
 or came close in all three runs so far, and it is not one of the designed gaps:
 the package's conventions guide warns that `total_sales` includes cancelled and
 returned lines, and the agent carries that filter into a question that asks for
 total spend. That is a real finding about the guide, so the key stays strict.
+It is also partly a search miss: search does not lead from "spend" to the
+revenue measure. The three `search-miss` questions have not been through a
+paid run yet.
 Answers vary between runs, so run the arm twice before reading a score.
 
 Then write the run up per `skill:eval-report`. It is your report on your run;
