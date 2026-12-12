@@ -38,16 +38,18 @@ last sample, each with a golden a separate agent derives.
    - picks up to `--n` (20 by default, `SAMPLE_SIZE`): the questions asked by
      the most users first, then a seeded random draw from the rest.
 5. **Review the pick** (your judgement; the rules above misfile some texts).
-   Read `<logs>/candidates.jsonl` and `summary.json` (questions only, no
-   goldens). `summary.json` gives only counts per kind set aside, and
-   `covered.jsonl` only the qid each covered group matched: no file holds the
-   set-aside or covered texts. To find them, read `<logs>/questions.json`. No
-   command adds a question back. Edit the pick by hand:
+   Read `<logs>/candidates.jsonl`, `set_aside.jsonl` (each text left out, and
+   why: its kind, `own`, or `not_sampled`) and `summary.json` (questions
+   only, no goldens). `covered.jsonl` holds only the qid each covered group
+   matched; its texts are in `<logs>/questions.json`. Then:
    - delete the line of a candidate that is plainly not a question about the
      data;
-   - add back a real question the rules set aside, or a covered match that is
-     not the stored question, as a line of its own:
-     `{"question": "<the text as asked>", "asks": <n>, "users": <n>}`.
+   - add back a real question the rules set aside: `python3
+     <eval-loop>/scripts/sample_logs.py add-back --set <set> --question
+     "<the text as set_aside.jsonl holds it>"`;
+   - add back a covered match that is not the stored question by hand, as a
+     line of its own: `{"question": "<the text as asked>", "asks": <n>,
+     "users": <n>}`.
    Note each change and why.
 6. `R sample-logs keys`. A separate agent derives each golden on the truth
    model (eval.toml `[truth]` names where it is served), never on the
