@@ -27,6 +27,7 @@ import { loadGateText, refusalCodeOf } from "./plan/load_gate_text";
 import { DUCKLAKE_DATA_INLINING_ON } from "../dialects/ducklake_inlining";
 import { CronEvaluator } from "./run/cron_evaluator";
 import type { Binding } from "./domain/binding";
+import type { PlannedExtract } from "./domain/extract_generation";
 import {
    INCREMENTAL_CHECK_FAILED_CODE,
    INCREMENTAL_LATE_ROWS_CODE,
@@ -700,6 +701,40 @@ export function asOfBuildWarnings(
             `or persist a finer source that keeps the time column and filter ` +
             `it at query time.`,
       };
+   });
+}
+
+/** The code on the warning for an extract refused at load. */
+export const EXTRACT_REFUSED_WARNING_CODE = "extract-refused";
+
+/**
+ * One warning per planned extract refused at load (`PlannedExtract.refusal`:
+ * a column its origin's type cannot be mapped, an origin that cannot
+ * describe it, an upstream refused): `/status` and the build plan say so,
+ * and a publish's answer says so here. `reason` is the refusal's code in
+ * snake_case; the message carries the code and the refusal's own message,
+ * which names the column and its type when one is the cause.
+ */
+export function extractRefusalWarnings(
+   extracts: readonly PlannedExtract[],
+): ApiPackageWarning[] {
+   return extracts.flatMap((e): ApiPackageWarning[] => {
+      const refusal = e.refusal;
+      if (!refusal) return [];
+      const why = refusal.why ? ` (${refusal.why})` : "";
+      return [
+         {
+            model: e.modelPath,
+            subject: e.label ?? e.queryName,
+            code: EXTRACT_REFUSED_WARNING_CODE,
+            reason: refusal.code.replaceAll("-", "_"),
+            severity: "warn",
+            message:
+               `${e.modelPath}:${e.line + 1}: [${EXTRACT_REFUSED_WARNING_CODE}] ` +
+               `${e.label ?? e.queryName} (into="${e.target}") is refused at load: ` +
+               `${refusal.code}: ${refusal.message}${why}`,
+         },
+      ];
    });
 }
 

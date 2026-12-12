@@ -1113,6 +1113,7 @@ export class PackageMaterialization {
          ...nearMisses,
          ...this.persistRefusalWarnings(),
          ...this.asOfBuildWarnings(),
+         ...this.extractRefusalWarnings(),
          // One verdict pass: unreachable, and the deployment facts.
          ...this.verdictWarnings(),
       ];
@@ -1120,6 +1121,21 @@ export class PackageMaterialization {
 
    annotationFindingWarnings(): ApiPackageWarning[] {
       return warnings.annotationFindingWarnings(this.plan.annotationFindings);
+   }
+
+   /**
+    * One `extract-refused` warning per planned extract refused at load;
+    * none while the extract plan is still being made (it is the plan's to
+    * say, once made).
+    */
+   private extractRefusalWarnings(): ApiPackageWarning[] {
+      let extracts: readonly PlannedExtract[];
+      try {
+         extracts = this.plan.extractPlan;
+      } catch {
+         return [];
+      }
+      return warnings.extractRefusalWarnings(extracts);
    }
 
    /** The refusal warnings a planner's finding made (see annotationFindingWarnings). */

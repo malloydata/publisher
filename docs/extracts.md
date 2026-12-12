@@ -1354,6 +1354,17 @@ holds what the extract needs (a published version, which a reload answers unchan
 when the server restarts). One whose origin could not be described, unreachable or incompatible,
 does not wait for a reload: it is built once the origin answers.
 
+**Each extract refused at load is a package warning.** An extract whose plan entry carries a
+`refusal` (refused alone by its origin's state, its describe, or an upstream the plan refused) is
+also listed in the package's `warnings`, which a publish, its dry run and a reload answer with:
+code `extract-refused`, severity `warn`, `model` its file, `subject` its query (a view as `s.v`),
+`reason` the refusal's code in snake_case (`extract_type_unmapped`), and the message
+`<file>:<line>: [extract-refused] <q> (into="<target>") is refused at load: <code>: <message>`,
+whose message names the column and its type when one is the cause (`orders.geo is GEOGRAPHY on
+bq; no DuckDB type holds it exactly`). One whose bound generation outlasts the finding keeps serving
+it, and carries this warning beside the one naming its finding, since the plan refuses its next
+build.
+
 An extract's address is computed from its text and its connections' dataset identities, and a
 connection's dataset identity is read from the environment's configuration of it, never from the
 connection opened or from an answer of its origin. So an origin that is down still leaves the

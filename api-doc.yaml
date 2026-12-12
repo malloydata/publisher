@@ -7798,6 +7798,15 @@ components:
             first model binding it, `subject` the source, the message
             naming the columns and which applies; `warn`; see
             docs/materialization.md).
+            `extract-refused`: an `#(extract)` refused at load, its build
+            plan entry carrying a `refusal` (a column whose type no DuckDB
+            type holds, an origin that cannot describe it, an upstream the
+            plan refused); the message names its file and line, its
+            target, and the refusal's code and message, which names the
+            column and its type when one is the cause (one per extract,
+            `model` its file, `subject` its query, a view as `s.v`;
+            `reason` the refusal's code in snake_case, such as
+            `extract_type_unmapped`; `warn`; see docs/extracts.md).
             `entities-…` (`entities-parameterized-source`,
             `entities-multiple-required-filters`,
             `entities-required-filter-missing-dimension`,
@@ -7820,7 +7829,8 @@ components:
             `model-recompile-failed`; the `UnreadReason` on
             `database-table-unreadable`; the kept table's reason on
             `table-kept`; the serve verdict's reason on a
-            `materialization-*` verdict warning; the rule a cell breaks on
+            `materialization-*` verdict warning; the refusal's code, in
+            snake_case, on `extract-refused`; the rule a cell breaks on
             `malloynb-cell-refused` (`off_surface`, `caller_annotation`,
             `required_filter`, `restricted_mode`, `compile_error`). Always snake_case. An open
             string; absent on a finding that has none.

@@ -36,6 +36,7 @@ import {
 } from "./extract_binding";
 import { extractTextDigest } from "./extract_scan";
 import { generatedTableName } from "./storage_rewrite";
+import { extractRefusalWarnings } from "../materialization/package_warnings";
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "storage-rewrite-bind-"));
 const lake = path.join(tmp, "data") + "/";
@@ -2064,5 +2065,55 @@ source: gone is f58_gone extend { }
             "aggregate: n is count()",
          ),
       ).toBe("409 EXTRACT_REFUSED");
+   });
+});
+
+describe("an extract refused at load, on the package's warnings", () => {
+   it("R3-C-03: warns extract-refused once per refused extract, carrying its code and its message naming the column and type", async () => {
+      const geography = describing({
+         findings: [
+            {
+               code: "extract-type-unmapped",
+               severity: "error",
+               location: { column: "geo" },
+               message:
+                  "r3_geo.geo is GEOGRAPHY on pg; no DuckDB type holds it exactly",
+               why: "why",
+               fix: [],
+            },
+         ],
+      });
+      const binder = binderFor(
+         {
+            "m.malloy": `#(extract) into="credible.r3_ok"
+query: r3_ok is pg.table('main.src_orders_r') -> { select: id }
+
+#(extract) into="credible.r3_geo"
+query: r3_geo is pg.table('main.src_orders_r') -> { select: id, geo is name }
+`,
+         },
+         {
+            describe: async (connection, query, options) => {
+               const name = (
+                  options?.target as { queryName: string } | undefined
+               )?.queryName;
+               return name === "r3_geo"
+                  ? geography(connection, query, options)
+                  : describing()(connection, query, options);
+            },
+         },
+      );
+      await binder.adopt(await binder.scan());
+      expect(extractRefusalWarnings(await binder.planExtracts())).toEqual([
+         {
+            model: "m.malloy",
+            subject: "r3_geo",
+            code: "extract-refused",
+            reason: "extract_type_unmapped",
+            severity: "warn",
+            message:
+               'm.malloy:5: [extract-refused] r3_geo (into="credible.r3_geo") is refused at load: extract-type-unmapped: r3_geo.geo is GEOGRAPHY on pg; no DuckDB type holds it exactly',
+         },
+      ]);
    });
 });
