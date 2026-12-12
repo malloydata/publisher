@@ -2316,7 +2316,9 @@ function assertPairLeafKeysOfParent(
  *  - the plan proved its compile over the base's table builds the planned
  *    table (over_stored_proof.ts), and recorded it (`overStoredBase`).
  *
- * Records the base as what the rollup read, for its freshness anchor.
+ * Each of these holds for every base table its compile re-roots (a base
+ * that joins several stored sources reads each one's). Records them as what
+ * the rollup read, for its freshness anchor.
  */
 async function overStoredBaseSource(
    run: InstructedRun,
@@ -2328,14 +2330,63 @@ async function overStoredBaseSource(
    const { compiled } = run;
    const table = compiled.tables[persistSource.sourceID];
    if (table?.kind !== "rollup" || !table.overStoredBase) return undefined;
-   // The table it reads: its base's, that of the `#(materialize)` source its
-   // base extends, which its compile re-roots, or that of the `#@ persist`
-   // source a base that only inherits it is a chain over (its upstream).
-   const baseID =
-      table.overStoredBase.rerootedSourceID ??
-      table.overStoredBase.upstreamSourceIDs?.[0] ??
-      table.rollup.baseSourceID;
-   const base = baseID === undefined ? undefined : compiled.tables[baseID];
+   // The tables it reads: its base's, those of the `#(materialize)` sources
+   // its base extends or joins, which its compile re-roots, or that of the
+   // `#@ persist` source a base that only inherits it is a chain over (its
+   // upstream).
+   const over = table.overStoredBase;
+   const rerooted = over.rerootedSourceID
+      ? [
+           over.rerootedSourceID,
+           ...(over.alsoOver ?? []).map((b) => b.rerootedSourceID),
+        ]
+      : undefined;
+   const fallback = over.upstreamSourceIDs?.[0] ?? table.rollup.baseSourceID;
+   const baseIDs = rerooted ?? (fallback === undefined ? [] : [fallback]);
+   if (baseIDs.length === 0) return undefined;
+   const addresses: string[] = [];
+   for (const baseID of baseIDs) {
+      const address = await readableRollupBase(
+         run,
+         persistSource,
+         gated,
+         connection,
+         baseID,
+      );
+      // The plan built it over this base's table: one this run cannot
+      // address (withheld, or no stored table) refuses the rollup, never a
+      // build from the warehouse.
+      if (address === undefined) {
+         throw refusedRollupBase(
+            persistSource.name,
+            compiled.tables[baseID]?.source.name ??
+               parseSourceID(baseID)?.name ??
+               baseID,
+            "its table has no address this run can read",
+         );
+      }
+      addresses.push(address);
+   }
+   (run.readFrom ??= new Map()).set(gated.sourceEntityId, addresses);
+   return over.source;
+}
+
+/**
+ * The address of the table `baseID`, one upstream a rollup over stored
+ * tables reads ({@link overStoredBaseSource}), once it qualifies; throws
+ * when the table cannot be read, and undefined when `baseID` is no table.
+ */
+async function readableRollupBase(
+   run: InstructedRun,
+   persistSource: PersistSource,
+   gated: Pick<GatedSource, "instruction" | "sourceEntityId">,
+   connection: MalloyConnection,
+   baseID: string,
+): Promise<string | undefined> {
+   const { compiled } = run;
+   const table = compiled.tables[persistSource.sourceID];
+   if (table?.kind !== "rollup") return undefined;
+   const base = compiled.tables[baseID];
    if (!base || (base.kind !== "persist" && base.kind !== "materialize")) {
       return undefined;
    }
@@ -2343,7 +2394,7 @@ async function overStoredBaseSource(
    try {
       baseAddress = plannedAddressOf(
          compiled,
-         baseID!,
+         baseID,
          base.source,
          base.target,
       );
@@ -2389,8 +2440,7 @@ async function overStoredBaseSource(
          [baseAddress],
       );
    }
-   (run.readFrom ??= new Map()).set(gated.sourceEntityId, [baseAddress]);
-   return table.overStoredBase.source;
+   return baseAddress;
 }
 
 /**

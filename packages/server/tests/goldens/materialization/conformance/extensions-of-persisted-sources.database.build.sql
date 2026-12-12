@@ -30,7 +30,6 @@ ORDER BY 4 desc NULLS LAST
 -- generated files
 
 -- ==== <pkg>/m.malloy
-##! experimental.persistence
 ##! experimental { persistence }
 import "raw.malloy"
 
@@ -54,5 +53,9 @@ source: ext2_rollup is ext2 -> {
   aggregate: g is grand
 }
 
+-- ==== <pkg>/m.malloy.materialize.malloy
+##! experimental.persistence
+import { base_daily__mat__base is base_daily } from 'm.malloy'
+
 #@ persist name="base_daily"
-source: base_daily__persist is base_daily
+source: base_daily__mat is base_daily__mat__base

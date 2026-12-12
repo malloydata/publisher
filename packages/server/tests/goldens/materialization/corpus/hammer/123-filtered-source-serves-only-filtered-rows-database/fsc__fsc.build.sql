@@ -14,7 +14,6 @@ SELECT order_id, amount FROM public.fsc_orders
 
 -- ==== <hammer>/fsc/fsc.malloy
 ##! experimental.persistence
-##! experimental.persistence
 
 source: raw is orders_pg.sql('SELECT order_id, amount FROM public.fsc_orders')
 
@@ -23,5 +22,9 @@ source: high_value is raw extend {
   where: amount >= 100
 }
 
+-- ==== <hammer>/fsc/fsc.malloy.materialize.malloy
+##! experimental.persistence
+import { high_value__mat__base is high_value } from 'fsc.malloy'
+
 #@ persist name="fsc_high_value"
-source: high_value__persist is high_value
+source: high_value__mat is high_value__mat__base

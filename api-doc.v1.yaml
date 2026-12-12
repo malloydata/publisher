@@ -7835,8 +7835,15 @@ components:
               enum:
                 - reused
               description: "For a source that reads another persisted source: `reused`, every persisted upstream was read from its
-                materialized table, so the rows are consistent with those snapshots. A build never recomputes an upstream
-                from its definition; one that would is refused. Absent for a source that reads no persisted upstream."
+                materialized table, so the rows are consistent with those snapshots. A chained build (an extension with its
+                own table) never recomputes an upstream it reads through a named source; one that would is refused. A
+                query-shaped source over a `#(materialize)` source is not a chained build: it is built from the
+                warehouse, carries no `upstreamReuse`, and its rows can differ from that source's snapshot. Neither is an
+                extension whose walk to its nearest stored ancestor first passes a source that opts out with `#@ -persist`:
+                it is built from the warehouse. A query-shaped source that refines a
+                `#@ persist` or `#(materialize)` source inline in its own statement names no source over it, so it is
+                built from the warehouse and its rows can differ from that source's snapshot. Absent for a source that
+                reads no persisted upstream."
             dataAsOf:
               type: string
               format: date-time
@@ -8276,8 +8283,9 @@ components:
         - view
         - query
         - rollup
-      description: "What declared a stored source: `persist`, a source the modeler persists with `#@ persist`; `materialize`,
-        a source carrying `#(materialize)`; `view` or `query`, a persisted view or named query; or `rollup`, a rollup the
+      description: "What declared a stored source: `persist`, not produced for a source since 0.25.0, which reads `#@ persist`
+        on a source as `#(materialize)` (it remains for a query-shaped-source extract, below); `materialize`, a source
+        carrying `#(materialize)` or `#@ persist`; `view` or `query`, a persisted view or named query; or `rollup`, a rollup the
         server synthesized from `#(rollup)` annotations. An extract's entry reports
         its target's kind: `query` for a named query, `view` for a view, and `persist` for a query-shaped source, so
         `persist` also marks a query-shaped-source extract (`ExtractPlan` says which entry is an extract). v0 reports this
@@ -8367,9 +8375,12 @@ components:
           type: string
         kind:
           $ref: "#/components/schemas/StoredKind"
-          description: "What declared the source: `persist`, the modeler's `#@ persist` on it; `materialize`, a
-            `#(materialize)` on it; `view` or `query`, a persisted view or named query; or `rollup`, a rollup the server
-            synthesized from `#(rollup)` annotations on `rollup.baseSourceName`'s measures; all build alike."
+          description: "What declared the source: `materialize`, a `#(materialize)` or `#@ persist` on it (a source's
+            `#@ persist` is read as `#(materialize)` since 0.25.0); `view` or `query`, a persisted view or named query;
+            `rollup`, a rollup the server synthesized from `#(rollup)` annotations on `rollup.baseSourceName`'s measures;
+            or `persist`, a query-shaped-source extract (see `StoredKind`). All but an extract build alike; an extract
+            builds into its destination under an extract generation (`ExtractPlan`), never under a stored source's
+            instructions."
         tableName:
           type: string
           description: The table name the annotation's `name=` declares, as written (it may carry a dialect container path such as
@@ -8391,8 +8402,9 @@ components:
           default: false
           description: "True when the source's stored relation reads the current time (`now`, or a relative time filter
             string such as `f'last 7 days'`), so its table holds the rows as of its build and its answers are as of that
-            build (a `#@ persist` source, a persisted view or a persisted named query; the version carries a
-            `persist-reads-current-time` warning for it). Unchanged SQL does not mean unchanged rows, so such a table is
+            build (a `#(materialize)` or `#@ persist` source, or a view or named query declared with `#(materialize)`,
+            whose version carries a `materialize-reads-current-time` warning for it; or a view or named query declared
+            with a bare `#@ persist`, which carries `persist-reads-current-time`). Unchanged SQL does not mean unchanged rows, so such a table is
             rebuilt on every run: a host that reuses a ready table by `sourceEntityId` must not reuse this one, and a
             run never carries it forward. As v0's field of the same name."
       description: One persisted source's build plan, the value of `BuildPlan.sources` under its `sourceEntityId`.
@@ -8588,8 +8600,8 @@ components:
         code:
           type: string
           description: "A stable kebab-case name of the check that made the problem (for example `field-not-found`,
-            `report-layout-unknown`, `persist-reads-current-time` on a stored source served as of its build (see
-            `BuildPlanEntry.asOfBuild`), or `render-tag` on every render-tag finding; every report finding has a
+            `report-layout-unknown`, `materialize-reads-current-time` or `persist-reads-current-time` on a stored relation served as of its
+            build, by the spelling that declared it (see `BuildPlanEntry.asOfBuild`), or `render-tag` on every render-tag finding; every report finding has a
             `report-…` code of its own). Absent when the check names none. The set is open: treat a code you do
             not know as a problem like any other."
         modelPath:
@@ -9265,7 +9277,10 @@ components:
             `#@` line spans more than one line), `BUILD_NAME_COLLISION` (its generated build source's name is taken),
             `RUN_TARGET_UNSUPPORTED` (its source is declared in another file or cannot be read), `NESTED_RESULT` (a
             result that nests), `NO_STORED_COLUMNS` (nothing to store) and `GENERATED_BUILD_FAILED` (its build does
-            not compile on its own). A `#(materialize)` source: `INHERITED_PERSIST` (it inherits `#@ persist`),
+            not compile on its own). A `#(materialize)` source: `INHERITED_PERSIST` (whether its own statement or a source it is built on
+            wrote its `#@ persist` cannot be told; a source that only inherits `#@ persist` is planned as an ordinary
+            extension, and `#(materialize)` on it gives it a table over its base's, unless it inherits a given-reading
+            `where:` from its base, which is refused as `INHERITED_WHERE_WITH_GIVEN`),
             `INLINE_UNSUPPORTED` (an `inline=` join or pair-table layout the build cannot store), `NO_STORED_COLUMNS`,
             `TIME_ZONE` (the source sets its own time zone, which its stored columns cannot follow) and
             `GENERATED_BUILD_FAILED`. A rollup: `HIDDEN_FIELD` (a measure or grain dimension the published surface
@@ -10282,11 +10297,11 @@ components:
       properties:
         kind:
           type: string
-          enum: [persist, materialize, extract]
+          enum: [materialize, extract]
           description: >-
-            What the source is stored as. `persist` for a `BuildPlanEntry`
-            with `kind: persist` (`#@ persist`), `materialize` for one with
-            `kind: materialize` (`#(materialize)`), and `extract` for a
+            What the source is stored as. `materialize` for a
+            `BuildPlanEntry` with `kind: materialize` (`#(materialize)`, and
+            `#@ persist` on a source, its synonym), and `extract` for a
             query-shaped source annotated `#(extract) into=` (its entry
             carries `extract`). `extract` also for two sources the plan
             refuses but never answers from the warehouse: an extract refused

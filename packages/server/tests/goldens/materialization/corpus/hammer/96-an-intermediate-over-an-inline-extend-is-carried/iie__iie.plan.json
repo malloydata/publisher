@@ -4,30 +4,30 @@
       {
         "code": "deprecated-persist-keys",
         "key": "name",
-        "message": "#@ persist source \"daily\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written. This will fail the load in a future release",
+        "message": "#@ persist source \"daily\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. This will fail the load in a future release",
         "model": "iie.malloy",
         "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"iie_daily\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "rewrite": "write `#(materialize) name=\"iie_daily\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
         "route": "@",
         "subject": "daily"
       },
       {
         "code": "deprecated-persist-keys",
         "key": "name",
-        "message": "#@ persist source \"regions_kept\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written. This will fail the load in a future release",
+        "message": "#@ persist source \"regions_kept\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. This will fail the load in a future release",
         "model": "iie.malloy",
         "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"iie_regions_t\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "rewrite": "write `#(materialize) name=\"iie_regions_t\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
         "route": "@",
         "subject": "regions_kept"
       },
       {
         "code": "deprecated-persist-keys",
         "key": "name",
-        "message": "#@ persist source \"rollup\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written. This will fail the load in a future release",
+        "message": "#@ persist source \"rollup\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. This will fail the load in a future release",
         "model": "iie.malloy",
         "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"iie_rollup\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "rewrite": "write `#(materialize) name=\"iie_rollup\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
         "route": "@",
         "subject": "rollup"
       }
@@ -38,10 +38,7 @@
         "dependsOn": {
           "daily@<hammer>/iie/iie.malloy": [],
           "regions_kept@<hammer>/iie/iie.malloy": [],
-          "rollup@<hammer>/iie/iie.malloy": [
-            "daily@<hammer>/iie/iie.malloy",
-            "regions_kept@<hammer>/iie/iie.malloy"
-          ]
+          "rollup@<hammer>/iie/iie.malloy": []
         },
         "order": [
           "daily@<hammer>/iie/iie.malloy",
@@ -51,11 +48,108 @@
       }
     ],
     "kinds": {
-      "daily@<hammer>/iie/iie.malloy": "persist",
-      "regions_kept@<hammer>/iie/iie.malloy": "persist",
-      "rollup@<hammer>/iie/iie.malloy": "persist"
+      "daily@<hammer>/iie/iie.malloy": "materialize",
+      "regions_kept@<hammer>/iie/iie.malloy": "materialize",
+      "rollup@<hammer>/iie/iie.malloy": "materialize"
     },
-    "materializePlans": {},
+    "materializePlans": {
+      "daily@<hammer>/iie/iie.malloy": {
+        "buildSourceName": "daily__mat",
+        "columns": [
+          {
+            "column": "region_id",
+            "computed": false,
+            "dimension": "region_id"
+          },
+          {
+            "column": "total",
+            "computed": false,
+            "dimension": "total"
+          }
+        ],
+        "persist": {
+          "name": "iie_daily"
+        },
+        "persistSynonym": true,
+        "sourceID": "daily@<hammer>/iie/iie.malloy",
+        "sourceName": "daily",
+        "storedColumns": [
+          {
+            "name": "region_id",
+            "type": "DOUBLE"
+          },
+          {
+            "name": "total",
+            "type": "DOUBLE"
+          }
+        ],
+        "zoneFreeRows": true
+      },
+      "regions_kept@<hammer>/iie/iie.malloy": {
+        "buildSourceName": "regions_kept__mat",
+        "columns": [
+          {
+            "column": "region",
+            "computed": false,
+            "dimension": "region"
+          },
+          {
+            "column": "region_id",
+            "computed": false,
+            "dimension": "region_id"
+          }
+        ],
+        "persist": {
+          "name": "iie_regions_t"
+        },
+        "persistSynonym": true,
+        "sourceID": "regions_kept@<hammer>/iie/iie.malloy",
+        "sourceName": "regions_kept",
+        "storedColumns": [
+          {
+            "name": "region",
+            "type": "VARCHAR"
+          },
+          {
+            "name": "region_id",
+            "type": "DOUBLE"
+          }
+        ],
+        "zoneFreeRows": true
+      },
+      "rollup@<hammer>/iie/iie.malloy": {
+        "buildSourceName": "rollup__mat",
+        "columns": [
+          {
+            "column": "region",
+            "computed": false,
+            "dimension": "region"
+          },
+          {
+            "column": "grand_total",
+            "computed": false,
+            "dimension": "grand_total"
+          }
+        ],
+        "persist": {
+          "name": "iie_rollup"
+        },
+        "persistSynonym": true,
+        "sourceID": "rollup@<hammer>/iie/iie.malloy",
+        "sourceName": "rollup",
+        "storedColumns": [
+          {
+            "name": "region",
+            "type": "VARCHAR"
+          },
+          {
+            "name": "grand_total",
+            "type": "DOUBLE"
+          }
+        ],
+        "zoneFreeRows": true
+      }
+    },
     "rollupPlans": {},
     "sourceGateOutcomes": {
       "daily@<hammer>/iie/iie.malloy": {
@@ -93,10 +187,7 @@
               "sourceID": "regions_kept@<hammer>/iie/iie.malloy"
             },
             {
-              "dependsOn": [
-                "daily@<hammer>/iie/iie.malloy",
-                "regions_kept@<hammer>/iie/iie.malloy"
-              ],
+              "dependsOn": [],
               "sourceID": "rollup@<hammer>/iie/iie.malloy"
             }
           ]
@@ -126,7 +217,7 @@
         "freshness": null,
         "modelPath": "iie.malloy",
         "name": "daily",
-        "origin": "persist",
+        "origin": "materialize",
         "preaggregate": null,
         "queryMetadata": null,
         "reads": [
@@ -159,7 +250,7 @@
         "freshness": null,
         "modelPath": "iie.malloy",
         "name": "regions_kept",
-        "origin": "persist",
+        "origin": "materialize",
         "preaggregate": null,
         "queryMetadata": null,
         "reads": [
@@ -192,7 +283,7 @@
         "freshness": null,
         "modelPath": "iie.malloy",
         "name": "rollup",
-        "origin": "persist",
+        "origin": "materialize",
         "preaggregate": null,
         "queryMetadata": null,
         "reads": [
