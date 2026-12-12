@@ -9,11 +9,12 @@ one of the checks below, which read only the comparison:
 
   aimed_gained  every item the candidate aimed at moved `gained`. With no
                 aimed items, the `otherwise` total check applies instead.
-  aimed_scores  no aimed item's score fell, and at least one rose. It reads
-                scores, not statuses: an aimed item that needs a second
-                field the candidate did not address keeps its status and
-                does not block a real gain. With no aimed items, the
-                `otherwise` total check applies instead.
+  aimed_scores  no aimed item moved `lost`, and at least one moved `gained`.
+                An aimed item that stays the same (it needs a second field
+                the candidate did not address) does not block a real gain.
+                How an item moved is Compare's: its status first, then its
+                score. With no aimed items, the `otherwise` total check
+                applies instead.
   no_move       no item moved from a status in `from` to one in `to`.
   total         a total compared base to candidate: `rose` (higher) or
                 `held` (not lower).
@@ -113,18 +114,17 @@ def evaluate(cond: dict[str, Any], c: values.Comparison, aims: list[str]) -> tup
             return ok, f"no aimed items, so {detail}"
         by = {i["qid"]: i for i in c.items}
         unread = [q for q in aims if q not in by or by[q]["moved"] == "undecided"]
-        read = [by[q] for q in aims if q not in unread]
-        both = [i for i in read if i["base_score"] is not None and i["candidate_score"] is not None]
-        fell = [f"{i['qid']} ({fmt(i['base_score'])} -> {fmt(i['candidate_score'])})" for i in both
-                if i["candidate_score"] < i["base_score"]]
-        rose = [i["qid"] for i in both if i["candidate_score"] > i["base_score"]]
+        fell = [f"{q} ({i['base_status']} {fmt(i['base_score'])} -> {i['candidate_status']} "
+                f"{fmt(i['candidate_score'])})"
+                for q in aims if q not in unread for i in [by[q]] if i["moved"] == "lost"]
+        rose = [q for q in aims if q not in unread and by[q]["moved"] == "gained"]
         if fell:
-            return False, f"aimed items' scores fell: {', '.join(fell)}"
+            return False, f"aimed items got worse: {', '.join(fell)}"
         if unread:
             return None, f"aimed items not judged on both sides: {', '.join(unread)}"
         if not rose:
-            return False, f"no aimed item's score rose ({len(aims)} aimed)"
-        return True, f"no aimed item's score fell, and {len(rose)} of {len(aims)} rose: {', '.join(rose)}"
+            return False, f"no aimed item improved ({len(aims)} aimed)"
+        return True, f"no aimed item got worse, and {len(rose)} of {len(aims)} improved: {', '.join(rose)}"
     if check == "all_judged":
         one = [i["qid"] for i in c.items if i["moved"] == "undecided"]
         if one:
