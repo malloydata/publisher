@@ -361,6 +361,9 @@ export async function runExclusiveUnlessAborted<T>(
       late(),
    );
    try {
+      // Granted just as the load was cancelled: the lock goes back without
+      // the work starting.
+      throwIfLoadAborted();
       return await fn();
    } finally {
       release();

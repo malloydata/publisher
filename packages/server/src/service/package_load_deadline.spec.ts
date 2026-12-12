@@ -21,6 +21,7 @@ import {
    enterLoadPhase,
    loadDispatchHandle,
    logLoadFailure,
+   runExclusiveUnlessAborted,
    MAX_TIMER_MS,
    scheduleAt,
    packageLoadSignal,
@@ -227,6 +228,37 @@ describe("withPackageLoadDeadline", () => {
       );
       disconnect.abort(gone);
       await expect(loading).rejects.toBe(gone);
+   });
+
+   it("starts no work under a lock granted just as the load was cancelled", async () => {
+      const disconnect = new AbortController();
+      let ran = false;
+      let released = false;
+      // The grant settles the wait, then the cancel lands, before the waiter
+      // resumes to run its work.
+      const mutex = {
+         acquire: () =>
+            ({
+               then(resolve: (release: () => void) => void) {
+                  resolve(() => (released = true));
+                  disconnect.abort(new Error("client disconnected"));
+               },
+            }) as unknown as Promise<() => void>,
+      };
+      await requestLoad(
+         "sales",
+         () =>
+            runExclusiveUnlessAborted(
+               mutex,
+               "waiting for the package lock",
+               async () => {
+                  ran = true;
+               },
+            ),
+         { disconnect: disconnect.signal },
+      ).catch(() => undefined);
+      expect(ran).toBe(false);
+      expect(released).toBe(true);
    });
 
    it("releases a lock acquired after the load stopped waiting for it", async () => {
