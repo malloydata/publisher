@@ -11,8 +11,10 @@ set moved under it.
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import json
 import pathlib
+import subprocess
 from typing import Any
 
 from boxes import values
@@ -119,7 +121,7 @@ def server_of(set_dir: pathlib.Path) -> argparse.Namespace:
         environment=cfg.need(None, "model", "environment", "--environment"),
         package=cfg.need(None, "model", "package", "--package"),
         mcp_url=cfg.model_mcp_url(), publisher=cfg.model_publisher(), mcp_headers={},
-        model_path=meta.get("targetModelPath") or "")
+        model_path=meta.get("targetModelPath") or "", model_repo=cfg.get("model", "repo") if cfg.path else None)
 
 
 def served_hash(server: argparse.Namespace) -> str | None:
@@ -180,3 +182,70 @@ def workload_now(a: argparse.Namespace, st: Any, w: values.Workload) -> tuple[va
         return w, ""
     st.write_workload(w_now)
     return w_now, f"keys changed since it was pinned, scored as they are now: {', '.join(mv['keys'][:10])}"
+
+
+def git(repo: pathlib.Path, *args: str) -> str | None:
+    """A git command's output in `repo`, or None when it fails."""
+    r = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, timeout=30)
+    return r.stdout if r.returncode == 0 else None
+
+
+def model_state(repo: pathlib.Path | None, leave_out: pathlib.Path | None = None) -> dict[str, Any]:
+    """What it takes to serve the model in `repo` again: its commit, and when
+    the tree is dirty the uncommitted change to tracked files (`git diff
+    HEAD`, binary-safe) and the untracked files, which a diff cannot carry.
+    `leave_out` is a folder inside the repo that is not the model (the set:
+    its cases and keys). Empty values when `repo` is not a git repository."""
+    if repo is None or not pathlib.Path(repo).is_dir():
+        return {}
+    repo = pathlib.Path(repo).resolve()
+    commit = (git(repo, "rev-parse", "HEAD") or "").strip()
+    if not commit:
+        return {"model_repo": str(repo)}
+    spec = ["--", "."]
+    if leave_out is not None:
+        try:
+            spec.append(f":(exclude){pathlib.Path(leave_out).resolve().relative_to(repo)}")
+        except ValueError:
+            pass
+    diff = git(repo, "diff", "--binary", "--no-color", "--no-ext-diff", "HEAD", *spec) or ""
+    untracked = sorted(x for x in (git(repo, "ls-files", "--others", "--exclude-standard", *spec) or "").splitlines()
+                       if x)
+    return {"model_repo": str(repo), "model_commit": commit, "model_diff": diff,
+            "model_diff_sha": values.sha(diff) if diff else "", "model_untracked": untracked}
+
+
+def with_model(s: values.Subject, repo: pathlib.Path | None, leave_out: pathlib.Path | None = None) -> values.Subject:
+    """The Subject with what it takes to serve it again (`model_state`). Its id does not change."""
+    return dataclasses.replace(s, **model_state(repo, leave_out))
+
+
+def rebuild_steps(s: values.Subject, candidate: values.Candidate | None = None, diff_file: str = "") -> list[str]:
+    """The steps to serve a Subject's model again, or a Candidate applied to
+    it: check out the commit, apply the stored uncommitted change, apply the
+    Candidate's diff, serve the package, and check the content hash. Says what
+    is missing when the record cannot rebuild it."""
+    if not s.model_commit:
+        return [f"Not rebuildable from the record: subject {s.id} was pinned without a model commit "
+                f"(no [model] repo in eval.toml, or not a git repository). Only its content hash "
+                f"{s.content_hash[:12]} names the model."]
+    out = [f"In a clone of {s.model_repo}: git checkout {s.model_commit}"]
+    if s.model_diff:
+        out.append(f"Apply the uncommitted change pinned with it (sha {s.model_diff_sha}): git apply "
+                   f"{diff_file or '<the diff: box.py subject --diff-out FILE>'}")
+    if s.model_untracked:
+        out.append(f"Add by hand the files git did not track when it was pinned; the record names them and does not "
+                   f"keep them: {', '.join(s.model_untracked[:10])}")
+    if candidate is not None and candidate.diff:
+        out.append(f"Apply candidate {candidate.id}'s diff: git apply <box.py subject --candidate {candidate.id} "
+                   f"--diff-out FILE>")
+    if candidate is not None and candidate.tables:
+        out.append(f"Add candidate {candidate.id}'s stored tables ({len(candidate.tables)}) as its simulate option "
+                   f"describes, and build them")
+    out.append(f"Serve {s.environment}/{s.package} from that tree with Publisher")
+    if candidate is None:
+        out.append(f"Check that GET /api/v0/environments/{s.environment}/packages/{s.package} answers "
+                   f"sourceContentSha {s.content_hash}")
+    else:
+        out.append("Pin it (box.py pin): its content hash is the new Subject's")
+    return [f"{n}. {x}" for n, x in enumerate(out, 1)]

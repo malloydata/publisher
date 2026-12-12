@@ -38,7 +38,7 @@ ROW_TO_RESULT = {v: k for k, v in RESULT_TO_ROW.items()}
 # list of parents. `lineage` reads these; values.Value.parents() is the same
 # list, made from the value itself.
 PARENT_COLUMNS = {
-    "measurement": ("run_id", ("workload_id", "subject_id"), ()),
+    "measurement": ("run_id", ("workload_id", "subject_id", "finishes"), ()),
     "scorecard": ("scorecard_id", ("measurement_id", "key_id", "candidate_id", "scorer_id"), ()),
     "candidate": ("candidate_id", ("base_subject_id",), ()),
     "comparison": ("comparison_id", ("base_scorecard_id", "candidate_scorecard_id"),
@@ -120,7 +120,9 @@ class Store:
                                     "environment": s.environment, "package": s.package,
                                     "model_path": s.model_path, "mcp_url": s.mcp_url, "publisher": s.publisher,
                                     "search_mode": s.search_mode, "gate": s.gate, "version_id": s.version_id,
-                                    "at": record.now()}])
+                                    "at": record.now(), "model_repo": s.model_repo, "model_commit": s.model_commit,
+                                    "model_diff": s.model_diff, "model_diff_sha": s.model_diff_sha,
+                                    "model_untracked_json": j(s.model_untracked) if s.model_untracked else ""}])
         return s.id
 
     def write_subject_fields(self, subject_id: str, fields: list[dict[str, Any]]) -> None:
@@ -141,7 +143,8 @@ class Store:
             "ended_at": m.ended_at, "status": "complete" if m.finished else "incomplete",
             "package": s.package, "environment": s.environment, "host": record.host_of(s.publisher),
             "full": m.finished, "instrument": m.instrument, "subject_id": m.subject_id,
-            "workload_id": m.workload_id, "settings_json": j(m.settings) if m.settings else ""}])
+            "workload_id": m.workload_id, "settings_json": j(m.settings) if m.settings else "",
+            "finishes": m.finishes}])
         self.put("measurement_item", m.id, [{
             "run_id": m.id, "target": self.target, "qid": it["qid"], "seq": n, "latency_s": it["latency_s"],
             "error": it["error"], "request_json": j(it["request"]), "event_json": j(it["event"])}
@@ -317,7 +320,11 @@ class Store:
         r = self.one("subject", "subject", subject_id=sid)
         return values.Subject(content_hash=r["content_hash"], environment=r["environment"], package=r["package"],
                               model_path=r["model_path"], mcp_url=r["mcp_url"], publisher=r["publisher"],
-                              search_mode=r["search_mode"], gate=r["gate"], version_id=r["version_id"] or None)
+                              search_mode=r["search_mode"], gate=r["gate"], version_id=r["version_id"] or None,
+                              model_repo=r.get("model_repo") or "", model_commit=r.get("model_commit") or "",
+                              model_diff=r.get("model_diff") or "", model_diff_sha=r.get("model_diff_sha") or "",
+                              model_untracked=json.loads(r["model_untracked_json"]) if r.get("model_untracked_json")
+                              else [])
 
     def measurement(self, mid: str) -> values.Measurement:
         r = self.one("measurement", "measurement", run_id=mid)
@@ -328,7 +335,8 @@ class Store:
                                   subject_id=r["subject_id"], search_mode=r["retrieval_mode"],
                                   started_at=r["started_at"], ended_at=r["ended_at"],
                                   finished=r["status"] == "complete", items=items,
-                                  settings=json.loads(r["settings_json"]) if r.get("settings_json") else {})
+                                  settings=json.loads(r["settings_json"]) if r.get("settings_json") else {},
+                                  finishes=r.get("finishes") or "")
 
     def scorecard(self, sid: str) -> values.Scorecard:
         r = self.one("scorecard", "scorecard", scorecard_id=sid)

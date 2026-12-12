@@ -4,6 +4,7 @@
   python3 box.py pin       --set <set> --record <dir>
   python3 box.py pin       --set <set> --record <dir> --check <workload-id>
   python3 box.py measure   --instrument search --record <dir> --workload <id> --subject <id>
+                           [--finish <unfinished measurement id>]
   python3 box.py score     --set <set> --record <dir> --measurement <id>
   python3 box.py candidate --record <dir> --subject <base-subject-id> --diff <file>
                            [--aim <qid> ...] [--title "..."]
@@ -12,6 +13,7 @@
   python3 box.py diagnose  --record <dir> --scorecard <id>
   python3 box.py agree     --record <dir> --a <scorecard-id> --b <scorecard-id>
                            [--a-reading <name>] [--b-reading <name>]
+  python3 box.py subject   --record <dir> (--subject <id> | --candidate <id>) [--diff-out FILE]
   python3 box.py redo      --record <dir> --scorecard <id> [--credits exact] [--tally first] [--no-veto]
                            [--scorer-setting key=<json> ...] [keep rule settings, as for decide]
   python3 box.py loop      --record <dir> --base <scorecard-id> [--max-candidates 10]
@@ -53,6 +55,7 @@ from __future__ import annotations
 import sys as _sys; _sys.dont_write_bytecode = True  # a host may mount this package read-only
 
 import argparse
+import dataclasses
 import importlib
 import json
 import pathlib
@@ -62,6 +65,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 
 from boxes import agree as agree_box  # noqa: E402
 from boxes import compare as compare_box  # noqa: E402
+from boxes import finish as finish_box  # noqa: E402
 from boxes import redo as redo_box  # noqa: E402
 from boxes import decide as decide_box  # noqa: E402
 from boxes import instruments, pin, values  # noqa: E402
@@ -99,7 +103,8 @@ def cmd_pin(a: argparse.Namespace) -> int:
                                          f"is now {short(now)}{which}; every measurement of it is invalid"))
         return 0 if same else 1
     server = pin.server_of(a.set)
-    s = pin.subject(server)
+    repo = a.model_repo or server.model_repo
+    s = pin.with_model(pin.subject(server), pathlib.Path(repo) if repo else None, a.set)
     st = store_for(a, s.package)
     st.write_workload(w)
     st.write_subject(s)
@@ -108,7 +113,7 @@ def cmd_pin(a: argparse.Namespace) -> int:
     if fields:
         st.write_subject_fields(s.id, fields)
     print(f"pinned workload {w.id} (version {short(w.version)}, {len(w.items)} items) and subject {s.id} "
-          f"(content {short(s.content_hash)}, search {s.search_mode}); "
+          f"(content {short(s.content_hash)}, search {s.search_mode}{model_words(s)}); "
           + (f"{len(fields)} fields of the served model" if fields else "the model's fields were not read")
           + (f" ({warning})" if warning else ""))
     return 0
@@ -125,12 +130,34 @@ def pin_queries(a: argparse.Namespace) -> int:
     for flag in ("publisher", "environment", "package"):
         if not getattr(a, flag):
             raise SystemExit(f"Refused: pinning a query set needs --{flag}.")
-    s = pin_replay.subject(a.publisher, a.environment, a.package, a.model_path or "")
+    s = pin.with_model(pin_replay.subject(a.publisher, a.environment, a.package, a.model_path or ""),
+                       a.model_repo, pathlib.Path(a.queries).parent)
     st = store_for(a, s.package)
     st.write_workload(w)
     st.write_subject(s)
     print(f"pinned workload {w.id} (version {short(w.version)}, {len(w.items)} queries) and subject {s.id} "
-          f"(content {short(s.content_hash)})")
+          f"(content {short(s.content_hash)}{model_words(s)})")
+    return 0
+
+
+def model_words(s: values.Subject) -> str:
+    if not s.model_commit:
+        return "; no model commit"
+    return f"; commit {short(s.model_commit)}" + (f" with a change {short(s.model_diff_sha)}" if s.model_diff else "")
+
+
+def cmd_subject(a: argparse.Namespace) -> int:
+    """The steps to serve a Subject's model again (pin.rebuild_steps), or a Candidate applied to it."""
+    st = store_for(a)
+    cand = st.candidate(a.candidate) if a.candidate else None
+    s = st.subject(a.subject or (cand.base_subject_id if cand else ""))
+    diff = (cand.diff if cand else s.model_diff)
+    if a.diff_out:
+        a.diff_out.write_text(diff)
+    print(f"subject {s.id}: content {short(s.content_hash)}" + (f", with candidate {cand.id}" if cand else ""))
+    print("\n".join(pin.rebuild_steps(s, cand, str(a.diff_out) if a.diff_out and not cand else "")))
+    if a.diff_out:
+        print(f"wrote {a.diff_out} ({len(diff.encode())} bytes)")
     return 0
 
 
@@ -148,17 +175,27 @@ def cmd_measure(a: argparse.Namespace) -> int:
                              f"not the subject's {short(s.content_hash)}.\nFix: pin again and measure the "
                              f"new subject.")
 
+    old = st.measurement(a.finish) if a.finish else None
+    todo = finish_box.unfinished(old, w) if old else w.items
+    if old is not None and old.finished:
+        raise SystemExit(f"Refused: measurement {old.id} finished every item; there is nothing to finish.")
     # An instrument that reads a finished run asks no server: the run says what it answered from.
     if inst.live:
         served_check("before")
-    m = inst.measure(a, w, s)
+    m = inst.measure(a, dataclasses.replace(w, items=todo), s)
     if inst.live:
         served_check("after")
+    if old is not None:
+        try:
+            m = finish_box.finish(old, m, w)
+        except finish_box.FinishRefused as e:
+            raise SystemExit(str(e)) from None
     st.write_measurement(m, s, w)
     errors = sum(1 for i in m.items if i["error"])
     what = f"answer run {a.run.name}" if a.run else a.instrument
     print(f"measured {m.id}: {what} on subject {s.id}, {len(m.items)} items, {errors} errors"
-          + ("" if m.finished else " (not finished)"))
+          + ("" if m.finished else " (not finished)")
+          + (f"; finishes {old.id}, {len(todo)} item(s) measured again" if old else ""))
     return 0
 
 
@@ -391,6 +428,8 @@ def main(argv: list[str] | None = None) -> int:
     x.add_argument("--environment", default=None)
     x.add_argument("--package", default=None)
     x.add_argument("--model-path", default=None, help="for a query line with no modelPath")
+    x.add_argument("--model-repo", type=pathlib.Path, default=None,
+                   help="the model's git repository (default: eval.toml's [model] repo)")
     x.add_argument("--check", default=None, metavar="WORKLOAD_ID",
                    help="hash the set again and say whether this workload changed")
     x = p("measure")
@@ -402,6 +441,8 @@ def main(argv: list[str] | None = None) -> int:
     x.add_argument("--cold", action="store_true", help="replay: keep the warehouse's result cache out")
     x.add_argument("--run", type=pathlib.Path, default=None,
                    help="answer instrument: the finished run folder to read")
+    x.add_argument("--finish", default=None, metavar="MEASUREMENT_ID",
+                   help="measure only the items this unfinished measurement has no result for, and add them")
     x = p("score")
     x.add_argument("--set", type=pathlib.Path, default=None,
                    help="the set whose keys score it; for the simulation, the set whose [performance] limits apply "
@@ -435,6 +476,11 @@ def main(argv: list[str] | None = None) -> int:
                    help="answer instrument: no more reruns; what is short of tries stays undecided")
     x.add_argument("--explanation", default=None,
                    help="answer instrument: the written reason a trigger asks for before it is kept")
+    x = p("subject")
+    x.add_argument("--subject", default=None, help="the Subject to serve again")
+    x.add_argument("--candidate", default=None, help="or a Candidate, applied to its base Subject")
+    x.add_argument("--diff-out", type=pathlib.Path, default=None,
+                   help="write the stored change to apply (the Subject's uncommitted change, or the Candidate's diff)")
     x = p("agree")
     x.add_argument("--a", required=True, help="a scorecard")
     x.add_argument("--b", required=True, help="a scorecard of the same items, scored another way")
@@ -466,7 +512,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         return {"pin": cmd_pin, "measure": cmd_measure, "score": cmd_score, "candidate": cmd_candidate,
                 "compare": cmd_compare, "decide": cmd_decide, "diagnose": cmd_diagnose, "agree": cmd_agree,
-                "redo": cmd_redo,
+                "redo": cmd_redo, "subject": cmd_subject,
                 "loop": cmd_loop, "report": cmd_report}[a.cmd](a)
     except SystemExit as e:
         if isinstance(e.code, str):

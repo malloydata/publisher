@@ -512,7 +512,9 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         ("instrument", "varchar", (*BOX_INSTRUMENTS, "")), ("subject_id", "varchar", V),
         ("workload_id", "varchar", V),
         # How a box Measurement was run (its settings, as JSON). Empty on a row R writes.
-        ("settings_json", "varchar", V)]),
+        ("settings_json", "varchar", V),
+        # The unfinished box Measurement this one finishes (boxes/finish.py).
+        ("finishes", "varchar", V)]),
     # A measurement that must not count (`R void --run`): who voided it, when
     # and why. The measurement's own rows stay as written; readers leave a
     # voided run out of every number.
@@ -1021,7 +1023,12 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         ("subject_id", "varchar", V), ("workflow_run_id", "varchar", V), ("target", "varchar", V), ("content_hash", "varchar", V),
         ("environment", "varchar", V), ("package", "varchar", V), ("model_path", "varchar", V),
         ("mcp_url", "varchar", V), ("publisher", "varchar", V), ("search_mode", "varchar", V),
-        ("gate", "varchar", V), ("version_id", "varchar", V), ("at", "timestamp", V)]),
+        ("gate", "varchar", V), ("version_id", "varchar", V), ("at", "timestamp", V),
+        # What it takes to serve this model again (boxes/pin.rebuild_steps): the
+        # model repository, its commit, and when dirty the uncommitted change
+        # whole with its hash, and the untracked files it left out, as JSON.
+        ("model_repo", "varchar", V), ("model_commit", "varchar", V), ("model_diff", "varchar", V),
+        ("model_diff_sha", "varchar", V), ("model_untracked_json", "varchar", V)]),
     # Each item of a boxes Measurement (its `measurement` row is `run_id`):
     # the request sent and the tool_call event that came back, whole, so the
     # Measurement reads back as it was. search_hit cannot: it keeps neither a

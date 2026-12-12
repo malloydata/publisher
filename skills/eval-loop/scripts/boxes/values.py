@@ -113,9 +113,17 @@ class Key(Value):
 @dataclasses.dataclass(frozen=True)
 class Subject(Value):
     """What it is measured on: the served model's content hash, the server,
-    and how that server searches (`semantic` or `lexical`)."""
+    and how that server searches (`semantic` or `lexical`).
+
+    Pin also records what it takes to serve that model again: the model
+    repository (`model_repo`), its commit (`model_commit`), and when the tree
+    was dirty the uncommitted change (`model_diff`, with `model_diff_sha`) and
+    any file git does not track (`model_untracked`, named, not kept).
+    `pin.rebuild_steps` turns them into steps. None of them is part of the id:
+    the content hash names the model."""
     PREFIX: ClassVar[str] = "sb"
-    NOT_CONTENT: ClassVar[tuple[str, ...]] = ("gate", "version_id")
+    NOT_CONTENT: ClassVar[tuple[str, ...]] = ("gate", "version_id", "model_repo", "model_commit", "model_diff",
+                                              "model_diff_sha", "model_untracked")
     content_hash: str
     environment: str
     package: str
@@ -125,6 +133,11 @@ class Subject(Value):
     search_mode: str
     gate: str = ""
     version_id: str | None = None
+    model_repo: str = ""
+    model_commit: str = ""
+    model_diff: str = ""
+    model_diff_sha: str = ""
+    model_untracked: list[str] = dataclasses.field(default_factory=list)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -138,7 +151,7 @@ class Measurement(Value):
     timeout), so two Measurements that differ in how they ran can be told
     apart. Part of the id."""
     PREFIX: ClassVar[str] = "ms"
-    LATER: ClassVar[tuple[str, ...]] = ("settings",)
+    LATER: ClassVar[tuple[str, ...]] = ("settings", "finishes")
     instrument: str
     workload_id: str
     subject_id: str
@@ -148,9 +161,12 @@ class Measurement(Value):
     finished: bool
     items: list[dict[str, Any]]
     settings: dict[str, Any] = dataclasses.field(default_factory=dict)
+    # The unfinished Measurement this one finishes (boxes/finish.py): its
+    # items are reused, and only the ones with no result were measured again.
+    finishes: str = ""
 
     def parents(self) -> list[str]:
-        return [self.workload_id, self.subject_id]
+        return [self.workload_id, self.subject_id] + ([self.finishes] if self.finishes else [])
 
 
 @dataclasses.dataclass(frozen=True)
