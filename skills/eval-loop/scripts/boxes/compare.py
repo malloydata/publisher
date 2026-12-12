@@ -98,7 +98,8 @@ def moves(c: values.Comparison, way: str) -> list[str]:
 # neither side, and `undecided` when tried on one side only. Its status on a
 # side is the best status when every try reached it, the worst status when
 # one did not, and `undecided` with no try. The scorecard ids of a side are
-# joined with commas in `base_scorecard_id` and `candidate_scorecard_id`.
+# listed in `base_scorecard_ids` and `candidate_scorecard_ids`, and the first
+# of each is `base_scorecard_id` and `candidate_scorecard_id`.
 # The totals of a side: how many scorecards, their ids, the tries and
 # passes pooled (over every item, the working items and the held-out ones),
 # and the `settings` every scorecard of the side shares (None, with
@@ -166,7 +167,8 @@ def pool(bases: list[values.Scorecard], cands: list[values.Scorecard]) -> values
                          for k in ("tries", "passes", "measured", "doubted")}})
     return values.Comparison(
         instrument=bases[0].instrument, workload_version=bases[0].workload_version,
-        search_mode=bases[0].search_mode, base_scorecard_id=",".join(s.id for s in bases),
-        candidate_scorecard_id=",".join(s.id for s in cands), base_subject_id=bases[0].subject_id,
+        search_mode=bases[0].search_mode, base_scorecard_id=bases[0].id, candidate_scorecard_id=cands[0].id,
+        base_scorecard_ids=[s.id for s in bases], candidate_scorecard_ids=[s.id for s in cands],
+        base_subject_id=bases[0].subject_id,
         candidate_subject_id=cands[0].subject_id, items=items, base_totals=side_totals(bases, best),
         candidate_totals=side_totals(cands, best))

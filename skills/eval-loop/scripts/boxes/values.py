@@ -186,8 +186,15 @@ class Candidate(Value):
 class Comparison(Value):
     """Two scorecards paired item by item. Each item is `gained`, `lost`,
     `same`, or `undecided` (one side could not be judged); the totals sit
-    side by side."""
+    side by side.
+
+    A pooled Comparison (several scorecards a side, the answer run's tries)
+    lists every scorecard of a side in `base_scorecard_ids` and
+    `candidate_scorecard_ids`, and names the first of each in
+    `base_scorecard_id` and `candidate_scorecard_id`. A pair leaves the lists
+    empty."""
     PREFIX: ClassVar[str] = "cp"
+    LATER: ClassVar[tuple[str, ...]] = ("base_scorecard_ids", "candidate_scorecard_ids")
     instrument: str
     workload_version: str
     search_mode: str
@@ -198,8 +205,12 @@ class Comparison(Value):
     items: list[dict[str, Any]]
     base_totals: dict[str, Any]
     candidate_totals: dict[str, Any]
+    base_scorecard_ids: list[str] = dataclasses.field(default_factory=list)
+    candidate_scorecard_ids: list[str] = dataclasses.field(default_factory=list)
 
     def parents(self) -> list[str]:
+        if self.base_scorecard_ids:
+            return [*self.base_scorecard_ids, *self.candidate_scorecard_ids]
         return [self.base_scorecard_id, self.candidate_scorecard_id]
 
 

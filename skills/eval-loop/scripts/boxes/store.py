@@ -184,7 +184,9 @@ class Store:
             "candidate_subject_id": c.candidate_subject_id, "instrument": c.instrument,
             "workload_version": c.workload_version, "search_mode": c.search_mode, **count,
             "base_totals_json": j(c.base_totals), "candidate_totals_json": j(c.candidate_totals),
-            "at": record.now()}])
+            "at": record.now(),
+            "base_scorecard_ids_json": j(c.base_scorecard_ids) if c.base_scorecard_ids else "",
+            "candidate_scorecard_ids_json": j(c.candidate_scorecard_ids) if c.candidate_scorecard_ids else ""}])
         self.put("comparison_item", c.id, [{"comparison_id": c.id, "target": self.target, "seq": n,
                                             **{k: j(v) if isinstance(v, list) else v for k, v in i.items()}}
                                            for n, i in enumerate(c.items, 1)])
@@ -284,7 +286,9 @@ class Store:
             instrument=r["instrument"], workload_version=r["workload_version"], search_mode=r["search_mode"],
             base_scorecard_id=r["base_scorecard_id"], candidate_scorecard_id=r["candidate_scorecard_id"],
             base_subject_id=r["base_subject_id"], candidate_subject_id=r["candidate_subject_id"], items=items,
-            base_totals=json.loads(r["base_totals_json"]), candidate_totals=json.loads(r["candidate_totals_json"]))
+            base_totals=json.loads(r["base_totals_json"]), candidate_totals=json.loads(r["candidate_totals_json"]),
+            **{f: json.loads(r[f + "_json"]) for f in ("base_scorecard_ids", "candidate_scorecard_ids")
+               if r.get(f + "_json")})
 
     def decision(self, did: str) -> values.Decision:
         r = self.one("decision", "decision", decision_id=did)

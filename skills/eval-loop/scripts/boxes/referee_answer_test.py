@@ -6,6 +6,7 @@ Decide), and checks they decide alike, case by case. Where they differ, the
 test names the difference.
 """
 import contextlib
+import dataclasses
 import io
 import pathlib
 import shutil
@@ -191,6 +192,23 @@ class Pool(unittest.TestCase):
         self.assertEqual((r["base_tries"], r["candidate_tries"], r["candidate_measured"], r["moved"]),
                          (1, 0, 1, "undecided"))
         self.assertEqual(c.candidate_totals["measurements"], 2)
+        self.assertEqual((c.base_scorecard_ids, c.candidate_scorecard_ids, c.base_scorecard_id),
+                         ([x.id for x in b], [x.id for x in k], b[0].id))
+        self.assertEqual(c.parents(), [*[x.id for x in b], *[x.id for x in k]])
+
+    def test_a_pair_lists_no_scorecards_and_a_comma_joined_row_keeps_its_id(self):
+        a, b = self.card("sb-a", ("q", "pass")), self.card("sb-b", ("q", "fail"))
+        pair = compare.compare(a, b)
+        self.assertEqual((pair.base_scorecard_ids, pair.parents()), ([], [a.id, b.id]))
+        # A pooled comparison stored before the lists existed joined the ids with commas.
+        old = dataclasses.replace(compare.pool([a], [b]), base_scorecard_id=f"{a.id},x", base_scorecard_ids=[],
+                                  candidate_scorecard_ids=[])
+        root = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root, ignore_errors=True)
+        st = Store(root, "p")
+        for c in (pair, old):
+            st.write_comparison(c)
+            self.assertEqual(st.comparison(c.id).id, c.id)
 
     def test_refuses_two_models_on_one_side_and_a_scorecard_named_twice(self):
         a = self.card("sb-a", ("q", "pass"))

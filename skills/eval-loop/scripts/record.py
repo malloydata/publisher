@@ -1055,7 +1055,11 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         ("candidate_subject_id", "varchar", V), ("instrument", "varchar", BOX_INSTRUMENTS),
         ("workload_version", "varchar", V), ("search_mode", "varchar", V),
         ("gained", "integer", V), ("lost", "integer", V), ("same", "integer", V), ("undecided", "integer", V),
-        ("base_totals_json", "varchar", V), ("candidate_totals_json", "varchar", V), ("at", "timestamp", V)]),
+        ("base_totals_json", "varchar", V), ("candidate_totals_json", "varchar", V), ("at", "timestamp", V),
+        # A pooled comparison (compare.pool): every scorecard of each side, as
+        # a JSON list. Empty on a pair. A pooled row stored before these
+        # columns joined them with commas in base_ and candidate_scorecard_id.
+        ("base_scorecard_ids_json", "varchar", V), ("candidate_scorecard_ids_json", "varchar", V)]),
     "comparison_item": (("comparison_id", "qid"), [
         ("comparison_id", "varchar", V), ("workflow_run_id", "varchar", V), ("target", "varchar", V),
         ("qid", "varchar", V), ("seq", "integer", V), ("base_status", "varchar", V), ("candidate_status", "varchar", V),
