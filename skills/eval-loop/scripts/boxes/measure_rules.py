@@ -57,6 +57,14 @@ def cost_cap(questions: int, answer_usd: float) -> float:
     return round(max(CAP_FLOOR_USD, questions * answer_usd * CAP_MARGIN), 2)
 
 
+def calls_cap(calls: int) -> float:
+    """The default cost cap for paid work that is not an answer run: a judge
+    check's judgements, a diagnosis's agents. Each call is priced as one answer
+    before any run measured it (DEFAULT_ANSWER_USD), with cost_cap's margin and
+    floor. A judge call or a diagnosing agent has cost less than that so far."""
+    return cost_cap(calls, DEFAULT_ANSWER_USD)
+
+
 # Seconds one get_context call of a search check may take. Chosen by
 # judgement, not measured: a cold semantic search on a laptop answers in a few
 # seconds, and two minutes leaves room for an index still loading.

@@ -5708,6 +5708,30 @@ class JudgeCheckTest(Base):
         self.R("judge-check")
         self.assertAlmostEqual(record.spent_usd(a, record.State.load(self.out)) - before, 1.25)
 
+    def test_its_cost_cap_is_passed_on_and_a_capped_check_is_charged_and_refused(self):
+        seen = []
+
+        def capped(words, env_file, capture=False):
+            if words[:2] != ["SCRIPT", "check_judge.py"]:
+                return self.fake(words, env_file, capture)
+            seen.append(words)
+            pathlib.Path(words[words.index("--out") + 1]).write_text(json.dumps(
+                {"costUsd": 0.6, "maxCostUsd": 0.5, "notJudged": ["q3"], "sampled": 1}))
+            return 1, ""
+        record.call = capped
+        self.R("begin", "--task", "measure-quality", "--target", TARGET)
+        self.R("measure")
+        a = record.parser().parse_args(["show", "--out", str(self.out), "--set", str(self.set),
+                                        "--workdir", str(self.work)])
+        before = record.spent_usd(a, record.State.load(self.out))
+        msg = self.refused("judge-check", "--max-cost-usd", "0.5")
+        self.assertEqual(seen[0][-2:], ["--max-cost-usd", "0.5"])
+        self.assertIn("the judge check stopped at its cost cap ($0.60 spent, --max-cost-usd 0.5): 1 answer(s) "
+                      "not judged again (q3), so nothing is stored.", msg)
+        self.assertIn("Fix: R judge-check --again --max-cost-usd <a larger cap>", msg)
+        self.assertAlmostEqual(record.spent_usd(a, record.State.load(self.out)) - before, 0.6)
+        self.assertEqual(self.rows("opt_judge_check__"), [])
+
     def test_refused_before_any_quality_run(self):
         self.R("begin", "--task", "measure-quality", "--target", TARGET)
         self.refused("judge-check")

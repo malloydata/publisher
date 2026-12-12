@@ -56,6 +56,7 @@ import json
 import pathlib
 import re
 import sys
+import threading
 import time
 from collections.abc import Iterable
 from typing import Any
@@ -280,6 +281,13 @@ clustering object under `## Per run` has a `clusters` array and belongs to a
 different job and a different agent; emitting it here is dropped, however good
 the analysis inside it is.
 """
+
+
+def default_cap(questions: int) -> float:
+    """The cost cap when none is given: Measure's (measure_rules.calls_cap),
+    one call per question to diagnose and one for the grouping agent."""
+    from boxes import measure_rules
+    return measure_rules.calls_cap(questions + 1)
 
 
 def diagnose_one(qid: str, case: dict[str, Any], events: list[dict[str, Any]],
@@ -925,6 +933,10 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--limit", type=int, default=None,
                     help="how many to process; each one spawns a real agent. Omit for no limit. 0 means zero, not unlimited.")
     ap.add_argument("--no-cluster", action="store_true")
+    ap.add_argument("--max-cost-usd", type=float, default=None,
+                    help="start no diagnosing agent once the agents have cost this much; the questions "
+                         "not diagnosed are named, nothing is grouped, and it exits 1 (default: "
+                         "measure_rules.calls_cap over the questions to diagnose and the grouping agent)")
     ap.add_argument("--target", choices=("local", "platform"), default="local",
                     help="platform: probe through a hosted MCP server "
                          "(cached OAuth) instead of a local Publisher")
@@ -1124,18 +1136,32 @@ def main(argv: list[str] | None = None) -> int:
               f"diagnosed as matched pairs")
 
     issues: list[dict[str, Any]] = []
+    # The cost cap: no agent starts once the agents have cost it (an agent
+    # already running finishes), as run_baseline's --max-cost-usd stops answerers.
+    cap = a.max_cost_usd if a.max_cost_usd is not None else default_cap(len(to_diagnose))
+    spent, not_started, gate = [0.0], [], threading.Lock()
+
+    def one(q: str) -> dict[str, Any] | None:
+        with gate:
+            if spent[0] >= cap:
+                not_started.append(q)
+                return None
+        obj = diagnose_one(q, cases[q], before if q in other_only else events, a, art,
+                           answered_correctly=q in retrieval_only, effort=effort.get(q),
+                           passed_elsewhere=other_arm.get(q))
+        with gate:
+            spent[0] += float(obj.get("cost_usd") or 0)
+        return obj
     with futures.ThreadPoolExecutor(max_workers=a.parallel) as ex:
-        fut = {ex.submit(diagnose_one, q, cases[q], before if q in other_only else events, a, art,
-                         answered_correctly=q in retrieval_only,
-                         effort=effort.get(q),
-                         passed_elsewhere=other_arm.get(q)): q
-               for q in to_diagnose}
+        fut = {ex.submit(one, q): q for q in to_diagnose}
         for i, f in enumerate(futures.as_completed(fut), 1):
             q = fut[f]
             try:
                 obj = f.result()
             except Exception as exc:
                 obj = {"qid": q, "error": f"{type(exc).__name__}: {exc}"[:200]}
+            if obj is None:
+                continue
             issues.append(obj)
             if obj.get("error"):
                 print(f"  [{i}/{len(to_diagnose)}] ! {q} {obj['error']}",
@@ -1160,6 +1186,19 @@ def main(argv: list[str] | None = None) -> int:
     good = [i for i in issues if not i.get("error") and not i.get("_invalid")]
     invalid = [i for i in issues if not i.get("error") and i.get("_invalid")]
     clusters: dict[str, Any] = {"clusters": []}
+    if not_started:
+        print(f"\nstopped at the cost cap: the diagnosing agents have cost ${spent[0]:.2f}, at or over "
+              f"--max-cost-usd {cap:g}, so {len(not_started)} question(s) were not diagnosed "
+              f"({', '.join(sorted(not_started))}) and the diagnoses were not grouped. Fix: eval.py diagnose "
+              f"again with a larger --max-cost-usd; a question already diagnosed is read back, not paid for again")
+        # A part of a diagnosis is not stored as findings: the run's earlier
+        # findings and clusters stay as they were. Its spend is recorded.
+        (a.run / "diagnoses.jsonl").write_text("".join(json.dumps(i) + "\n" for i in issues))
+        ledger.append_findings(a.run, [ledger.event(
+            "diagnoser", model=a.model, manifest=a.manifest if a.role_skills else None,
+            cost_usd=round(spent[0], 4), at=ledger.now())])
+        print(f"cost ${spent[0]:.2f}")
+        return 1
     if good and not a.no_cluster:
         # The control group. Diagnosis only ever reads failures, so any
         # behaviour common to the whole run looks causal from inside it. On one

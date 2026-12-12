@@ -162,6 +162,31 @@ class JudgeSample(unittest.TestCase):
         _, r, seen = self.check(["match"] * 4, "--judge-model", "opus")
         self.assertEqual(set(seen), {"opus"})
 
+    def test_it_stops_at_its_cost_cap_and_names_what_it_did_not_judge(self):
+        import contextlib
+        import io
+        import json
+        from unittest import mock
+        out, said = self.root / "r.json", io.StringIO()
+        judge = lambda *a, **k: {"verdict": "match", "judge_cost_usd": 0.3}  # noqa: E731
+        with mock.patch.object(cj.rb, "run_judge", judge), \
+                mock.patch.object(cj.rb, "served_model_path", lambda *a: None), \
+                contextlib.redirect_stdout(said), contextlib.redirect_stderr(said):
+            rc = cj.main(["--set", str(self.set), "--from-run", str(self.run), "--repeat", "2",
+                          "--out", str(out), "--max-cost-usd", "0.5"])
+        r = json.loads(out.read_text())
+        (left,) = r["notJudged"]
+        self.assertEqual((rc, r["sampled"], r["costUsd"], r["maxCostUsd"], {left, r["rows"][0]["qid"]}),
+                         (1, 1, 0.6, 0.5, {"q0", "q1"}))
+        self.assertIn(f"stopped at the cost cap: the judge has cost $0.60, at or over --max-cost-usd 0.5, "
+                      f"so 1 answer(s) were not judged again: {left}. Fix: R judge-check --again with a larger "
+                      f"--max-cost-usd", said.getvalue())
+
+    def test_its_default_cap_is_measure_rules(self):
+        from boxes import measure_rules
+        self.assertEqual(cj.default_cap(4, 3), measure_rules.calls_cap(12))
+        self.assertEqual(measure_rules.calls_cap(12), 4.5)
+
     def test_nothing_judged_fails(self):
         rc, r, _ = self.check([None] * 4)
         self.assertEqual((rc, r["sampled"], r["judgeErrors"]), (1, 0, 4))

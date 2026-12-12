@@ -704,6 +704,54 @@ class NothingToDiagnose(unittest.TestCase):
                          '{"clusterId": "c1"}\n')
 
 
+class CostCap(unittest.TestCase):
+    """--max-cost-usd: no new diagnosing agent starts once the spend reaches
+    it, the questions not diagnosed are named, and the command exits 1."""
+
+    def setUp(self):
+        root = pathlib.Path(tempfile.mkdtemp()).resolve()
+        self.addCleanup(shutil.rmtree, root, True)
+        self.set_dir, self.run = root / "set", root / "run"
+        self.set_dir.mkdir()
+        self.run.mkdir()
+        (self.set_dir / "set.json").write_text('{"name": "s"}')
+        (self.set_dir / "cases.jsonl").write_text("".join(
+            json.dumps({"qid": q, "question": "?", "split": "dev"}) + "\n" for q in ("q1", "q2", "q3")))
+        (self.set_dir / "eval.toml").write_text('[model]\nenvironment = "e"\npackage = "p"\n')
+        (self.run / "events.jsonl").write_text("".join(json.dumps(e) + "\n" for q in ("q1", "q2", "q3") for e in (
+            {"kind": "attempt", "qid": q, "answer_text": "a"},
+            {"kind": "score", "qid": q, "verdict": "no_match", "reason": "r"})))
+
+    def test_it_stops_starting_agents_at_the_cap(self):
+        import contextlib
+        import io
+        started = []
+
+        def one(q, *a, **k):   # a fake diagnosing agent that reports what it cost
+            started.append(q)
+            return {"qid": q, "cost_usd": 0.3, "component": "get_context/model", "primary_code": "OTHER",
+                    "owner": "model"}
+        said = io.StringIO()
+        with mock.patch.object(diagnose, "diagnose_one", one), \
+                mock.patch.object(diagnose, "cluster", lambda *a, **k: self.fail("clustered past the cap")), \
+                contextlib.redirect_stdout(said):
+            rc = diagnose.main(["--run", str(self.run), "--set", str(self.set_dir), "--no-role-skills",
+                                "--parallel", "1", "--max-cost-usd", "0.5"])
+        self.assertEqual((rc, started), (1, ["q1", "q2"]))
+        # Its spend is recorded; no finding or cluster is written from a part of a diagnosis.
+        self.assertEqual([json.loads(l)["kind"] for l in (self.run / "findings.jsonl").read_text().splitlines()],
+                         ["diagnoser"])
+        self.assertFalse((self.run / "clusters.jsonl").exists())
+        self.assertIn("stopped at the cost cap: the diagnosing agents have cost $0.60, at or over "
+                      "--max-cost-usd 0.5, so 1 question(s) were not diagnosed (q3) and the diagnoses were not "
+                      "grouped. Fix: eval.py diagnose again with a larger --max-cost-usd; a question already "
+                      "diagnosed is read back, not paid for again", said.getvalue())
+
+    def test_its_default_cap_is_measure_rules(self):
+        from boxes import measure_rules
+        self.assertEqual(diagnose.default_cap(3), measure_rules.calls_cap(4))
+
+
 class ModelGaps(unittest.TestCase):
     """A term the judge named in `model_gap` becomes one issue for the model,
     whatever the verdict, with no agent and nothing from the golden."""

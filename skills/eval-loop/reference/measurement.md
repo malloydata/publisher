@@ -244,6 +244,13 @@ the cap or the budget first. It is bounded: each voided answer is answered
 once more, and a run with more than half its answers voided is not
 recovered. Its cost counts toward the run's spend afterwards.
 
+`R judge-check` and `eval.py diagnose` take `--max-cost-usd` too. With none
+given, each caps itself at `measure_rules.calls_cap`: each judgement, or each
+diagnosing agent and the grouping agent, priced as one answer. At the cap
+neither starts new work: it names what it did not judge or diagnose, stores
+no judge check and no findings, and exits 1. What it spent counts toward the
+run.
+
 `R check --recover` reads nothing in the set. The harness scores each answer
 it gives again, a holdout answer included, the same way it scored the first.
 

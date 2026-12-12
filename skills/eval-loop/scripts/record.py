@@ -35,9 +35,11 @@ into <out> and prints one JSON line per CSV, to load into storage.
                     on the model it names (the candidate, or its base)
   R check [--skip-triage]
                     quality, after run b: classify flips, test validity
-  R judge-check [--run LABEL] [--sample 10] [--repeat 3] [--again]
+  R judge-check [--run LABEL] [--sample 10] [--repeat 3] [--again] [--max-cost-usd X]
                     judge a sample of a quality run's answers again and store
-                    how often a sure verdict changed; once per set version
+                    how often a sure verdict changed; once per set version.
+                    It stops judging new answers at its cost cap (default
+                    measure_rules.calls_cap) and then stores nothing
   R candidate --targets q1,q2 | --option O  --title "..." [--what "..."]
               [--target-ok QIDS] [--max-tries N] [--why "..."]
                     a gate it would refuse (no judge check, too many mixed
@@ -7166,8 +7168,19 @@ def cmd_judge_check(a) -> int:
         return 0
     report = run / "judge_check.json"
     rc, _ = call(["SCRIPT", "check_judge.py", "--set", str(a.set_dir), "--from-run", str(run),
-                  "--sample", str(a.sample or EVERY_ANSWER), "--repeat", str(a.repeat), "--out", str(report)],
+                  "--sample", str(a.sample or EVERY_ANSWER), "--repeat", str(a.repeat), "--out", str(report),
+                  *(["--max-cost-usd", f"{a.max_cost_usd:g}"] if a.max_cost_usd is not None else [])],
                  a.env_file)
+    capped = json.loads(report.read_text()) if rc != 0 and report.is_file() else {}
+    if capped.get("notJudged"):
+        # Paid for, so charged, though nothing is stored: a part of a check is no check.
+        st["extra_usd"] = round(float(st.get("extra_usd") or 0) + float(capped.get("costUsd") or 0), 4)
+        st.save()
+        left = capped["notJudged"]
+        raise Refused(f"the judge check stopped at its cost cap (${float(capped.get('costUsd') or 0):.2f} spent, "
+                      f"--max-cost-usd {float(capped.get('maxCostUsd') or 0):g}): {len(left)} answer(s) not judged "
+                      f"again ({', '.join(left[:10])}{' ...' if len(left) > 10 else ''}), so nothing is stored.",
+                      "R judge-check --again --max-cost-usd <a larger cap>")
     if rc != 0 or not report.is_file():
         raise Refused(f"check_judge.py exited {rc}" + ("" if report.is_file() else " and wrote no report") + ".",
                       "read its output above, fix, run again")
@@ -8512,6 +8525,9 @@ def parser() -> argparse.ArgumentParser:
     jc.add_argument("--sample", type=int, default=0, help="how many answers to judge again; default every one")
     jc.add_argument("--repeat", type=int, default=3, help="how many times each")
     jc.add_argument("--again", action="store_true", help="even when this set version has a check")
+    jc.add_argument("--max-cost-usd", type=float, default=None,
+                    help="stop judging new answers once the judge has cost this much; nothing is stored "
+                         "then (default: check_judge.py's, measure_rules.calls_cap)")
 
     o = P("options", "the simulator's options")
     o.add_argument("--simulation", required=True, type=pathlib.Path)
