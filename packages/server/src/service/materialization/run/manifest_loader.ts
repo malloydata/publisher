@@ -19,7 +19,7 @@ import { TablePath } from "../../quoting";
 import { GetObjectCommand, S3 } from "@aws-sdk/client-s3";
 import { Storage } from "@google-cloud/storage";
 import { createHash } from "crypto";
-import { createReadStream } from "fs";
+import { constants as fsConstants } from "fs";
 import * as fs from "fs/promises";
 import { fileURLToPath } from "url";
 import { components } from "../../../api";
@@ -162,22 +162,31 @@ export class LocationTooLargeError extends Error {
 
 /**
  * Read `uri` (gs://, s3://, file://, or a local path) as `readManifestBytes`
- * does, streamed: refused once it passes `maxBytes`, and abandoned (the
- * request aborted or the stream destroyed) after `timeoutMs`.
+ * does, streamed: refused once it passes `maxBytes`, and refused after
+ * `timeoutMs` whatever the read is waiting on, the request aborted and any
+ * stream or file opened then or later closed. A local location must be a
+ * regular file: it is opened without blocking (a FIFO with no writer would
+ * otherwise hold the open) and refused when it is anything else.
  */
 export async function readLocationBounded(
    uri: string,
    bounds: { maxBytes: number; timeoutMs: number },
 ): Promise<Uint8Array> {
    const abort = new AbortController();
-   let stream: NodeJS.ReadableStream & { destroy?: (e?: Error) => void };
-   const timer = setTimeout(() => {
-      abort.abort();
-      stream?.destroy?.(
-         new Error(`Timed out after ${bounds.timeoutMs}ms reading ${uri}`),
-      );
-   }, bounds.timeoutMs);
-   try {
+   const timedOut = () =>
+      new Error(`Timed out after ${bounds.timeoutMs}ms reading ${uri}`);
+   let stream:
+      | (NodeJS.ReadableStream & { destroy?: (e?: Error) => void })
+      | undefined;
+   let timer: ReturnType<typeof setTimeout> | undefined;
+   const deadline = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => {
+         abort.abort();
+         stream?.destroy?.(timedOut());
+         reject(timedOut());
+      }, bounds.timeoutMs);
+   });
+   const read = async (): Promise<Uint8Array> => {
       if (uri.startsWith("gs://")) {
          const { bucket, key } = parseBucketUri(uri, "gs://");
          gcsClient ??= new Storage();
@@ -193,15 +202,30 @@ export async function readLocationBounded(
          stream = res.Body as NodeJS.ReadableStream;
       } else {
          const local = uri.startsWith("file://") ? fileURLToPath(uri) : uri;
-         stream = createReadStream(local);
+         const handle = await fs.open(
+            local,
+            fsConstants.O_RDONLY | fsConstants.O_NONBLOCK,
+         );
+         try {
+            if (!(await handle.stat()).isFile()) {
+               throw new Error(`${uri} is not a regular file`);
+            }
+         } catch (error) {
+            await handle.close();
+            throw error;
+         }
+         // Opened after the deadline: closed here, as nothing else will.
+         if (abort.signal.aborted) {
+            await handle.close();
+            throw timedOut();
+         }
+         stream = handle.createReadStream();
       }
       // The deadline passed while the stream was being opened: the timer
       // had nothing to destroy, so it is destroyed here.
       if (abort.signal.aborted) {
          stream.destroy?.();
-         throw new Error(
-            `Timed out after ${bounds.timeoutMs}ms reading ${uri}`,
-         );
+         throw timedOut();
       }
       const chunks: Uint8Array[] = [];
       let total = 0;
@@ -218,6 +242,12 @@ export async function readLocationBounded(
          chunks.push(bytes);
       }
       return Buffer.concat(chunks);
+   };
+   const reading = read();
+   // Once the deadline has answered, the read's own end is not awaited.
+   reading.catch(() => {});
+   try {
+      return await Promise.race([reading, deadline]);
    } finally {
       clearTimeout(timer);
    }

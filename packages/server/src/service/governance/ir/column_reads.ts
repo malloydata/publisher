@@ -136,6 +136,14 @@ export function inputKey(connectionName: string, handle: string): string {
 export class ColumnReads {
    readonly inputs = new Map<string, InputRead>();
    private readonly resolving = new Set<string>();
+   /**
+    * Each resolution already finished, by struct, as `[source, path]` JSON:
+    * a second resolution of it notes nothing new, and a dimension built on
+    * the ones before it would otherwise resolve each again on every branch.
+    */
+   private readonly resolved = new WeakMap<object, Set<string>>();
+   /** Resolutions cut at {@link MAX_DEPTH}: one that was is not remembered. */
+   private depthCuts = 0;
    private readonly walkedQueries = new WeakSet<object>();
    private readonly surfaced = new WeakSet<object>();
 
@@ -280,6 +288,44 @@ export class ColumnReads {
    }
 
    /**
+    * Widen every relation a query embedded as SQL text reads: its input, the
+    * joins it has, and the joins each stage's `extend:` adds. The embed's
+    * SQL is opaque, so which of their columns it reads is not known.
+    */
+   private widenQuery(
+      query: Obj,
+      contents: Record<string, unknown>,
+      sourceName: string,
+      depth: number,
+   ): void {
+      if (depth > MAX_DEPTH) return;
+      const input = queryInput(query, contents);
+      if (input) this.widenWithJoins(input, sourceName, depth + 1);
+      for (const stage of Array.isArray(query.pipeline)
+         ? (query.pipeline as unknown[]).filter(isObj)
+         : []) {
+         for (const join of Array.isArray(stage.extendSource)
+            ? (stage.extendSource as unknown[]).filter(isObj).filter(isJoin)
+            : []) {
+            this.widenWithJoins(join, sourceName, depth + 1);
+         }
+      }
+   }
+
+   /** Widen `struct` and every join it has, through their joins. */
+   private widenWithJoins(
+      struct: Obj,
+      sourceName: string,
+      depth: number,
+   ): void {
+      if (depth > MAX_DEPTH) return;
+      this.widen(struct, sourceName, depth + 1);
+      for (const field of fieldsOf(struct)) {
+         if (isJoin(field)) this.widenWithJoins(field, sourceName, depth + 1);
+      }
+   }
+
+   /**
     * Resolve one field path against `struct`, noting the columns it reaches:
     * through joins, into the column a record or array member lives in, and
     * through an expression's own field usage.
@@ -291,7 +337,30 @@ export class ColumnReads {
       sourceName: string,
       depth: number,
    ): void {
-      if (depth > MAX_DEPTH || path.length === 0) return;
+      if (path.length === 0) return;
+      if (depth > MAX_DEPTH) {
+         this.depthCuts++;
+         return;
+      }
+      const key = JSON.stringify([sourceName, path]);
+      let done = this.resolved.get(struct);
+      if (done?.has(key)) return;
+      const cutsBefore = this.depthCuts;
+      this.resolveOnce(struct, path, contents, sourceName, depth);
+      if (this.depthCuts === cutsBefore) {
+         if (!done) this.resolved.set(struct, (done = new Set()));
+         done.add(key);
+      }
+   }
+
+   /** {@link resolve}, not remembered. */
+   private resolveOnce(
+      struct: Obj,
+      path: string[],
+      contents: Record<string, unknown>,
+      sourceName: string,
+      depth: number,
+   ): void {
       let at = struct;
       for (let i = 0; i < path.length; i++) {
          if (at.type === "query_source") {
@@ -399,8 +468,7 @@ export class ColumnReads {
             if (isSourceStruct(segment))
                this.widen(segment, sourceName, depth + 1);
             else if (segment.type === "query") {
-               const input = queryInput(segment, contents);
-               if (input) this.widen(input, sourceName, depth + 1);
+               this.widenQuery(segment, contents, sourceName, depth + 1);
             }
          }
       }

@@ -66,17 +66,17 @@ describe("model info of a version compiled against its contract", () => {
    // input compiles live, as before contracts.
    it("is the capture's, after the warehouse changed, once the contract is enforced", async () => {
       setInputCheckModeForTests("enforce");
-      const captured = await load();
-      const contract = captured.getInputContract()!;
-      expect(fieldsOf(captured)).toEqual([
-         { name: "orders", fields: ["id", "region", "discount"] },
-      ]);
-      // A column added and one dropped after capture.
-      fs.writeFileSync(
-         path.join(temp.dir, "data/orders.csv"),
-         "id,region,added\n1,x,7\n",
-      );
       try {
+         const captured = await load();
+         const contract = captured.getInputContract()!;
+         expect(fieldsOf(captured)).toEqual([
+            { name: "orders", fields: ["id", "region", "discount"] },
+         ]);
+         // A column added and one dropped after capture.
+         fs.writeFileSync(
+            path.join(temp.dir, "data/orders.csv"),
+            "id,region,added\n1,x,7\n",
+         );
          const served = await load({ contract });
          expect(fieldsOf(served)).toEqual(fieldsOf(captured));
          // The notebook compiles through the same connection: its cell

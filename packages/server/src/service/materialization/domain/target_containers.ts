@@ -207,7 +207,8 @@ export function spanningLocationsReason(
    return (
       `its build reads datasets in ${locations.length} locations, ${each}, ` +
       `and no one query reads across locations, so the build would fail at ` +
-      `the warehouse; declare an #(extract) of each side into one database, ` +
-      `and build over the extracts`
+      `the warehouse; declare an #(extract) of each side into one database ` +
+      `and query the extracts, which read their copies there; no stored ` +
+      `table is built over an extract (extract_reader_stored)`
    );
 }

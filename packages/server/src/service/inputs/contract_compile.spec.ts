@@ -5,7 +5,7 @@
 // with a stored contract compiles against it, never a live schema fetch, and
 // compiles exactly as it did live when the contract was captured.
 import { MalloyConfig } from "@malloydata/malloy";
-import { afterAll, describe, expect, it } from "bun:test";
+import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import * as fs from "fs";
 import * as path from "path";
 import { Package } from "../package";
@@ -57,9 +57,14 @@ describe("a version compiled against its stored contract", () => {
    let captured: Package;
    let contract: VersionContract;
 
-   it("compiles exactly as the live compile that captured it", async () => {
+   // Each test reads the capture, so it is made before any of them runs,
+   // whichever are selected.
+   beforeAll(async () => {
       captured = await load();
       contract = captured.getInputContract()!;
+   });
+
+   it("compiles exactly as the live compile that captured it", async () => {
       expect(contract.inputs.map((i) => i.kind).sort()).toEqual([
          "sql",
          "table",

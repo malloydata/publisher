@@ -37,6 +37,10 @@ describe("a contractLocation under a configured root", () => {
       const stored = path.join(storage, "c.json");
       fs.writeFileSync(stored, "{}");
       expect(await check(stored, [])).toBe(stored);
+      // A name that only begins with two dots is no parent segment.
+      const dotted = path.join(hostRoot, "..report.json");
+      fs.writeFileSync(dotted, "{}");
+      expect(await check(dotted)).toBe(dotted);
    });
 
    const refused: [string, string][] = [

@@ -240,12 +240,47 @@ source: v is lake.virtual('shop.orders')::OrdersT`,
       expect(
          await readsOf(
             `source: o is lake.table('orders')
-source: c is lake.table('customers')
 run: o -> { group_by: note }
-query: n is c -> { aggregate: k is count() }`,
+query: n is lake.table('customers') -> { aggregate: k is count() }`,
             new Set(),
          ),
       ).toEqual({ "lake customers": [], "lake orders": ["note"] });
+   });
+
+   it("widens every relation a %{} embedded query reads, a stage's extend: joins included", async () => {
+      const reads = await readsOf(
+         `source: c is lake.table('customers')
+source: o is lake.table('orders')
+source: s is lake.sql("""SELECT * FROM (%{
+   o -> {
+      extend: { join_one: cc is c on cid = cc.id }
+      group_by: cc.name
+   }
+})""")`,
+         new Set(),
+      );
+      expect(reads["lake customers"]).toBe("all");
+      expect(reads["lake orders"]).toBe("all");
+   });
+
+   it("resolves a long chain of dimensions, each built on the two before it, once each", async () => {
+      // Without remembering finished resolutions this walk is exponential in
+      // the chain's length (each dimension resolves both before it again).
+      const dims = ["dimension: d0 is amount", "dimension: d1 is amount + 1"];
+      for (let i = 2; i < 40; i++) {
+         dims.push(`dimension: d${i} is d${i - 1} + d${i - 2}`);
+      }
+      const started = Date.now();
+      expect(
+         await readsOf(
+            `source: o is lake.table('orders') extend {
+   accept: amount
+   ${dims.join("\n   ")}
+}`,
+            new Set(["o"]),
+         ),
+      ).toEqual({ "lake orders": ["amount"] });
+      expect(Date.now() - started).toBeLessThan(10_000);
    });
 
    it("surfaces internal and private fields, which a caller or a build may read", async () => {

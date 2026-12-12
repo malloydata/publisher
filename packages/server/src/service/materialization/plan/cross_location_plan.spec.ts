@@ -159,6 +159,9 @@ describe("P12: a BigQuery build whose reads span two locations", () => {
       expect(found[0].message).toContain('location "US"');
       expect(found[0].message).toContain('location "EU"');
       expect(found[0].message).toContain("#(extract) of each side");
+      // No stored table is built over an extract, so it never says to.
+      expect(found[0].message).toContain("query the extracts");
+      expect(found[0].message).not.toContain("build over the extracts");
       // The wire's refusal record says the same.
       const derived = derivePackagePlan(plan, null);
       const wire = Object.values(derived.plan?.refusedSources ?? {}).filter(

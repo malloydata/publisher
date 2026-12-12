@@ -76,7 +76,10 @@ async function realPath(p: string): Promise<string> {
 /** Whether `child` is `root` or inside it. */
 function within(root: string, child: string): boolean {
    const rel = path.relative(root, child);
-   return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
+   // A parent segment, not any name that begins with two dots
+   // (`..report.json` is inside `root`).
+   const up = rel === ".." || rel.startsWith(`..${path.sep}`);
+   return rel === "" || (!up && !path.isAbsolute(rel));
 }
 
 /** An object-store location's parts: scheme, bucket and raw key. */

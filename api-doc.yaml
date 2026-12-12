@@ -7569,8 +7569,10 @@ components:
             Publisher inferred for each table and `.sql()` source the version
             reads (docs/inputs.md, §2), the columns it depends on with their
             Malloy types, number kinds and native types. A column outside it
-            can change without effect. Never a finding. Absent when the load
-            captured no contract. A `virtual()` handle's contract is the type
+            can change without effect. Never a finding. Present whenever the
+            version has a contract, captured by this load or read from the
+            store or its `contractLocation`; absent when it has none. A
+            `virtual()` handle's contract is the type
             its author declared, so it is listed only in `inputs`.
           items:
             $ref: "#/components/schemas/InferredContract"

@@ -60,7 +60,7 @@ has the detail.
 
 | Written | 0.24.x | 0.25.0 | What to do |
 | --- | --- | --- | --- |
-| A database `#(materialize)`, `#@ persist`, persisted view or query, or `#(rollup)` on BigQuery whose build reads datasets in two locations (a `US` table joined to an `EU` one) | Planned, then every build failed at the warehouse | Refused at plan under its `*-not-built` warning, `RefusedSource.reason` `cross_connection_location`, naming each location and its datasets; the source answers live. A location that cannot be read refuses nothing | Declare an `#(extract)` of each side into one database to build the table |
+| A database `#(materialize)`, `#@ persist`, persisted view or query, or `#(rollup)` on BigQuery whose build reads datasets in two locations (a `US` table joined to an `EU` one) | Planned, then every build failed at the warehouse | Refused at plan under its `*-not-built` warning, `RefusedSource.reason` `cross_connection_location`, naming each location and its datasets; the source answers live. A location that cannot be read refuses nothing | To read the two sides in one database, declare an `#(extract)` of each side and query the extracts. No stored table is built over an extract (`extract_reader_stored`), so the refused build stays answered live |
 
 ## 2. API clients and hosts
 
@@ -153,9 +153,10 @@ has the detail.
    `persist-not-materializable` or `persist_companion_failed`, and move them to the values in
    section 2.
 4. **Find BigQuery builds that read two dataset locations**: a dry-run publish against 0.25.0
-   reports each under `*-not-built` with `cross_connection_location`; declare an extract of each
-   side to keep building it, and handle the new `RefusedSource.reason` value in clients that
-   switch over it.
+   reports each under `*-not-built` with `cross_connection_location`, and it is answered live. To
+   read the two sides in one database, declare an extract of each side and query the extracts (no
+   stored table is built over an extract), and handle the new `RefusedSource.reason` value in
+   clients that switch over it.
 5. **Clients that advise users on a 503 `QUERY_RESOURCES_EXHAUSTED`** can branch on its new `cause`
    field (section 2); no client change is required.
 6. **Find every `Host` the admin port** (`PUBLISHER_ADMIN_PORT`) **receives** other than `localhost`
