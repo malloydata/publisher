@@ -13,11 +13,15 @@
 
 Every built table uses the same plan entry, instruction, run, manifest, status, scheduler, and
 ownership and reclaim. That holds for a `#(materialize)` source, view or named query, a `#(rollup)`,
-an `#(extract)` generation, an `#(index)`, the v1 `#@ persist`, and ingest (proposed) once it lands.
-Anything kind-specific in one of those runtime contracts is a finding, to be removed or justified.
+an `#(extract)` generation, an `#(index)`, the v1 `#@ persist`, and the
+[external pipelines](external-pipelines.md) once they land: ingest (dlt) and dbt run by Publisher
+(both proposed), one origin kind with a `runner` of `dlt` or `dbt` (names pending: Kyle).
+Anything kind-specific in one of those runtime contracts is a finding, to be removed or justified;
+a pipeline's runner-specific fields sit under the runner's own key (for dbt, a manifest entry's
+`dbt { relation, runId, manifestHash }`, [dbt §4](dbt.md#4-plan-run-and-manifest)).
 
 A review of this page is invited from the author of the ingest (dlt) design, whose tables would be
-the next kind to go through these contracts.
+the next kind to go through these contracts, with dbt beside them.
 
 ## The contracts
 
@@ -149,10 +153,21 @@ kind-specific logic (`materialization/run/materialization_scheduler.ts:469-484`)
 **Decision 1 (open, for the maintainers): which divergences above are removed, and which are kept
 with a reason.**
 
-**Decision 2 (open, for the maintainers): where ingest enters these contracts.** Whether an ingest
-is a plan entry of its own package's run, as
-[dbt roadmap S6](dbt-roadmap.md#the-open-source-primitives) describes, with its instruction,
-manifest entry and status in the same shapes as the others.
+**Decision 2 (open, for the maintainers): where external pipelines enter these contracts.** Whether
+a pipeline run, an ingest or a dbt run of the [dbt child](dbt.md), is a plan entry of its own
+package's run, as [dbt roadmap S6](dbt-roadmap.md#the-open-source-primitives) describes, with its
+instruction, manifest entry and status in the same shapes as the others. For dbt the plan entry is
+per `#(dbt)` injection point, and its run status and manifest entries come from `run_results.json`
+per node ([dbt §4](dbt.md#4-plan-run-and-manifest), relayed, to confirm with Kyle); what stays open is
+whether both runners share every shape, as [external pipelines §3](external-pipelines.md#3-one-origin-kind-for-pipelines)
+proposes.
+
+**Relayed, to confirm with Kyle: stored tables over dbt outputs.** A `#(materialize)` table, a
+rollup or a persisted query may read a dbt output. In place, it is an ordinary stored table over a
+table input, rebuilt on "new data arrived". In the dbt child's opt-in generations mode, it is built
+in the same run as the generation it reads and bound with it in one manifest. A stored table over
+an extract's reader stays refused ([extracts](extracts.md#stored-tables-over-an-extract))
+([dbt §7](dbt.md#7-stored-tables-over-dbt-outputs)).
 
 **Decision 3 (open, for the maintainers): the serve verdict in v1.** Whether v1 status carries one
 verdict per built table of every kind, extracts included.
