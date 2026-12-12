@@ -17,6 +17,7 @@
  * share to keep per-test overhead low and to match the production
  * deployment, where the pool spawns workers up-front and reuses them.
  */
+import { backgroundWorkInFlight } from "../service/background_work";
 import {
    afterAll,
    afterEach,
@@ -620,6 +621,29 @@ describe("PackageLoadPool (work for the main thread)", () => {
    }
 
    const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+
+   it("counts this thread's schema read as background work while it runs, for the memory governor", async () => {
+      fs.writeFileSync(
+         path.join(tempDir, "m.malloy"),
+         `source: s is duckdb.table('counted_t')\n`,
+      );
+      const before = backgroundWorkInFlight();
+      const seen: number[] = [];
+      const { duckdb, load, tearDown } = await setUp(async () => {
+         seen.push(backgroundWorkInFlight());
+      });
+      try {
+         await duckdb.runSQL(
+            "create or replace table counted_t as select 1 as a",
+         );
+         await load(false);
+         expect(seen.length).toBeGreaterThan(0);
+         for (const count of seen) expect(count).toBeGreaterThan(before);
+         expect(backgroundWorkInFlight()).toBe(before);
+      } finally {
+         await tearDown();
+      }
+   });
 
    it("starts a model once its own imports have compiled, not after unrelated ones (#1566)", async () => {
       // slow's table answers only once importer has asked for its own, and

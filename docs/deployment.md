@@ -93,7 +93,9 @@ curl -s http://localhost:4000/api/v0/environments | jq '.[].name'    # → list 
 
 The memory governor, on whenever `memory.maxBytes` is set (`PUBLISHER_MEMORY_MAX_BYTES`,
 `--memory-max-bytes` or the config file), refuses new queries and package loads with `503` once RSS
-crosses its high-water mark, and admits them again below the low-water mark. Refusing work releases
+crosses its high-water mark, and admits them again below the low-water mark (with
+`memory.backpressureEnabled` off it only samples and reports, refuses nothing, and is never stuck).
+Refusing work releases
 nothing. When the memory above the mark is the JS heap, the collector reclaims it once nothing new
 arrives. When it is native memory, DuckDB's buffers and the pages its allocator keeps, nothing
 running means nothing frees it, and the pod would answer `503` for good.
@@ -124,7 +126,8 @@ began to hold, not from when back-pressure set in. Stuck, it:
    instances by owner. The orchestrator stops routing to the pod only if it probes readiness: on
    Kubernetes, give the container a `readinessProbe` on `/health/readiness`;
 2. if still stuck `memory.stuckExitAfterMs` (`PUBLISHER_MEMORY_STUCK_EXIT_AFTER_MS`, default 20
-   minutes) later, so at least 30 minutes after the conditions first held, logs an error with the
+   minutes) later, so with the default waits at least 30 minutes after the conditions first held (the
+   sum of the two waits as configured), logs an error with the
    same figures and shuts down as SIGTERM does, minus the drain (access records and telemetry
    flushed, the store closed), exiting with code `1`; a shutdown that hangs is cut off 60 seconds
    past `PUBLISHER_SHUTDOWN_GRACEFUL_CLOSE_TIMEOUT_SECONDS`. Liveness stays `200` throughout: the

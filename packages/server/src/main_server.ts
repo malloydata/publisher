@@ -541,7 +541,7 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
    void environmentStore.start();
 
    // The sweep timer is unref'd, so it never keeps the process alive.
-   startMaterializationSchedulerFromEnv(
+   const scheduler = startMaterializationSchedulerFromEnv(
       environmentStore,
       materializationService,
    );
@@ -758,8 +758,10 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
             exitStuckProcess(
                code,
                SHUTDOWN_GRACEFUL_CLOSE_TIMEOUT_SECONDS,
-               () =>
-                  drainAndShutdown(
+               () => {
+                  // No scheduled fire may start a build the shutdown cuts.
+                  scheduler?.stop();
+                  return drainAndShutdown(
                      mainServer,
                      mcpServer,
                      0,
@@ -767,7 +769,8 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
                      otherServers,
                      closableStore(environmentStore),
                      code,
-                  ),
+                  );
+               },
             ),
          ),
       );
