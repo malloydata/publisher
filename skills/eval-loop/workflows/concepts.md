@@ -105,7 +105,11 @@ Two things about a target can be optimized:
 - **flip**: a question that passed in one run of a check and failed in the
   other. A `near_match` is neither a pass nor a fail, so a move to or from it
   is not a flip; a missing verdict is counted as no verdict, not as a flip.
-- **stable pass**: a question that passed in both runs of a check.
+- **stable pass**: a question that passed every try of the base, with at
+  least three tries (`compare_rules.stable_pass`). A near match or an unsure
+  judge on a try is not a pass. A **regression** is a stable pass that FAILS
+  two or more of the candidate's tries (`compare_rules.regression`); a near
+  match is not a fail, so it is no regression.
 - **candidate**: one attempt in an improve loop: a set of edits to the target,
   in an editable copy. An **option** is one table set the latency simulator
   scored; you write one option, or a mix, as a candidate.
@@ -281,8 +285,8 @@ question. One run makes every question stable, so the count of unstable
 questions means something only after two or more runs of one model.
 
 Stability is a goal: `improve-quality` makes unstable questions stable before
-it tries a stable failure, and a candidate that turns one into a stable pass
-counts as a fix.
+it tries a question that failed every try, and a candidate that makes one
+pass every try counts as a fix.
 
 A baseline check (two runs of one model, nothing changed) is the set's
 **measured noise**: how many questions changed verdict between the runs. The

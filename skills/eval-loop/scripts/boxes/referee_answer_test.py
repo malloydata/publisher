@@ -121,13 +121,15 @@ class Referee(unittest.TestCase):
         _, _, d = self.both("reason", explanation="keep's old reading was wrong")
         self.assertEqual(d.result, "kept")
 
-    def test_a_doubted_key_that_decides_it_drops_it(self):
+    def test_a_doubted_key_that_decides_it_leaves_it_undecided(self):
         old, c, d = self.both("doubt")
-        self.assertEqual((old["decision"], old["doubtedGoldens"], d.result), ("rejected", ["keep"], "dropped"))
+        # Undecided (stored inconclusive), not dropped: a person repairs the key first.
+        self.assertEqual((old["decision"], old["doubtedGoldens"], d.result), ("inconclusive", ["keep"], "undecided"))
         self.assertEqual(old["haltWhy"], "net would be above 0 without the doubted question(s), and is not "
                                          "with them counted as the edit's losses")
-        self.assertEqual([x["name"] for x in d.conditions if x["held"] is False],
+        self.assertEqual([x["name"] for x in d.conditions if x["held"] is None],
                          ["score_rises", "doubt_does_not_decide"])
+        self.assertEqual([x["name"] for x in d.conditions if x["held"] is False], [])
         self.same_reasons(old, d)
         # The doubted key is flagged on each candidate verdict, and counted.
         self.assertTrue(all(v["doubted"] for s in self.cards["doubt"] for v in s.items if v["qid"] == "keep"))
@@ -161,10 +163,13 @@ class Referee(unittest.TestCase):
         cand, _ = box("candidate", "--subject", subjects["m-base"], "--diff", str(diff))
         _, said = box("decide", "--comparison", cid, "--candidate", cand)
         self.assertIn("undecided: needs a written reason before it is kept (movement: keep; easy_lost: keep)", said)
-        _, said = box("decide", "--comparison", cid, "--candidate", cand, "--explanation", "keep was misread")
+        _, said = box("decide", "--comparison", cid, "--candidate", cand, "--explanation", "too short")
+        self.assertIn("undecided: needs a written reason before it is kept", said)
+        _, said = box("decide", "--comparison", cid, "--candidate", cand, "--explanation",
+                      "keep was misread by the judge on every try")
         self.assertIn(": kept: ", said)
         self.assertEqual({r["round"]: r["result"] for r in st.rows("decision", candidate_id=cand)},
-                         {1: "inconclusive", 2: "kept"})
+                         {1: "inconclusive", 2: "inconclusive", 3: "kept"})
 
 class Pool(unittest.TestCase):
     def test_a_pooled_comparison_reads_back_from_the_record_as_written(self):
