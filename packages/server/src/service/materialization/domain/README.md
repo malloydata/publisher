@@ -9,9 +9,10 @@ reads the clock. Every type that crosses the package-load worker is plain data.
 
 There are two mechanisms over shared concepts:
 
-- **stored**: a cache in the source's own warehouse that equals live; a
-  stale table falls back per its `freshness.fallback` (`live`, the default,
-  answers live; `stale_ok` keeps reading the table);
+- **stored**: a cache in the source's own warehouse that equals live; it
+  serves within its bound, marked stale past its window, and past the bound
+  its source falls back per its `freshness.fallback` (`live`, the default,
+  answers live; `refuse` refuses);
 - **extract**: a copy in a managed DuckLake catalog that replaces its origin
   and never answers live.
 

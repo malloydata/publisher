@@ -610,7 +610,7 @@ upstream is healthy, and is refused under `refuse`; an extract or ingest source 
 `load-table-expired`. The binding heals when a new build lands and passes the check. Every replica computes the instant from the same
 binding record, so no replica answers differently and nothing is retried on another replica.
 Staleness stays separate: past the window and within the bound, the table still serves, marked
-stale on the serve verdict, and the handle stays bound ([§1](#1-the-rule-and-its-terms)). An
+stale on the path report's `servedBy` and in the access record (`stale: true`), and the handle stays bound ([§1](#1-the-rule-and-its-terms)). An
 extract follows the same rule: in 0.25.0 its `EXTRACT_EXPIRED`, and that answer's retry on another
 replica, are replaced by this refusal.
 
@@ -933,7 +933,16 @@ Decided 2026-12-12, for the enforcing release (0.25.0):
 27. **`MODEL_REFUSED` applies only where there is no previous model.** A reload whose file fails to
     compile keeps serving the model it compiled before, stale, as today.
 28. **I8's breaking changes ship in 0.25.0:** `stale_ok` retired, `EXTRACT_EXPIRED` replaced by
-    `SOURCE_REFUSED` with `load-table-expired`.
+    `SOURCE_REFUSED` with `load-table-expired`. The load warning for a retired `stale_ok` is
+    `freshness-stale-ok-retired`.
+28a. **The declaration owns `freshness.max`, for every kind** (decided 2026-12-12): a
+    `#(materialize)` or `#@ persist` source, a rollup, a persisted view or query and an extract each
+    read it from their own declaration, never inherited. A host may tighten it (a smaller
+    `freshnessMaxSeconds` on a manifest entry) but never loosen it: a larger value is clamped to the
+    declaration's. The window and the fallback stay the manifest entry's, for stored tables, as
+    before. The bound is the effective max, or twice the window when no max is declared, by one
+    resolution rule for every kind. `neverLive` is derived from `fallback = refuse`, not from the
+    kind.
 29. **The whole binding record, with its generation, travels on the placement** (I16), not only
     the environment targets, so a new replica starts converged.
 30. **The applied generation is in `/status`** (`appliedGeneration`, per version), and a host routes
@@ -1051,7 +1060,7 @@ sized yet.
 | I5 | **Model info** through the contract-backed connection | I4 | S |
 | I6 | **The binding check** in the load worker: the column comparison for inferred contracts, the check file for declared ones (each `T` emitted through `serve/served_copy.ts` `typeDeclaration`, which exists on main, extended to emit `sql native` columns), the codes, `detail.contractOrigin` | I4 | M |
 | I7 | **The refusal provider:** the pin-time flag per handle, and the one pre-run hook that answers `SOURCE_REFUSED`; a rebind to another target recompiles the version | I1, I6 | M |
-| I8 | **Stored tables under the contract:** serve within the bound, stale past the window; with no stored table satisfying the contract, a warehouse-backed source under `live` answers live with a healthy upstream, and an extract or ingest source is refused; rollups for the queries they cover. Replaces the live fallback on an altered upstream and stale-rollup skipping | I7 | M |
+| I8 | **Stored tables under the contract:** serve within the bound, stale past the window; with no stored table satisfying the contract, a warehouse-backed source under `live` answers live with a healthy upstream, and an extract or ingest source is refused; rollups for the queries they cover. Replaces the live fallback on an altered upstream and stale-rollup skipping. **Built in 0.25.0** (inputs PR 2b): the bound is the declaration's `freshness.max` (every kind) or twice the window; `refuse` added, `stale_ok` retired (`freshness-stale-ok-retired`), `EXTRACT_EXPIRED` replaced. Ingest sources do not exist yet, so only extracts are refused past the bound | I7 | M |
 | I9 | **Load and check surfaces:** `strict` on every load path, `/status` `degraded`, `POST …/checks`, the 409 and 422 shapes, `GET …/versions/{v}/inputs`, and the query-time and "new data arrived" re-checks; the `strictPublish` and `refuseOnDrift` settings proposed in #2372, both on by default ([§8](#8-how-publisher-builds-it)). Reuses #2372's `wholeFileRefusal`, `driftRefusals`, the table half of `planReads` keyed by handle, and the finding `id` hash; drops `load-type-changed`, `load-gate-compare-changed` and `load-compile-failed` ([§8](#8-how-publisher-builds-it), "What #2372 brings") | I6, I7 | M |
 | I10 | **Builds over a joined `#(materialize)` side.** A chained build re-roots only its parent (`buildsOver`). A `#(materialize)` source it joins, rather than extends, is read from that source's origin, so its build recomputes the joined side from raw data. (A joined `#@ persist` source is already read as its persisted table, and a rollup over a `#(materialize)` base already compiles over the base's re-rooted copy.) Re-root a joined `#(materialize)` side on its table too, and treat a plan with one as needing a build copy. A join stored with `inline=` on another connection is already refused at plan, because the check compares the join's connection with the source's (`inlineRefusal`, `plan/materialize_plan.ts`: "reads another connection than the source, so one build query cannot read both"). **Built in 0.25.0:** a join the build reads (`inline=`, a `where:` through it, any join of a query source) to a planned side in the same file is recorded on the plan (`joinedStored`) and re-rooted on that side's build source, which the reader's SQL, and so its address, then contains. The same holds for a `#@ persist` side, which a `#(materialize)` build had also read from its origin. A side in another file, a pair-table side, and a join with arguments stay on the origin | I8 | built |
 | I11 | **Level order over joined sides.** `chainLevels` assigns the level files and the build-copy visit by parent only (Malloy's planner decides execution order), so a joined `#(materialize)` side need not be at a lower level than the build that reads it. Level by parents and every joined stored side, and refuse a cycle at plan, with the plan code `stored_join_cycle` (decided 2026-12-12). **Built in 0.25.0:** `chainLevels` levels each plan above its parent and every `joinedStored` side, and the build-copy visit and the dot-directory selection follow both; every plan on a cycle is refused at plan as `RefusedSource.reason` `stored_join_cycle`, its message listing the cycle | I10 | built |

@@ -126,9 +126,10 @@ make either extract read the other's origin.
 `credible.table('orders')` in a package that declares the extract compiles to that package's own
 table in the storage destination over `credible`'s catalog, never to `credible`'s `main.orders`
 and never to the origin. When the table cannot answer, the query fails with a 409:
-`EXTRACT_AWAITING_BUILD`, `EXTRACT_REFUSED` (refused when the package loaded; the message says why) or
-`EXTRACT_EXPIRED` (older than `freshness.max=`; with no `freshness.max` the last good table
-serves). The destination must build into its own `destinationSchema`, never `main` or a schema the
+`EXTRACT_AWAITING_BUILD`, or `EXTRACT_REFUSED` (refused when the package loaded; the message says
+why). Past its freshness bound (`freshness.max=`, or twice its `freshness.window` when it declares
+no max) it answers `409 SOURCE_REFUSED` with `load-table-expired`; with neither, the last good
+table serves however old. The destination must build into its own `destinationSchema`, never `main` or a schema the
 managed connection reads. In a package that declares extracts, a `.table()` path names an extract target `<t>` as the
 managed connection resolves it in `main`: `<connection>.table('<t>')`, `('main.<t>')`,
 `('<connection>.<t>')` and `('<connection>.main.<t>')` all name it, case-insensitively, even when
@@ -752,8 +753,8 @@ its place. On a view or a named query `storage=` already fails the load, as
   line.
 - **Freshness.** `freshness.window` and `freshness.max` carry over. `freshness.fallback`, and any
   other `freshness.*` key, is dropped with a `storage-rewritten-key` warning, and `#@ -persist` on
-  a reader is ignored, with a warning: the reader reads the copy. A `freshness.fallback` other than `live` or `stale_ok` (the
-  retired `fail` included) is not dropped: it fails the load on the declaration's route
+  a reader is ignored, with a warning: the reader reads the copy. A `freshness.fallback` other than `live` or `refuse` (the
+  retired `fail` included; the retired `stale_ok` reads as `refuse`) is not dropped: it fails the load on the declaration's route
   (`persist-invalid`, `materialize-invalid`) before the rewrite.
 - **The keys it carries.** `refresh=`, `watermark=`, `merge_key=` and `lookback=` carry onto the
   extract as written, but for a form the declaration's own route read with one meaning and
@@ -1025,10 +1026,10 @@ The max is the plan entry's own too, beside the window rather than in `extract`:
 `PersistSourcePlan.freshnessMaxSeconds`, v1 `BuildPlanEntry.freshness.maxSeconds` (v1 nests it
 in the `freshness` object, as it does `windowSeconds`). It is the declaration's `freshness.max=` in
 seconds, optional, and read from the tag only: never inherited from the model file or the
-package. Publisher enforces this and nothing else; there is never a default, from
-Publisher or a platform, and it comes from the declaration, never from a manifest. Absent, the last
-good table serves while refreshes fail. Only an extract's plan entry sets it today; stored tables
-may later declare their own `freshness.max` there.
+package. The declaration owns it, as it does for every stored table: a host may tighten it, never
+loosen it. Absent, the bound is twice the extract's window; with no window either, the last good
+table serves while refreshes fail. Stored tables declare their own `freshness.max` the same way
+([materialization](materialization.md#freshness-a-window-and-a-fallback)).
 
 An extract never answers live, so it has no fallback. A `freshness.fallback=` written on
 `#(extract)` is refused (`extract-unknown-key`, which fails the load); one inherited from the model
@@ -1271,7 +1272,7 @@ sufficient: a host that rewrites one URI in place cannot tell two builds apart b
 | `bound` | answers from the bound table. A replica that has not yet found a newer generation the manifest names keeps serving the one it has (`manifestGeneration` ahead of `generation`, `problem` saying so) |
 | `awaiting_build` | 409 `EXTRACT_AWAITING_BUILD`: a replica whose cached statuses were read under different bound entries (it reports `manifestGeneration` from its bound entries and the `problem` `the bound manifest names generation <n>, not yet verified on this replica`), no generation named, or the named one not found here (its snapshot missing, or not tagged with its address and generation) with none bound before, or the entry not accepted |
 | `refused` | 409 `EXTRACT_REFUSED`: refused at load by a finding. The file's other sources still serve. Only a finding from the origin's state (`extract-origin-unreachable`, `extract-origin-incompatible`, `extract-type-unmapped`, `extract-numeric-unconstrained`, `extract-collation-unacknowledged`, `extract-collation-unsupported` and `extract-watermark-unsupported`), on an extract with a generation bound at its current address in the manifest bound at (re)load, does not refuse it: it stays `bound` and keeps serving that generation, with `finding` set and a package warning naming it; it is a `refusedSources` entry only when its column prediction refused it, since the build plan then never builds it. What its next build does depends on the finding. One its load's column prediction makes (from Malloy's own result types, or its incremental settings: `extract-type-unmapped`, `extract-watermark-unsupported`) marks it refused in the build plan, so no build is attempted: a standalone run skips it, and a host's run whose instructions name it is refused when created (400 `build_instructions_invalid`). Any other leaves its build to run, and one whose origin still cannot be reached or described fails. Under a host's run, whose manifest keeps naming that generation, neither changes what serves. A standalone run of every source that does not build it (it skips it, or its build fails) writes a manifest with no entry for the extract, so once that manifest binds it has no generation bound (a run that wrote no entry at all and failed a build fails instead, and the manifest bound before stays): it is refused (409 `EXTRACT_REFUSED`) while a load still finds the finding, and awaits its build (409 `EXTRACT_AWAITING_BUILD`) once a reload no longer does. A standalone run of named sources carries forward the entry of each extract it does not build, so the extract keeps serving that generation (until its `freshness.max=`, if any, passes) unless the run attempts to build it and that build fails. Any other finding refuses the extract whatever is bound |
-| `expired` | 409 `EXTRACT_EXPIRED`: the bound generation's `dataAsOf` is older than the declaration's `freshness.max`. It answers again once a newer generation binds |
+| `expired` | 409 `SOURCE_REFUSED` with `load-table-expired`: the bound generation is past its freshness bound (`dataAsOf` plus its `freshness.max`, or twice its window). It answers again once a newer generation binds. (`EXTRACT_EXPIRED` is retired in 0.25.0.) |
 | `catalog_unreadable` | 503 `EXTRACT_CATALOG_UNREADABLE` with `Retry-After: 5`, to retry: the destination's catalog could not be read here (a metadata read failed) and no generation was served here before; `problem` names the error. What the catalog holds is not known, so it is never reported as unbuilt. A target that served a generation here before stays `bound` to it while the catalog cannot be read, with `problem` saying so |
 
 There is no separate "not bound on this replica" state or error: a lagging replica serves its
@@ -1488,8 +1489,8 @@ as `leg="extract"`, `outcome="used"`, in place of `live` when no stored leg was 
 
 ### The `EXTRACT_*` errors
 
-A reader that cannot be answered fails 409 with `reason` `EXTRACT_AWAITING_BUILD`, `EXTRACT_REFUSED` or
-`EXTRACT_EXPIRED`; a refinement of a target that its copy cannot answer fails 400
+A reader that cannot be answered fails 409 with `reason` `EXTRACT_AWAITING_BUILD` or
+`EXTRACT_REFUSED`, or, past its freshness bound, `SOURCE_REFUSED` with `load-table-expired`; a refinement of a target that its copy cannot answer fails 400
 `EXTRACT_REFINEMENT_REFUSED` ([above](#targets-and-running-them)); and a query that sets `timezone:`
 (its own, on any stage, or its head source's) and reads a stored zone-dependent truncation fails 400
 `EXTRACT_TIMEZONE_REFUSED`, its message and `extract.field` naming the field. A query whose every
@@ -1510,28 +1511,20 @@ error body: v0 adds `extract`, and v1 carries the same object as
 | (`EXTRACT_REFINEMENT_REFUSED`) | | the message's `<detail>` names what the refinement needs |
 | `field` | with `EXTRACT_TIMEZONE_REFUSED` | the stored zone-dependent field the query read, in model names |
 | `findingCode` | with `EXTRACT_REFUSED` | the refusing finding's code |
-| `generation`, `dataAsOf`, `freshnessMaxSeconds` | with `EXTRACT_EXPIRED` | the expired generation, its `dataAsOf`, and the declaration's max |
 
-**Retries.** `EXTRACT_AWAITING_BUILD` and `EXTRACT_EXPIRED` are worth one retry on another replica,
-which may hold a newer generation. `EXTRACT_REFUSED` belongs to the version itself and is not
+**Retries.** `EXTRACT_AWAITING_BUILD` is worth one retry on another replica, which may hold a
+newer generation. `SOURCE_REFUSED` past the bound is not: every replica computes the same instant
+from the same binding record. `EXTRACT_REFUSED` belongs to the version itself and is not
 retried, nor are `EXTRACT_REFINEMENT_REFUSED` and `EXTRACT_TIMEZONE_REFUSED` (each a 400), which no
 replica answers.
-
-> **Design note: this changes in 0.24.0.** This page describes today's behaviour. Under the
-> [inputs](inputs.md#5-serving-and-refusal) design, expiry becomes a contract break: at
-> `dataAsOf + freshness.max` Publisher removes the generation's binding, and a reader answers
-> `409 SOURCE_REFUSED` with `load-table-expired` until a newer generation lands and passes the
-> check. Every replica computes that instant from the same binding record, so `EXTRACT_EXPIRED`
-> and its retry on another replica are replaced, in 0.24.0.
 
 The message is
 `<reason>: the extract into <target> (<what> in <file>) cannot answer: <phrase>[ (<detail>)]. Its readers are answered only from its own table, never from its origin or from another table of <connection>.`
 `<phrase>` is `it has no built table here yet`, `it was refused when the package loaded`,
-`its table is older than its freshness.max=`,
 `a refinement of it cannot be answered from its stored copy` or
 `a timezone: query reads a stored truncation its copy holds in the build's zone`. `<what>` is `query <q>`,
 `view <source>.<view>` or `source <source>`. `<detail>` is `<code>: <finding message>` for a
-refusal, `its rows are <n>s old; freshness.max="<max>"` for an expiry, and what the refinement
+refusal, and what the refinement
 needs for a refused refinement, and the field for a refused `timezone:` query. Branch on `reason`,
 never on the message.
 

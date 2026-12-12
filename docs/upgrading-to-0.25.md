@@ -93,6 +93,26 @@ they are then.
 | The version's `index.malloy` does not compile on such a load | As above | **Stricter in what it says, same outcome:** the version is refused whole, `422 VERSION_LOAD_REFUSED`, with `load-curation-refused` in `inputFindings` | As above |
 | A publish whose file does not compile | Failed | Fails, unchanged | Fix the file |
 
+### Stored tables under the binding contract (inputs PR 2b)
+
+A stored table (`#(materialize)`, `#@ persist`, a rollup, a persisted view or query, an extract)
+now has three states: fresh within its `freshness.window`, stale from the window to its bound, and
+expired past the bound. The bound is the declaration's `freshness.max=`, or twice the window when
+it declares none. Within the bound the table serves, marked stale past the window; past it, the
+source answers per its `freshness.fallback`. See [inputs.md §5](inputs.md#5-serving-and-refusal)
+and [freshness.md](freshness.md).
+
+| Written or found | 0.24.x | 0.25.0 | What to do |
+| --- | --- | --- | --- |
+| A stored table past its `freshness.window`, `fallback="live"` or none | Answered live at once | **Still served** from its table until twice the window (or its `freshness.max=`), marked `stale: true` on the path report's `servedBy` and in the access record; answered live past that | Nothing; declare `freshness.max=` to bound it tighter |
+| `freshness.fallback="stale_ok"` | Served the stale table however old | **Retired:** still loads, read as `refuse` past the bound, with the load warning `freshness-stale-ok-retired`; within the bound it serves stale as before | Write `freshness.fallback="refuse"`, or remove it to answer live past the bound |
+| `freshness.fallback="refuse"` | Failed the load | New: past the bound the source answers `409 SOURCE_REFUSED` with `load-table-expired`, never live; a store failure under it is never retried on the warehouse, a rollup over such a base included | Use it for a source whose live query costs too much |
+| `freshness.max=` on `#(materialize)`, `#@ persist`, `#(rollup)` or a persisted view or query | Failed the load (`*-unknown-key`) | New: the table's bound, from its own declaration only (never inherited from the model file or the package); one shorter than the window fails the load. A table shared by several sources takes the narrowest | Nothing |
+| `#(extract)` with a window and no `freshness.max=` | Never expired | **Expires** at twice its window, by the same rule | Declare `freshness.max=` to choose its bound |
+| A stored table whose upstream changed since its build, or could not be read, after a reload or publish that kept the package serving | Answered live (`upstream_altered` / `upstream_unread` serve verdicts and path-report skips) | **Keeps serving** within its bound; a rebuild over the changed upstream fails, and the `model-recompile-failed` warning names the upstream | Rebuild once the model compiles again |
+| A stored table within its bound whose upstream input is refused (`SOURCE_REFUSED`) | Refused with the upstream | **Serves** from its table; past the bound, `live` answers live only over a bound upstream, and is refused otherwise | Nothing |
+| A `#(rollup)` past its window | Skipped (`rollup_stale`): the query fell to the base | Answers within its bound; past it the query falls to the base, which follows the same rule | Nothing |
+
 ### A BigQuery build that reads two dataset locations (#2452)
 
 | Written | 0.24.x | 0.25.0 | What to do |
@@ -112,6 +132,8 @@ they are then.
 
 | Request | 0.24.x | 0.25.0 | PR |
 | --- | --- | --- | --- |
+| A query that reads an `#(extract)` past its freshness bound | `409`, `reason: EXTRACT_EXPIRED`, with `extract` (`generation`, `dataAsOf`, `freshnessMaxSeconds`), retried once on another replica | `409`, `reason: SOURCE_REFUSED`, with `finding.code` `load-table-expired`; not retried on another replica. `EXTRACT_EXPIRED` is retired, and `ExtractUnavailableDetails` loses `generation`, `dataAsOf` and `freshnessMaxSeconds` | inputs PR 2b |
+| A query on a source whose stored table is past its bound, `freshness.fallback="refuse"` (or `stale_ok`), or `live` over a refused upstream | Answered live (`refuse` did not exist) | `409`, `reason: SOURCE_REFUSED`, `finding.code` `load-table-expired` (or the upstream's finding) | inputs PR 2b |
 | A query that reaches a refused source (section 1) | Answered, or a compile error (424) | `409`, `reason: SOURCE_REFUSED`, with `finding` (the caller's form, no operator `detail`). Checked after the access boundary and the gates: a caller a gate denies still gets the gate's 403 | #2501 |
 | A query against a model file a published version's load refused (section 1) | The version had failed to load | `409`, `reason: MODEL_REFUSED`, with `finding` (the compile error in `why`) | inputs PR 2b |
 | A load of a published version whose `index.malloy` does not compile (section 1) | The load failed with the compile error | `422`, `reason: VERSION_LOAD_REFUSED`, with the `load-curation-refused` finding in `inputFindings` | inputs PR 2b |
@@ -144,6 +166,11 @@ they are then.
 | `RefusedSource.reason` | No `cross_connection_location` | `cross_connection_location`: a BigQuery build whose reads span two dataset locations (section 1) | A client that switches over the reason handles the new value | #2452 |
 | `RefusedSource.reason` | No `stored_join_cycle` | `stored_join_cycle`: `#(materialize)` sources whose builds read each other's tables in a cycle (section 1) | A client that switches over the reason handles the new value | inputs PR 2b |
 | A publish's answer and its dry run (`POST …/packages`) | No input contract | Additive: `inferredContracts`, `inputs` (each with `findings`) and, from a load that captured one, `contract` (`contractsMalloy` and `schema`, the machine form). See [inputs.md](inputs.md) | Nothing | #2452 |
+| `QueryPathServer.stale` (the path report's `servedBy`), and the access record's `path.servedBy.stale` | Absent | `true` when a table that answered is past its window and within its bound (section 1) | Nothing; show it if you show freshness | inputs PR 2b |
+| `PersistSourcePlan.freshnessMaxSeconds` | Only on an extract's entry | On every entry whose declaration writes `freshness.max=`: the table's bound. The declaration owns it; a host may only tighten it with `ManifestEntry.freshnessMaxSeconds` (new, optional), and a larger value is clamped to the declaration's | A host that stamps freshness may send a smaller max; it can never loosen the declaration's | inputs PR 2b |
+| `PersistSourcePlan.neverLive` | Only on an extract's entry | Also on every entry whose `freshness.fallback` is `refuse` (or the retired `stale_ok`): derived from the fallback, not the kind | A host must not plan or serve such an entry with a live fallback | inputs PR 2b |
+| `freshness.fallback` (plan, manifest entry, `publisher.json`, `#(index)` policy) | `live`, `stale_ok` | `live`, `refuse`; `stale_ok` still accepted and read as `refuse` | Send `refuse` | inputs PR 2b |
+| Serve verdicts and path-report skips `upstream_unread`, and the `incompatible` verdict's `upstream_altered` code | Produced for a table built over a changed or unread upstream | No longer produced: such a table keeps serving within its bound. The `*_upstream_unread` leg declines are removed | Stop matching on them | inputs PR 2b |
 | `/status` | No `inputFindings` | `inputFindings`: each loaded version's binding-check findings (`load-type-field-*`, `load-table-*`, `load-connection-unavailable`, `load-contract-large`, `load-contract-unreadable`, `load-check-incomplete`, `load-nothing-servable`); an error refuses its input's sources. `degraded`: each version serving with refused sources, those a caller may query named, hidden ones counted | Watch both; alert on `degraded` | #2452, #2501 |
 | `/status` `appliedGeneration` | Absent | On each version's entry under `environments`, and on each `degraded` entry: the generation of the binding record this server applied to the version; absent when none was. A host routes to a replica once it reports the generation the host sent | A host gates routing on it | inputs PR 2b |
 | `PackageInput` | Absent | `reason` (`runtime-default`, `refused`, `healed`) and `verdict` (`bound`, `refused`) | Nothing | #2501 |
@@ -178,6 +205,11 @@ they are then.
   that had no table before (a table-shaped one, or one whose extension was refused with it, in the
   shapes listed in section 1) is built for the first time on the next run. Moving a line to
   `#(materialize)` rebuilds that source once.
+- **Freshness metrics (inputs PR 2b).** `publisher_materialization_pin_excluded_total{reason}` reads
+  `expired` (past the bound) where it read `stale`, and counts later: a table past its window and
+  within its bound is read, not excluded. `publisher_extract_refusals_total` no longer emits
+  `reason="expired"`: an extract past its bound answers `SOURCE_REFUSED`.
+- **Lapses.** A package recompiles its served copy at each table's bound, not its window.
 - **Full refreshes of a redefined watermark.** An incremental extension whose computed watermark has
   its parent's name but another definition is rebuilt in full over the parent's table whenever that
   table changed, in place of a delta, and warns `materialize-extension-full-refresh` (#2486). Expect
