@@ -7911,8 +7911,10 @@ components:
                 recorded (`incremental` is absent) and the next refresh rebuilds in full again; on Snowflake, a delta
                 that committed and left a key repeated reports it beside `refreshed: delta`. The finding the version's
                 warning `incremental-merge-key-not-unique` names, carried on the run so a host reads it on any
-                replica. Absent when the key held, when the check could not run, and for a source with no `merge_key=`.
-                The same field as v0's."
+                replica. On an entry the run carried without building the source, it is the earlier build's finding,
+                carried as it was, not a check this run made. Every replica builds the warning from the bound
+                manifest's field, so a host keeps it as written. Absent when the key held, when the check could not
+                run, and for a source with no `merge_key=`. The same field as v0's."
               properties:
                 mergeKeys:
                   type: array
