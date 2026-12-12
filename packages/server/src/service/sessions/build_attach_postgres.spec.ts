@@ -324,7 +324,8 @@ describe.skipIf(!PG_URL)("a build's DuckDB attach to Postgres", () => {
                   {
                      name: "src_limited",
                      postgresConnection: { connectionString: at },
-                     sessionLimit: 1,
+                     // The least a federated build runs at.
+                     sessionLimit: 4,
                   },
                );
                close = federated.close;
@@ -333,7 +334,7 @@ describe.skipIf(!PG_URL)("a build's DuckDB attach to Postgres", () => {
                   .find((d) =>
                      d.connections.some((c) => c.connection === "src_limited"),
                   )?.cap;
-               expect(cap).toBe(1);
+               expect(cap).toBe(4);
             } finally {
                await close?.();
                await dispose();
