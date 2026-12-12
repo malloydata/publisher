@@ -31,9 +31,14 @@
 
 import type { AnnotationFields } from "../domain/types";
 import { Annotations } from "@malloydata/malloy";
-import { isQueryShaped } from "../domain/query_shaped";
-import { routeOfNote } from "../../annotation_reader";
-import { parseRouteTag, routeHasKey } from "../../motly";
+import { payloadOfNote, routeOfNote } from "../../annotation_reader";
+import {
+   hasEnvReference,
+   parseRouteTag,
+   routeHasKey,
+   writesPath,
+} from "../../motly";
+import { Tag } from "@malloydata/malloy-tag";
 import {
    noteAttribution,
    type NotedSourceDef,
@@ -158,44 +163,33 @@ const TABLE_KEYS = [
 
 /**
  * Which leg owns a source's table: the ordered rules of the one ownership
- * rule, the first that matches deciding.
+ * rule, the first that matches deciding. `#@ persist` on a source is a
+ * synonym of `#(materialize)` ({@link materializeNotes}), so a source either
+ * stores a table through the `#(materialize)` leg or stores none.
  *
  *  1. `ambiguous`: its chain declares `persist`, and its notes cannot be
  *     attributed to its own statement or to the one it inherits from:
  *     refused alone, answered live;
- *  2. `materialize`: its own `#(materialize)`, and no own `#@` note writing
- *     `persist` (whatever other own `#@` keys it carries);
- *  3. `both`: its own `#(materialize)` and an own `#@` note writing
+ *  2. `both`: its own `#(materialize)` and an own `#@` note writing
  *     `persist`, an invalid declaration (declare one or the other);
- *  4. `persist` or `not_materializable`: its chain declares `persist`
- *     (Malloy's own parse of the whole route, so `#@ -persist` is honoured
- *     and a line reading the environment counts), and an own `#@` note
- *     writes `persist` or a key that changes the table (name, placement,
- *     refresh): the persist leg's on a query-shaped source, an invalid
- *     annotation on a table-shaped one;
- *  5. `none`: anything else. An extension that only inherits a `#@ persist`
+ *  3. `materialize`: its own `#(materialize)`; or its chain declares
+ *     `persist` (Malloy's own parse of the whole route, so `#@ -persist` is
+ *     honoured and a line reading the environment counts) and an own `#@`
+ *     note writes `persist` or a key that changes the table (name,
+ *     placement, refresh);
+ *  4. `none`: anything else. An extension that only inherits a `#@ persist`
  *     or a `#(materialize)` has no table of its own: it is a chain over its
  *     base's table. A source whose own notes write only `queryMetadata`
  *     claims no table.
  *
  * Every planner reads it, rather than a copy of the rule.
  */
-type TableOwner =
-   | "persist"
-   | "materialize"
-   | "none"
-   | "not_materializable"
-   | "both"
-   | "ambiguous";
+type TableOwner = "materialize" | "none" | "both" | "ambiguous";
 
-/** {@link TableOwner} of `def`, read in the compile that holds `contents`. */
-export function tableOwnerOf(
-   def: NotedSourceDef & { type?: unknown },
-   contents: Readonly<Record<string, unknown>>,
-): TableOwner {
-   let chainPersists = false;
+/** Whether `def`'s whole `#@` route declares `persist`; an unreadable one does. */
+function chainDeclaresPersist(def: { annotations?: unknown }): boolean {
    try {
-      chainPersists = declares(
+      return declares(
          new Annotations(
             (def.annotations ?? {}) as ConstructorParameters<
                typeof Annotations
@@ -205,32 +199,162 @@ export function tableOwnerOf(
          "persist",
       );
    } catch {
-      chainPersists = true;
+      return true;
    }
-   const attribution = noteAttribution(def, contents);
-   if (chainPersists && attribution.kind === "unattributable") {
-      return "ambiguous";
-   }
-   const own = attribution.kind === "unattributable" ? [] : attribution.own;
-   const ownPersist = notesDeclarePersist(own);
-   if (own.some((note) => routeOfNote(note.text) === "materialize")) {
-      return ownPersist ? "both" : "materialize";
-   }
-   if (!chainPersists) return "none";
+}
+
+/**
+ * Whether `own` (a source's own notes) store a table through `#@ persist`:
+ * an own `#@` note writes `persist`, or a key that changes the table while
+ * the source's chain declares `persist`.
+ */
+function persistStoresTable(
+   def: { annotations?: unknown },
+   own: readonly { text: string }[],
+): boolean {
    const ownRoute = own.filter((note) => routeOfNote(note.text) === "@");
-   const ownTableKey =
-      ownRoute.length > 0 &&
-      TABLE_KEYS.some((key) =>
-         declares(
-            new Annotations({ notes: ownRoute } as ConstructorParameters<
-               typeof Annotations
-            >[0]),
-            "@",
-            key,
-         ),
+   if (ownRoute.length === 0 || !chainDeclaresPersist(def)) return false;
+   const ownAnnotations = new Annotations({
+      notes: ownRoute,
+   } as ConstructorParameters<typeof Annotations>[0]);
+   return (
+      notesDeclarePersist(own) ||
+      TABLE_KEYS.some((key) => declares(ownAnnotations, "@", key))
+   );
+}
+
+/** {@link TableOwner} of `def`, read in the compile that holds `contents`. */
+export function tableOwnerOf(
+   def: NotedSourceDef & { type?: unknown },
+   contents: Readonly<Record<string, unknown>>,
+): TableOwner {
+   const attribution = noteAttribution(def, contents);
+   if (attribution.kind === "unattributable") {
+      return chainDeclaresPersist(def) ? "ambiguous" : "none";
+   }
+   const own = attribution.own;
+   if (own.some((note) => routeOfNote(note.text) === "materialize")) {
+      return notesDeclarePersist(own) ? "both" : "materialize";
+   }
+   return persistStoresTable(def, own) ? "materialize" : "none";
+}
+
+/**
+ * A source's own notes (`own`, its statement's) as the `#(materialize)`
+ * route reads them. Its own `#(materialize)` notes when it writes any;
+ * otherwise, when its `#@ persist` stores a table ({@link tableOwnerOf}),
+ * the one `#(materialize)` line its own `#@` notes mean together: their
+ * route read whole, as the compiler reads it (a later line's `-key` clears
+ * an earlier line's key), without the `persist` directive, at the first
+ * line's position, so a finding names the declaration as written. Bare or
+ * keyed, `#@ persist` on a source is a synonym of `#(materialize)`: one
+ * reader, one set of rules, codes and messages. Notes that read the
+ * environment or do not parse are handed over as written, behind the
+ * `#(materialize)` sigil, so the reader refuses them as it refuses that
+ * line on `#(materialize)`.
+ */
+export function materializeNotes<N extends { text: string }>(
+   def: { annotations?: unknown },
+   own: readonly N[],
+): N[] {
+   const declared = own.filter(
+      (note) => routeOfNote(note.text) === "materialize",
+   );
+   if (declared.length > 0 || !persistStoresTable(def, own)) return declared;
+   const persist = own.filter((note) => routeOfNote(note.text) === "@");
+   return [{ ...persist[0], text: persistNotesAsMaterialize(def, persist) }];
+}
+
+/**
+ * The keys a `#@ persist` source inherits along its `#@` chain, as the chain
+ * has always given them: how its table refreshes and when it goes stale. Its
+ * `name=` and `query_metadata` are its own.
+ */
+const INHERITED_KEYS = [
+   "refresh",
+   "watermark",
+   "merge_key",
+   "lookback",
+   "freshness",
+] as const;
+
+/**
+ * The `#(materialize)` line `notes`, a source's own `#@` notes, mean
+ * together, with the keys of {@link INHERITED_KEYS} read off the source's
+ * whole `#@` chain (`def`'s), where a later `-key` clears an inherited one.
+ */
+function persistNotesAsMaterialize(
+   def: { annotations?: unknown },
+   notes: readonly { text: string }[],
+): string {
+   // Line or block notes alike: each one's payload, as Malloy routes it.
+   const asWritten = `#(materialize) ${notes
+      .map((note) => payloadOfNote(note.text).split("\n").join(" ").trim())
+      .join(" ")}`;
+   if (notes.some((note) => hasEnvReference(note.text))) return asWritten;
+   try {
+      const parsed = readNotes(notes, "@");
+      if (parsed.log.some((m) => m.severity === "error")) return asWritten;
+      const chainAnnotations = new Annotations(
+         (def.annotations ?? {}) as ConstructorParameters<
+            typeof Annotations
+         >[0],
       );
-   if (!ownPersist && !ownTableKey) return "none";
-   return isQueryShaped(def) ? "persist" : "not_materializable";
+      // A line the source inherits that reads the environment drops the
+      // whole `#@` route its inherited keys are read from: handed over with
+      // it, so the reader refuses the line as it refuses one that reads the
+      // environment itself, rather than building without those keys.
+      const inheritedEnv = chainAnnotations
+         .texts("@")
+         .filter((text) => hasEnvReference(text));
+      if (inheritedEnv.length > 0) {
+         return [
+            asWritten,
+            ...inheritedEnv.map((text) =>
+               payloadOfNote(text).split("\n").join(" ").trim(),
+            ),
+         ].join(" ");
+      }
+      const chain = readRouteIfAny(chainAnnotations, "@");
+      const inherited = new Set<string>(INHERITED_KEYS);
+      const properties = Object.fromEntries([
+         ...writtenEntries(parsed.tag).filter(
+            ([key]) => key !== "persist" && !inherited.has(key),
+         ),
+         ...writtenEntries(chain ?? parsed.tag).filter(([key]) =>
+            inherited.has(key),
+         ),
+      ]);
+      return `#(materialize)${new Tag({ properties }).toString().slice("#".length)}`;
+   } catch {
+      return asWritten;
+   }
+}
+
+/**
+ * The top-level entries of `tag` as the compiler applies its route (the one
+ * `-key` deletion policy, `writesPath`): a deleted key is left out, and a
+ * group a `-key` deleted that a later line writes into keeps only the keys
+ * written after the deletion.
+ */
+function writtenEntries(tag: Tag): [string, Tag][] {
+   const written = (path: string[], node: Tag): Tag | undefined => {
+      if (!writesPath(tag, ...path)) return undefined;
+      const properties = Object.fromEntries(
+         Object.entries(node.properties ?? {}).flatMap(([key, child]) => {
+            const kept = written([...path, key], child);
+            return kept ? [[key, kept]] : [];
+         }),
+      );
+      return new Tag({
+         ...(tag.has(...path) && node.eq !== undefined ? { eq: node.eq } : {}),
+         ...(Object.keys(properties).length > 0 ? { properties } : {}),
+      } as ConstructorParameters<typeof Tag>[0]);
+   };
+   return Object.entries(tag.properties ?? {}).flatMap(([key, node]) => {
+      const kept = written([key], node);
+      return kept ? [[key, kept] as [string, Tag]] : [];
+   });
 }
 
 /**

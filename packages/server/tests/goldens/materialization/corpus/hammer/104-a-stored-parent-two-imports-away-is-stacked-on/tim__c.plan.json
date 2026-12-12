@@ -4,30 +4,30 @@
       {
         "code": "deprecated-persist-keys",
         "key": "name",
-        "message": "#@ persist source \"daily\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written. This will fail the load in a future release",
+        "message": "#@ persist source \"daily\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. This will fail the load in a future release",
         "model": "a.malloy",
         "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"tim_daily\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "rewrite": "write `#(materialize) name=\"tim_daily\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
         "route": "@",
         "subject": "daily"
       },
       {
         "code": "deprecated-persist-keys",
         "key": "name",
-        "message": "#@ persist source \"weekly\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written. This will fail the load in a future release",
+        "message": "#@ persist source \"weekly\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. This will fail the load in a future release",
         "model": "b.malloy",
         "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"tim_weekly\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "rewrite": "write `#(materialize) name=\"tim_weekly\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
         "route": "@",
         "subject": "weekly"
       },
       {
         "code": "deprecated-persist-keys",
         "key": "name",
-        "message": "#@ persist source \"monthly\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written. This will fail the load in a future release",
+        "message": "#@ persist source \"monthly\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. This will fail the load in a future release",
         "model": "c.malloy",
         "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"tim_monthly\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "rewrite": "write `#(materialize) name=\"tim_monthly\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
         "route": "@",
         "subject": "monthly"
       }
@@ -45,11 +45,13 @@
       {
         "connectionName": "orders_pg",
         "dependsOn": {
+          "daily@<hammer>/tim/a.malloy": [],
           "weekly@<hammer>/tim/b.malloy": [
             "daily@<hammer>/tim/a.malloy"
           ]
         },
         "order": [
+          "daily@<hammer>/tim/a.malloy",
           "weekly@<hammer>/tim/b.malloy"
         ]
       },
@@ -58,19 +60,157 @@
         "dependsOn": {
           "monthly@<hammer>/tim/c.malloy": [
             "weekly@<hammer>/tim/b.malloy"
+          ],
+          "weekly@<hammer>/tim/b.malloy": [
+            "daily@<hammer>/tim/a.malloy"
           ]
         },
         "order": [
+          "weekly@<hammer>/tim/b.malloy",
           "monthly@<hammer>/tim/c.malloy"
         ]
       }
     ],
     "kinds": {
-      "daily@<hammer>/tim/a.malloy": "persist",
-      "monthly@<hammer>/tim/c.malloy": "persist",
-      "weekly@<hammer>/tim/b.malloy": "persist"
+      "daily@<hammer>/tim/a.malloy": "materialize",
+      "monthly@<hammer>/tim/c.malloy": "materialize",
+      "weekly@<hammer>/tim/b.malloy": "materialize"
     },
-    "materializePlans": {},
+    "materializePlans": {
+      "daily@<hammer>/tim/a.malloy": {
+        "buildSourceName": "daily__mat",
+        "columns": [
+          {
+            "column": "order_date",
+            "computed": false,
+            "dimension": "order_date"
+          },
+          {
+            "column": "total_amount",
+            "computed": false,
+            "dimension": "total_amount"
+          }
+        ],
+        "persist": {
+          "name": "tim_daily"
+        },
+        "persistSynonym": true,
+        "sourceID": "daily@<hammer>/tim/a.malloy",
+        "sourceName": "daily",
+        "storedColumns": [
+          {
+            "name": "order_date",
+            "type": "DATE"
+          },
+          {
+            "name": "total_amount",
+            "type": "DOUBLE"
+          }
+        ],
+        "zoneFreeRows": true
+      },
+      "monthly@<hammer>/tim/c.malloy": {
+        "buildSourceName": "monthly__mat",
+        "buildsOver": {
+          "crossFile": {
+            "buildSourceURL": "<hammer>/tim/b.malloy.materialize.malloy",
+            "modelFile": "<hammer>/tim/b.malloy"
+          },
+          "declaration": {
+            "range": {
+              "end": {
+                "character": 1,
+                "line": 8
+              },
+              "start": {
+                "character": 8,
+                "line": 5
+              }
+            },
+            "url": "<hammer>/tim/b.malloy"
+          },
+          "mode": {},
+          "path": [],
+          "sourceID": "weekly@<hammer>/tim/b.malloy",
+          "sourceName": "weekly"
+        },
+        "columns": [
+          {
+            "column": "grand_total",
+            "computed": false,
+            "dimension": "grand_total"
+          }
+        ],
+        "persist": {
+          "name": "tim_monthly"
+        },
+        "persistSynonym": true,
+        "sourceID": "monthly@<hammer>/tim/c.malloy",
+        "sourceName": "monthly",
+        "storedColumns": [
+          {
+            "name": "grand_total",
+            "type": "DOUBLE"
+          }
+        ],
+        "zoneFreeRows": true
+      },
+      "weekly@<hammer>/tim/b.malloy": {
+        "buildSourceName": "weekly__mat",
+        "buildsOver": {
+          "crossFile": {
+            "buildSourceURL": "<hammer>/tim/a.malloy.materialize.malloy",
+            "modelFile": "<hammer>/tim/a.malloy"
+          },
+          "declaration": {
+            "range": {
+              "end": {
+                "character": 1,
+                "line": 8
+              },
+              "start": {
+                "character": 8,
+                "line": 5
+              }
+            },
+            "url": "<hammer>/tim/a.malloy"
+          },
+          "mode": {},
+          "path": [],
+          "sourceID": "daily@<hammer>/tim/a.malloy",
+          "sourceName": "daily"
+        },
+        "columns": [
+          {
+            "column": "order_date",
+            "computed": false,
+            "dimension": "order_date"
+          },
+          {
+            "column": "weekly_total",
+            "computed": false,
+            "dimension": "weekly_total"
+          }
+        ],
+        "persist": {
+          "name": "tim_weekly"
+        },
+        "persistSynonym": true,
+        "sourceID": "weekly@<hammer>/tim/b.malloy",
+        "sourceName": "weekly",
+        "storedColumns": [
+          {
+            "name": "order_date",
+            "type": "DATE"
+          },
+          {
+            "name": "weekly_total",
+            "type": "DOUBLE"
+          }
+        ],
+        "zoneFreeRows": true
+      }
+    },
     "rollupPlans": {},
     "sourceGateOutcomes": {
       "daily@<hammer>/tim/a.malloy": {
@@ -111,6 +251,10 @@
         "nodes": [
           [
             {
+              "dependsOn": [],
+              "sourceID": "daily@<hammer>/tim/a.malloy"
+            },
+            {
               "dependsOn": [
                 "daily@<hammer>/tim/a.malloy"
               ],
@@ -123,6 +267,12 @@
         "connectionName": "orders_pg",
         "nodes": [
           [
+            {
+              "dependsOn": [
+                "daily@<hammer>/tim/a.malloy"
+              ],
+              "sourceID": "weekly@<hammer>/tim/b.malloy"
+            },
             {
               "dependsOn": [
                 "weekly@<hammer>/tim/b.malloy"
@@ -156,7 +306,7 @@
         "freshness": null,
         "modelPath": "a.malloy",
         "name": "daily",
-        "origin": "persist",
+        "origin": "materialize",
         "preaggregate": null,
         "queryMetadata": null,
         "reads": [
@@ -185,7 +335,7 @@
         "freshness": null,
         "modelPath": "c.malloy",
         "name": "monthly",
-        "origin": "persist",
+        "origin": "materialize",
         "preaggregate": null,
         "queryMetadata": null,
         "reads": [
@@ -218,7 +368,7 @@
         "freshness": null,
         "modelPath": "b.malloy",
         "name": "weekly",
-        "origin": "persist",
+        "origin": "materialize",
         "preaggregate": null,
         "queryMetadata": null,
         "reads": [

@@ -28,7 +28,6 @@ ORDER BY 3 desc NULLS LAST
 -- generated files
 
 -- ==== <pkg>/m.malloy
-##! experimental.persistence
 ##! experimental { persistence }
 import "raw.malloy"
 
@@ -54,5 +53,9 @@ query: top_regions is from_view -> {
   limit: 2
 }
 
+-- ==== <pkg>/m.malloy.materialize.malloy
+##! experimental.persistence
+import { from_view__mat__base is from_view } from 'm.malloy'
+
 #@ persist name="from_view"
-source: from_view__persist is from_view
+source: from_view__mat is from_view__mat__base

@@ -46,7 +46,6 @@ ORDER BY 2 desc NULLS LAST
 -- generated files
 
 -- ==== <pkg>/m.malloy
-##! experimental.persistence
 ##! experimental { persistence }
 import "raw.malloy"
 
@@ -60,5 +59,9 @@ source: nested is orders_raw -> {
   }
 }
 
+-- ==== <pkg>/m.malloy.materialize.malloy
+##! experimental.persistence
+import { nested__mat__base is nested } from 'm.malloy'
+
 #@ persist name="nested"
-source: nested__persist is nested
+source: nested__mat is nested__mat__base

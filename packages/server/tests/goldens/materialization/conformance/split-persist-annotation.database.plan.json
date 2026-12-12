@@ -4,10 +4,10 @@
       {
         "code": "deprecated-persist-keys",
         "key": "name",
-        "message": "#@ persist source \"split_daily\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written. This will fail the load in a future release",
+        "message": "#@ persist source \"split_daily\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. This will fail the load in a future release",
         "model": "m.malloy",
         "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"split_daily\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "rewrite": "write `#(materialize) name=\"split_daily\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
         "route": "@",
         "subject": "split_daily"
       }
@@ -24,9 +24,42 @@
       }
     ],
     "kinds": {
-      "split_daily@<pkg>/m.malloy": "persist"
+      "split_daily@<pkg>/m.malloy": "materialize"
     },
-    "materializePlans": {},
+    "materializePlans": {
+      "split_daily@<pkg>/m.malloy": {
+        "buildSourceName": "split_daily__mat",
+        "columns": [
+          {
+            "column": "region",
+            "computed": false,
+            "dimension": "region"
+          },
+          {
+            "column": "total",
+            "computed": false,
+            "dimension": "total"
+          }
+        ],
+        "persist": {
+          "name": "split_daily"
+        },
+        "persistSynonym": true,
+        "sourceID": "split_daily@<pkg>/m.malloy",
+        "sourceName": "split_daily",
+        "storedColumns": [
+          {
+            "name": "region",
+            "type": "VARCHAR"
+          },
+          {
+            "name": "total",
+            "type": "DOUBLE"
+          }
+        ],
+        "zoneFreeRows": true
+      }
+    },
     "rollupPlans": {},
     "sourceGateOutcomes": {
       "split_daily@<pkg>/m.malloy": {
@@ -41,7 +74,7 @@
   "loadWarnings": [
     {
       "code": "deprecated-persist-keys",
-      "message": "#@ persist source \"split_daily\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written. This will fail the load in a future release; write `#(materialize) name=\"split_daily\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+      "message": "#@ persist source \"split_daily\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. This will fail the load in a future release; write `#(materialize) name=\"split_daily\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
       "model": "m.malloy",
       "severity": "warn",
       "subject": "split_daily"
@@ -84,7 +117,7 @@
         "freshness": null,
         "modelPath": "m.malloy",
         "name": "split_daily",
-        "origin": "persist",
+        "origin": "materialize",
         "preaggregate": null,
         "queryMetadata": null,
         "refresh": null,

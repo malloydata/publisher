@@ -19,7 +19,6 @@ ORDER BY 1 desc NULLS LAST
 
 -- ==== <hammer>/nop/nop.malloy
 ##! experimental.persistence
-##! experimental.persistence
 
 source: orders is orders_pg.table('public.nop_orders')
 
@@ -34,5 +33,9 @@ source: daily_optout is daily extend {
   dimension: doubled is total * 2
 }
 
+-- ==== <hammer>/nop/nop.malloy.materialize.malloy
+##! experimental.persistence
+import { daily__mat__base is daily } from 'nop.malloy'
+
 #@ persist name="nop_daily"
-source: daily__persist is daily
+source: daily__mat is daily__mat__base

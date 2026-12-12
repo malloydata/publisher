@@ -2,32 +2,46 @@
   "internal": {
     "annotationFindings": [
       {
+        "code": "materialize-not-built",
+        "message": "#(materialize) on source \"by_region_unbound\" is not built, so the source is served live: it declares unbound parameter(s) 'tenant'; a source with an unbound parameter is not stored. Bind it (`by_region_unbound(tenant is …)`) to store it.",
+        "model": "ppd.malloy",
+        "outcome": "unservable",
+        "refused": {
+          "name": "by_region_unbound",
+          "reason": "free_parameter",
+          "sourceID": "by_region_unbound@<hammer>/ppd/ppd.malloy",
+          "tier": "database"
+        },
+        "route": "materialize",
+        "subject": "by_region_unbound"
+      },
+      {
         "code": "deprecated-persist-keys",
         "key": "name",
-        "message": "#@ persist source \"by_region\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written. This will fail the load in a future release",
+        "message": "#@ persist source \"by_region\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. This will fail the load in a future release",
         "model": "ppd.malloy",
         "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"ppd_by_region\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "rewrite": "write `#(materialize) name=\"ppd_by_region\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
         "route": "@",
         "subject": "by_region"
       },
       {
         "code": "deprecated-persist-keys",
         "key": "name",
-        "message": "#@ persist source \"by_region_lake\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written. This will fail the load in a future release",
+        "message": "#@ persist source \"by_region_lake\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. This will fail the load in a future release",
         "model": "ppd.malloy",
         "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"ppd_lake\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "rewrite": "write `#(materialize) name=\"ppd_lake\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
         "route": "@",
         "subject": "by_region_lake"
       },
       {
         "code": "deprecated-persist-keys",
         "key": "name",
-        "message": "#@ persist source \"by_region_unbound\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written. This will fail the load in a future release",
+        "message": "#@ persist source \"by_region_unbound\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. This will fail the load in a future release",
         "model": "ppd.malloy",
         "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"ppd_unbound\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "rewrite": "write `#(materialize) name=\"ppd_unbound\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
         "route": "@",
         "subject": "by_region_unbound"
       }
@@ -37,22 +51,84 @@
         "connectionName": "orders_pg",
         "dependsOn": {
           "by_region@<hammer>/ppd/ppd.malloy": [],
-          "by_region_lake@<hammer>/ppd/ppd.malloy": [],
-          "by_region_unbound@<hammer>/ppd/ppd.malloy": []
+          "by_region_lake@<hammer>/ppd/ppd.malloy": []
         },
         "order": [
           "by_region@<hammer>/ppd/ppd.malloy",
-          "by_region_lake@<hammer>/ppd/ppd.malloy",
-          "by_region_unbound@<hammer>/ppd/ppd.malloy"
+          "by_region_lake@<hammer>/ppd/ppd.malloy"
         ]
       }
     ],
     "kinds": {
-      "by_region@<hammer>/ppd/ppd.malloy": "persist",
-      "by_region_lake@<hammer>/ppd/ppd.malloy": "persist",
-      "by_region_unbound@<hammer>/ppd/ppd.malloy": "persist"
+      "by_region@<hammer>/ppd/ppd.malloy": "materialize",
+      "by_region_lake@<hammer>/ppd/ppd.malloy": "materialize"
     },
-    "materializePlans": {},
+    "materializePlans": {
+      "by_region@<hammer>/ppd/ppd.malloy": {
+        "buildSourceName": "by_region__mat",
+        "columns": [
+          {
+            "column": "region",
+            "computed": false,
+            "dimension": "region"
+          },
+          {
+            "column": "total",
+            "computed": false,
+            "dimension": "total"
+          }
+        ],
+        "persist": {
+          "name": "ppd_by_region"
+        },
+        "persistSynonym": true,
+        "sourceID": "by_region@<hammer>/ppd/ppd.malloy",
+        "sourceName": "by_region",
+        "storedColumns": [
+          {
+            "name": "region",
+            "type": "VARCHAR"
+          },
+          {
+            "name": "total",
+            "type": "DOUBLE"
+          }
+        ],
+        "zoneFreeRows": true
+      },
+      "by_region_lake@<hammer>/ppd/ppd.malloy": {
+        "buildSourceName": "by_region_lake__mat",
+        "columns": [
+          {
+            "column": "region",
+            "computed": false,
+            "dimension": "region"
+          },
+          {
+            "column": "total",
+            "computed": false,
+            "dimension": "total"
+          }
+        ],
+        "persist": {
+          "name": "ppd_lake"
+        },
+        "persistSynonym": true,
+        "sourceID": "by_region_lake@<hammer>/ppd/ppd.malloy",
+        "sourceName": "by_region_lake",
+        "storedColumns": [
+          {
+            "name": "region",
+            "type": "VARCHAR"
+          },
+          {
+            "name": "total",
+            "type": "DOUBLE"
+          }
+        ],
+        "zoneFreeRows": true
+      }
+    },
     "rollupPlans": {},
     "sourceGateOutcomes": {
       "by_region@<hammer>/ppd/ppd.malloy": {
@@ -62,16 +138,11 @@
       "by_region_lake@<hammer>/ppd/ppd.malloy": {
         "attributed": true,
         "classification": "row_level"
-      },
-      "by_region_unbound@<hammer>/ppd/ppd.malloy": {
-        "attributed": true,
-        "classification": "row_level"
       }
     },
     "sourceModelPaths": {
       "by_region@<hammer>/ppd/ppd.malloy": "ppd.malloy",
-      "by_region_lake@<hammer>/ppd/ppd.malloy": "ppd.malloy",
-      "by_region_unbound@<hammer>/ppd/ppd.malloy": "ppd.malloy"
+      "by_region_lake@<hammer>/ppd/ppd.malloy": "ppd.malloy"
     }
   },
   "rollupsKeepingGates": [],
@@ -88,10 +159,6 @@
             {
               "dependsOn": [],
               "sourceID": "by_region_lake@<hammer>/ppd/ppd.malloy"
-            },
-            {
-              "dependsOn": [],
-              "sourceID": "by_region_unbound@<hammer>/ppd/ppd.malloy"
             }
           ]
         ]
@@ -101,10 +168,10 @@
     "omittedSources": [],
     "refusedSources": {
       "by_region_unbound@<hammer>/ppd/ppd.malloy": {
-        "message": "'by_region_unbound' cannot be materialized: it declares unbound parameter(s) 'tenant'; a source with an unbound parameter is not stored. Bind it (`by_region_unbound(tenant is …)`) to store it. It serves live.",
+        "message": "#(materialize) on source \"by_region_unbound\" is not built, so the source is served live: it declares unbound parameter(s) 'tenant'; a source with an unbound parameter is not stored. Bind it (`by_region_unbound(tenant is …)`) to store it.",
         "modelPath": "ppd.malloy",
         "name": "by_region_unbound",
-        "origin": "persist",
+        "origin": "materialize",
         "reason": "free_parameter",
         "sourceID": "by_region_unbound@<hammer>/ppd/ppd.malloy",
         "tier": "database"
@@ -130,7 +197,7 @@
         "freshness": null,
         "modelPath": "ppd.malloy",
         "name": "by_region",
-        "origin": "persist",
+        "origin": "materialize",
         "preaggregate": null,
         "queryMetadata": null,
         "reads": [
@@ -163,7 +230,7 @@
         "freshness": null,
         "modelPath": "ppd.malloy",
         "name": "by_region_lake",
-        "origin": "persist",
+        "origin": "materialize",
         "preaggregate": null,
         "queryMetadata": null,
         "reads": [

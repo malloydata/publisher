@@ -20,7 +20,6 @@ ORDER BY 3 desc NULLS LAST
 
 -- ==== <hammer>/ivm/ivm.malloy
 ##! experimental.persistence
-##! experimental.persistence
 
 source: orders is orders_pg.table('public.ivm_orders')
 
@@ -30,5 +29,9 @@ source: order_rows is orders -> {
   aggregate: amount_total is amount.sum()
 }
 
-#@ persist name="ivm_rows" refresh="incremental" watermark="batch" merge_key="order_id"
-source: order_rows__persist is order_rows
+-- ==== <hammer>/ivm/ivm.malloy.materialize.malloy
+##! experimental.persistence
+import { order_rows__mat__base is order_rows } from 'ivm.malloy'
+
+#@ persist name="ivm_rows" refresh="incremental" watermark="batch" merge_key=["order_id"]
+source: order_rows__mat is order_rows__mat__base

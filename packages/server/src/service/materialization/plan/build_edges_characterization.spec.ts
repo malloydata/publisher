@@ -8,27 +8,23 @@
  *
  * Credible reads these edges (`BuildPlanGraphProjector`,
  * `PersistDependencyRecorder`, `ScopedTargets`). They come from Malloy's
- * targets narrowed by each table's structural read set (`targetUpstreams`),
- * the persist leg's nearest stored upstreams (`persistUpstreams`), and the
- * edges the targets leave out, added from the read set (`withReadEdges`). The
- * hammer goldens hold only four nodes with two or more edges, and the
- * plan-diff sorts `dependsOn` before it compares, so a reordered or dropped
- * edge on a multi-upstream source went unseen. These shapes pin it: a
- * persisted query over two persisted sources, a chain of them, a rollup and a
- * persisted view reading two through a join, a `#(materialize)` chain over a
- * `#@ persist` table, a `#(materialize)` that inlines a join to a second
- * persisted source (and one that only references it), and a persisted view
- * and a rollup on an extension that only inherits `#@ persist` (no table of
- * its own, so its edge is to the base).
+ * targets narrowed by each table's structural read set (`targetUpstreams`)
+ * and the edges the targets leave out, added from the read set
+ * (`withReadEdges`). The hammer goldens hold only four nodes with two or
+ * more edges, and the plan-diff sorts `dependsOn` before it compares, so a
+ * reordered or dropped edge on a multi-upstream source went unseen.
  *
- * The `#(materialize)` that inlines `pb` lists `pa` and `pb`: its build reads
- * `pb`'s table, an edge Malloy's targets drop (it files `ma` with `pa`, whose
- * persist `ma` inherits, and keeps only the dependencies they share), which
- * the plan adds (`withReadEdges`). One that references `pb` reads
- * it only at query time, so its build lists only `pa`. Recorded as the plan
- * is today: a `#(materialize)` chain over a `#@ persist` source lists that
- * source in two graphs. A change to any of these is a plan change to list,
- * made here in the commit that says why.
+ * `#@ persist` on a source is `#(materialize)`'s synonym, so each `p*`
+ * source here is a `#(materialize)` table. A stored source whose query
+ * refines another inline in its own statement (`pc`, `pq`, `pr`) names no
+ * source over it, so it builds from the warehouse: no edge. (A query over a
+ * named query-shaped `#@ persist` source reads its table instead,
+ * bare_persist_synonym.spec.ts.) An extension (`ma` over
+ * `pa`) builds over its parent's table, and an inlined join's stored source
+ * (`pb` in `ma`) is inlined from its warehouse SQL, so it adds none. A
+ * persisted view and a rollup on an extension that only inherits its base's
+ * declaration read the base's table. A change to any of these is a plan
+ * change to list, made here in the commit that says why.
  */
 
 import { afterAll, describe, expect, it } from "bun:test";
@@ -56,7 +52,7 @@ const SHAPES: { name: string; model: string; graphs: Graph[] }[] = [
       model: `${RAW}${PA}${PB}#@ persist name="pc"
 source: pc is pb extend { join_one: pa on pa.id = id } -> { group_by: id, c is pa.c, e }
 `,
-      graphs: [["pa <-", "pb <-", "pc <- pa, pb"]],
+      graphs: [["pa <-", "pb <-", "pc <-"]],
    },
    {
       name: "a chain of persisted queries, each joining persisted sources",
@@ -67,27 +63,7 @@ source: pq is pa extend { join_one: pz on pz.id = id } -> { group_by: id, e is p
 #@ persist name="pr"
 source: pr is pq extend { join_one: pz on pz.id = id join_one: pa on pa.id = id } -> { group_by: id, c is pa.c, e2 is pz.e }
 `,
-      graphs: [["pa <-", "pz <-", "pq <- pa, pz", "pr <- pa, pq, pz"]],
-   },
-   {
-      name: "a rollup over a source joining two persisted sources",
-      model: `${RAW}${PA}${PB}source: r is pb extend {
-  join_one: pa on pa.id = id
-  #(rollup) grain=["e"]
-  measure: n is count()
-}
-`,
-      graphs: [["r__rollup__e <- pa, pb"], ["pa <-", "pb <-"]],
-   },
-   {
-      name: "a persisted view over a join of two persisted sources",
-      model: `${RAW}${PA}${PB}source: v is pb extend {
-  join_one: pa on pa.id = id
-  #(materialize) name="vv"
-  view: by_c is { group_by: pa.c, aggregate: n is count() }
-}
-`,
-      graphs: [["v__by_c__view <- pa, pb"], ["pa <-", "pb <-"]],
+      graphs: [["pa <-", "pq <-", "pr <-", "pz <-"]],
    },
    {
       // current behaviour, not a requirement — see header
@@ -97,7 +73,7 @@ source: ma is pa extend { where: id > 0 }
 #(materialize) name="mb"
 source: mb is ma extend { where: id > 1 }
 `,
-      graphs: [["pa <-", "ma <- pa", "mb <- ma"], ["pa <-"]],
+      graphs: [["pa <-", "ma <- pa", "mb <- ma"]],
    },
    {
       name: "a #(materialize) over a #@ persist source inlining a join to another",
@@ -108,10 +84,7 @@ source: ma is pa extend { join_one: pb on pb.id = id
   dimension: e2 is pb.e
 }
 `,
-      graphs: [
-         ["pa <-", "pb <-", "ma <- pa, pb"],
-         ["pa <-", "pb <-"],
-      ],
+      graphs: [["pa <-", "pb <-", "ma <- pa"]],
    },
    {
       name: "a #(materialize) over a #@ persist source referencing a join to another",
@@ -120,10 +93,7 @@ source: ma is pa extend { join_one: pb on pb.id = id
   dimension: e2 is pb.e
 }
 `,
-      graphs: [
-         ["pa <-", "pb <-", "ma <- pa"],
-         ["pa <-", "pb <-"],
-      ],
+      graphs: [["pa <-", "pb <-", "ma <- pa"]],
    },
    {
       name: "a persisted view and a rollup on an extension that only inherits #@ persist",
@@ -136,9 +106,9 @@ source: ma is pa extend { join_one: pb on pb.id = id
 }
 `,
       graphs: [
+         ["pa <-"],
          ["ext__by_c2__view <- pa"],
          ["ext__rollup__c2 <- pa"],
-         ["pa <-"],
       ],
    },
 ];

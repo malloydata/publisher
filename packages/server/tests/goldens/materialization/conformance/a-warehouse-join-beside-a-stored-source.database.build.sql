@@ -20,7 +20,6 @@ FROM (
 -- generated files
 
 -- ==== <pkg>/m.malloy
-##! experimental.persistence
 ##! experimental { persistence }
 import "raw.malloy"
 
@@ -35,5 +34,9 @@ source: orders_b is orders_raw extend {
   join_one: c is cust_b with customer_id
 }
 
+-- ==== <pkg>/m.malloy.materialize.malloy
+##! experimental.persistence
+import { cust_b__mat__base is cust_b } from 'm.malloy'
+
 #@ persist name="cust_b"
-source: cust_b__persist is cust_b
+source: cust_b__mat is cust_b__mat__base

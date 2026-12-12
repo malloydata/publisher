@@ -49,7 +49,6 @@ ORDER BY 2 desc NULLS LAST
 -- generated files
 
 -- ==== <pkg>/a.malloy
-##! experimental.persistence
 ##! experimental { persistence }
 import "raw.malloy"
 
@@ -60,11 +59,14 @@ source: summary is orders_raw -> {
   aggregate: total is amount.sum()
 }
 
+-- ==== <pkg>/a.malloy.materialize.malloy
+##! experimental.persistence
+import { summary__mat__base is summary } from 'a.malloy'
+
 #@ persist name="summary_placed"
-source: summary__persist is summary
+source: summary__mat is summary__mat__base
 
 -- ==== <pkg>/b.malloy
-##! experimental.persistence
 ##! experimental { persistence }
 import "raw.malloy"
 
@@ -75,5 +77,9 @@ source: summary is orders_raw -> {
   aggregate: total is amount.sum()
 }
 
+-- ==== <pkg>/b.malloy.materialize.malloy
+##! experimental.persistence
+import { summary__mat__base is summary } from 'b.malloy'
+
 #@ persist name="summary_shipped"
-source: summary__persist is summary
+source: summary__mat is summary__mat__base

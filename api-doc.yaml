@@ -6230,8 +6230,11 @@ components:
         origin:
           type: string
           description: >-
-            The mechanism that declared the stored source: `persist` for
-            `#@ persist` on a source, `materialize` for `#(materialize)`,
+            The mechanism that declared the stored source: `materialize` for
+            `#(materialize)` or `#@ persist` on a source (read as
+            `#(materialize)` since 0.25.0; earlier releases reported `persist`),
+            `persist` for a source whose `#@ persist` cannot be attributed to
+            its own statement or a source it is built on,
             `view` for `#(materialize)` (or a bare `#@ persist`) on a view,
             `query` for the same on a named `query:`, and `rollup` for a rollup the publisher
             synthesized (`#(rollup)`). A string,
@@ -7563,10 +7566,9 @@ components:
             `watermark=`, `merge_key=`, `lookback=` and `queryMetadata`,
             whose rewrite is the `#(materialize)` line carrying them; on a
             `#@ persist` source those keys warn `deprecated-persist-keys`
-            for one release instead); `persist-unparseable`,
+            instead); `persist-unparseable`,
             `materialize-unparseable`, `rollup-unparseable`,
-            `persist-view-unparseable` and `persist-query-unparseable`; `persist-not-materializable` (a
-            `#@ persist` on a shape Malloy does not plan);
+            `persist-view-unparseable` and `persist-query-unparseable`;
             `rollup-not-a-measure`, `rollup-unknown-grain` and
             `rollup-not-mergeable` (a rollup line on a field that is not
             a measure, a grain naming no dimension, a measure no rollup
@@ -7599,11 +7601,16 @@ components:
             severity `warn`, never `error`. Every one is a
             `BuildPlan.refusedSources` entry with a bounded `reason`,
             and its warning's code names the mechanism:
-            `persist-not-built` (a `#@ persist` source; `subject` the
-            source), `materialize-not-built` (a `#(materialize)` source;
-            `subject` the source), `persist-view-not-built` and
-            `persist-query-not-built` (a persisted view or named query;
-            `subject` the view or query), and `rollup-not-built`
+            `persist-not-built` (a source whose `#@ persist` cannot be
+            told apart from the one it inherits; `subject` the source),
+            `materialize-not-built` (a `#(materialize)` source, or a
+            `#@ persist` one, its synonym; `subject` the source), `persist-view-not-built` and
+            `persist-query-not-built` (a persisted view or named query
+            declared with `#@ persist`; `subject` the view or query),
+            `materialize-view-not-built` and `materialize-query-not-built`
+            (a persisted view or named query declared with
+            `#(materialize)`; `subject` the view or query), and
+            `rollup-not-built`
             (a `#(rollup)` rollup; `subject`
             the base, or `<base>.<measure>` for one measure). The
             message says why, and `reason` is the refusal record's
@@ -7690,19 +7697,20 @@ components:
             `incremental-no-merge-key`: an incremental source
             with no `merge_key=`, so each refresh replaces its watermark
             range (`subject` the source; `warn`).
-            `persist-reads-current-time`: a `#@ persist` source,
-            or a view or named query persisted with `#@ persist`, whose stored
+            `persist-reads-current-time`: a view or named query
+            persisted with `#@ persist`, whose stored
             relation reads the current time (`now`, or a relative time
             filter string such as `f'last 7 days'`), so its answers are
             as of its last build and it is rebuilt on every run; the
             message names where it reads the clock and how to answer as
             of each query instead (one per table, `subject` the source,
             the view as `<source> -> <view>`, or the query; `warn`).
-            `materialize-reads-current-time`: the same, for a
-            `#(materialize)` source whose query (outside its own
-            `where:`) reads the current time, or a view or named query
-            declared with `#(materialize)` (`subject` the source, the
-            view as `<source> -> <view>`, or the query; `warn`).
+            `materialize-reads-current-time`: the same, for a source
+            declared with `#(materialize)` or `#@ persist` whose query
+            (outside its own `where:`) reads the current time, or a view
+            or named query declared with `#(materialize)` (`subject` the
+            source, the view as `<source> -> <view>`, or the query;
+            `warn`).
             `incremental-shared-address`: sources that compile to
             the same SQL on one connection, so they share one table and
             one boundary, where at least one is incremental (one per
@@ -9837,18 +9845,19 @@ components:
       properties:
         origin:
           type: string
-          enum: [persist, materialize, extract]
+          enum: [materialize, extract]
           description: >-
-            What the source is stored as. `persist` for a plan entry with
-            `origin: persist` (`#@ persist`), `materialize` for one with
-            `origin: materialize` (`#(materialize)`), and `extract` for a
+            What the source is stored as. `materialize` for a plan entry
+            with `origin: materialize` (`#(materialize)`, and, since 0.25.0,
+            `#@ persist` on a source, its synonym), and `extract` for a
             query-shaped source annotated `#(extract) into=` (its entry
             carries `extract`). `extract` also for two sources the plan
             refuses but never answers live: an extract refused
             `extract_finding`, whose readers fail closed, and a stored source
             refused `extract_reader_stored` (serve verdict `extract`), which
-            is answered from the extract's copy. A later release may add a
-            value.
+            is answered from the extract's copy. Releases before 0.25.0 also
+            sent `persist`, for a `#@ persist` source; it is removed. A later
+            release may add a value.
         refresh:
           type: string
           enum: [full, incremental]
@@ -13304,10 +13313,7 @@ components:
             set aside); `materialize_companion_failed` (the generated
             `#(materialize)` companion did not plan or compile);
             `persisted_view_companion_failed` (the persisted-view companion
-            did not plan or compile); `persist_companion_failed` (planning a
-            model file's `#@ persist` sources failed, so none of the ones it
-            declares were planned; the file's other legs and the package's
-            other files still plan).
+            did not plan or compile).
 
     OmittedFile:
       type: object
@@ -13750,8 +13756,10 @@ components:
           default: persist
           description: >-
             Which authoring annotation produced this plan entry. `persist` — the
-            modeler wrote `#@ persist` on the source, and the meaning of an
-            absent value. `materialize` — `#(materialize)` on the source.
+            meaning of an absent value, and a query-shaped source's extract
+            (below); since 0.25.0 `#@ persist` on a source is read as
+            `#(materialize)` and reported `materialize`. `materialize` —
+            `#(materialize)` on the source, or `#@ persist`, its synonym.
             `view` and `query` — `#@ persist` on a view or a named `query:`,
             whose generated build source this entry is. `rollup` — the
             modeler wrote `#(rollup)` on measures of
@@ -13839,9 +13847,11 @@ components:
             True when this source's stored relation reads the current time
             (`now`, or a relative time filter string such as
             `f'last 7 days'`), so its table holds the rows as of its build
-            and its answers are as of that build (a `#@ persist` source, a
-            persisted view or a persisted named query; the package carries a
-            `persist-reads-current-time` warning for it). Unchanged SQL does
+            and its answers are as of that build (a stored source, under
+            `#(materialize)` or `#@ persist`, a persisted view or a persisted
+            named query; the package carries a `materialize-reads-current-time`
+            warning for a source, and a `persist-reads-current-time` warning
+            for a `#@ persist` view or named query). Unchanged SQL does
             not mean unchanged rows, so such a table must be rebuilt on every
             run: a host that reuses a ready table by `sourceEntityId` must
             not reuse this one, and a standalone run never carries it

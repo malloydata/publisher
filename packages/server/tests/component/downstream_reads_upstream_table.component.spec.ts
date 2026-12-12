@@ -73,18 +73,19 @@ source: a is raw -> { select: cat, amt }
 
 const MECHANISMS: Mechanism[] = [
    {
-      label: "#@ persist over #@ persist",
+      // A `#(materialize)` extension builds over its `#@ persist` parent's
+      // table (a query over it would build from the warehouse).
+      label: "#(materialize) extension over #@ persist",
       files: {
          "m.malloy": `${HEAD}${PERSIST_A}
-#@ persist name="dr_b"
-source: b is a -> { group_by: cat; aggregate: total is amt.sum() }
+#(materialize) name="dr_b"
+source: b is a extend { dimension: big is amt > 5 }
 `,
       },
       upstream: "a",
       downstream: /^b$/,
-      query: `run: b ${AS_TEXT}`,
+      query: `run: b -> { group_by: cat; aggregate: total is amt.sum() } ${AS_TEXT}`,
       servedBy: "materialized",
-      storesTotal: true,
    },
    {
       label: "persisted view",

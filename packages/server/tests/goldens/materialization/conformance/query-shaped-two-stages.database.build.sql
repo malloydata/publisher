@@ -35,7 +35,6 @@ ORDER BY 2 desc NULLS LAST
 -- generated files
 
 -- ==== <pkg>/m.malloy
-##! experimental.persistence
 ##! experimental { persistence }
 import "raw.malloy"
 
@@ -48,5 +47,9 @@ source: two_stage is orders_raw -> {
   aggregate: customers is count(), t2 is t.sum()
 }
 
+-- ==== <pkg>/m.malloy.materialize.malloy
+##! experimental.persistence
+import { two_stage__mat__base is two_stage } from 'm.malloy'
+
 #@ persist name="two_stage"
-source: two_stage__persist is two_stage
+source: two_stage__mat is two_stage__mat__base

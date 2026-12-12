@@ -30,7 +30,6 @@ ORDER BY 1 desc NULLS LAST
 
 -- ==== <hammer>/uxp/uxp.malloy
 ##! experimental.persistence
-##! experimental.persistence
 
 source: orders is orders_pg.table('public.uxp_orders')
 
@@ -41,9 +40,16 @@ source: q is orders -> { group_by: region }
 source: r is orders -> { group_by: order_date }
 
 export { r }
+// exported for Publisher's generated build only
+export { q }
+
+-- ==== <hammer>/uxp/uxp.malloy.materialize.malloy
+##! experimental.persistence
+import { q__mat__base is q } from 'uxp.malloy'
+import { r__mat__base is r } from 'uxp.malloy'
 
 #@ persist name="uxp_q"
-source: q__persist is q
+source: q__mat is q__mat__base
 
 #@ persist name="uxp_r"
-source: r__persist is r
+source: r__mat is r__mat__base

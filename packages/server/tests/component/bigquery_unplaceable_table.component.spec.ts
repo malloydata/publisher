@@ -59,7 +59,7 @@ const rows = (conn: string, extra = "") =>
 
 const MODEL = (conn: string) => `##! experimental { persistence }
 
-// Database #(materialize) name= (and a bare #@ persist): a bare name places
+// Database #(materialize) name= (and a bare #@ persist, its synonym): a bare name places
 // nothing, a dotted one a dataset.
 #(materialize) name="bare_t"
 source: bare is ${rows(conn)} -> { group_by: k; aggregate: total is n.sum() }
@@ -170,16 +170,24 @@ describe("a database BigQuery table with no dataset is refused at plan", () => {
          expect.stringMatching(/^based__rollup__k__/),
          expect.stringMatching(/^facts__rollup__k__/),
       ]);
-      // Its mechanism's not-built warning, never an error.
+      // Its mechanism's not-built warning, never an error. `#@ persist` on
+      // a source is `#(materialize)`'s synonym, so `unnamed`'s is that route's.
       expect(new Set(warnings.map((w) => w[0]))).toEqual(
          new Set([
-            "persist-not-built",
             "materialize-not-built",
             "persist-view-not-built",
             "rollup-not-built",
          ]),
       );
       expect(warnings.every((w) => w[2] === "warn")).toBe(true);
+      // Each source refused here warns for itself, `unnamed` included.
+      for (const subject of ["bare", "unnamed", "mz_bare"]) {
+         expect(warnings).toContainEqual([
+            "materialize-not-built",
+            subject,
+            "warn",
+         ]);
+      }
       expect(
          messages.some((m) => m?.includes("where a table needs a dataset")),
       ).toBe(true);

@@ -2507,7 +2507,7 @@ source: orders is pg.table('public.orders') -> {
       }
       for (const phrase of [
          "**Refused stored sources.** One reason refuses a stored source, not an extract, and never fails the load: the annotation is valid, but the table cannot be built, so only that source is refused and the package keeps loading and serving everything else.",
-         "Its warning code and route are the stored source's own mechanism's, as any other refusal of it: `materialize-not-built` on route `materialize` for a `#(materialize)` source, `rollup-not-built` on route `rollup` for a `#(rollup)` rollup, `persist-view-not-built` or `persist-query-not-built` on route `@` for a persisted view or query, and `persist-not-built` on route `@` for a `#@ persist` source.",
+         "Its warning code and route are the stored source's own mechanism's, as any other refusal of it: `materialize-not-built` on route `materialize` for a `#(materialize)` source (and a `#@ persist` source, its synonym), `rollup-not-built` on route `rollup` for a `#(rollup)` rollup, and, for a persisted view or query, `materialize-view-not-built` or `materialize-query-not-built` on route `materialize` when written `#(materialize)`, `persist-view-not-built` or `persist-query-not-built` on route `@` when written `#@ persist`.",
          "It appears in `BuildPlan.refusedSources` with `reason` `extract_reader_stored` (v0) or `EXTRACT_READER_STORED` (v1)",
          "`<file>:<line>: [<code>] <message>` (severity `warn`, 1-based line)",
          "The refused source is not stored: a query on it runs over the extract's copy, never the origin.",

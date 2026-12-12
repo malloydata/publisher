@@ -1686,8 +1686,7 @@ export class MaterializationService {
                  compileRunPlan(pkg, signal, packageName),
               );
 
-      // A `#@ persist` source Malloy's build walk did not plan fails the
-      // package's load (`persist-not-materializable`), so a package that
+      // An invalid annotation fails the package's load, so a package that
       // reaches a run has none: one source's mistake never refuses the
       // whole run. What can reach one is the files on disk changed since the
       // load: a save the load refused (the package serves its last good

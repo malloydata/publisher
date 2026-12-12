@@ -27,7 +27,6 @@ ORDER BY 2 desc NULLS LAST
 -- generated files
 
 -- ==== <pkg>/m.malloy
-##! experimental.persistence
 ##! experimental { persistence }
 ## renderer_hint=table
 import "raw.malloy"
@@ -52,5 +51,9 @@ source: annotated is orders_raw -> {
   measure: grand is total.sum()
 }
 
+-- ==== <pkg>/m.malloy.materialize.malloy
+##! experimental.persistence
+import { annotated__mat__base is annotated } from 'm.malloy'
+
 #@ persist name="annotated"
-source: annotated__persist is annotated
+source: annotated__mat is annotated__mat__base

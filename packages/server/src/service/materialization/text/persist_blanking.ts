@@ -24,7 +24,9 @@
 
 import { routeOfNote } from "../../annotation_reader";
 import { overlayKey } from "../../overlay_key";
+import { ParseUtil } from "@malloydata/malloy-tag";
 import { lexAll } from "../../malloy_lexer_core";
+import { identifier } from "../../malloy_text";
 import { offsetOf } from "./malloy_lexer";
 import { SourceMap } from "./source_map";
 
@@ -159,4 +161,95 @@ export async function persistBlankedFiles(
       out.set(overlayKey(url), blanked);
    }
    return out;
+}
+
+/**
+ * `text`, the file at `url` that `modelDef` reads, with its source-level
+ * `#@` notes blanked, as a `#(materialize)` build copy reads it: a
+ * `#@ persist` on a source is `#(materialize)`'s synonym, which no copy
+ * declares to Malloy. `text` as it is when the file writes none, or when a
+ * note cannot be blanked safely (the copy's leak check then refuses what it
+ * would plan twice).
+ */
+export function persistBlankedText(
+   modelDef: unknown,
+   url: string,
+   text: string,
+): string {
+   const notes = persistNoteSpans(modelDef)?.get(url);
+   if (!notes?.length) return text;
+   return blankNoteSpans(text, notes) ?? text;
+}
+
+/**
+ * `text` with the names of `planned` that its top-level `export { … }`
+ * lists leave out exported too, so a generated companion that imports the
+ * file reaches every source it plans, as a `#@ persist` source's companion
+ * did, which compiled in the file's own scope. Only those names are added,
+ * in one `export` statement after the file's last line, so every position
+ * before it is kept and an importer of the file binds no other name it did
+ * not bind before. Unchanged when the file has no export list (it exports
+ * everything) or its lists already name every one; undefined when it does
+ * not lex.
+ */
+export function exportListsWith(
+   text: string,
+   planned: Iterable<string>,
+): string | undefined {
+   const tokens = lexAll(text);
+   if (!tokens) return undefined;
+   const listed = new Set<string>();
+   let lists = 0;
+   for (let k = 0; k < tokens.length; k++) {
+      const t = tokens[k];
+      if (t.kind !== "word" || t.text !== "export" || t.depth !== 0) continue;
+      if (tokens[k + 1]?.text !== "{") continue;
+      lists++;
+      let close = k + 2;
+      for (; close < tokens.length && tokens[close].text !== "}"; close++) {
+         const name = tokens[close];
+         if (name.kind === "word") listed.add(name.text);
+         else if (name.text.startsWith("`")) listed.add(quotedName(name.text));
+      }
+      if (close >= tokens.length) return undefined;
+      k = close;
+   }
+   if (lists === 0) return text;
+   const missing = [...new Set(planned)].filter((name) => !listed.has(name));
+   if (missing.length === 0) return text;
+   const names = missing.map(identifier);
+   return `${text}${text.endsWith("\n") ? "" : "\n"}${EXPORTS_ADDED}\nexport { ${names.join(", ")} }\n`;
+}
+
+/** The comment that marks the `export` statement {@link exportListsWith} adds. */
+const EXPORTS_ADDED = "// exported for Publisher's generated build only";
+
+/**
+ * The names {@link exportListsWith} added to `text`'s exports: the stored
+ * sources its export lists hide, which only a generated build imports.
+ */
+export function exportsAddedTo(text: string): string[] {
+   const at = text.lastIndexOf(`${EXPORTS_ADDED}\nexport {`);
+   if (at < 0) return [];
+   const tokens = lexAll(text.slice(at + EXPORTS_ADDED.length));
+   if (!tokens) return [];
+   return tokens.flatMap((t) =>
+      t.kind === "word" && t.text !== "export"
+         ? [t.text]
+         : t.text.startsWith("`")
+           ? [quotedName(t.text)]
+           : [],
+   );
+}
+
+/**
+ * A backtick-quoted identifier's name, its escapes read as Malloy reads
+ * them (`` `\u006frders` `` is `orders`).
+ */
+function quotedName(quoted: string): string {
+   try {
+      return ParseUtil.parseString(quoted, "`");
+   } catch {
+      return quoted.slice(1, -1);
+   }
 }

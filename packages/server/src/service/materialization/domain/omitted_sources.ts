@@ -41,7 +41,6 @@ export const OMITTED_SOURCE_REASONS = [
    "rollup_companion_blanking_failed",
    "materialize_companion_failed",
    "persisted_view_companion_failed",
-   "persist_companion_failed",
    // No content address: a source on another connection compiles to it.
    "address_shared_across_connections",
    // No content address: it reads a source left out for that.

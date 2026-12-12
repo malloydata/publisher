@@ -337,7 +337,7 @@ source: events_json is evj -> { select: payload, loaded_at, amt }
             const [w, ...rest] = await warned();
             expect(rest).toEqual([]);
             expect(w.subject).toBe("events");
-            expect(w.message).toContain('merge_key="id" is not unique');
+            expect(w.message).toContain('merge_key=["id"] is not unique');
 
             // The table now holds key 3 twice, as live does. A delta
             // reading it once would rewrite both stored rows as that one,
@@ -657,7 +657,7 @@ source: order_rows is orders -> {
       const [w, ...rest] = await warned();
       expect(rest).toEqual([]);
       expect(w.subject).toBe("events");
-      expect(w.message).toContain('merge_key="id" is not unique');
+      expect(w.message).toContain('merge_key=["id"] is not unique');
       // The run's manifest entry carries the finding, for a host to read.
       expect(notUniqueOf(repeated)).toEqual({ mergeKeys: ["id"] });
 

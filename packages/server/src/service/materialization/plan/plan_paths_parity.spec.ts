@@ -276,9 +276,9 @@ source: d is raw extend {
             .map((f) => [f.code, f.subject])
             .sort(),
       ).toEqual([
+         ["materialize-invalid", "a"],
          ["materialize-invalid", "b"],
          ["materialize-view-invalid", "d -> by_c"],
-         ["persist-invalid", "a"],
       ]);
       const [a] = main.annotationFindings.filter(
          (f) => f.subject === "a" && f.outcome === "malformed",
@@ -296,7 +296,7 @@ source: d is raw extend {
       ).toEqual([]);
    });
 
-   it("refuses a pair table's name= the readable name would rewrite, and reports a name= an earlier check refused once", async () => {
+   it("refuses a pair table's name= the readable name would rewrite, and an unusable name= once", async () => {
       const model = `${RAW}source: lines is duckdb.sql("""SELECT 7 AS line_id, 1 AS order_id, 5 AS qty""") extend {
   primary_key: line_id
 }
@@ -320,15 +320,14 @@ source: q is raw -> { group_by: c }
       const malformed = main.annotationFindings
          .filter((f) => f.outcome === "malformed")
          .map((f) => [f.code, f.subject]);
-      expect(malformed).toContainEqual(["materialize-invalid", "orders"]);
-      expect(
-         malformed.filter(([code]) => code === "persist-invalid"),
-      ).toHaveLength(1);
-      // The pair is not planned; the source an earlier check refused stays
-      // as that check left it (the load fails on its finding).
-      expect(
-         Object.values(main.plan?.sources ?? {}).map((s) => s.name),
-      ).toEqual(["q"]);
+      // `#@ persist` on q is `#(materialize)`'s synonym: its unusable name=
+      // is that route's finding, once.
+      expect(malformed.sort()).toEqual([
+         ["materialize-invalid", "orders"],
+         ["materialize-invalid", "q"],
+      ]);
+      // Neither is planned; the load fails on their findings.
+      expect(Object.values(main.plan?.sources ?? {})).toEqual([]);
    });
 
    it("judges a collision before an unbuildable incremental declaration", async () => {

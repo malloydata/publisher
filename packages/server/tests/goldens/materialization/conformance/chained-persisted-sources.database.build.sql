@@ -106,8 +106,7 @@ ORDER BY 2 desc NULLS LAST
 
 -- generated files
 
--- ==== <pkg>/base.malloy (text 1 of 4)
-##! experimental.persistence
+-- ==== <pkg>/base.malloy
 ##! experimental { persistence }
 import "raw.malloy"
 
@@ -123,41 +122,13 @@ source: orders_rollup is orders_base -> {
   aggregate: regions is count(), t is total_amount.sum()
 }
 
-#@ persist name="orders_base"
-source: orders_base__persist is orders_base
-
-#@ persist name="orders_rollup"
-source: orders_rollup__persist is orders_rollup
-
--- ==== <pkg>/base.malloy (text 2 of 4)
-##! experimental.persistence
+-- ==== <pkg>/base.malloy.0.materialize-build.malloy
 ##! experimental { persistence }
-import "raw.malloy"
-
-#@ persist name="orders_base"
-source: orders_base is orders_raw -> {
-  group_by: region, status
-  aggregate: total_amount is amount.sum()
-}
-
-                               
-source: orders_rollup is orders_base -> {
-  group_by: status
-  aggregate: regions is count(), t is total_amount.sum()
-}
-
-#@ persist name="orders_rollup"
-source: orders_rollup__persist is orders_rollup
-
--- ==== <pkg>/base.malloy (text 3 of 4)
-##! experimental { persistence }
+import { orders_base__mat } from 'base.malloy.0.materialize-level.malloy'
 import "raw.malloy"
 
                              
-source: orders_base is orders_raw -> {
-  group_by: region, status
-  aggregate: total_amount is amount.sum()
-}
+source: orders_base is orders_base__mat
 
                                
 source: orders_rollup is orders_base -> {
@@ -165,15 +136,32 @@ source: orders_rollup is orders_base -> {
   aggregate: regions is count(), t is total_amount.sum()
 }
 
--- ==== <pkg>/base.malloy (text 4 of 4)
-##! experimental { persistence }
-import "raw.malloy"
+-- ==== <pkg>/base.malloy.0.materialize-level.malloy
+##! experimental.persistence
+import { orders_base__mat__base is orders_base } from 'base.malloy'
 
 #@ persist name="orders_base"
-source: orders_base is orders_raw -> {
-  group_by: region, status
-  aggregate: total_amount is amount.sum()
-}
+source: orders_base__mat is orders_base__mat__base
+
+-- ==== <pkg>/base.malloy.1.materialize-level.malloy
+##! experimental.persistence
+import { orders_rollup__mat__base is orders_rollup } from 'base.malloy.0.materialize-build.malloy'
+
+#@ persist name="orders_rollup"
+source: orders_rollup__mat is orders_rollup__mat__base
+
+-- ==== <pkg>/base.malloy.materialize.malloy
+##! experimental.persistence
+import { orders_base__mat } from 'base.malloy.0.materialize-level.malloy'
+import { orders_rollup__mat } from 'base.malloy.1.materialize-level.malloy'
+
+-- ==== <pkg>/base.malloy.rollup.malloy.0.materialize-chain.malloy
+##! experimental { persistence }
+import { orders_base__mat } from './base.malloy.0.materialize-level.malloy'
+import "raw.malloy"
+
+                             
+source: orders_base is orders_base__mat
 
                                
 source: orders_rollup is orders_base -> {
@@ -182,7 +170,6 @@ source: orders_rollup is orders_base -> {
 }
 
 -- ==== <pkg>/rollup.malloy
-##! experimental.persistence
 ##! experimental { persistence }
 import "base.malloy"
 
@@ -192,5 +179,20 @@ source: orders_rollup_x is orders_base -> {
   aggregate: statuses is count(), t is total_amount.sum()
 }
 
+-- ==== <pkg>/rollup.malloy.0.materialize-build.malloy
+##! experimental { persistence }
+import './base.malloy.rollup.malloy.0.materialize-chain.malloy'
+
+                                 
+source: orders_rollup_x is orders_base -> {
+  group_by: region
+  aggregate: statuses is count(), t is total_amount.sum()
+}
+
+-- ==== <pkg>/rollup.malloy.materialize.malloy
+##! experimental.persistence
+import { orders_base__mat } from 'base.malloy.0.materialize-level.malloy'
+import { orders_rollup_x__mat__base is orders_rollup_x } from 'rollup.malloy.0.materialize-build.malloy'
+
 #@ persist name="orders_rollup_x"
-source: orders_rollup_x__persist is orders_rollup_x
+source: orders_rollup_x__mat is orders_rollup_x__mat__base

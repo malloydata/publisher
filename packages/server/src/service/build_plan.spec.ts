@@ -248,8 +248,8 @@ source: p(
    });
 });
 
-describe("persist-not-materializable from the ownership rule", () => {
-   it("reports a source whose own #@ persist line carries an @env. reference", async () => {
+describe("#@ persist on a table-shaped source, read as #(materialize)", () => {
+   it("fails the load for an own #@ persist line carrying an @env. reference", async () => {
       // Malloy decides `persist` over every line; the ownership rule must
       // agree, or the annotation becomes a silent no-op.
       const parts = await planSingleModel(
@@ -261,12 +261,12 @@ source: filtered is duckdb.table('t_env') extend { where: a > 0 }
       );
       expect(
          (parts.annotationFindings ?? [])
-            .filter((f) => f.code === "persist-not-materializable")
-            .map((f) => [f.subject, f.outcome]),
-      ).toEqual([["filtered", "malformed"]]);
+            .filter((f) => f.outcome === "malformed")
+            .map((f) => [f.subject, f.code]),
+      ).toEqual([["filtered", "materialize-invalid"]]);
    });
 
-   it("reports a persisted filtered pass-through of a table, and plans its query-shaped sibling", async () => {
+   it("plans a persisted filtered pass-through of a table beside its query-shaped sibling", async () => {
       const parts = await planSingleModel(
          "t",
          `##! experimental.persistence
@@ -276,14 +276,16 @@ source: filtered is duckdb.table('t') extend { where: a > 0 }
 source: rolled is duckdb.table('t') -> { group_by: a }
 `,
       );
-      expect(Object.values(sourcesIn(parts)).map((src) => src.name)).toEqual([
-         "rolled",
-      ]);
       expect(
-         (parts.annotationFindings ?? [])
-            .filter((f) => f.code === "persist-not-materializable")
-            .map((f) => [f.subject, f.outcome]),
-      ).toEqual([["filtered", "malformed"]]);
+         Object.values(sourcesIn(parts))
+            .map((src) => src.name)
+            .sort(),
+      ).toEqual(["filtered", "rolled"]);
+      expect(
+         (parts.annotationFindings ?? []).filter(
+            (f) => f.outcome === "malformed",
+         ),
+      ).toEqual([]);
    });
 });
 
@@ -829,13 +831,11 @@ describe("BuildPlan.refusedSources", () => {
    afterEach(() => packages.cleanup());
 
    it(
-      "refuses a database source whose table a refused source shares, with that source's reason",
+      "fails a source whose #@ route reads the server's environment, never building it, and keeps one with the same SQL apart",
       async () => {
-         // `ok` and `leaky` compile to the same SQL, so one table (`ok` names
-         // none, and `leaky`'s route, `name=` included, is dropped, so neither
-         // names one of its own). The build and the bind refuse an address
-         // any source on it is refused for, so the plan does not list `ok` as
-         // buildable.
+         // `#@ persist` on a source is `#(materialize)`'s synonym: each
+         // source has a table of its own, so `leaky`'s refusal (an invalid
+         // line, which fails the load) costs `ok` nothing.
          const pkg = await packages.create(`##! experimental.persistence
 source: base is duckdb.sql("SELECT 1 AS amount")
 
@@ -847,50 +847,17 @@ source: ok is base -> { aggregate: c is count() }
 source: leaky is base -> { aggregate: c is count() }
 `);
 
-         const { plan } = await computePackageBuildPlan(pkg);
-
-         expect(Object.values(plan?.sources ?? {})).toEqual([]);
-         const refused = Object.values(plan?.refusedSources ?? {});
-         const ok = refused.find((r) => r.name === "ok");
-         expect(ok).toMatchObject({
-            tier: "database",
-            reason: "env_reference",
-         });
-         expect(ok?.message).toStartWith(
-            "'ok' is not built: it shares its table with 'leaky'",
-         );
-      },
-      { timeout: 20000 },
-   );
-
-   it(
-      "refuses a source whose #@ route reads the server's environment, instead of building it into the warehouse",
-      async () => {
-         // Publisher drops that source's whole `#@` route, so it reads no
-         // `name=` while Malloy still plans the source. Built, it would land
-         // in the source warehouse; refused, it serves live.
-         const pkg = await packages.create(`##! experimental.persistence
-source: base is duckdb.sql("SELECT 1 AS amount")
-
-#@ persist name="ok"
-source: ok is base -> { aggregate: n is count() }
-
-#@ persist name="leaky"
-#@ queryMetadata { owner=@env.PUBLISHER_SPEC_UNSET_VAR }
-source: leaky is base -> { aggregate: c is count() }
-`);
-
-         const { plan } = await computePackageBuildPlan(pkg);
+         const { plan, annotationFindings } =
+            await computePackageBuildPlan(pkg);
 
          expect(Object.values(plan?.sources ?? {}).map((s) => s.name)).toEqual([
             "ok",
          ]);
-         const [refused] = Object.values(plan?.refusedSources ?? {});
-         expect(refused).toMatchObject({
-            name: "leaky",
-            reason: "env_reference",
-         });
-         expect(refused.message).toMatch(/@env\./);
+         expect(
+            annotationFindings
+               .filter((f) => f.outcome === "malformed")
+               .map((f) => [f.subject, f.code]),
+         ).toContainEqual(["leaky", "materialize-invalid"]);
       },
       { timeout: 20000 },
    );

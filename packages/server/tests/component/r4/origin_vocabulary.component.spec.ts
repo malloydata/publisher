@@ -5,8 +5,10 @@
  * One mechanism word per table, everywhere a table is reported: the build
  * plan's `origin`, a refusal record's `origin`, a serve verdict's `origin`
  * and the path report's. Each is the annotation that declared the table:
- * `persist`, `materialize`, `view`, `query` or `rollup`, so the path report's
- * `materialized` kind tells `#@ persist` from `#(materialize)`.
+ * `materialize`, `view`, `query` or `rollup`, so the path report's
+ * `materialized` kind tells a source's table from a view's or a query's.
+ * `#@ persist` on a source is `#(materialize)`'s synonym, so its word is
+ * `materialize`.
  */
 
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
@@ -90,7 +92,7 @@ describe("the origin of every reported table", () => {
          Object.values(plan?.sources ?? {}).map((s) => [s.name, s.origin]),
       );
       expect(byName).toMatchObject({
-         p_db: "persist",
+         p_db: "materialize",
          m_db: "materialize",
          v_base__by_region__view: "view",
          q_db__query: "query",
@@ -109,7 +111,7 @@ describe("the origin of every reported table", () => {
       const of = (pred: (r: (typeof refused)[number]) => boolean) =>
          refused.find(pred);
       expect(of((r) => r.name === "p_given")).toMatchObject({
-         origin: "persist",
+         origin: "materialize",
          tier: "database",
       });
       expect(of((r) => r.name === "m_given")).toMatchObject({
@@ -130,14 +132,14 @@ describe("the origin of every reported table", () => {
    it("names each serve verdict by its mechanism", () => {
       const verdicts = fixture!.pkg.materialization().serveVerdicts();
       const origins = new Set(verdicts.map((v) => v.origin));
-      expect(origins).toContain("persist");
+      expect(origins).not.toContain("persist");
       expect(origins).toContain("materialize");
       expect(origins).toContain("rollup");
    });
 
    it("names the answering table's mechanism in the path report", async () => {
       const cases: [string, string, string][] = [
-         ["run: p_db -> { group_by: region }", "materialized", "persist"],
+         ["run: p_db -> { group_by: region }", "materialized", "materialize"],
          ["run: m_db -> { aggregate: n }", "materialized", "materialize"],
          ["run: v_base -> by_region", "view", "view"],
          ["run: q_db", "query", "query"],

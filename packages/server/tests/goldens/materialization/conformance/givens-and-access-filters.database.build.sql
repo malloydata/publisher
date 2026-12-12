@@ -48,7 +48,6 @@ FROM (
 -- generated files
 
 -- ==== <pkg>/m.malloy
-##! experimental.persistence
 ##! experimental { persistence givens }
 import "raw.malloy"
 
@@ -74,8 +73,42 @@ source: gated is orders_raw -> {
   measure: total is amount.sum()
 }
 
+-- ==== <pkg>/m.malloy.0.materialize-build.malloy
+##! experimental { persistence givens }
+import "raw.malloy"
+
+given: REGION :: string is 'north'
+given: REGIONS :: string[]
+
+                        
+source: scoped is orders_raw -> {
+  select: id, region, status, amount, order_date
+} extend {
+  where: true
+  measure: total is amount.sum()
+}
+
+#(access_filter) region in $REGIONS
+source: gated_ext is scoped extend {}
+
+#(access_filter) region in $REGIONS
+                       
+source: gated is orders_raw -> {
+  select: id, region, status, amount
+} extend {
+  measure: total is amount.sum()
+}
+
+-- ==== <pkg>/m.malloy.materialize.malloy
+##! experimental { persistence givens }
+import { gated__mat__base is gated } from 'm.malloy'
+import { scoped__mat__base is scoped } from 'm.malloy.0.materialize-build.malloy'
+import { REGION } from 'm.malloy'
+
 #@ persist name="gated"
-source: gated__persist is gated
+source: gated__mat is gated__mat__base
 
 #@ persist name="scoped"
-source: scoped__persist is scoped
+source: scoped__mat is scoped__mat__base extend {
+  where: region = $REGION
+}

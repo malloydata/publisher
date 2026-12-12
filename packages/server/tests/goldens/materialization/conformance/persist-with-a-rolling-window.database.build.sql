@@ -48,7 +48,6 @@ FROM (
 -- generated files
 
 -- ==== <pkg>/m.malloy
-##! experimental.persistence
 ##! experimental { persistence }
 import "raw.malloy"
 
@@ -68,8 +67,13 @@ source: recent_read is orders_raw -> {
   measure: total is amount.sum()
 }
 
+-- ==== <pkg>/m.malloy.materialize.malloy
+##! experimental.persistence
+import { recent_body__mat__base is recent_body } from 'm.malloy'
+import { recent_read__mat__base is recent_read } from 'm.malloy'
+
 #@ persist name="recent_body"
-source: recent_body__persist is recent_body
+source: recent_body__mat is recent_body__mat__base
 
 #@ persist name="recent_read"
-source: recent_read__persist is recent_read
+source: recent_read__mat is recent_read__mat__base

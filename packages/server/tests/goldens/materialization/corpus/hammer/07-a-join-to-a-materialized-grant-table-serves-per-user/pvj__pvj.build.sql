@@ -28,7 +28,6 @@ FROM (SELECT org_id, user_id, opp_id FROM public.pvj_grants) as base
 -- ==== source opps
 -- sourceID: opps@<hammer>/pvj/pvj.malloy
 -- connection: orders_pg
--- reads: grants@<hammer>/pvj/pvj.malloy
 -- sourceEntityId: 74b09e2476274c68e976da42e43118968918ab2bb3316d322c27e043910d4b12
 -- compiler key: 74b09e2476274c68e976da42e43118968918ab2bb3316d322c27e043910d4b12 (the sourceEntityId)
 -- build SQL:
@@ -41,8 +40,7 @@ FROM (SELECT opp_id, org_id, restricted, amount FROM public.pvj_opps) as base
 
 -- generated files
 
--- ==== <hammer>/pvj/pvj.malloy (text 1 of 2)
-##! experimental.persistence
+-- ==== <hammer>/pvj/pvj.malloy
 ##! experimental.persistence
 ##! experimental.givens
 
@@ -76,17 +74,41 @@ source: opps is raw_opps -> { select: * } extend {
     total_amount is amount.sum()
 }
 
-#@ persist name="pvj_accounts_t"
-source: accounts__persist is accounts
-
-#@ persist name="pvj_grants_t"
-source: grants__persist is grants
-
-#@ persist name="pvj_opps_t"
-source: opps__persist is opps
-
--- ==== <hammer>/pvj/pvj.malloy (text 2 of 2)
+-- ==== <hammer>/pvj/pvj.malloy.0.materialize-build.malloy
 ##! experimental.persistence
+##! experimental.givens
+
+given:
+  ORG_ID  :: number is 1
+  USER_ID :: number is 7
+
+source: raw_opps is orders_pg.sql('SELECT opp_id, org_id, restricted, amount FROM public.pvj_opps')
+source: raw_grants is orders_pg.sql('SELECT org_id, user_id, opp_id FROM public.pvj_grants')
+source: raw_accounts is orders_pg.sql('SELECT account_id, org_id FROM public.pvj_accounts')
+
+                                
+source: accounts is raw_accounts -> { select: * } extend {
+  where: true
+  measure: account_count is count()
+}
+
+                              
+source: grants is raw_grants -> { select: * } extend {
+  where: org_id = $ORG_ID and user_id = $USER_ID
+}
+
+                            
+source: opps is raw_opps -> { select: * } extend {
+  where: org_id = $ORG_ID
+  join_one: g is grants on opp_id = g.opp_id
+  dimension: visible is restricted = 0 or g.opp_id is not null
+  measure:
+    visible_amount is amount.sum() { where: visible }
+    hidden is count() { where: not visible }
+    total_amount is amount.sum()
+}
+
+-- ==== <hammer>/pvj/pvj.malloy.1.materialize-build.malloy
 ##! experimental.persistence
 ##! experimental.givens
 
@@ -104,9 +126,9 @@ source: accounts is raw_accounts -> { select: * } extend {
   measure: account_count is count()
 }
 
-#@ persist name="pvj_grants_t"
+                              
 source: grants is raw_grants -> { select: * } extend {
-  where: org_id = $ORG_ID and user_id = $USER_ID
+  where: true
 }
 
                             
@@ -120,5 +142,58 @@ source: opps is raw_opps -> { select: * } extend {
     total_amount is amount.sum()
 }
 
+-- ==== <hammer>/pvj/pvj.malloy.2.materialize-build.malloy
+##! experimental.persistence
+##! experimental.givens
+
+given:
+  ORG_ID  :: number is 1
+  USER_ID :: number is 7
+
+source: raw_opps is orders_pg.sql('SELECT opp_id, org_id, restricted, amount FROM public.pvj_opps')
+source: raw_grants is orders_pg.sql('SELECT org_id, user_id, opp_id FROM public.pvj_grants')
+source: raw_accounts is orders_pg.sql('SELECT account_id, org_id FROM public.pvj_accounts')
+
+                                
+source: accounts is raw_accounts -> { select: * } extend {
+  where: org_id = $ORG_ID
+  measure: account_count is count()
+}
+
+                              
+source: grants is raw_grants -> { select: * } extend {
+  where: org_id = $ORG_ID and user_id = $USER_ID
+}
+
+                            
+source: opps is raw_opps -> { select: * } extend {
+  where: true
+  join_one: g is grants on opp_id = g.opp_id
+  dimension: visible is restricted = 0 or g.opp_id is not null
+  measure:
+    visible_amount is amount.sum() { where: visible }
+    hidden is count() { where: not visible }
+    total_amount is amount.sum()
+}
+
+-- ==== <hammer>/pvj/pvj.malloy.materialize.malloy
+##! experimental { persistence givens }
+import { accounts__mat__base is accounts } from 'pvj.malloy.0.materialize-build.malloy'
+import { grants__mat__base is grants } from 'pvj.malloy.1.materialize-build.malloy'
+import { opps__mat__base is opps } from 'pvj.malloy.2.materialize-build.malloy'
+import { ORG_ID, USER_ID } from 'pvj.malloy'
+
+#@ persist name="pvj_accounts_t"
+source: accounts__mat is accounts__mat__base extend {
+  where: org_id = $ORG_ID
+}
+
+#@ persist name="pvj_grants_t"
+source: grants__mat is grants__mat__base extend {
+  where: org_id = $ORG_ID and user_id = $USER_ID
+}
+
 #@ persist name="pvj_opps_t"
-source: opps__persist is opps
+source: opps__mat is opps__mat__base extend {
+  where: org_id = $ORG_ID
+}

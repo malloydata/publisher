@@ -14,10 +14,10 @@
       {
         "code": "deprecated-persist-keys",
         "key": "name",
-        "message": "#@ persist source \"orders\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written. This will fail the load in a future release",
+        "message": "#@ persist source \"orders\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. This will fail the load in a future release",
         "model": "pws.malloy",
         "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"pws_orders\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "rewrite": "write `#(materialize) name=\"pws_orders\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
         "route": "@",
         "subject": "orders"
       }
@@ -34,9 +34,51 @@
       }
     ],
     "kinds": {
-      "orders@<hammer>/pws/pws.malloy": "persist"
+      "orders@<hammer>/pws/pws.malloy": "materialize"
     },
-    "materializePlans": {},
+    "materializePlans": {
+      "orders@<hammer>/pws/pws.malloy": {
+        "buildSourceName": "orders__mat",
+        "columns": [
+          {
+            "column": "amount",
+            "computed": false,
+            "dimension": "amount"
+          },
+          {
+            "column": "order_id",
+            "computed": false,
+            "dimension": "order_id"
+          },
+          {
+            "column": "org_id",
+            "computed": false,
+            "dimension": "org_id"
+          }
+        ],
+        "persist": {
+          "name": "pws_orders"
+        },
+        "persistSynonym": true,
+        "sourceID": "orders@<hammer>/pws/pws.malloy",
+        "sourceName": "orders",
+        "storedColumns": [
+          {
+            "name": "amount",
+            "type": "DOUBLE"
+          },
+          {
+            "name": "order_id",
+            "type": "DOUBLE"
+          },
+          {
+            "name": "org_id",
+            "type": "DOUBLE"
+          }
+        ],
+        "zoneFreeRows": true
+      }
+    },
     "rollupPlans": {},
     "sourceGateOutcomes": {
       "orders@<hammer>/pws/pws.malloy": {
@@ -69,8 +111,7 @@
     "sources": {
       "orders@<hammer>/pws/pws.malloy": {
         "annotationFields": {
-          "name": "pws_orders",
-          "partition": "org_id"
+          "name": "pws_orders"
         },
         "columns": [
           {
@@ -91,7 +132,7 @@
         "freshness": null,
         "modelPath": "pws.malloy",
         "name": "orders",
-        "origin": "persist",
+        "origin": "materialize",
         "preaggregate": null,
         "queryMetadata": null,
         "refresh": null,

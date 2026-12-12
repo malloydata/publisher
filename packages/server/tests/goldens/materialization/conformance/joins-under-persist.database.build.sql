@@ -86,7 +86,6 @@ FROM (
 -- generated files
 
 -- ==== <pkg>/m.malloy
-##! experimental.persistence
 ##! experimental { persistence }
 import "raw.malloy"
 
@@ -114,11 +113,17 @@ source: with_lines is orders_raw -> {
   measure: total is amount.sum()
 }
 
+-- ==== <pkg>/m.malloy.materialize.malloy
+##! experimental.persistence
+import { line_totals__mat__base is line_totals } from 'm.malloy'
+import { segment_totals__mat__base is segment_totals } from 'm.malloy'
+import { with_lines__mat__base is with_lines } from 'm.malloy'
+
 #@ persist name="line_totals"
-source: line_totals__persist is line_totals
+source: line_totals__mat is line_totals__mat__base
 
 #@ persist name="segment_totals"
-source: segment_totals__persist is segment_totals
+source: segment_totals__mat is segment_totals__mat__base
 
 #@ persist name="with_lines"
-source: with_lines__persist is with_lines
+source: with_lines__mat is with_lines__mat__base

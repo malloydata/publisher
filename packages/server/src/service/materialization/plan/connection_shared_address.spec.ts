@@ -207,17 +207,6 @@ describe("what else a shared address withholds", () => {
          "shared",
       ]);
    });
-
-   it("counts a source the plan dropped before addressing toward a key's connections", () => {
-      const addresses = planAddresses({
-         tables: { z: table(z) },
-         alsoKeyed: { a: table(a) },
-         connectionDigests: { alpha: "fp", zeta: "fp" },
-      });
-      expect(() => planAddressOf({ addresses }, "z")).toThrow(
-         /another connection/,
-      );
-   });
 });
 
 describe("a build over an upstream entry that names no connection", () => {

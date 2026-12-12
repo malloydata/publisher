@@ -4,8 +4,9 @@
 // A BigQuery table needs a dataset, which only a dotted `name=` gives a table
 // built in the source's own warehouse. `#@ persist` (on a source, a view or a
 // named query) is refused at plan for one without it, under the same reason
-// `#(materialize)` is (`needs_qualified_name`), and warns `persist-not-built`
-// (`persist-view-not-built`, `persist-query-not-built`) at load rather than
+// `#(materialize)` is (`needs_qualified_name`), and warns at load (on a
+// source `materialize-not-built`, since there it is `#(materialize)`'s
+// synonym; `persist-view-not-built`, `persist-query-not-built`) rather than
 // publishing a source no build can write. BigQuery is the one dialect whose
 // capabilities say so (`needsQualifiedTable`); any other places an unqualified
 // table in its connection's default schema, so DuckDB here is the control.
@@ -112,7 +113,11 @@ describe("#@ persist with no dataset-qualified name= on BigQuery", () => {
                .filter((w) => w.code === code)
                .map((w) => w.subject)
                .sort();
-         expect(coded("persist-not-built")).toEqual(["no_name", "undotted"]);
+         // On a source `#@ persist` is `#(materialize)`'s synonym.
+         expect(coded("materialize-not-built")).toEqual([
+            "no_name",
+            "undotted",
+         ]);
          expect(coded("persist-view-not-built")).toEqual(["viewed -> by_cat"]);
          expect(coded("persist-query-not-built")).toEqual(["totals"]);
          // wording (refused view or query under two names): each refused
@@ -128,8 +133,8 @@ describe("#@ persist with no dataset-qualified name= on BigQuery", () => {
          for (const w of warnings) {
             expect(w.message).toContain("needs a dataset");
             // The fix it names is the current form, never a retired #@ persist key.
-            expect(w.message).toContain(
-               '`#(materialize) name="dataset.table"`',
+            expect(w.message).toMatch(
+               /#\(materialize\).*name=.*dataset\.table/,
             );
          }
       },

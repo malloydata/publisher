@@ -41,7 +41,6 @@ FROM (
 -- generated files
 
 -- ==== <pkg>/m.malloy
-##! experimental.persistence
 ##! experimental { persistence array_queries }
 
 source: carts is duckdb.sql("""
@@ -62,8 +61,13 @@ source: cart_totals is carts -> {
                            
 source: cart_rows is carts -> { select: id, g, items }
 
+-- ==== <pkg>/m.malloy.materialize.malloy
+##! experimental.persistence
+import { cart_rows__mat__base is cart_rows } from 'm.malloy'
+import { cart_totals__mat__base is cart_totals } from 'm.malloy'
+
 #@ persist name="cart_rows"
-source: cart_rows__persist is cart_rows
+source: cart_rows__mat is cart_rows__mat__base
 
 #@ persist name="cart_totals"
-source: cart_totals__persist is cart_totals
+source: cart_totals__mat is cart_totals__mat__base

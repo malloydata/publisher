@@ -211,7 +211,8 @@ export function planCollisions(
       if (colliding.length < 2) continue;
       const kinds = new Set(colliding.map((m) => m.kind));
       const what =
-         `#@ persist sources ${describeMembers(colliding)} all resolve ` +
+         // Either spelling: `#@ persist` on a source is `#(materialize)`.
+         `Stored sources ${describeMembers(colliding)} all resolve ` +
          `to the same materialized table "${name}" on connection ` +
          `"${destination}". Distinct sources must not share a physical ` +
          `target — the second build would overwrite the first, and a ` +

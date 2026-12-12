@@ -34,7 +34,7 @@ source: orders is orders_pg.table('public.mv_orders') extend {
 }
 
 source: pair_views is orders extend {
-  #@ persist name="public.mv_pair_view"
+  #(materialize) name="public.mv_pair_view"
   view: by_region is {
     group_by: region
     aggregate: total_amount is amount.sum(), item_count is items.count()

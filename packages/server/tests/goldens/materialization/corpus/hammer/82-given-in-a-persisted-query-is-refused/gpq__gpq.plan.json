@@ -4,10 +4,10 @@
       {
         "code": "deprecated-persist-keys",
         "key": "name",
-        "message": "#@ persist source \"inside\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written. This will fail the load in a future release",
+        "message": "#@ persist source \"inside\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. This will fail the load in a future release",
         "model": "gpq.malloy",
         "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"gpq_inside\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "rewrite": "write `#(materialize) name=\"gpq_inside\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
         "route": "@",
         "subject": "inside"
       }
@@ -24,9 +24,42 @@
       }
     ],
     "kinds": {
-      "inside@<hammer>/gpq/gpq.malloy": "persist"
+      "inside@<hammer>/gpq/gpq.malloy": "materialize"
     },
-    "materializePlans": {},
+    "materializePlans": {
+      "inside@<hammer>/gpq/gpq.malloy": {
+        "buildSourceName": "inside__mat",
+        "columns": [
+          {
+            "column": "amount",
+            "computed": false,
+            "dimension": "amount"
+          },
+          {
+            "column": "org_id",
+            "computed": false,
+            "dimension": "org_id"
+          }
+        ],
+        "persist": {
+          "name": "gpq_inside"
+        },
+        "persistSynonym": true,
+        "sourceID": "inside@<hammer>/gpq/gpq.malloy",
+        "sourceName": "inside",
+        "storedColumns": [
+          {
+            "name": "amount",
+            "type": "DOUBLE"
+          },
+          {
+            "name": "org_id",
+            "type": "DOUBLE"
+          }
+        ],
+        "zoneFreeRows": true
+      }
+    },
     "rollupPlans": {},
     "sourceGateOutcomes": {
       "inside@<hammer>/gpq/gpq.malloy": {
@@ -60,7 +93,7 @@
         "message": "Source 'inside' cannot be materialized (database): its persisted query references a given. A given the persisted query is built with is substituted at BUILD time, so the table would hold the default's rows and serve them to every caller, ignoring the value each one supplies. Keep the given OUT of the persisted query and apply it when the source is read — a `where:` in the source's extend block, or a dimension, measure or join declared there — where it binds per caller over the materialized rows. Otherwise stop persisting this source.",
         "modelPath": "gpq.malloy",
         "name": "inside",
-        "origin": "persist",
+        "origin": "materialize",
         "reason": "reads_given",
         "sourceID": "inside@<hammer>/gpq/gpq.malloy",
         "tier": "database"

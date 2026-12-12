@@ -22,10 +22,77 @@
       }
     ],
     "kinds": {
-      "summary@<pkg>/a.malloy": "persist",
-      "summary@<pkg>/b.malloy": "persist"
+      "summary@<pkg>/a.malloy": "materialize",
+      "summary@<pkg>/b.malloy": "materialize"
     },
-    "materializePlans": {},
+    "materializePlans": {
+      "summary@<pkg>/a.malloy": {
+        "buildSourceName": "summary__mat",
+        "columns": [
+          {
+            "column": "region",
+            "computed": false,
+            "dimension": "region"
+          },
+          {
+            "column": "total",
+            "computed": false,
+            "dimension": "total"
+          }
+        ],
+        "nameDefaulted": true,
+        "persist": {
+          "name": "summary"
+        },
+        "persistSynonym": true,
+        "sourceID": "summary@<pkg>/a.malloy",
+        "sourceName": "summary",
+        "storedColumns": [
+          {
+            "name": "region",
+            "type": "VARCHAR"
+          },
+          {
+            "name": "total",
+            "type": "DOUBLE"
+          }
+        ],
+        "zoneFreeRows": true
+      },
+      "summary@<pkg>/b.malloy": {
+        "buildSourceName": "summary__mat",
+        "columns": [
+          {
+            "column": "region",
+            "computed": false,
+            "dimension": "region"
+          },
+          {
+            "column": "total",
+            "computed": false,
+            "dimension": "total"
+          }
+        ],
+        "nameDefaulted": true,
+        "persist": {
+          "name": "summary"
+        },
+        "persistSynonym": true,
+        "sourceID": "summary@<pkg>/b.malloy",
+        "sourceName": "summary",
+        "storedColumns": [
+          {
+            "name": "region",
+            "type": "VARCHAR"
+          },
+          {
+            "name": "total",
+            "type": "DOUBLE"
+          }
+        ],
+        "zoneFreeRows": true
+      }
+    },
     "rollupPlans": {},
     "sourceGateOutcomes": {
       "summary@<pkg>/a.malloy": {
@@ -73,7 +140,9 @@
     "refusedSources": {},
     "sources": {
       "summary@<pkg>/a.malloy": {
-        "annotationFields": {},
+        "annotationFields": {
+          "name": "summary"
+        },
         "columns": [
           {
             "name": "region",
@@ -89,7 +158,7 @@
         "freshness": null,
         "modelPath": "a.malloy",
         "name": "summary",
-        "origin": "persist",
+        "origin": "materialize",
         "preaggregate": null,
         "queryMetadata": null,
         "refresh": null,
@@ -98,7 +167,9 @@
         "sql": "sha256:d52258e1b431e257"
       },
       "summary@<pkg>/b.malloy": {
-        "annotationFields": {},
+        "annotationFields": {
+          "name": "summary"
+        },
         "columns": [
           {
             "name": "region",
@@ -114,7 +185,7 @@
         "freshness": null,
         "modelPath": "b.malloy",
         "name": "summary",
-        "origin": "persist",
+        "origin": "materialize",
         "preaggregate": null,
         "queryMetadata": null,
         "refresh": null,

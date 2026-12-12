@@ -5,7 +5,6 @@
 -- ==== source rollup
 -- sourceID: rollup@<hammer>/cim/agg.malloy
 -- connection: orders_pg
--- reads: daily@<hammer>/cim/base.malloy
 -- sourceEntityId: a3a214c891e0ab845be62a8fa88a472b7d57a157c972a21b11ac1e7664d7949e
 -- compiler key: a3a214c891e0ab845be62a8fa88a472b7d57a157c972a21b11ac1e7664d7949e (the sourceEntityId)
 -- build SQL:
@@ -28,17 +27,6 @@ WITH __stage0 AS (
 SELECT 
    COALESCE(SUM(base."total_amount"),0) as "grand_total"
 FROM __stage1 as base
--- build SQL with every other planned source built:
-WITH __stage0 AS (
-  SELECT 
-     base."order_count" as "order_count",
-     base."order_date" as "order_date",
-     base."total_amount" as "total_amount"
-  FROM built.daily as base
-)
-SELECT 
-   COALESCE(SUM(base."total_amount"),0) as "grand_total"
-FROM __stage0 as base
 
 -- ==== source daily
 -- sourceID: daily@<hammer>/cim/base.malloy

@@ -183,7 +183,8 @@ describe("v1 #@ persist over now, through a real package", () => {
          });
          expect(refused.find((r) => r.name === s)).toBeUndefined();
          const warning = fixture.warnings.find(
-            (w) => w.subject === s && w.code === "persist-reads-current-time",
+            (w) =>
+               w.subject === s && w.code === "materialize-reads-current-time",
          );
          expect({ s, message: warning?.message }).toEqual({
             s,
@@ -192,14 +193,18 @@ describe("v1 #@ persist over now, through a real package", () => {
       }
       const q = fixture.warnings.find(
          (w) =>
-            w.subject === "q_now" && w.code === "persist-reads-current-time",
+            w.subject === "q_now" &&
+            w.code === "materialize-reads-current-time",
       );
       expect(q?.message).toContain("`where: ts < now`");
       for (const s of BUILT) {
+         // Neither as-of-build code: the legacy one would mean the same.
          expect(
             fixture.warnings.some(
                (w) =>
-                  w.subject === s && w.code === "persist-reads-current-time",
+                  w.subject === s &&
+                  (w.code === "materialize-reads-current-time" ||
+                     w.code === "persist-reads-current-time"),
             ),
          ).toBe(false);
       }

@@ -81,7 +81,6 @@ WHERE base."region"='west'
 
 -- ==== <hammer>/mpd/base.malloy
 ##! experimental.persistence
-##! experimental.persistence
 
 source: orders is orders_pg.table('public.mpd_orders')
 
@@ -91,12 +90,28 @@ source: all_orders is orders -> { select: * }
 #(materialize) name="mpd_east"
 source: east is all_orders extend { where: region = 'east' }
 
-#@ persist name="mpd_all"
-source: all_orders__persist is all_orders
-
--- ==== <hammer>/mpd/base.malloy.materialize.malloy
+-- ==== <hammer>/mpd/base.malloy.0.materialize-build.malloy
 ##! experimental.persistence
-import { east__mat__base is east } from 'base.malloy'
+
+import { all_orders__mat } from 'base.malloy.0.materialize-level.malloy'
+source: orders is orders_pg.table('public.mpd_orders')
+
+                         
+source: all_orders is all_orders__mat
+
+#(materialize) name="mpd_east"
+source: east is all_orders extend { where: region = 'east' }
+
+-- ==== <hammer>/mpd/base.malloy.0.materialize-level.malloy
+##! experimental.persistence
+import { all_orders__mat__base is all_orders } from 'base.malloy'
+
+#@ persist name="mpd_all"
+source: all_orders__mat is all_orders__mat__base
+
+-- ==== <hammer>/mpd/base.malloy.1.materialize-level.malloy
+##! experimental.persistence
+import { east__mat__base is east } from 'base.malloy.0.materialize-build.malloy'
 
 #@ persist name="mpd_east"
 source: east__mat is east__mat__base -> {
@@ -107,9 +122,33 @@ source: east__mat is east__mat__base -> {
     region
 }
 
+-- ==== <hammer>/mpd/base.malloy.materialize.malloy
+##! experimental.persistence
+import { all_orders__mat } from 'base.malloy.0.materialize-level.malloy'
+import { east__mat } from 'base.malloy.1.materialize-level.malloy'
+
+-- ==== <hammer>/mpd/base.malloy.top.malloy.0.materialize-chain.malloy
+##! experimental.persistence
+
+import { all_orders__mat } from './base.malloy.0.materialize-level.malloy'
+source: orders is orders_pg.table('public.mpd_orders')
+
+                         
+source: all_orders is all_orders__mat
+
+#(materialize) name="mpd_east"
+source: east is all_orders extend { where: region = 'east' }
+
+-- ==== <hammer>/mpd/top.malloy.0.materialize-build.malloy
+import './base.malloy.top.malloy.0.materialize-chain.malloy'
+
+#(materialize) name="mpd_west"
+source: west is all_orders extend { where: region = 'west' }
+
 -- ==== <hammer>/mpd/top.malloy.materialize.malloy
 ##! experimental.persistence
-import { west__mat__base is west } from 'top.malloy'
+import { all_orders__mat } from 'base.malloy.0.materialize-level.malloy'
+import { west__mat__base is west } from 'top.malloy.0.materialize-build.malloy'
 
 #@ persist name="mpd_west"
 source: west__mat is west__mat__base -> {

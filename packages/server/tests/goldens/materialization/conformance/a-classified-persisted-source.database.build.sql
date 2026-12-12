@@ -27,7 +27,6 @@ ORDER BY 3 desc NULLS LAST
 -- generated files
 
 -- ==== <pkg>/m.malloy
-##! experimental.persistence
 ##! experimental { persistence }
 import "raw.malloy"
 
@@ -44,5 +43,9 @@ source: classified is orders_raw -> {
     total is amount.sum()
 }
 
+-- ==== <pkg>/m.malloy.materialize.malloy
+##! experimental.persistence
+import { classified__mat__base is classified } from 'm.malloy'
+
 #@ persist name="classified"
-source: classified__persist is classified
+source: classified__mat is classified__mat__base

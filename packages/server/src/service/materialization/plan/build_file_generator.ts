@@ -220,6 +220,7 @@
  */
 
 import { parseSourceID } from "../../source_identity";
+import { storesOwnOutput } from "../domain/identity_build";
 import {
    type MaterializePlan,
    type MaterializeColumn,
@@ -396,6 +397,9 @@ function emitBuildSource(plan: MaterializePlan): string {
       : "";
    if (plan.pairBlocks) {
       return `${persistLine(plan)}\nsource: ${identifier(plan.buildSourceName)} is ${pairBlocksSource(plan, plan.pairBlocks)}${readTime}`;
+   }
+   if (storesOwnOutput(plan)) {
+      return `${persistLine(plan)}\nsource: ${identifier(plan.buildSourceName)} is ${identifier(importAlias(plan))}${readTime}`;
    }
    const body = buildSourceBody(plan);
    const head = `source: ${identifier(plan.buildSourceName)} is ${identifier(importAlias(plan))} -> {`;
