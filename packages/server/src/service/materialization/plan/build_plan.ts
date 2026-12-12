@@ -29,7 +29,6 @@ import { refusalKey } from "./refusal_key";
 import { isFailedRead, type RefusedReason } from "../domain/types";
 import { errorCodeOf } from "../../../error_code";
 import { stepsOutside } from "../../../path_safety";
-import { importRewrites } from "../text/declaration_text";
 import type { KeyCheckCompiler } from "../domain/key_check";
 import {
    modelDefIfAny,
@@ -177,7 +176,10 @@ import { pairLeafCheckFailure } from "../domain/column_contract";
 import { SourceMap } from "../text/source_map";
 import { overlayKey } from "../../overlay_key";
 import { deletingWindowsOf } from "./rolling_window";
-import { storedMaterializeUpstreams } from "./stored_base_copy";
+import {
+   storedMaterializeUpstreams,
+   type OtherFileBases,
+} from "./stored_base_copy";
 import {
    tryCompileRollupCompanion,
    type MaterializedBases,
@@ -2406,53 +2408,53 @@ async function withOtherFileBases(
       }
    }
    if (files.size === 0) return materialized;
-   await withImportedFiles(files, args);
    // One cache for the companions and the reach read off them, so the
    // reach never comes back empty for want of a shared map.
    const companions: CrossFileCompanions =
       args.crossFileCompanions ?? new Map();
-   const others = await otherFileBases(
-      { ...args, crossFileCompanions: companions },
-      files,
-   ).catch(() => new Map<string, never>());
+   const others = new Map<string, OtherFileBases>();
+   const reach = new Map<string, string[]>();
+   // Each file a reached source's own compile reaches in turn, until none is
+   // new: a stored base reached only through another file's refinement
+   // (`m` imports `b`, whose source extends `a`'s) is declared in a file
+   // this model's compile cannot attribute, so that file's own companion
+   // decides what it plans, and the downstream refuses to recompute it.
+   for (let frontier = [...files]; frontier.length > 0; ) {
+      for (const [file, bases] of await otherFileBases(
+         { ...args, crossFileCompanions: companions },
+         frontier,
+      ).catch(() => new Map<string, never>())) {
+         others.set(file, bases);
+      }
+      const next = new Set<string>();
+      for (const [id, ids] of await crossFileReach(companions, frontier)) {
+         reach.set(id, ids);
+         for (const reached of ids) {
+            const file = packageFileOf(reached, args.packagePath);
+            if (file !== undefined && !files.has(file)) next.add(file);
+         }
+      }
+      for (const file of next) files.add(file);
+      frontier = [...next];
+   }
    if (others.size === 0) return materialized;
    return {
       plans: materialized?.plans ?? [],
       files: materialized?.files ?? new Map(),
       others,
-      crossFileReach: await crossFileReach(companions, files),
+      crossFileReach: reach,
    };
 }
 
-/**
- * `files` with every package file they import, transitively (each file
- * once, so an import cycle ends): a stored base reached only through another file's import
- * (`m` imports `b`, whose source extends `a`'s) is declared in a file this
- * model's compile cannot attribute, so that file's own companion decides
- * what it plans, as for a file the model imports itself.
- */
-async function withImportedFiles(
-   files: Set<string>,
-   args: Pick<CollectArgs, "getRuntime" | "packagePath">,
-): Promise<void> {
-   const reader = GeneratedFiles.over(args.getRuntime);
-   let frontier = [...files];
-   while (frontier.length > 0) {
-      const next: string[] = [];
-      for (const file of frontier) {
-         const text = await reader.readIfAny(pathToFileURL(file));
-         if (text === undefined) continue;
-         importRewrites(text, (written) => {
-            const imported = path.resolve(path.dirname(file), written);
-            const relative = path.relative(args.packagePath, imported);
-            if (!stepsOutside(relative) && !files.has(imported)) {
-               files.add(imported);
-               next.push(imported);
-            }
-            return undefined;
-         });
-      }
-      frontier = next;
+/** The local package file a sourceID is declared in, or undefined. */
+function packageFileOf(id: string, packagePath: string): string | undefined {
+   const url = parseSourceID(id)?.url;
+   if (url === undefined) return undefined;
+   try {
+      const file = path.resolve(fileURLToPath(url));
+      return stepsOutside(path.relative(packagePath, file)) ? undefined : file;
+   } catch {
+      return undefined;
    }
 }
 
