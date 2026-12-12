@@ -60,10 +60,12 @@ describe("PUT …/versions/{v}/manifest body", () => {
       expect(bound).toEqual([null, null]);
    });
 
-   it("refuses an empty contractLocation, and binds nothing", async () => {
+   it("refuses an empty or null contractLocation, and binds nothing", async () => {
       const { app, bound } = serverRecordingBinds();
-      const res = await request(app).put(URL).send({ contractLocation: "" });
-      expect(res.status).toBe(400);
+      for (const contractLocation of ["", null]) {
+         const res = await request(app).put(URL).send({ contractLocation });
+         expect(res.status).toBe(400);
+      }
       expect(bound).toEqual([]);
    });
 

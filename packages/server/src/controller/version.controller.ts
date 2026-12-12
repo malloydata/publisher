@@ -133,11 +133,11 @@ export class VersionController {
       const named = (body as Record<string, unknown> | null | undefined)
          ?.contractLocation;
       // The bind body's `contractLocation` is a non-empty string when given
-      // (api-doc: minLength 1): an empty one is refused before anything is
-      // bound, never read as absent.
-      if (!request.legacyPatch && named === "") {
+      // (api-doc: a string, minLength 1, not nullable): an empty one or a
+      // null is refused before anything is bound, never read as absent.
+      if (!request.legacyPatch && (named === "" || named === null)) {
          throw new BadRequestError(
-            "`contractLocation` must not be empty; omit it to name none.",
+            "`contractLocation` must be a non-empty string; omit it to name none.",
          );
       }
       const contractLocation = request.legacyPatch

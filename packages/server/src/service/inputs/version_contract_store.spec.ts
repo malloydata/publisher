@@ -5,7 +5,7 @@
 // standalone, in publisher.db, captured by the version's publish and read by
 // its later loads; behind a host, at the `contractLocation` a placement names,
 // read in place of a capture; and the host's one-time capture load.
-import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import * as fs from "fs";
 import * as path from "path";
 import { BadRequestError } from "../../errors";
@@ -334,6 +334,58 @@ describe("a version's input contract, behind a host", () => {
       expect(
          (await store.getVersionContract(ENV_ID, PKG, "1.0.0"))?.contract,
       ).not.toBeNull();
+   });
+
+   it("keeps a concurrent reload's location when an earlier reload's capture fails", async () => {
+      const env = await newEnvironment();
+      const first = await publish(env, source("1.0.0"));
+      const row = (await repo.getVersion(ENV_ID, PKG, "1.0.0"))!;
+      const located = path.join(envPath, "contract-r.json");
+      fs.writeFileSync(located, JSON.stringify(first.inputsAnswer().contract));
+      // R1's capture is held, then fails, after R2 has started.
+      let release!: () => void;
+      const held = new Promise<void>((resolve) => (release = resolve));
+      let captureStarted!: () => void;
+      const started = new Promise<void>(
+         (resolve) => (captureStarted = resolve),
+      );
+      const capture = spyOn(
+         env as unknown as {
+            captureVersionContractLocked: (...a: unknown[]) => Promise<unknown>;
+         },
+         "captureVersionContractLocked",
+      ).mockImplementation(async () => {
+         captureStarted();
+         await held;
+         throw new BadRequestError("capture refused");
+      });
+      try {
+         const r1 = env.reloadVersionInputs(PKG, row, {
+            strict: true,
+            contractLocation: located,
+         });
+         await started;
+         // R2 names the same location, without strict: acknowledged once it
+         // returns.
+         const r2 = env.reloadVersionInputs(PKG, row, {
+            contractLocation: located,
+         });
+         // Unlocked, R2 records here, before R1's capture fails; locked, it
+         // waits for R1 to finish.
+         await Promise.race([
+            r2,
+            new Promise((resolve) => setTimeout(resolve, 300)),
+         ]);
+         release();
+         await expect(r1).rejects.toBeInstanceOf(BadRequestError);
+         await r2;
+      } finally {
+         capture.mockRestore();
+      }
+      expect(
+         (await store.getVersionContract(ENV_ID, PKG, "1.0.0"))
+            ?.contractLocation,
+      ).toBe(located);
    });
 
    it("refuses, as the caller's, a contractLocation with nothing at it", async () => {

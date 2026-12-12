@@ -3772,6 +3772,57 @@ export class Environment {
    }
 
    /**
+    * A reload's input-contract requests for one published version (docs/
+    * inputs.md, §2): record the `contractLocation` its host names, then,
+    * with `strict`, run the capture load; a capture that fails puts the
+    * previous location back. Under the package's lock and then the
+    * version's (the order a publish takes them), so a record, a capture and
+    * its restore never interleave with another reload's, a manifest bind's
+    * or a placement's write of the same version's location.
+    */
+   public async reloadVersionInputs(
+      packageName: string,
+      version: { versionId: string; contentHash: string; hostOwned: boolean },
+      inputs: { strict?: boolean; contractLocation?: string },
+   ): Promise<ReturnType<Package["inputsAnswer"]>> {
+      const versions = this.versionService;
+      const locked = <T>(fn: () => Promise<T>): Promise<T> =>
+         this.withPackageLock(packageName, () =>
+            versions
+               ? versions.withVersionLock(packageName, version.versionId, fn)
+               : fn(),
+         );
+      return locked(async () => {
+         const restoreLocation = inputs.contractLocation
+            ? await this.recordVersionContractLocation(
+                 packageName,
+                 version,
+                 inputs.contractLocation,
+              )
+            : undefined;
+         if (!inputs.strict) return {};
+         try {
+            return await this.captureVersionContractLocked(
+               packageName,
+               version,
+            );
+         } catch (error) {
+            await restoreLocation?.().catch((restoreError) =>
+               logger.error(
+                  "Could not restore a version's contract location after its capture load failed",
+                  {
+                     packageName,
+                     versionId: version.versionId,
+                     error: restoreError,
+                  },
+               ),
+            );
+            throw error;
+         }
+      });
+   }
+
+   /**
     * A host's capture load (docs/inputs.md, §2 and §4): a one-time strict
     * load of a published version that has no contract yet, from its own
     * folder, which captures the contract and returns it, in both forms, for
