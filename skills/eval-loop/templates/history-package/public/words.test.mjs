@@ -52,7 +52,7 @@ test('a candidate effect says whether it was measured or predicted', () => {
   assert.equal(effectText({ effect_kind: 'measured', effect_from: 'confirm', effect_unit: 'questions', effect_before: 9, effect_before_of: 10, effect_after: 10, effect_after_of: 10 }), '9 of 10 → 10 of 10 on the published version')
   assert.equal(effectText({ effect_kind: 'predicted', effect_unit: 'ms', effect_before: 600, effect_after: 240 }), 'predicted 600 ms → 240 ms')
 })
-test('an golden splits into its measurement and question', () => {
+test('a golden splits into its measurement and question', () => {
   assert.deepEqual(answerKey('q-w-1a|some-question|0'), { run: 'q-w-1a', qid: 'some-question', attempt: '0' })
 })
 test('every verdict has words', () => {

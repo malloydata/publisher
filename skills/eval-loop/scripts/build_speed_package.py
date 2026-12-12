@@ -19,7 +19,7 @@ replay recorded. The package records each verdict rather than re-deciding it
 in Malloy, so the app, the report and the terminal cannot disagree.
 
 It is registered where an answer-run package is, on the truth server: a replay
-holds the query behind every passing answer, which is most of an golden.
+holds the query behind every passing answer, which is most of a golden.
 """
 from __future__ import annotations
 

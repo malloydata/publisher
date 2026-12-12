@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""No script the conductor runs prints an golden.
+"""No script the conductor runs prints a golden.
 
 The agent that edits the model reads what these scripts print, and must never
 see a golden (concepts.md, the blind rule): given one, the easiest edit is to

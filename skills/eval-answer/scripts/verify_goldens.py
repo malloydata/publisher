@@ -799,7 +799,7 @@ served at {publisher}, environment {environment}, package {package}, model
 Read the sentence for what the figure MEANS -- which rows, which grain, which
 filter -- and write the query that computes it. The grain is the trap: a count
 "per customer" is not a count per customer NAME if two customers share one, and
-an golden has already shipped a figure that was three people summed by name.
+a golden has already shipped a figure that was three people summed by name.
 
 Return ONLY a JSON object:
 
@@ -1199,7 +1199,7 @@ _ALLOWS_ALT = re.compile(
 def rubric_alternative_findings(cases: list[dict[str, Any]]) -> list[str]:
     """Rubrics that accept an alternative while `required` demands one id.
 
-    The two halves of an golden are read by different things and can
+    The two halves of a golden are read by different things and can
     disagree without anything noticing: the rubric is prose for the judge, and
     `expectedEntities.required` is ids for retrieval scoring. When the rubric
     says "either the full carrier name or the nickname is fine" and the
@@ -1358,7 +1358,7 @@ def print_places(items: list[str], show_values: bool, indent: str = "  ") -> Non
         return
     places = list(dict.fromkeys(where_only(i) for i in items))
     print(f"{indent}{', '.join(places[:40])}{' ...' if len(places) > 40 else ''}")
-    print(f"{indent}(what each says can quote an golden, so it is not printed here: "
+    print(f"{indent}(what each says can quote a golden, so it is not printed here: "
           f"a person reads it with --show-values)")
 
 
@@ -1813,7 +1813,7 @@ def main(argv: list[str] | None = None) -> int:
                          "values, rows and rubric figures it quotes. Without it only "
                          "statuses, counts and question ids are printed, because an "
                          "agent that edits the model reads this output and must never "
-                         "see an golden")
+                         "see a golden")
     ap.add_argument("--target-package",
                     help="the package under test, for the isolation guard. "
                          "Default: [model] package in eval.toml, then set.json's "

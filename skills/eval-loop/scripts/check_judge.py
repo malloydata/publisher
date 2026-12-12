@@ -32,7 +32,7 @@ given:
     python3 check_judge.py --set <set-dir> --repeat 3
 
 Two things it reports besides pass and fail. A fixture with no `goldenRevision`
-is not pinned to an golden, so a golden repair changes what it asserts
+is not pinned to a golden, so a golden repair changes what it asserts
 without anyone noticing; one pinned to a revision the case has moved past is
 skipped rather than failed, because the judge did not regress, the golden moved.
 And it counts fixtures by what they `protects`, against REQUIRED_CLASSES below:

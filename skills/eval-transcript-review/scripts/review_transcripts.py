@@ -30,7 +30,7 @@ THE REVIEWER'S FENCE
 It reads; it never edits, never runs a shell, and has no other MCP server
 (agent_harness's fence: `--strict-mcp-config`, ALWAYS_BLOCKED, plus Edit,
 Write, Bash, Grep and Glob here). Its only file is a copy of the transcript
-in a scratch folder, so nothing it can open holds an golden.
+in a scratch folder, so nothing it can open holds a golden.
 
 `--facts-only` writes facts.jsonl and a facts summary with no agent at all,
 which is how to look over thousands of transcripts in seconds.

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Turn sampled log questions into eval cases, each with an golden a
+"""Turn sampled log questions into eval cases, each with a golden a
 separate agent derives. Stdlib only, plus `claude`.
 
   . /tmp/eval-env.sh && python3 derive_keys.py --candidates /tmp/logs/candidates.jsonl \\

@@ -25,7 +25,7 @@ does not judge; both are existing steps an agent runs between the two verbs:
    to the judging run's `artifacts/<qid>/answerer.jsonl`; otherwise
    `fetch_transcripts.py` fetches it. Build a production transcript at tier
    T2 (the answer was logged, the agent's isolation was not): the production
-   agent was never isolated from an golden, and T3 voids every turn for
+   agent was never isolated from a golden, and T3 voids every turn for
    want of the start-up event a local answerer writes.
 2. The agent derives each case's golden from the data (skill:eval-import),
    then runs `eval.py run --set <judging set> --label <label> --rejudge` to
