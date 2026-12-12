@@ -13,6 +13,7 @@ import os from "os";
 import path from "path";
 import { instanceIdOf, installDuckDBHardClose } from "./duckdb_hard_close";
 import { installDuckDBInstanceSharing } from "./duckdb_instance_sharing";
+import { installDuckDBStatementGate } from "./duckdb_statement_gate";
 import {
    runExclusiveOnNativeInstance,
    runInternalSQL,
@@ -439,6 +440,7 @@ describe("squeezeNativeInstance, against a real DuckDB", () => {
 describe("openSqueezeTargets", () => {
    it("reads an instance as busy while a statement runs on any of its connections", async () => {
       installDuckDBInstanceSharing();
+      installDuckDBStatementGate();
       installDuckDBHardClose();
       const connection = new DuckDBConnection({
          name: "inflight",
@@ -467,9 +469,80 @@ describe("openSqueezeTargets", () => {
    });
 });
 
+describe("a squeeze and the instance's own sessions", () => {
+   it("holds a statement one of them starts until the limit is restored", async () => {
+      installDuckDBStatementGate();
+      installDuckDBInstanceSharing();
+      installDuckDBHardClose();
+      const spill = fs.mkdtempSync(path.join(os.tmpdir(), "squeeze-gate-"));
+      const connection = new DuckDBConnection({
+         name: "gated",
+         databasePath: ":memory:",
+         tempDirectory: spill,
+      });
+      try {
+         // Enough to make the eviction take a while.
+         await connection.runSQL(
+            "CREATE TABLE t AS SELECT range AS id, md5(range::VARCHAR) AS s FROM range(2000000)",
+         );
+         const shareKey = (connection as unknown as { shareKey: string })
+            .shareKey;
+         const activeDB = DuckDBConnection.activeDBs[shareKey];
+         const target = openSqueezeTargets().find(
+            (t) => t.id === instanceIdOf(activeDB),
+         )!;
+         const events: string[] = [];
+         let statement: Promise<unknown> | undefined;
+         // A session starts a statement just as the squeeze lowers the limit,
+         // after its last busy check.
+         const original = activeDB.instance.connect.bind(activeDB.instance);
+         const connect = spyOn(activeDB.instance, "connect").mockImplementation(
+            async () => {
+               const fresh = await original();
+               const run = fresh.run.bind(fresh);
+               fresh.run = ((sql: string) => {
+                  if (sql.includes("'32MB'")) {
+                     statement ??= connection
+                        .runSQL("SELECT current_setting('memory_limit') AS m")
+                        .then((result) => {
+                           events.push(
+                              `statement saw ${String(result.rows[0]?.m)}`,
+                           );
+                        });
+                  }
+                  return run(sql);
+               }) as typeof fresh.run;
+               return fresh;
+            },
+         );
+         const before = String(
+            (
+               await connection.runSQL(
+                  "SELECT current_setting('memory_limit') AS m",
+               )
+            ).rows[0]?.m,
+         );
+         await target.squeeze().then(() => events.push("squeeze done"));
+         connect.mockRestore();
+         await statement;
+         // It waited at its gate for the restore, so it never saw 32MB.
+         expect(events[0]).toBe("squeeze done");
+         expect(events[1]).not.toContain("30.5 MiB");
+         expect(parseFloat(events[1].split(" ")[2])).toBeCloseTo(
+            parseFloat(before),
+            0,
+         );
+      } finally {
+         await connection.close();
+         fs.rmSync(spill, { recursive: true, force: true });
+      }
+   });
+});
+
 describe("a squeeze and a lockdown of the same instance", () => {
    it("waits for a lockdown in the instance's lane, then leaves the locked instance alone", async () => {
       installDuckDBInstanceSharing();
+      installDuckDBStatementGate();
       installDuckDBHardClose();
       const connection = new DuckDBConnection({
          name: "lane",
@@ -556,6 +629,7 @@ describe("a squeeze and a lockdown of the same instance", () => {
 
    it("reads a package sandbox as locked, so it is never squeezed", async () => {
       installDuckDBInstanceSharing();
+      installDuckDBStatementGate();
       installDuckDBHardClose();
       const root = fs.mkdtempSync(path.join(os.tmpdir(), "squeeze-sandbox-"));
       const sandbox = new DuckDBConnection({

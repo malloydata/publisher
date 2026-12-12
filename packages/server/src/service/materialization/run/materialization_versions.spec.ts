@@ -1549,6 +1549,16 @@ describe("memory pressure's unload of an idle version", () => {
       expect(old().pinned).toBe(false);
    });
 
+   it("expects no sandbox of a copy that reads only the environment's connections", async () => {
+      await publish("1.0.0", 1, "version");
+      await env.getPackage(parsePackageName(PKG), false, {
+         versionId: VersionRef.parse("1.0.0"),
+      });
+      // Loaded, and its models read `warehouse` alone: no sandbox was built,
+      // so none is counted as about to open.
+      expect(env.loadedPackageCopiesWithUnopenedSandbox()).toBe(0);
+   });
+
    it("pins a version that serves stored tables from its own in-memory sandbox", async () => {
       await publish("1.0.0", 1, "version");
       await publish("2.0.0", 2, "version");

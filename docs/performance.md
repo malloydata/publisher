@@ -465,8 +465,8 @@ whole half. A cap is only as good as the instance count it was sized for: a serv
 to `768MB` grew to about 110 instances (a sandbox per loaded package version, and the environment,
 destination and metadata instances), about 84 GB of caps in an 8 GiB pod, and reached the pod's cap
 with an 18 MB JavaScript heap, since no instance frees its caches while idle. Once the boot load is
-done, the server sums the caps of the instances it holds, a sandbox for each loaded package copy
-included, and warns, and `/status` reports `duckdbMemoryOvercommit`, when the sum exceeds the ceiling,
+done, the server sums the caps of the instances it holds (open, still opening, held outside the
+cache, or dead and not yet closed), and warns, and `/status` reports `duckdbMemoryOvercommit`, when the sum exceeds the ceiling,
 whether the limit was set by the operator or derived.
 
 **Under pressure.** The memory governor (`memory.maxBytes`) gives memory back while it refuses loads.
@@ -476,7 +476,9 @@ so a private one-thread instance setting its own limit brought that to 1083 MiB,
 were locked. Lowering each of the six instances' own `memory_limit` and restoring it, which evicts what
 DuckDB holds, brought it to 166 MiB; closing them frees all of it. DuckDB refuses a `SET` on a locked
 instance, though, and every package sandbox and environment connection is locked: so the governor
-flushes on every pass, squeezes only the idle unlocked instances (a build's, an admin load's), and,
+flushes on every pass, squeezes only the idle unlocked instances (a build's, an admin load's), holding
+every session's statement gate on the instance from before the limit is lowered (the eviction and spill
+can take seconds) until it is restored, so none of them runs a statement under the squeezed limit, and,
 once pressure has lasted a minute, unloads the least recently used idle package version that is not
 its package's `latest`, which closes its sandbox.
 

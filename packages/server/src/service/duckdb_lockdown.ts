@@ -740,10 +740,18 @@ async function runExclusiveOnKey<T>(
    // Re-entrant: a step already holding this lane (a DuckLake attach whose
    // session setup sets the instance's limit) runs a nested step at once,
    // where waiting for itself would deadlock.
-   const held = exclusiveLanesHeld.getStore();
-   if (held?.has(key)) return step();
-   const inLane = () =>
-      exclusiveLanesHeld.run(new Set([...(held ?? []), key]), step);
+   const held = exclusiveLanesHeld.getStore() ?? [];
+   if (held.some((lane) => lane.active && lane.key === key)) return step();
+   const inLane = async () => {
+      // Active only while the step runs: work it started without awaiting,
+      // which inherits this context, must queue once the lane is released.
+      const lane = { key, active: true };
+      try {
+         return await exclusiveLanesHeld.run([...held, lane], step);
+      } finally {
+         lane.active = false;
+      }
+   };
    const run = (exclusiveStepsInFlight.get(key) ?? Promise.resolve())
       .catch(() => {})
       .then(inLane);
@@ -762,7 +770,9 @@ async function runExclusiveOnKey<T>(
 }
 
 /** The lanes the current async chain holds, so a nested step on one runs in it. */
-const exclusiveLanesHeld = new AsyncLocalStorage<ReadonlySet<object>>();
+const exclusiveLanesHeld = new AsyncLocalStorage<
+   readonly { key: object; active: boolean }[]
+>();
 
 /** The exclusive step running on each instance, which the next one waits for. */
 const exclusiveStepsInFlight = new WeakMap<object, Promise<void>>();

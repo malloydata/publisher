@@ -47,9 +47,9 @@ export interface DuckDBMemoryCommitmentInput {
    /** Open instances by owner (`openDuckDBInstancesByOwner`). */
    instancesByOwner: ReadonlyMap<string, number>;
    /**
-    * Package copies held in memory (unversioned packages and loaded
-    * versions) whose sandbox has not opened: each opens one on its first
-    * statement. A copy whose sandbox is open is among the open instances.
+    * Package sandboxes a lookup has built whose instance has not opened yet
+    * (Environment.loadedPackageCopiesWithUnopenedSandbox): in no open-instance
+    * count, each about to open. A copy that built none opens none.
     */
    unopenedSandboxes: number;
    /** The `memory_limit` of an instance that is not a destination's; undefined under `off`. */
@@ -92,9 +92,10 @@ export interface DuckDBMemoryCommitment {
 }
 
 /**
- * Sum the caps of the instances expected now: each open instance, a sandbox
- * for every loaded package copy whose own has not opened yet, and the
- * metadata store (not a db-duckdb instance, so not in the counts). An
+ * Sum the caps of the instances expected now: each open instance, each
+ * package sandbox built but not yet open, the native instances Publisher
+ * holds, the dead ones not yet closed, and the metadata store (not a
+ * db-duckdb instance, so not in the counts). An
  * instance under `off` is counted at DuckDB's own default, 80% of the
  * memory it detects (`detectedBytes`), whatever the ceiling the sum is
  * compared with. Pure.
@@ -234,7 +235,8 @@ export function duckDBMemoryOvercommit(
 
 /**
  * Warn, once the boot load is done, when the instances' caps exceed the
- * memory ceiling; and log the limit in force either way.
+ * memory ceiling. Logs nothing when they fit: the limit in force is logged
+ * at startup (main_server.ts).
  */
 export function warnIfDuckDBMemoryOvercommitted(
    unopenedSandboxes: number,

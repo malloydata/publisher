@@ -180,6 +180,8 @@ export class PackageMemoryGovernor {
    private releaser: MemoryReleaser | null = null;
    /** Successful RSS samples so far: an unload decision needs one of its own. */
    private samples = 0;
+   /** Set by {@link stop}: a pass still running then samples and unloads nothing. */
+   private stopped = false;
    /** The clock release passes are timed by ({@link setReleaser}). */
    private releaseNow: () => number = Date.now;
    /** When back-pressure last activated, while it holds. */
@@ -314,6 +316,7 @@ export class PackageMemoryGovernor {
     */
    public start(): void {
       if (this.timer !== null) return;
+      this.stopped = false;
       // Sample now so a server that starts with high RSS is back-pressured
       // before the first interval.
       this.tick();
@@ -367,6 +370,8 @@ export class PackageMemoryGovernor {
       // Asked at the unload decision, not at the pass's start: the flush and
       // squeeze before it may have cleared the pressure.
       const unload = (): boolean => {
+         // Stopped (shutdown): no sample, and nothing is unloaded.
+         if (this.stopped) return false;
          const before = this.samples;
          this.tick();
          // A failed sample is no fresh reading: nothing is unloaded on it.
@@ -423,6 +428,7 @@ export class PackageMemoryGovernor {
          clearInterval(this.timer);
          this.timer = null;
       }
+      this.stopped = true;
       this.backpressured = false;
       this.activatedAt = null;
       this.pressure = null;

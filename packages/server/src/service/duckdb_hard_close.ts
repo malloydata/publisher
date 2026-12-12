@@ -312,12 +312,26 @@ function enter(connection: object): void {
    if (listeners) for (const listener of [...listeners]) listener();
 }
 
-/** Whether `owner` owns a DuckDB connection not yet closed ({@link ownDuckDBConnection}): a package copy whose sandbox exists. */
-export function ownsLiveDuckDBConnection(owner: object): boolean {
+/**
+ * Whether `owner` owns a DuckDB connection, not closed, whose native instance
+ * has not opened yet ({@link ownDuckDBConnection}): a package sandbox built
+ * by a lookup and still opening, so in no open-instance count.
+ */
+export function ownsUnopenedDuckDBConnection(owner: object): boolean {
    for (const connection of ownedBy.get(owner) ?? []) {
-      if (!(connection as unknown as Internals).closed) return true;
+      if ((connection as unknown as Internals).closed) continue;
+      if (instanceNow(connection) === undefined) return true;
    }
    return false;
+}
+
+/** The instance a wrapper is on now, by its share key; undefined before it opens. */
+function instanceNow(connection: object): object | undefined {
+   if (!hasActiveDBs()) return undefined;
+   const shareKey = (connection as { shareKey?: unknown }).shareKey;
+   return typeof shareKey === "string"
+      ? (DuckDBConnection.activeDBs[shareKey]?.instance as object | undefined)
+      : undefined;
 }
 
 /** Native calls running or queued on the connections `owner` owns ({@link ownDuckDBConnection}). */
@@ -603,7 +617,6 @@ export function isInvalidatedDuckDBConnection(connection: Connection): boolean {
 /** Past this many abandoned instances (each a leaked pool and buffers), only a restart frees the process. */
 const MAX_ABANDONED_INSTANCES = 4;
 
-/** Dead instances kept for good: DuckDB never frees one that died in a statement on a DuckLake it attached, and closing one in an unknown state could leave its file open twice. */
 /**
  * The dead instances not yet closed: each one a fatal error invalidated,
  * still draining its in-flight calls or kept for good (abandoned). Out of
@@ -614,6 +627,7 @@ export function unclosedDeadDuckDBInstances(): DuckDBActiveInstance[] {
    return [...pinned.keys()];
 }
 
+/** Dead instances kept for good: DuckDB never frees one that died in a statement on a DuckLake it attached, and closing one in an unknown state could leave its file open twice. */
 export function abandonedDuckDBInstanceCount(): number {
    let count = 0;
    for (const dead of pinned.values()) if (dead.abandoned) count++;

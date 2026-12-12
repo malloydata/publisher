@@ -150,6 +150,15 @@ export async function applySessionResourceLimits(
       // In the instance's exclusive lane, which a memory squeeze holds from
       // reading the limit to restoring it, so the squeeze never restores the
       // old limit over this one.
+      // Opened first, so the lane is keyed on its instance, which a squeeze's
+      // lane is (a stub with no share key never opens one).
+      if (
+         typeof (connection as unknown as { shareKey?: unknown }).shareKey ===
+            "string" &&
+         duckDBInstanceOf(connection) === undefined
+      ) {
+         await connection.runSQL("SELECT 1");
+      }
       await runExclusiveOnDuckDBInstance(connection, async () => {
          await connection.runSQL(
             `SET memory_limit = '${escapeSQL(memoryLimit)}'`,

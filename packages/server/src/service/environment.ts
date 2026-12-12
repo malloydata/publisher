@@ -148,7 +148,7 @@ import {
 } from "./materialization";
 import {
    ownedDuckDBCallsInFlight,
-   ownsLiveDuckDBConnection,
+   ownsUnopenedDuckDBConnection,
 } from "./duckdb_hard_close";
 import { Package, upstreamWithdrawalSentences } from "./package";
 import { canonicalJson } from "./package_revision";
@@ -7069,17 +7069,20 @@ export class Environment {
    }
 
    /**
-    * Package copies held in memory whose sandbox has not opened yet (none
-    * built, or the one built closed): each opens one on its first statement.
-    * A copy whose sandbox is open is counted with the open instances instead.
+    * Package copies held in memory whose sandbox a lookup has built but whose
+    * instance has not opened yet, so in no open-instance count. A copy builds
+    * its sandbox only on a lookup of `duckdb` or of an unnamed connection
+    * (its data files, or a model reading them), which its load makes: a copy
+    * with no sandbox after its load (a warehouse-only package) never opens
+    * one, and one whose sandbox is open is among the open instances.
     */
-   public loadedPackageCopiesWithoutSandbox(): number {
+   public loadedPackageCopiesWithUnopenedSandbox(): number {
       const copies = [
          ...this.packages.values(),
          ...(this.versionService?.cache.entries() ?? []).map(([, , v]) => v),
       ];
-      return copies.filter(
-         (copy) => !ownsLiveDuckDBConnection(copy.getMalloyConfig()),
+      return copies.filter((copy) =>
+         ownsUnopenedDuckDBConnection(copy.getMalloyConfig()),
       ).length;
    }
 

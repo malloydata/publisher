@@ -25,7 +25,9 @@
  *    Measured on the same six, unlocked: 1083 MiB to 166 MiB. Only an
  *    instance with no statement in flight or queued on any of its
  *    connections, and through a native connection of its own, so no
- *    caller's session runs it. DuckDB refuses `SET` on an instance whose
+ *    caller's session runs it; every session's statement gate is held from
+ *    before the limit is lowered (its eviction can take seconds) until it is
+ *    restored, so none runs a statement under the squeezed limit. DuckDB refuses `SET` on an instance whose
  *    configuration is locked (`lock_configuration`), internal statement or
  *    not, and every package sandbox and environment connection is locked: so
  *    in practice this reaches the instances a build or an admin load opens
@@ -64,6 +66,7 @@ import {
    runExclusiveOnNativeInstance,
 } from "./duckdb_lockdown";
 import { registerHeldDuckDBInstance } from "./duckdb_instance_caps";
+import { withStatementGatesIfFree } from "./duckdb_statement_gate";
 import { escapeSQL, runSQLRows } from "./duckdb_session_setup";
 
 /** The `memory_limit` an idle instance is squeezed to, before its own is restored. */
@@ -198,9 +201,11 @@ const restoredLimits = new WeakMap<
  * `SET`. A limit DuckDB cannot reach (blocks pinned by a statement) still
  * evicts what it can, and the old limit is restored either way.
  *
- * What it cannot prevent: a statement that starts in the milliseconds
- * between the two `SET`s runs under the squeezed limit until the second, and
- * may spill, or fail with an out-of-memory error a retry clears.
+ * Lowering the limit evicts and spills before the `SET` returns, which can
+ * take seconds. Called bare, as on a raw node-api instance, nothing holds the
+ * instance's own sessions back meanwhile. {@link openSqueezeTargets}' squeeze
+ * holds every wrapper's statement gate across it (squeezeHoldingGates), so
+ * none of them runs a statement under the squeezed limit.
  */
 export async function squeezeNativeInstance(
    instance: DuckDBInstance,
@@ -344,6 +349,29 @@ function opensLocked(activeDB: DuckDBActiveInstance): boolean {
 }
 
 /**
+ * The squeeze on a fresh native connection, holding the statement gate of
+ * every wrapper on the instance: lowering the limit evicts and spills, which
+ * can take seconds, and a statement one of the instance's own sessions
+ * started meanwhile would run under the squeezed limit and could fail. With
+ * the gates held, such a statement waits for the restore. An instance with a
+ * gate taken (a statement queued or running, a stream being read) is busy
+ * and skipped; one whose gates are not installed is never squeezed.
+ */
+async function squeezeHoldingGates(
+   activeDB: DuckDBActiveInstance,
+   busy: () => boolean,
+): Promise<{ value: SqueezeResult } | { error: unknown }> {
+   const wrappers = duckDBInstanceUse(activeDB)?.wrappers ?? [];
+   if (wrappers.length === 0) return { error: new InstanceBecameBusyError() };
+   const held = await withStatementGatesIfFree(wrappers, () =>
+      withFreshDuckDBConnection(activeDB, (fresh) =>
+         squeezeOn(fresh, activeDB.instance, busy),
+      ),
+   );
+   return held.ran ? held.value : { error: new InstanceBecameBusyError() };
+}
+
+/**
  * Squeeze `activeDB` held open, on a fresh native connection, in the
  * instance's exclusive lane: a lockdown (duckdb_lockdown.ts) waits for the
  * squeeze to restore the limit, and the squeeze, once it runs, finds the
@@ -364,9 +392,7 @@ async function squeezeActiveInstance(
             ? Promise.resolve({
                  error: new Error("Skipped: the configuration has been locked"),
               })
-            : withFreshDuckDBConnection(activeDB, (fresh) =>
-                 squeezeOn(fresh, activeDB.instance, busy),
-              ),
+            : squeezeHoldingGates(activeDB, busy),
       );
    } finally {
       // A fresh connection that failed to disconnect keeps the instance open,

@@ -310,6 +310,17 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
             `set PUBLISHER_DUCKDB_MEMORY_LIMIT to choose it) ` +
             `temp_directory=${getDuckDBTempDirectory() ?? "<duckdb default>"}`,
       );
+      if (ceiling.source === "host" && process.platform === "linux") {
+         // On Linux a container or a systemd unit normally bounds the process;
+         // finding neither, the derived limit assumes the whole host.
+         logger.warn(
+            "No cgroup memory limit bounds this process and memory.maxBytes is unset: " +
+               "the derived DuckDB memory_limit splits the host's whole memory. " +
+               "Set PUBLISHER_MEMORY_MAX_BYTES (or PUBLISHER_DUCKDB_MEMORY_LIMIT) " +
+               "if the process shares the host.",
+            { hostMemoryBytes: ceiling.bytes },
+         );
+      }
    } else {
       logger.info(
          `DuckDB session limits: memory_limit=${duckDBMemoryLimit ?? "off (explicitly disabled)"} ` +

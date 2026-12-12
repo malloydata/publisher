@@ -5729,10 +5729,11 @@ components:
           description: >-
             Present only when the DuckDB instances this process holds could
             together hold more memory than it has: the sum of each instance's
-            `memory_limit` (the open instances, a sandbox for every loaded
-            package and version whose own has not opened yet, and the metadata
-            store) exceeds the memory ceiling (`memory.maxBytes`, else the
-            container's cgroup limit, else the host's memory). Each instance
+            `memory_limit` (the open instances, a package sandbox built and
+            still opening, the native instances it holds outside its cache, the
+            dead ones not yet closed, and the metadata store) exceeds the
+            memory ceiling (`memory.maxBytes`, else the tightest cgroup limit
+            on the process, else the host's memory). Each instance
             stays inside its own limit while the process is OOM-killed. Lower
             `duckdb.memoryLimit`, raise `duckdb.memoryBudgetInstances` when the
             limit is derived, or give the process more memory. Absent when the

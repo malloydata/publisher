@@ -22,6 +22,11 @@ import {
 } from "../config";
 import { installSettings } from "../test_helpers/settings_env";
 import {
+   installDuckDBHardClose,
+   ownDuckDBConnection,
+   ownsUnopenedDuckDBConnection,
+} from "./duckdb_hard_close";
+import {
    duckDBMemoryCommitment,
    duckDBMemoryOvercommit,
 } from "./duckdb_memory_budget";
@@ -369,6 +374,30 @@ describe("a native instance Publisher holds", () => {
       await new Promise((resolve) => setTimeout(resolve, 0));
       Bun.gc(true);
       expect(heldDuckDBInstanceCaps().length).toBe(before);
+   });
+});
+
+describe("a package sandbox built but not yet open", () => {
+   it("counts once, until its instance opens, and not after it closes", async () => {
+      installDuckDBInstanceSharing();
+      installDuckDBHardClose();
+      const owner = {};
+      const sandbox = new DuckDBConnection({
+         name: "duckdb",
+         databasePath: ":memory:",
+      });
+      // Built by a lookup: its instance opens asynchronously.
+      ownDuckDBConnection(owner, sandbox);
+      expect(ownsUnopenedDuckDBConnection(owner)).toBe(true);
+      await sandbox.runSQL("SELECT 1");
+      // Open: now among the open instances, so no longer counted here.
+      expect(ownsUnopenedDuckDBConnection(owner)).toBe(false);
+      await sandbox.close();
+      expect(ownsUnopenedDuckDBConnection(owner)).toBe(false);
+   });
+
+   it("is not expected of a copy that built none", () => {
+      expect(ownsUnopenedDuckDBConnection({})).toBe(false);
    });
 });
 

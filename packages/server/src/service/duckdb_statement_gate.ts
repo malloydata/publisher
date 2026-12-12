@@ -367,6 +367,30 @@ export async function withStatementGate<T>(
    });
 }
 
+/**
+ * Run `fn` holding the gates of every one of `connections`, but only when
+ * none is held now: a statement any of them starts meanwhile queues behind
+ * `fn`. Answers `{ ran: false }` without running `fn` when a gate is taken,
+ * or when the gate is not installed (nothing could hold those statements
+ * back). For work on the connections' native instance that no statement of
+ * theirs may overlap (a memory squeeze, duckdb_memory_release.ts).
+ */
+export async function withStatementGatesIfFree<T>(
+   connections: readonly object[],
+   fn: () => Promise<T>,
+): Promise<{ ran: true; value: T } | { ran: false }> {
+   if (!active) return { ran: false };
+   const mutexes = connections.map(gateOf);
+   if (mutexes.some((mutex) => mutex.isLocked())) return { ran: false };
+   const releases: (() => void)[] = [];
+   try {
+      for (const mutex of mutexes) releases.push(await mutex.acquire());
+      return { ran: true, value: await fn() };
+   } finally {
+      for (const release of releases.reverse()) release();
+   }
+}
+
 /** Idempotent; installed once per process (connection.ts). */
 export function installDuckDBStatementGate(): void {
    if (installed) return;
