@@ -478,13 +478,31 @@ export class BrokeredPgPool {
       const [lane, path] = laneOf("query", "query");
       const lease = await this.member.acquire(lane, path);
       let destroy = false;
+      const client = lease.session.client;
       try {
-         return (await lease.session.client.query(
-            text as string,
-            values,
-         )) as unknown as QueryResult | QueryResult[];
+         // A catalog read is read-only. A session that was lent its lane's
+         // settings is so already; one that was not (behind a
+         // transaction-mode pooler, or a connection test's) runs it in a
+         // read-only transaction of its own, which a pooler keeps on one
+         // backend, and rolls it back.
+         if (lane === "metadata" && lease.session.laneSettings === undefined) {
+            await client.query("BEGIN READ ONLY");
+            try {
+               return (await client.query(
+                  text as string,
+                  values,
+               )) as unknown as QueryResult | QueryResult[];
+            } finally {
+               await client.query("ROLLBACK").catch(() => {
+                  destroy = true;
+               });
+            }
+         }
+         return (await client.query(text as string, values)) as unknown as
+            | QueryResult
+            | QueryResult[];
       } catch (err) {
-         destroy = brokeSession(lease.session, err);
+         destroy = destroy || brokeSession(lease.session, err);
          throw err;
       } finally {
          lease.release(destroy);

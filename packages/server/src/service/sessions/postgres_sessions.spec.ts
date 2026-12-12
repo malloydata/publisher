@@ -328,6 +328,29 @@ describe.skipIf(!url)("a brokered Postgres statement", () => {
       }
    });
 
+   it("runs a catalog read read-only behind a transaction-mode pooler, whose sessions get no lane settings", async () => {
+      const connection = new EnvironmentPooledPostgresConnection({
+         name: "pg_pooler_ro",
+         connectionString: url!,
+         sessions: { pooler: "transaction" },
+      });
+      try {
+         const readOnly = async (lane: "metadata" | "query") =>
+            (
+               await withSessionScope({ lane, path: "collation" }, () =>
+                  connection.runSQL(
+                     "SELECT row_to_json(t) AS row FROM (SELECT current_setting('transaction_read_only') AS ro) t",
+                  ),
+               )
+            ).rows[0];
+         expect(await readOnly("metadata")).toEqual({ ro: "on" });
+         // A query's statement is not wrapped.
+         expect(await readOnly("query")).toEqual({ ro: "off" });
+      } finally {
+         await connection.close();
+      }
+   });
+
    it("destroys a .sql() schema-read session whose statement was cancelled", async () => {
       class Exposed extends EnvironmentPooledPostgresConnection {
          schemaReadClient() {
