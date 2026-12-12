@@ -6100,6 +6100,21 @@ class MeasurementRecordTest(Base):
         self.R("measure", "--rerun")
         self.assertEqual(self.state()["candidates"]["1"]["reruns"]["candidate"], [f"{first}-2"])
 
+    def test_voiding_again_finishes_a_void_that_stopped_before_the_state(self):
+        self.baseline()
+        self.R("candidate", "--targets", "q1", "--title", "t")
+        self.R("measure"), self.R("measure"), self.R("check")
+        self.fake.accept_rc = 4
+        self.R("decide")
+        self.R("measure", "--rerun")
+        first = f"q-{self.state()['workflow']}-c1r1c1"
+        before = (self.out / "state.json").read_text()
+        self.R("void", "--run", first, "--why", "served the base by mistake")
+        (self.out / "state.json").write_text(before)  # the row was written, the state was not
+        self.assertEqual(self.R("void", "--run", first, "--why", "again")[0], 0)
+        self.assertEqual(self.state()["candidates"]["1"]["reruns"]["candidate"], [])
+        self.assertIn("voided already", self.refused("void", "--run", first, "--why", "x"))
+
 
 class SetIntegrityTest(Base):
     """The set rows a run writes: numbered from storage, complete for each

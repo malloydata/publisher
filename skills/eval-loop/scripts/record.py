@@ -6537,6 +6537,12 @@ def cmd_void(a) -> int:
         raise Refused(f"workflow run {st.wf} has no measurement {a.run} recorded here.",
                       "name a run id from R show, or from the measurement rows")
     if read_rows(a.out, "measurement_void", run_id=a.run):
+        # A void stopped after its row and before the state: finish it now.
+        if leave_reruns(a, st, a.run):
+            st.save()
+            print(f"# measurement {a.run} was voided already; the open candidate's reruns now leave it out",
+                  file=sys.stderr)
+            return 0
         raise Refused(f"measurement {a.run} is voided already.", "nothing to do")
     p = st.get("pending") or {}
     if a.run in [x["label"] for x in p.get("a", []) + p.get("b", [])]:
@@ -6564,20 +6570,30 @@ def cmd_void(a) -> int:
     write(a.out, "measurement_void", f"{a.run}_v", [{
         **base_row(st), "run_id": a.run, "at": now(), "by": holder_name(),
         "why": clip("measurement_void", "why", why, one_line=True)}])
-    if oc:
-        c = oc[1]
-        for side, runs in (c.get("reruns") or {}).items():
-            if a.run in runs:
-                runs.remove(a.run)
-                row = read_rows(a.out, "measurement", run_id=a.run)[-1]
-                plan = c.get("plan") or {}
-                if str(plan.get("round")) == row.get("rerun") and plan["done"][side] > 0:
-                    plan["done"][side] -= 1
-                    print(f"# {a.run} left round {plan['round']}: R measure --rerun runs it again, under a new "
-                          f"label.", file=sys.stderr)
+    if leave_reruns(a, st, a.run):
         st.save()
     print(f"# measurement {a.run} voided: {why}", file=sys.stderr)
     return 0
+
+
+def leave_reruns(a, st: State, run: str) -> bool:
+    """Take a voided run out of the open candidate's reruns and its round's
+    count, so R decide never reads it. True when it was there."""
+    oc = st.open_candidate()
+    if not oc:
+        return False
+    c, left = oc[1], False
+    for side, runs in (c.get("reruns") or {}).items():
+        if run in runs:
+            runs.remove(run)
+            left = True
+            row = read_rows(a.out, "measurement", run_id=run)[-1]
+            plan = c.get("plan") or {}
+            if str(plan.get("round")) == row.get("rerun") and plan["done"][side] > 0:
+                plan["done"][side] -= 1
+                print(f"# {run} left round {plan['round']}: R measure --rerun runs it again, under a new "
+                      f"label.", file=sys.stderr)
+    return left
 
 
 def cmd_override(a) -> int:
