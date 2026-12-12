@@ -77,8 +77,10 @@ measured locally", has the rule and its sources.
    measured effect, compared with its baseline. Same answers is judged on
    the same data (`../reference/latency-concepts.md`): a query whose rows differ on a source
    whose row count is the same in both replays changed its answer, and `R`
-   records the candidate as refused (`answers_changed`). One whose source's
-   count moved is reported as data moved, undecided: replay the baseline
+   drops the candidate (reason `rows_changed`). One whose source's count
+   moved is set aside, not compared or timed; the candidate is undecided
+   only when it was aimed at that query or nothing else was compared. To
+   settle a set-aside query, replay the baseline
    (the version before the candidate) and the candidate at the same time,
    right after a refresh, and compare those. A workload's counts of 1 are a
    demo's: never read the measured saving as "not worth the build".

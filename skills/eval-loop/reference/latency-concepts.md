@@ -24,7 +24,7 @@ often a customer will. The two limits are:
   sets another.
 
 An option is a go when it is forecast to make at least one query faster by
-more than its noise band, changes no answer, and fits the two limits. How
+more than the band, changes no answer, and fits the two limits. How
 often a query ran only orders what to fix first. Between two options equally
 fast, the one with fewer tables wins. An instruction may add a dollar limit
 (`max_usd_per_day`, `max_cost_vs_baseline`) or ask for another objective
@@ -136,7 +136,7 @@ warehouse its tiles load in waves on parallel slots.
 
 **A table earns its place.** `fastest` keeps a table only when, without it,
 some run is back over `slow_query_ms`, the objective is worse by more than
-the noise band, or the workload loses at least `min_table_saved_ms_per_day`
+the band, or the workload loses at least `min_table_saved_ms_per_day`
 (10 s) a day. A rollup that shaves 64 ms off queries a copy already serves in
 about 100 ms is not worth a build. `pareto` in the options lists the sets that
 trade speed against table count and build time; choose the smallest that is
@@ -162,15 +162,43 @@ confirm replay once there is one. Count each source's rows first
   a baseline taken when the table was built. Rows that differ because the
   source's data moved since are not a changed answer: never reject a
   candidate for that. Each replay counts the rows of every source it read;
-  when the two replays' counts differ for a source, a query on it with
-  different rows is reported as **data moved**: undecided, neither refused
-  nor confirmed, until both are replayed on the same data. When the counts
-  are equal and the rows differ, the answer changed, and the candidate is
-  refused. A count that could not be read is not assumed to have moved.
-- **Noise is measured, not assumed.** Each query is replayed 3 times cold; the
-  spread is its band. A change smaller than the band is "within noise".
+  when the two replays' counts differ for a source, each query on it is
+  **set aside**: not compared and not timed, and the rest are judged
+  without it. When the counts are equal and the rows differ, the answer
+  changed, and the candidate is dropped. A count that could not be read is
+  not assumed to have moved.
+- **The band.** A query is faster or slower only when its time moved by
+  more than the band (`[performance] latency_band`) AND by more than the
+  floor (`[performance] min_delta_ms`); a smaller change is noise. Set both
+  from the environment: replay the unchanged package twice and look at the
+  largest move (`query-performance.md`). The defaults are in
+  `../scripts/boxes/decide_rules.py`.
 - **Compare like with like.** A confirm run counts only against a baseline
   replayed the same way (cold, same workload, same repeats).
 - Every number says how it is known: **exact** (counted), **predicted**
   (estimated by the simulator) or **not knowable** here.
+
+### The keep rule
+
+One rule decides every latency candidate, in R and in the nightly routine
+(`decide_rules.latency_keep`). Read in this order; the first that applies
+decides:
+
+| Test | Result (reason) |
+|---|---|
+| Every call of the replay failed; it ran under simulated materialization; or the host says every query it was aimed at was answered live | undecided (`aborted`, `simulated`, `none_from_storage`) |
+| No comparison with the baseline could be read | undecided (`compare_unreadable`) |
+| A query returned other rows on data that did not move | dropped (`rows_changed`) |
+| A query that answered before now fails | dropped (`query_failed`) |
+| A query not set aside got slower beyond the band | dropped (`slower`) |
+| An answer could not be checked: missing, cut off by the row limit, hashed at another precision | undecided (`answers_unchecked`) |
+| A query it was aimed at was set aside (its data moved) | undecided (`data_moved`) |
+| Nothing was left to compare | undecided (`nothing_compared`) |
+| The host did not say what answered (no table shown, or an aimed query unknown) | undecided (`answerer_unknown`) |
+| Otherwise | kept |
+
+Nothing has to get faster: check that the queries it was made for did
+before you propose it. The nightly routine replays twice and keeps a
+candidate only when both replays keep it.
+
 

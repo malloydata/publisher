@@ -58,19 +58,19 @@ $E experiment stop tip-fix --set <set>
    A lost question that passed every try before, or one tagged `critical`,
    asks you for a written reason (`R decide --explain`). It prints a commit message
    naming the runs. Exit 4 means more runs are needed: rerun the cases it
-   names and check again with every run named. Exit 5, after `--final`, is
-   inconclusive, which is not a rejection. A speed edit accepts on a query
+   names and check again with every run named. Exit 5 is undecided
+   (inconclusive), which is not a rejection. A speed edit is decided on a query
    replay instead (query-performance.md).
 
-When it is rejected, change the edit or drop it. The record is untouched
+When it is dropped, change the edit or let it go. The record is untouched
 either way.
 
 Either way the check is written to `attempts.jsonl` beside the cases: what was
-tried, on which cases, whether it was accepted, and the rule it failed if not.
+tried, on which cases, whether it was kept, dropped or left undecided, and why.
 Commit that file with the set. It is how the next person, or the next night's
 improve run, learns that an edit was already tried: the improve step shows the
 attempts at a cluster's cases to the agent editing for it, and stops before
-re-asking for an edit identical to a rejected one, or one that writes a case's
+re-asking for an edit identical to a dropped one, or one that writes a case's
 expected value into a doc, until you give a reason (`--repeat-ok`,
 `--leak-ok`, with `--why`).
 
@@ -116,22 +116,27 @@ diagnosis. For the largest cluster the model's repository owns:
    run, and it checks again. The edit's reruns are on its experiment. The
    baseline's are on a second experiment made from the commit the night
    measured, because the main package may serve the edit by now (a watched
-   package serves the working tree). After two rounds of reruns the check is
-   `--final`: kept, rejected, or inconclusive.
+   package serves the working tree). Each round runs as many tries as R
+   decide would (at most 3 a side). After two rounds of reruns the check is
+   `--final`. Then the edit is decided as `R decide` decides it
+   (`keep-rule.md`): kept, dropped or undecided. A trigger that asks for a
+   written reason leaves it undecided, since nobody is there to write one.
    - A run whose judge failed on more than half its cases has no number. It is
-     run once more. When the judge fails again, the edit is inconclusive.
+     run once more. When the judge fails again, the edit is undecided.
    - When the baseline's runs did not all serve one model, the edit is
-     inconclusive.
-   - When `accept` cannot check at all (exit 3), the edit is inconclusive,
+     undecided.
+   - When `accept` cannot check at all (exit 3), the edit is undecided,
      with `accept`'s own reason.
-5. An accepted edit stays on the branch with the acceptance in its commit
-   message. A rejected or inconclusive one is taken off. Either way the
+5. A kept edit stays on the branch with the acceptance in its commit
+   message. A dropped or undecided one is taken off. Either way the
    attempt is one line in `attempts.jsonl`, committed on that branch.
 
 It ends on the branch it started on. What it leaves is `eval/<label>`: open a
 pull request from it. It never pushes, publishes or merges. `--max-edits 3`
-tries three clusters, each on top of the last accepted one; the default is
-one, so a night's change in score has one cause.
+tries three clusters, each on top of the last kept one; the default is
+one, so a night's change in score has one cause. It stops early after
+`--max-rejected` edits dropped in a row (an undecided edit is not a drop),
+or at `--max-cost-usd` (`../scripts/boxes/loop_rules.py`).
 
 It needs the model's repository to have nothing uncommitted anywhere in it,
 and checks before the run starts, so a dirty repository costs nothing (exit 3).
