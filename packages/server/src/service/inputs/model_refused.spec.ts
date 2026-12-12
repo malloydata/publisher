@@ -9,6 +9,7 @@
 // refuses the version whole: 422 VERSION_LOAD_REFUSED. Without that load
 // (a publish), any compile failure fails the load, as before.
 import { MalloyConfig } from "@malloydata/malloy";
+import * as fs from "fs";
 import { afterAll, describe, expect, it } from "bun:test";
 import {
    ERROR_TABLE,
@@ -17,7 +18,10 @@ import {
    errorKind,
 } from "../../errors";
 import { unrecordedAudit } from "../access_record";
-import { Package } from "../package";
+import { Package, importedFileOf } from "../package";
+import * as os from "os";
+import * as path from "path";
+import { pathToFileURL } from "url";
 import {
    usePackageLoadPool,
    writeTempPackage,
@@ -156,5 +160,44 @@ describe("an accepted version's load with a model file that does not compile", (
       await expect(
          load({ "good.malloy": GOOD, "broken.malloy": BROKEN }, false),
       ).rejects.toThrow(/no_such_field/);
+   });
+});
+
+describe("which file a model's compile problems lie in", () => {
+   // The package reached through a symlink to its real directory, as /var
+   // reaches /private/var on macOS, and a problem located at the real path.
+   const real = fs.realpathSync(
+      fs.mkdtempSync(path.join(os.tmpdir(), "model-refused-real-")),
+   );
+   const link = `${real}-link`;
+   fs.symlinkSync(real, link, "dir");
+   fs.writeFileSync(path.join(real, "broken.malloy"), BROKEN);
+   fs.writeFileSync(path.join(real, "importer.malloy"), IMPORTER);
+   temps.push({
+      cleanup: () => {
+         fs.rmSync(link, { force: true });
+         fs.rmSync(real, { recursive: true, force: true });
+      },
+   });
+   const at = (file: string) => ({
+      code: "field-not-found",
+      severity: "error",
+      at: { url: pathToFileURL(path.join(real, file)).href },
+   });
+
+   it("reads a problem in the file itself as its own under a symlinked package path", () => {
+      expect(
+         importedFileOf([at("broken.malloy")], link, "broken.malloy"),
+      ).toBeUndefined();
+   });
+
+   it("names the imported file a problem lies in, package-relative", () => {
+      expect(
+         importedFileOf(
+            [at("broken.malloy"), at("importer.malloy")],
+            link,
+            "importer.malloy",
+         ),
+      ).toBe("broken.malloy");
    });
 });

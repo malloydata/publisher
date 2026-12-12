@@ -82,6 +82,7 @@ import {
 } from "./materialization/domain/target_containers";
 import { createHash } from "crypto";
 import * as fs from "fs/promises";
+import { realpathSync } from "fs";
 import * as path from "path";
 import { fileURLToPath, pathToFileURL } from "url";
 
@@ -724,6 +725,49 @@ function compileOfText(error: { malloyProblems?: unknown[] }): boolean {
          );
       })
    );
+}
+
+/** `file` with every symlink on its path resolved, as far as it exists. */
+function canonicalPath(file: string): string {
+   const resolved = path.resolve(file);
+   try {
+      return realpathSync(resolved);
+   } catch {
+      const parent = path.dirname(resolved);
+      return parent === resolved
+         ? resolved
+         : path.join(canonicalPath(parent), path.basename(resolved));
+   }
+}
+
+/**
+ * The file, package-relative, that a model's compile problems lie in when
+ * it is not the model itself (`modelPath`, package-relative): what it
+ * imports that did not compile. Undefined when every located problem is the
+ * model's own. Both sides are compared as canonical paths, so a package
+ * reached through a symlink (`/var` and `/private/var` on macOS) never
+ * reads a file's own error as its import's.
+ */
+export function importedFileOf(
+   problems: readonly unknown[],
+   packagePath: string,
+   modelPath: string,
+): string | undefined {
+   const root = canonicalPath(packagePath);
+   const own = canonicalPath(path.join(root, modelPath));
+   for (const p of problems) {
+      const url = (p as { at?: { url?: unknown } })?.at?.url;
+      if (typeof url !== "string") continue;
+      let file: string;
+      try {
+         file = canonicalPath(fileURLToPath(url));
+      } catch {
+         continue;
+      }
+      if (file === own) continue;
+      return path.relative(root, file).split(path.sep).join("/");
+   }
+   return undefined;
 }
 
 export class Package implements LoadGatedPackage, ReportViewPackage {
@@ -1755,15 +1799,6 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          (packageConfig.explores ?? []).map((e) => e.toLowerCase()),
       );
       curation.add(INDEX_MODEL_NAME);
-      const relative = (url: unknown): string | undefined => {
-         if (typeof url !== "string") return undefined;
-         try {
-            const file = path.relative(packagePath, fileURLToPath(url));
-            return file.split(path.sep).join("/");
-         } catch {
-            return undefined;
-         }
-      };
       // Only a compile error of the package's text refuses a file. A failure
       // to read what it reads (a schema fetch that timed out, a connection
       // that dropped or could not be found, an error with no compile
@@ -1791,9 +1826,11 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          const compileMessage =
             placeholder?.getCompilationError()?.message ??
             sm.compilationError.message;
-         const imported = (sm.compilationError.malloyProblems ?? [])
-            .map((p) => relative((p as { at?: { url?: unknown } })?.at?.url))
-            .find((file) => file !== undefined && file !== sm.modelPath);
+         const imported = importedFileOf(
+            sm.compilationError.malloyProblems ?? [],
+            packagePath,
+            sm.modelPath,
+         );
          const isCuration = curation.has(sm.modelPath.toLowerCase());
          const finding = finishFinding(
             modelRefused(
