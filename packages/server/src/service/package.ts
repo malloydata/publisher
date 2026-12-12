@@ -5170,6 +5170,9 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       }
       for (const modelPath of this.models.keys()) {
          const files = this.compiledFrom.get(modelPath);
+         // A notebook records no compile inputs; its file, and every file it
+         // reads, were compared in the tree above.
+         if (!files && modelPath.endsWith(NOTEBOOK_FILE_SUFFIX)) continue;
          if (!files) return false;
          for (const [url, digest] of files) {
             const text = await fs
@@ -5213,8 +5216,19 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
 
    /** A file's size and modification time, as {@link treeInventory} records them. */
    private static async fileStamp(file: string): Promise<string> {
-      const stat = await fs.stat(file);
-      return `${stat.size}\t${stat.mtimeMs}`;
+      try {
+         const stat = await fs.stat(file);
+         return `${stat.size}\t${stat.mtimeMs}`;
+      } catch (error) {
+         // A link the walk does not follow (out of the package, or dangling)
+         // is stamped as a link: it serves nothing, so it must not make the
+         // whole tree unreadable.
+         const link = await fs.lstat(file).catch(() => undefined);
+         if (link?.isSymbolicLink()) {
+            return `link\t${link.size}\t${link.mtimeMs}`;
+         }
+         throw error;
+      }
    }
 
    /**
@@ -5237,6 +5251,26 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       } catch {
          this.treeInventoryAtLoad.delete(file);
       }
+   }
+
+   /**
+    * Whether `relativePath` reads on disk as it did when this copy loaded
+    * (or as {@link noteServedFileWritten} last recorded it): a write that
+    * starts from anything else may carry an edit no load has served, so it
+    * must not move the baseline.
+    */
+   public async servedFileCurrent(relativePath: string): Promise<boolean> {
+      if (this.treeInventoryAtLoad === undefined) return false;
+      const file = path.join(this.packagePath, relativePath);
+      const stamp = await Package.fileStamp(file).catch(() => undefined);
+      return stamp === this.treeInventoryAtLoad.get(file);
+   }
+
+   /** `relativePath` no longer reads as served (a rollback that failed). */
+   public forgetServedFile(relativePath: string): void {
+      this.treeInventoryAtLoad?.delete(
+         path.join(this.packagePath, relativePath),
+      );
    }
 
    /**

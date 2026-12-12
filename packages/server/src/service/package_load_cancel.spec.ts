@@ -290,6 +290,50 @@ describe("a package load past its deadline", () => {
       expect(env.getRefusedReloads().has("pkg")).toBe(true);
    }, 30_000);
 
+   it("records no refusal for an unchanged package with a notebook and a dangling link, and keeps an unserved manifest edit through a PATCH", async () => {
+      const env = await Environment.create("testEnv", envPath, []);
+      const pkgDir = path.join(envPath, "pkg");
+      writePackage(pkgDir, GOOD_MODEL);
+      await fs.writeFile(
+         path.join(pkgDir, "story.malloynb"),
+         '>>>malloy\nsource: nb is duckdb.sql("SELECT 1 as x")\n',
+      );
+      await fs.symlink(
+         path.join(rootDir, "nowhere"),
+         path.join(pkgDir, "dangling"),
+      );
+      await env.addPackage("pkg");
+      holdDiscovery();
+      const reloadLeft = async () => {
+         const disconnect = new AbortController();
+         const reloading = withPackageLoadDeadline(
+            "pkg",
+            () => env.getPackage(parsePackageName("pkg"), true),
+            { disconnect: disconnect.signal, startedAt: performance.now() },
+         );
+         await reached(spies[0], reloading);
+         disconnect.abort(new Error("client disconnected"));
+         await reloading.catch(() => undefined);
+         spies[0].mockClear();
+      };
+      await reloadLeft();
+      expect(env.getRefusedReloads().has("pkg")).toBe(false);
+
+      // An edit to publisher.json on disk that no load served, then a PATCH
+      // that does not touch it: the edit is still unserved.
+      const manifestPath = path.join(pkgDir, "publisher.json");
+      const manifest = JSON.parse(await fs.readFile(manifestPath, "utf8"));
+      await fs.writeFile(
+         manifestPath,
+         JSON.stringify({ ...manifest, description: "edited on disk" }),
+      );
+      await env.updatePackage("pkg", {
+         name: "pkg",
+      } as Parameters<Environment["updatePackage"]>[1]);
+      await reloadLeft();
+      expect(env.getRefusedReloads().has("pkg")).toBe(true);
+   }, 30_000);
+
    it("records no refusal for a refreshing reload its client left when its reread only kept a source serving", async () => {
       const env = await Environment.create("testEnv", envPath, []);
       writePackage(path.join(envPath, "pkg"), GOOD_MODEL);

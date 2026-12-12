@@ -6313,7 +6313,7 @@ export class Environment {
    private async restorePackageManifestFile(
       packageName: string,
       text: string | null,
-   ): Promise<void> {
+   ): Promise<boolean> {
       const packagePath = safeJoinUnderRoot(this.environmentPath, packageName);
       const manifestPath = safeJoinUnderRoot(packagePath, "publisher.json");
       const temporary = path.join(
@@ -6323,13 +6323,14 @@ export class Environment {
       try {
          if (text === null) {
             await fs.promises.rm(manifestPath, { force: true });
-            return;
+            return true;
          }
          await fs.promises.writeFile(temporary, text, {
             encoding: "utf-8",
             flag: "wx",
          });
          await fs.promises.rename(temporary, manifestPath);
+         return true;
       } catch (error) {
          await fs.promises.rm(temporary, { force: true }).catch(() => {});
          logger.error(
@@ -6340,6 +6341,7 @@ export class Environment {
                error: errMessage(error),
             },
          );
+         return false;
       }
    }
 
@@ -6523,6 +6525,9 @@ export class Environment {
          _package.setName(body.name);
       }
 
+      // Read before the write: a manifest edited on disk since this copy
+      // loaded keeps that edit through the write, unserved.
+      const manifestServed = await _package.servedFileCurrent("publisher.json");
       await this.writePackageManifest(packageName, {
          name: packageName,
          description: body.description ?? undefined,
@@ -6538,8 +6543,11 @@ export class Environment {
             ? body.materialization
             : undefined,
       });
-      // The copy serving now is the one this write describes.
-      await _package.noteServedFileWritten("publisher.json");
+      // The copy serving now is the one this write describes, when it
+      // started from the manifest that copy served.
+      if (manifestServed) {
+         await _package.noteServedFileWritten("publisher.json");
+      }
 
       // Apply a manifestLocation change now: a URI rebinds, null/empty binds
       // what this server's own store holds, else reverts to live.
@@ -6564,11 +6572,17 @@ export class Environment {
                // the package served if the bind got as far as moving it.
                _package.setPackageMetadata(existing);
                _package.setName(nameBefore);
-               await this.restorePackageManifestFile(
+               const restored = await this.restorePackageManifestFile(
                   packageName,
                   manifestFileBefore ?? null,
                );
-               await _package.noteServedFileWritten("publisher.json");
+               // Back to what served, or, the restore failed, a refused
+               // manifest left on disk that no load served.
+               if (restored && manifestServed) {
+                  await _package.noteServedFileWritten("publisher.json");
+               } else {
+                  _package.forgetServedFile("publisher.json");
+               }
                if (error.applied) {
                   await this.restoreBinding(_package, bindingBefore);
                }
