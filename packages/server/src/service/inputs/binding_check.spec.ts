@@ -301,12 +301,111 @@ describe("the binding check's rules", () => {
    });
 });
 
+describe("a capture the contract decoder would refuse", () => {
+   /** A `.sql()` source whose one column nests `depth` records deep. */
+   async function loadNested(depth: number): Promise<Package> {
+      let value = "1";
+      for (let i = 0; i < depth; i++) value = `{'a': ${value}}`;
+      const pkg = writeTempPackage(
+         { "m.malloy": `source: s is duckdb.sql("SELECT ${value} AS s")\n` },
+         { name: `nested${depth}` },
+      );
+      try {
+         const loaded = await Package.create(
+            "env",
+            `nested${depth}`,
+            pkg.dir,
+            new MalloyConfig({ connections: {} }),
+            false,
+            { versionId: "1.0.0" },
+         );
+         await loaded.releaseConnections();
+         return loaded;
+      } finally {
+         pkg.cleanup();
+      }
+   }
+
+   it("is no capture, and the load stands (a leaf 33 records deep)", async () => {
+      expect((await loadNested(32)).getInputContract()).toBeDefined();
+      expect((await loadNested(33)).getInputContract()).toBeUndefined();
+   });
+});
+
+describe("a capture's surface", () => {
+   it("is every column a source holds when the package has no query boundary (explores: [])", async () => {
+      const pkg = writeTempPackage(
+         {
+            "m.malloy": `source: t is duckdb.table('orders.parquet')\n`,
+         },
+         { manifest: { name: "open", explores: [] } },
+      );
+      fs.copyFileSync(
+         path.join(data, "orders.parquet"),
+         path.join(pkg.dir, "orders.parquet"),
+      );
+      try {
+         const loaded = await Package.create(
+            "env",
+            "open",
+            pkg.dir,
+            new MalloyConfig({ connections: {} }),
+            false,
+            { versionId: "1.0.0" },
+         );
+         await loaded.releaseConnections();
+         const table = loaded
+            .getInputContract()
+            ?.inputs.find((i) => i.kind === "table");
+         // The query route admits `t` by name, so each of its columns is one
+         // a caller may select.
+         expect(table?.columns.map((c) => c.name).sort()).toEqual([
+            "amount",
+            "id",
+            "rate",
+            "region",
+         ]);
+      } finally {
+         pkg.cleanup();
+      }
+   });
+});
+
+describe("case-variant column names", () => {
+   it("match by exact name first, so an unchanged schema reports nothing", () => {
+      const schema = {
+         fields: [
+            { name: "Id", type: "string" },
+            { name: "id", type: "number", numberType: "integer" },
+         ],
+      };
+      const input = {
+         connectionName: "lake",
+         handle: "t",
+         kind: "table" as const,
+         origin: "inferred" as const,
+         columns: [
+            { name: "Id", type: "string" },
+            { name: "id", type: "number", numberKind: "integer" as const },
+         ],
+         schema,
+      };
+      expect(checkInferred(input, { schema }, ["s"])).toEqual([]);
+      // `Id` dropped: `id` does not stand in for it.
+      expect(
+         checkInferred(input, { schema: { fields: [schema.fields[1]] } }, [
+            "s",
+         ]).map((f) => f.code),
+      ).toEqual(["load-type-field-missing"]);
+   });
+});
+
 describe("a stored contract", () => {
    it("is unreadable with a column whose native type is not a string", async () => {
       const { decodeContract, ContractUnreadableError } = await import(
          "./contract"
       );
-      const contract = {
+      const contract = (nativeType: unknown) => ({
          formatVersion: 1,
          capturedAt: "2026-01-01T00:00:00.000Z",
          inputs: [
@@ -315,12 +414,82 @@ describe("a stored contract", () => {
                handle: "t",
                kind: "table",
                origin: "inferred",
-               columns: [{ name: "id", type: "number", nativeType: 7 }],
-               schema: { fields: [{ name: "id", type: "number" }] },
+               columns: [{ name: "id", type: "number", nativeType }],
+               schema: {
+                  type: "table",
+                  name: "t",
+                  dialect: "duckdb",
+                  connection: "lake",
+                  tablePath: "t",
+                  fields: [{ name: "id", type: "number" }],
+               },
             },
          ],
-      };
-      expect(() => decodeContract(contract)).toThrow(ContractUnreadableError);
+      });
+      // The same contract with a text native type decodes: only the
+      // native type makes it unreadable.
+      expect(() => decodeContract(contract("INTEGER"))).not.toThrow();
+      expect(() => decodeContract(contract(7))).toThrow(
+         /columns is not a list of named, typed columns/,
+      );
+      expect(() => decodeContract(contract(7))).toThrow(
+         ContractUnreadableError,
+      );
+   });
+
+   it("is unreadable with a number kind that is not a string", async () => {
+      const { decodeContract } = await import("./contract");
+      const contract = (numberType: unknown) => ({
+         formatVersion: 1,
+         capturedAt: "2026-01-01T00:00:00.000Z",
+         inputs: [
+            {
+               connectionName: "lake",
+               handle: "t",
+               kind: "table",
+               origin: "inferred",
+               columns: [{ name: "id", type: "number" }],
+               schema: {
+                  type: "table",
+                  name: "t",
+                  dialect: "duckdb",
+                  connection: "lake",
+                  tablePath: "t",
+                  fields: [{ name: "id", type: "number", numberType }],
+               },
+            },
+         ],
+      });
+      expect(() => decodeContract(contract("integer"))).not.toThrow();
+      expect(() => decodeContract(contract(["integer"]))).toThrow(
+         /unknown number kind/,
+      );
+      expect(() =>
+         decodeContract(contract({ toString: "not callable" })),
+      ).toThrow(/unknown number kind/);
+   });
+
+   it("takes a declared input's columns from its type's fields", async () => {
+      const { decodeContract } = await import("./contract");
+      const decoded = decodeContract({
+         formatVersion: 1,
+         capturedAt: "2026-01-01T00:00:00.000Z",
+         inputs: [
+            {
+               connectionName: "lake",
+               handle: "events",
+               kind: "virtual",
+               origin: "declared",
+               columns: [],
+               schema: {
+                  fields: [{ name: "n", type: "number", numberType: "bigint" }],
+               },
+            },
+         ],
+      });
+      expect(decoded.inputs[0].columns).toEqual([
+         expect.objectContaining({ name: "n", type: "number" }),
+      ]);
    });
 });
 

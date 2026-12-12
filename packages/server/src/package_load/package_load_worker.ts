@@ -177,7 +177,11 @@ import {
    inputKey,
    type ColumnReadOptions,
 } from "../service/governance/ir/column_reads";
-import { buildContract } from "../service/inputs/contract";
+import {
+   buildContract,
+   decodeContract,
+   nativeTypeOf,
+} from "../service/inputs/contract";
 import { getDialect } from "@malloydata/malloy";
 import { errorCodeOf } from "../error_code";
 import { ContractSchemas } from "../service/inputs/contract_schemas";
@@ -1800,6 +1804,19 @@ async function compileNotebookModel(
          surface: new Set(),
          gateUsage: checked?.gateUsage,
       });
+      // Each cell extends the model before it, which keeps no earlier cell's
+      // `run:` (its queryList starts empty): every cell's query is read
+      // against its own cell's model.
+      for (const cell of cells) {
+         if (cell.type !== "code" || !cell.modelDef) continue;
+         const queryDef = cell.query?.queryDef;
+         load?.inputs?.reads.addModel(
+            queryDef
+               ? { ...cell.modelDef, queryList: [queryDef] }
+               : cell.modelDef,
+            { surface: new Set() },
+         );
+      }
    }
    return {
       modelPath,
@@ -2029,7 +2046,7 @@ async function loadPackage(
              jobInputs,
              models,
           )
-        : await captureContract(job, jobInputs, models);
+        : await captureContract(job, jobInputs, models, load.softDeadline);
    // Only a published version's tables are named per version.
    const versionScoped =
       !!job.publishedVersion && packageMetadata.scope === "version";
@@ -2243,7 +2260,7 @@ async function readLiveInputs(
          if (relation && reading && Array.isArray(reading.columns)) {
             relation.nativeTypes = new Map(
                (reading.columns as { name: string; nativeType: string }[]).map(
-                  (c) => [c.name.toLowerCase(), c.nativeType],
+                  (c) => [c.name, c.nativeType],
                ),
             );
          }
@@ -2332,23 +2349,18 @@ async function checkDeclared(
    const checkFile = job.inputs?.checkFile;
    if (declared.length === 0 || !checkFile) return [];
    const sourceLine = new Map<number, InputContract>();
+   // Lines of the check file's `source:` statements for a handle no compiled
+   // model reads: blanked, so nothing the contract alone names is read, and
+   // the inputs a model does read are still checked.
+   const unread = new Set<number>();
    for (const { line, connectionName, handle } of checkFile.sources) {
       const input = declared.find(
          (i) => i.connectionName === connectionName && i.handle === handle,
       );
-      // Every handle it reads must be one a compiled model reads: nothing
-      // the contract alone names is read.
-      if (!input) {
-         logger.warn(
-            "The declared-contract check file names a handle no model reads; not compiled",
-            {
-               packageName: job.packageName,
-            },
-         );
-         return [];
-      }
-      sourceLine.set(line, input);
+      if (input) sourceLine.set(line, input);
+      else unread.add(line);
    }
+   if (sourceLine.size === 0) return [];
    // Its own connections: every read is the check's (diagnostic), and no
    // read is answered from the contract.
    const malloyConfig = buildWorkerMalloyConfig(
@@ -2361,7 +2373,14 @@ async function checkDeclared(
    const url = pathToFileURL(
       path.join(job.packagePath, "__publisher_binding_check__.malloy"),
    );
-   const text = checkFile.text;
+   const text =
+      unread.size === 0
+         ? checkFile.text
+         : checkFile.text
+              .split("\n")
+              // `sources[].line` is 0-based.
+              .map((l, i) => (unread.has(i) ? "" : l))
+              .join("\n");
    const runtime = new Runtime({
       urlReader: {
          readURL: async (u: URL) => {
@@ -2418,20 +2437,21 @@ async function checkDeclared(
 }
 
 /**
- * The surface a caller may query in one compiled model (docs/inputs.md, §2):
- * every source when the package keeps every compiled source queryable by
- * name; else the model's exports, when it is on the package's surface (all
- * models when it declares none, the surface files when it does).
+ * The surface a caller may query in one compiled model (docs/inputs.md, §2),
+ * by the query route's own rule (`queryBoundaryActive`): every source when no
+ * boundary is active (`queryableSources: "all"`, or no or an empty
+ * `explores`), since the route then admits any name; else the model's
+ * exports when it is a surface file, and nothing when it is not.
  */
 function publishedSurface(
    meta: { explores?: string[]; queryableSources?: "declared" | "all" },
    modelPath: string,
    modelDef: { exports?: readonly string[] },
 ): ColumnReadOptions["surface"] {
-   if (meta.queryableSources === "all") return "all";
-   const exports = new Set(modelDef.exports ?? []);
-   if (meta.explores === undefined) return exports;
-   return meta.explores.includes(modelPath) ? exports : new Set();
+   if (!queryBoundaryActive(meta)) return "all";
+   return meta.explores!.includes(modelPath)
+      ? new Set(modelDef.exports ?? [])
+      : new Set();
 }
 
 /**
@@ -2445,15 +2465,26 @@ async function captureContract(
    job: LoadPackageRequest,
    jobInputs: JobInputs,
    models: readonly SerializedModel[],
+   /** Past it, no native types are read: the load's result comes first. */
+   softDeadline: number,
 ): Promise<NonNullable<LoadPackageResult["inputs"]>> {
    if (models.some((m) => m.compilationError)) {
       return { captureError: "a model did not compile" };
    }
    try {
       const reads = [...jobInputs.reads.inputs.values()];
-      const tables = reads
-         .filter((r) => r.kind === "table")
-         .map((r) => ({ connectionName: r.connectionName, table: r.handle }));
+      // The catalog read is bounded (upstream_schema_read.ts), and past the
+      // load's soft deadline it is not started: the contract then stands on
+      // Malloy's types, as when the read fails.
+      const tables =
+         performance.now() >= softDeadline
+            ? []
+            : reads
+                 .filter((r) => r.kind === "table")
+                 .map((r) => ({
+                    connectionName: r.connectionName,
+                    table: r.handle,
+                 }));
       const readings =
          tables.length === 0
             ? {}
@@ -2463,6 +2494,7 @@ async function captureContract(
                     requestId,
                     jobId: job.requestId,
                     tables,
+                    current: true,
                  };
                  port.postMessage(req);
               })
@@ -2480,7 +2512,7 @@ async function captureContract(
             inputKey(t.connectionName, t.table),
             new Map(
                (reading.columns as { name: string; nativeType: string }[]).map(
-                  (c) => [c.name.toLowerCase(), c.nativeType],
+                  (c) => [c.name, c.nativeType],
                ),
             ),
          );
@@ -2491,10 +2523,14 @@ async function captureContract(
             table: (c, p) => jobInputs.table(c, p),
             sql: (c, name) => jobInputs.sqlSchema(c, name),
             nativeType: (c, p, column) =>
-               nativeTypes.get(inputKey(c, p))?.get(column.toLowerCase()),
+               nativeTypeOf(nativeTypes.get(inputKey(c, p)), column),
          },
          new Date(),
       );
+      // The main thread decodes the contract by these rules (a handle's
+      // length, a field's depth): one it would refuse is no capture, never
+      // a failed load.
+      decodeContract(contract);
       const large = contractLarge(
          contract,
          job.inputs?.contractLargeColumns ?? DEFAULT_CONTRACT_LARGE_COLUMNS,

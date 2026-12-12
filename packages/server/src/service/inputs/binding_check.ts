@@ -31,7 +31,7 @@ import type {
 // The leaf modules, not the barrel: the barrel imports this module's callers.
 import { spelledType } from "../materialization/domain/column_contract";
 import { losslessWidening } from "../materialization/domain/lossless_widening";
-import { contractColumnOf } from "./contract";
+import { byColumnName, contractColumnOf, nativeTypeOf } from "./contract";
 
 /**
  * Whether a failed binding check refuses what it breaks (`enforce`) or is
@@ -145,19 +145,15 @@ function fieldsOf(schema: unknown): { name?: unknown }[] {
 
 /** The captured schema field named `name` of `input`. */
 function capturedField(input: InputContract, name: string): unknown {
-   return fieldsOf(input.schema).find(
-      (f) =>
-         typeof f.name === "string" &&
-         f.name.toLowerCase() === name.toLowerCase(),
+   return byColumnName(fieldsOf(input.schema), name, (f) =>
+      typeof f.name === "string" ? f.name : undefined,
    );
 }
 
 /** The live schema field named `name`. */
 function liveField(live: LiveRelation, name: string): unknown {
-   return fieldsOf(live.schema).find(
-      (f) =>
-         typeof f.name === "string" &&
-         f.name.toLowerCase() === name.toLowerCase(),
+   return byColumnName(fieldsOf(live.schema), name, (f) =>
+      typeof f.name === "string" ? f.name : undefined,
    );
 }
 
@@ -256,21 +252,30 @@ export function checkInferred(
          why: `${wording(code, sources[0] ?? "").why} The read failed: ${live.error ?? "no schema"}`,
       });
    }
-   const byName = new Map<string, ContractColumn>();
+   const liveColumns: ContractColumn[] = [];
    for (const f of fieldsOf(live.schema)) {
       const column = contractColumnOf(
          f as Parameters<typeof contractColumnOf>[0],
          typeof f.name === "string"
-            ? live.nativeTypes?.get(f.name.toLowerCase())
+            ? nativeTypeOf(live.nativeTypes, f.name)
             : undefined,
       );
-      if (column) byName.set(column.name.toLowerCase(), column);
+      if (column) liveColumns.push(column);
    }
+   const contractNames = new Set(input.columns.map((c) => c.name));
    const missing: string[] = [];
    const mismatched: string[] = [];
    const widened: string[] = [];
    for (const want of input.columns) {
-      const got = byName.get(want.name.toLowerCase());
+      // A live column another contract column names exactly is that
+      // column's, never a case-folded stand-in for this one.
+      const got =
+         liveColumns.find((c) => c.name === want.name) ??
+         byColumnName(
+            liveColumns.filter((c) => !contractNames.has(c.name)),
+            want.name,
+            (c) => c.name,
+         );
       if (!got) {
          missing.push(want.name);
          continue;
@@ -344,7 +349,7 @@ export function checkDeclaredPrecision(
    }[]) {
       if (typeof f.name !== "string" || !declared.has(f.name.toLowerCase()))
          continue;
-      const native = live.nativeTypes?.get(f.name.toLowerCase());
+      const native = nativeTypeOf(live.nativeTypes, f.name);
       const decimal = native ? decimalOf(normalizeNative(native)) : undefined;
       if (f.numberType === "bigint" || (decimal && decimal.p > 15))
          wide.push(f.name);

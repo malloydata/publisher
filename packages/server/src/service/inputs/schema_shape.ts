@@ -97,7 +97,10 @@ function elementRefusal(t: unknown, depth: number): string | undefined {
    if (typeof t.type !== "string" || !ATOMIC.has(t.type)) {
       return "an element type is not a column type";
    }
-   if (t.numberType !== undefined && !NUMBER_KINDS.has(String(t.numberType))) {
+   if (
+      t.numberType !== undefined &&
+      !(typeof t.numberType === "string" && NUMBER_KINDS.has(t.numberType))
+   ) {
       return "an element type has an unknown number kind";
    }
    if (t.rawType !== undefined && typeof t.rawType !== "string") {
@@ -128,7 +131,10 @@ function fieldRefusal(
    }
    if (
       field.numberType !== undefined &&
-      !NUMBER_KINDS.has(String(field.numberType))
+      !(
+         typeof field.numberType === "string" &&
+         NUMBER_KINDS.has(field.numberType)
+      )
    ) {
       return "a field has an unknown number kind";
    }

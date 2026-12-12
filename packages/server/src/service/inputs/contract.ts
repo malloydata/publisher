@@ -139,6 +139,42 @@ export interface CapturedSchemas {
 }
 
 /**
+ * The entry of `entries` named `name`: by its exact name first, else by a
+ * case-insensitive match when exactly one entry has it (a catalog may hold
+ * `id` and a quoted `ID` as two columns, which a fold would collide).
+ */
+export function byColumnName<T>(
+   entries: Iterable<T>,
+   name: string,
+   nameOf: (entry: T) => string | undefined,
+): T | undefined {
+   let folded: T | undefined;
+   let foldedCount = 0;
+   const lower = name.toLowerCase();
+   for (const entry of entries) {
+      const n = nameOf(entry);
+      if (n === undefined) continue;
+      if (n === name) return entry;
+      if (n.toLowerCase() === lower) {
+         folded = entry;
+         foldedCount++;
+      }
+   }
+   return foldedCount === 1 ? folded : undefined;
+}
+
+/** {@link byColumnName} over a map keyed by exact column name. */
+export function nativeTypeOf(
+   nativeTypes: ReadonlyMap<string, string> | undefined,
+   name: string,
+): string | undefined {
+   if (!nativeTypes) return undefined;
+   const exact = nativeTypes.get(name);
+   if (exact !== undefined) return exact;
+   return byColumnName(nativeTypes, name, ([n]) => n)?.[1];
+}
+
+/**
  * The machine form of what a load read: one contract per input, its columns
  * the ones `reads` names (all of them for a whole read), in the order the
  * connection reports them. An input whose schema the capture did not see is
@@ -173,17 +209,25 @@ export function buildContract(
             : captured.sql(read.connectionName, read.handle.slice(4));
       if (schema === undefined) continue;
       const whole = read.columns === "all";
+      const physical = fieldsOf(schema).filter(
+         (f) => f.e === undefined && typeof f.name === "string",
+      );
+      // Each column read, matched by its exact name, else by a unique
+      // case-insensitive one.
       const wanted =
          read.columns === "all"
             ? undefined
-            : new Set([...read.columns].map((c) => c.toLowerCase()));
-      const columns = fieldsOf(schema)
-         .filter(
-            (f) =>
-               f.e === undefined &&
-               typeof f.name === "string" &&
-               (wanted === undefined || wanted.has(f.name.toLowerCase())),
-         )
+            : new Set(
+                 [...read.columns]
+                    .map((c) =>
+                       byColumnName(physical, c, (f) =>
+                          typeof f.name === "string" ? f.name : undefined,
+                       ),
+                    )
+                    .filter((f) => f !== undefined),
+              );
+      const columns = physical
+         .filter((f) => wanted === undefined || wanted.has(f))
          .map((f) =>
             contractColumnOf(
                f,
@@ -505,6 +549,14 @@ export function decodeContract(raw: unknown): VersionContract {
          }
          if (x.selectStr !== undefined) {
             fail(`inputs[${i}] is a virtual() handle with SQL`);
+         }
+         // A declared input's columns are its type's: read from its
+         // fields, so a list that says otherwise cannot drop a column
+         // from the checks the check file makes.
+         if (schema !== undefined) {
+            x.columns = (schema.fields as SchemaField[])
+               .map((f) => contractColumnOf(f))
+               .filter((c): c is ContractColumn => c !== undefined);
          }
       }
    }

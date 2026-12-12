@@ -183,6 +183,11 @@ interface JobContext {
    upstreamReadings?: Map<string, UpstreamSchemaReading>;
    /** The binding check's own fresh readings (`UpstreamSchemasRequest.fresh`). */
    checkReadings?: Map<string, UpstreamSchemaReading>;
+   /**
+    * Keys of {@link upstreamReadings} whose read failed and stand on the
+    * table's last reading (`UpstreamSchemasRequest.current` omits them).
+    */
+   upstreamStale?: Set<string>;
    jobId: string;
    pw: PoolWorker;
    connections: LookupConnection<InfoConnection>;
@@ -1512,10 +1517,15 @@ export class PackageLoadPool {
          const unread = msg.tables.filter(
             (t) => !known.has(upstreamTableKey(t)),
          );
+         const failures = new Map<
+            string,
+            { transient: boolean; detail?: string }
+         >();
          const fresh =
             unread.length === 0
                ? {}
                : await read({
+                    failures,
                     tables: unread,
                     // The job's own connections, on this thread: real ones,
                     // which run SQL (the lookup's type is the compile's
@@ -1531,11 +1541,16 @@ export class PackageLoadPool {
                  });
          for (const [key, reading] of Object.entries(fresh)) {
             known.set(key, reading);
+            // A failed read answered from the table's last reading.
+            if (!msg.fresh && failures.has(key) && "columns" in reading) {
+               (ctx.upstreamStale ??= new Set()).add(key);
+            }
          }
          const readings = Object.fromEntries(
             msg.tables
                .map((t) => upstreamTableKey(t))
                .filter((key) => known.has(key))
+               .filter((key) => !(msg.current && ctx.upstreamStale?.has(key)))
                .map((key) => [key, known.get(key)!]),
          );
          reply({

@@ -128,8 +128,9 @@ import type { PackageWorkflowsWire } from "../service/skills/package_workflows";
  *
  * 18: `ConnectionMetadataRequest.defaulted`.
  *
- * 19: a version's input contracts: `LoadPackageRequest.inputs` and
- * `LoadPackageResult.inputs` (docs/inputs.md).
+ * 19: a version's input contracts: `LoadPackageRequest.inputs`,
+ * `LoadPackageResult.inputs` and `UpstreamSchemasRequest.current`
+ * (docs/inputs.md).
  */
 export const PACKAGE_LOAD_PROTOCOL_VERSION = 19;
 
@@ -803,6 +804,12 @@ export interface UpstreamSchemasRequest {
     * that fails is unknown, never the last reading (docs/inputs.md, §4).
     */
    fresh?: true;
+   /**
+    * The contract capture's read: a table whose read failed and stands on
+    * its last reading is omitted, so a capture never records an earlier
+    * reading as its baseline. The plan's reads keep the last reading.
+    */
+   current?: true;
 }
 
 export interface UpstreamSchemasResponse {
