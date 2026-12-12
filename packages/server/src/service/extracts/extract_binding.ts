@@ -52,6 +52,7 @@
  * package, so an edit's targets are the ones its compile binds.
  */
 
+import { readSqlOn, readTablesOn } from "../inputs/uncached_schema_read";
 import { mkSourceID } from "../source_identity";
 import { runBounded } from "../materialization/domain/bounded_pool";
 import {
@@ -1588,13 +1589,54 @@ export class ExtractBoundConnection implements Connection {
       schemas: Record<string, TableSourceDef>;
       errors: Record<string, string>;
    }> {
+      return this.readTableSchemas(tables, options, false);
+   }
+
+   /**
+    * The binding check's fresh read of `tables` (docs/inputs.md, §4): each
+    * path resolved as {@link fetchSchemaForTables} resolves it, then read
+    * past the schema caches of the connections it reads, without writing
+    * them.
+    */
+   async uncachedSchemaRead(tables: Record<string, string>): Promise<{
+      schemas: Record<string, TableSourceDef>;
+      errors: Record<string, string>;
+   }> {
+      return this.readTableSchemas(tables, {}, true);
+   }
+
+   /** {@link uncachedSchemaRead} for an `.sql()` source's output. */
+   async uncachedSqlRead(
+      sqlRef: SQLSchemaRequest,
+   ): Promise<
+      | { structDef: SQLSourceDef; error?: undefined }
+      | { error: string; structDef?: undefined }
+   > {
+      return this.readSqlSchema(sqlRef, {}, true);
+   }
+
+   private async readTableSchemas(
+      tables: Record<string, string>,
+      options: FetchSchemaOptions,
+      /** The binding check's read: past every schema cache. */
+      fresh: boolean,
+   ): Promise<{
+      schemas: Record<string, TableSourceDef>;
+      errors: Record<string, string>;
+   }> {
       const schemas: Record<string, TableSourceDef> = {};
       const errors: Record<string, string> = {};
       const pending: Record<string, string> = {};
       for (const [key, path] of Object.entries(tables)) {
          const target = this.targetOf(path);
          if (target) {
-            const read = await this.targetSchema(key, path, target, options);
+            const read = await this.targetSchema(
+               key,
+               path,
+               target,
+               options,
+               fresh,
+            );
             if ("error" in read) errors[key] = read.error;
             else schemas[key] = read.schema;
             continue;
@@ -1605,12 +1647,17 @@ export class ExtractBoundConnection implements Connection {
       // No destination: the managed connection reads its own tables, as it
       // would with no extract declared; only the targets fail.
       if (!this.args.destination) {
-         const own = await this.args.managed.fetchSchemaForTables(
+         const own = await readTablesOn(
+            this.args.managed,
             pending,
             options,
+            fresh,
          );
          return {
-            schemas: { ...schemas, ...own.schemas },
+            schemas: {
+               ...schemas,
+               ...(own.schemas as Record<string, TableSourceDef>),
+            },
             errors: { ...errors, ...own.errors },
          };
       }
@@ -1623,6 +1670,7 @@ export class ExtractBoundConnection implements Connection {
                published,
                destination,
                options,
+               fresh,
             );
             if ("error" in read) errors[key] = read.error;
             else schemas[key] = read.schema;
@@ -1657,11 +1705,13 @@ export class ExtractBoundConnection implements Connection {
                `${this.args.name}.table('${path}') is not a base table made only of files ${this.args.name} may read`;
             continue;
          }
-         const fetched = await destination.fetchSchemaForTables(
+         const fetched = await readTablesOn(
+            destination,
             { [key]: moved },
             options,
+            fresh,
          );
-         const schemaOf = fetched.schemas[key];
+         const schemaOf = fetched.schemas[key] as TableSourceDef | undefined;
          if (schemaOf) {
             schemas[key] = {
                ...schemaOf,
@@ -1703,6 +1753,7 @@ export class ExtractBoundConnection implements Connection {
       published: string,
       destination: Connection,
       options: FetchSchemaOptions,
+      fresh: boolean,
    ): Promise<{ schema: TableSourceDef } | { error: string }> {
       const table = published.split(".")[2];
       const facts = await this.extractFacts([table], destination);
@@ -1711,11 +1762,13 @@ export class ExtractBoundConnection implements Connection {
             error: `${published} is not a base table of the storage destination's extract schema`,
          };
       }
-      const fetched = await destination.fetchSchemaForTables(
+      const fetched = await readTablesOn(
+         destination,
          { [key]: published },
          options,
+         fresh,
       );
-      const schemaOf = fetched.schemas[key];
+      const schemaOf = fetched.schemas[key] as TableSourceDef | undefined;
       if (!schemaOf) {
          return { error: fetched.errors[key] ?? `no schema for ${published}` };
       }
@@ -1759,6 +1812,7 @@ export class ExtractBoundConnection implements Connection {
       path: string,
       target: BoundTarget,
       options: FetchSchemaOptions,
+      fresh = false,
    ): Promise<{ schema: TableSourceDef } | { error: string }> {
       if (!this.args.destination) {
          return {
@@ -1772,13 +1826,13 @@ export class ExtractBoundConnection implements Connection {
          );
          if (state?.state === "bound") {
             const d = this.args.destination;
-            const built = await destination
-               .fetchSchemaForTables(
-                  { [key]: `${d.name}.${d.schema}.${state.served.table}` },
-                  options,
-               )
-               .catch(() => undefined);
-            const schemaOf = built?.schemas[key];
+            const built = await readTablesOn(
+               destination,
+               { [key]: `${d.name}.${d.schema}.${state.served.table}` },
+               options,
+               fresh,
+            ).catch(() => undefined);
+            const schemaOf = built?.schemas[key] as TableSourceDef | undefined;
             if (schemaOf) {
                return {
                   schema: {
@@ -1927,9 +1981,23 @@ export class ExtractBoundConnection implements Connection {
       | { structDef: SQLSourceDef; error?: undefined }
       | { error: string; structDef?: undefined }
    > {
+      return this.readSqlSchema(sqlRef, options, false);
+   }
+
+   private async readSqlSchema(
+      sqlRef: SQLSchemaRequest,
+      options: FetchSchemaOptions,
+      fresh: boolean,
+   ): Promise<
+      | { structDef: SQLSourceDef; error?: undefined }
+      | { error: string; structDef?: undefined }
+   > {
       const destinationOf = this.args.destination;
       if (!destinationOf) {
-         return this.args.managed.fetchSchemaForSQLStruct(sqlRef, options);
+         return readSqlOn(this.args.managed, sqlRef, options, fresh) as Promise<
+            | { structDef: SQLSourceDef; error?: undefined }
+            | { error: string; structDef?: undefined }
+         >;
       }
       const moved = await this.moveSql(sqlRef.selectStr);
       if ("refused" in moved) return { error: moved.refused };
@@ -1943,10 +2011,12 @@ export class ExtractBoundConnection implements Connection {
             ),
          };
       }
-      const fetched = await destination.fetchSchemaForSQLStruct(
+      const fetched = (await readSqlOn(
+         destination,
          { ...sqlRef, connection: destinationOf.name, selectStr: moved.sql },
          options,
-      );
+         fresh,
+      )) as { structDef?: SQLSourceDef; error?: string };
       if (!fetched.structDef) {
          return { error: this.asWritten(fetched.error ?? "no schema") };
       }

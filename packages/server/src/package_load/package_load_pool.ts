@@ -25,6 +25,10 @@
  *   ready and idle now, with nothing queued, and never queues or spawns: a
  *   query may be waiting on it, and its caller compiles inline instead.
  */
+import {
+   hasUncachedSchemaRead,
+   uncachedReader,
+} from "../service/inputs/uncached_schema_read";
 import { trackBackgroundWork } from "../service/background_work";
 import { errorCodeOf } from "../error_code";
 import {
@@ -1985,85 +1989,6 @@ export const REFUSED_READ_RETRY: RefusedReadRetry = {
 };
 
 /**
- * A diagnostic read (the binding check's) past a connection's schema cache
- * and without writing it, so the check never moves what a later compile
- * reads: Malloy's own uncached fetches, on a connection whose cached fetch is
- * Malloy's base one. Undefined for a connection that overrides it (an
- * extract binding's), which is read as before.
- */
-function uncachedReader(conn: unknown):
-   | {
-        tables(tables: Record<string, string>): Promise<{
-           schemas: Record<string, unknown>;
-           errors: Record<string, string>;
-        }>;
-        sql(
-           sentence: unknown,
-        ): Promise<{ structDef?: unknown; error?: string }>;
-     }
-   | undefined {
-   type Base = {
-      checkSchemaCache?: unknown;
-      fetchSchemaForTables?: unknown;
-      fetchSchemaForSQLStruct?: unknown;
-      fetchTableSchema?: (name: string, path: string) => Promise<unknown>;
-      fetchSelectSchema?: (sentence: unknown) => Promise<unknown>;
-   };
-   const c = conn as Base | null;
-   if (!c || typeof c !== "object") return undefined;
-   // Malloy's BaseConnection is the prototype that defines checkSchemaCache.
-   let base: Base | null = Object.getPrototypeOf(c) as Base | null;
-   while (
-      base &&
-      !Object.prototype.hasOwnProperty.call(base, "checkSchemaCache")
-   ) {
-      base = Object.getPrototypeOf(base) as Base | null;
-   }
-   if (
-      !base ||
-      c.fetchSchemaForTables !== base.fetchSchemaForTables ||
-      c.fetchSchemaForSQLStruct !== base.fetchSchemaForSQLStruct ||
-      typeof c.fetchTableSchema !== "function" ||
-      typeof c.fetchSelectSchema !== "function"
-   ) {
-      return undefined;
-   }
-   const fetchTable = c.fetchTableSchema.bind(c);
-   const fetchSelect = c.fetchSelectSchema.bind(c);
-   const answer = (value: unknown) =>
-      typeof value === "string" ? { error: value } : { schema: value };
-   return {
-      async tables(tables) {
-         const schemas: Record<string, unknown> = {};
-         const errors: Record<string, string> = {};
-         for (const [key, path] of Object.entries(tables)) {
-            try {
-               const a = answer(await fetchTable(key, path));
-               if ("error" in a) errors[key] = a.error as string;
-               else schemas[key] = a.schema;
-            } catch (error) {
-               errors[key] =
-                  error instanceof Error ? error.message : String(error);
-            }
-         }
-         return { schemas, errors };
-      },
-      async sql(sentence) {
-         try {
-            const a = answer(await fetchSelect(sentence));
-            return "error" in a
-               ? { error: a.error as string }
-               : { structDef: a.schema };
-         } catch (error) {
-            return {
-               error: error instanceof Error ? error.message : String(error),
-            };
-         }
-      },
-   };
-}
-
-/**
  * How the binding check's (diagnostic) schema read on `conn` is made:
  * `uncached`, past its schema cache without writing it (Malloy's base
  * fetch); `cached`, from its cache with no refresh (a connection that
@@ -2075,7 +2000,7 @@ export function diagnosticReadRoute(
    conn: unknown,
    refreshing: boolean,
 ): "uncached" | "cached" | "refetch" {
-   if (uncachedReader(conn)) return "uncached";
+   if (uncachedReader(conn) || hasUncachedSchemaRead(conn)) return "uncached";
    return refreshing ? "refetch" : "cached";
 }
 
@@ -2097,6 +2022,9 @@ export async function diagnosticTableRead(
 }> {
    const uncached = uncachedReader(conn);
    if (uncached) return uncached.tables(tables);
+   // A connection that overrides the cached fetch (an extract binding's)
+   // reads fresh through its own resolution (inputs.md, decided 2026-12-12).
+   if (hasUncachedSchemaRead(conn)) return conn.uncachedSchemaRead(tables);
    notCheckedFresh(conn);
    return (conn as InfoConnection).fetchSchemaForTables(
       tables,
@@ -2112,6 +2040,7 @@ export async function diagnosticSqlRead(
 ): Promise<{ structDef?: unknown; error?: string }> {
    const uncached = uncachedReader(conn);
    if (uncached) return uncached.sql(sentence);
+   if (hasUncachedSchemaRead(conn)) return conn.uncachedSqlRead(sentence);
    notCheckedFresh(conn);
    return (conn as InfoConnection).fetchSchemaForSQLStruct(
       sentence,

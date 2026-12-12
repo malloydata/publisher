@@ -3634,6 +3634,20 @@ export class Environment {
                ? (packageName, tx) =>
                     hooks.purgeWithPackageRow!(packageName, tx)
                : undefined,
+            loadedContractLocationOf: (loaded) =>
+               loaded.getLoadedContractLocation(),
+            keepCommittedContract: (
+               packageName,
+               version,
+               loaded,
+               contractLocation,
+            ) =>
+               this.keepVersionContract(
+                  packageName,
+                  version,
+                  loaded,
+                  contractLocation,
+               ),
             discardVersionContract: async (packageName, versionId) => {
                const store = this.contractStore;
                if (!store) return;
@@ -3910,11 +3924,14 @@ export class Environment {
          );
          return resident.inputsAnswer();
       }
+      // A stored contract that cannot be read is no contract: its capture
+      // load is how it is captured again.
+      const storedReadable =
+         Boolean(stored?.contract) && decodesAsContract(stored!.contract!);
       const hasContract =
          Boolean(stored?.contractLocation) ||
          (!version.hostOwned &&
-            (Boolean(stored?.contract) ||
-               resident?.getInputContract() !== undefined));
+            (storedReadable || resident?.getInputContract() !== undefined));
       if (hasContract) {
          throw new BadRequestError(
             `Version ${versionId} of package ${packageName} already has a contract; strict=true reloads only a version with none.`,
@@ -3944,6 +3961,15 @@ export class Environment {
          );
          return served.inputsAnswer();
       }
+      // A second full compile of the version beside the copy it serves:
+      // admitted as any load is, so memory pressure answers 503 (docs/
+      // inputs.md, decided 2026-12-12). It queues for a package-load worker
+      // like every load.
+      this.assertCanAdmitNewPackage(
+         packageName,
+         "capture a version's input contract",
+         false,
+      );
       const capture = await Package.create(
          this.environmentName,
          packageName,
@@ -4016,7 +4042,14 @@ export class Environment {
       const read = await this.storedContractOf(packageName, version.versionId);
       // A store that could not be read is not a version with no contract:
       // compile live, and capture nothing that would replace its contract.
-      if (read === "unread") return { load: { capture: false } };
+      if (read === "unread") {
+         return {
+            load: {
+               capture: false,
+               unreadable: "the server's store could not be read",
+            },
+         };
+      }
       const stored = read;
       // A recorded location is read only for the content it was recorded
       // for (a publish refused after its load leaves one behind).
@@ -4046,7 +4079,13 @@ export class Environment {
                   code: errorCodeOf(error),
                },
             );
-            return { load: { capture: false } };
+            return {
+               load: {
+                  capture: false,
+                  unreadable:
+                     "the location its host recorded could not be read",
+               },
+            };
          }
       }
       if (
@@ -4059,14 +4098,25 @@ export class Environment {
                load: { contract: decodeContract(JSON.parse(stored.contract)) },
             };
          } catch (error) {
+            // Never captured again on its own: a capture now would adopt
+            // whatever changed since as the version's baseline (inputs.md,
+            // decided 2026-12-12). It compiles live and says so; a reload
+            // with strict=true captures it again.
             logger.warn(
-               "A version's stored contract is unreadable; it is captured again",
+               "A version's stored contract is unreadable; it compiles live, unchecked",
                {
                   packageName,
                   versionId: version.versionId,
                   error: errMessage(error),
                },
             );
+            return {
+               load: {
+                  capture: false,
+                  unreadable:
+                     "the contract this server stored could not be read",
+               },
+            };
          }
       }
       return { load: { capture: !version.hostOwned } };
@@ -4227,6 +4277,7 @@ export class Environment {
                inputs: inputs.load,
             },
          );
+         loaded.setLoadedContractLocation(inputs.location);
          // Only a location this request named: one read from the store is
          // already recorded, and writing it back could undo a newer one.
          await this.keepVersionContract(
@@ -8126,4 +8177,14 @@ function callerVisibleFindings(
             : {}),
       })),
    };
+}
+
+/** Whether `stored` (a stored contract's JSON) reads as a contract. */
+function decodesAsContract(stored: string): boolean {
+   try {
+      decodeContract(JSON.parse(stored));
+      return true;
+   } catch {
+      return false;
+   }
 }

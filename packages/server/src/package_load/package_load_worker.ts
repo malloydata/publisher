@@ -175,6 +175,7 @@ import { PACKAGE_LOAD_PROTOCOL_VERSION } from "./protocol";
 import {
    ColumnReads,
    inputKey,
+   readKey,
    type ColumnReadOptions,
 } from "../service/governance/ir/column_reads";
 import {
@@ -191,6 +192,7 @@ const DEFAULT_CONTRACT_LARGE_COLUMNS = 5000;
 import {
    checkDeclaredPrecision,
    checkInferred,
+   checkIncomplete,
    contractLarge,
    declaredDrafts,
    type FindingDraft,
@@ -2145,7 +2147,38 @@ async function loadPackage(
    };
 }
 
-/** What the binding check read of a contract's inputs, by the input's {@link inputKey}. */
+/** What {@link beforeDeadline} answers for a promise still pending at its deadline. */
+const LATE: unique symbol = Symbol("late");
+
+/**
+ * `promise`'s value, or {@link LATE} when it has not settled by `deadline`
+ * (a `performance.now()` instant). The promise is left to settle on its own;
+ * its late value is not read.
+ */
+async function beforeDeadline<T>(
+   promise: Promise<T>,
+   deadline: number,
+): Promise<T | typeof LATE> {
+   const left = deadline - performance.now();
+   if (left <= 0) {
+      promise.catch(() => undefined);
+      return LATE;
+   }
+   let timer: ReturnType<typeof setTimeout> | undefined;
+   try {
+      return await Promise.race([
+         promise,
+         new Promise<typeof LATE>((resolve) => {
+            timer = setTimeout(() => resolve(LATE), left);
+         }),
+      ]);
+   } finally {
+      if (timer) clearTimeout(timer);
+      promise.catch(() => undefined);
+   }
+}
+
+/** What the binding check read of a contract's inputs, by the input's {@link readKey}. */
 type LiveInputs = Map<string, LiveRelation>;
 
 /**
@@ -2175,7 +2208,7 @@ async function readLiveInputs(
    /** The tables to read, by connection: input key -> compiled bound path. */
    const tables = new Map<string, Map<string, string>>();
    for (const input of contract.inputs) {
-      const key = inputKey(input.connectionName, input.handle);
+      const key = readKey(input.connectionName, input.kind, input.handle);
       const read = jobInputs.reads.inputs.get(key);
       if (!read || read.kind !== input.kind) continue;
       if (read.kind === "sql") {
@@ -2189,15 +2222,20 @@ async function readLiveInputs(
          }
          try {
             const proxy = await proxyOf(read.connectionName);
-            const answer = await proxy.fetchLiveSql({
-               connection: read.connectionName,
-               selectStr: read.selectStr,
-            } as SQLSourceRequest);
+            const answer = await beforeDeadline(
+               proxy.fetchLiveSql({
+                  connection: read.connectionName,
+                  selectStr: read.selectStr,
+               } as SQLSourceRequest),
+               softDeadline,
+            );
             live.set(
                key,
-               answer.structDef
-                  ? { schema: answer.structDef }
-                  : { error: answer.error ?? "no schema" },
+               answer === LATE
+                  ? { incomplete: ["structure"] }
+                  : answer.structDef
+                    ? { schema: answer.structDef }
+                    : { error: answer.error ?? "no schema" },
             );
          } catch (error) {
             live.set(key, { error: errMessage(error) });
@@ -2240,11 +2278,22 @@ async function readLiveInputs(
          // the connection's schema cache without writing it, or, on a
          // connection that overrides the cached fetch, from that cache with
          // no refresh, so it never changes what a later compile reads.
-         const read = await proxy.fetchLiveTables(
-            Object.fromEntries(
-               unread.map(([, path]) => [`${connectionName}:${path}`, path]),
+         const read = await beforeDeadline(
+            proxy.fetchLiveTables(
+               Object.fromEntries(
+                  unread.map(([, path]) => [`${connectionName}:${path}`, path]),
+               ),
             ),
+            softDeadline,
          );
+         // Not read by the load's deadline: what the table holds is unknown,
+         // never taken as unchanged (inputs.md, decided 2026-12-12).
+         if (read === LATE) {
+            for (const [key] of unread) {
+               live.set(key, { incomplete: ["structure"] });
+            }
+            continue;
+         }
          for (const [key, path] of unread) {
             const k = `${connectionName}:${path}`;
             live.set(key, {
@@ -2263,23 +2312,41 @@ async function readLiveInputs(
       [...byKey].map(([key, path]) => ({ key, connectionName, table: path })),
    );
    // Past the load's soft deadline the check stands on Malloy's types: the
-   // native-type read is skipped, as a capture's is.
-   if (reads.length > 0 && performance.now() < softDeadline) {
-      const readings = await callMain<UpstreamSchemasResponse>((requestId) => {
-         const req: UpstreamSchemasRequest = {
-            type: "upstream-schemas",
-            requestId,
-            jobId: job.requestId,
-            tables: reads.map(({ connectionName, table }) => ({
-               connectionName,
-               table,
-            })),
-            fresh: true,
-         };
-         port.postMessage(req);
-      })
-         .then((r) => r.readings)
-         .catch(() => ({}) as UpstreamSchemaReadings);
+   // native-type read is skipped, as a capture's is, and each table it would
+   // have read is marked incomplete.
+   const markNativeUnread = (keys: Iterable<string>) => {
+      for (const key of keys) {
+         const relation = live.get(key);
+         if (relation?.schema !== undefined && !relation.nativeTypes) {
+            relation.incomplete = [...(relation.incomplete ?? []), "native"];
+         }
+      }
+   };
+   if (reads.length > 0 && performance.now() >= softDeadline) {
+      markNativeUnread(reads.map((r) => r.key));
+   } else if (reads.length > 0) {
+      const readings = await beforeDeadline(
+         callMain<UpstreamSchemasResponse>((requestId) => {
+            const req: UpstreamSchemasRequest = {
+               type: "upstream-schemas",
+               requestId,
+               jobId: job.requestId,
+               tables: reads.map(({ connectionName, table }) => ({
+                  connectionName,
+                  table,
+               })),
+               fresh: true,
+            };
+            port.postMessage(req);
+         })
+            .then((r) => r.readings)
+            .catch(() => ({}) as UpstreamSchemaReadings),
+         softDeadline,
+      );
+      if (readings === LATE) {
+         markNativeUnread(reads.map((r) => r.key));
+         return live;
+      }
       for (const { key, connectionName, table } of reads) {
          const relation = live.get(key);
          const reading = (
@@ -2324,18 +2391,25 @@ async function checkInputs(
       );
       const sourcesOf = (input: InputContract): string[] => {
          const read = jobInputs.reads.inputs.get(
-            inputKey(input.connectionName, input.handle),
+            readKey(input.connectionName, input.kind, input.handle),
          );
          return read ? [...read.sources].sort() : [];
       };
       const findings: FindingDraft[] = [];
       const declared: InputContract[] = [];
       for (const input of contract.inputs) {
-         const key = inputKey(input.connectionName, input.handle);
+         const key = readKey(input.connectionName, input.kind, input.handle);
          // Only what a compiled model reads is checked.
          if (!live.has(key)) continue;
          const sources = sourcesOf(input);
          const relation = live.get(key) ?? {};
+         if (relation.incomplete?.length) {
+            findings.push(
+               ...checkIncomplete(input, relation.incomplete, sources),
+            );
+            // Its columns were not read: nothing to compare.
+            if (relation.incomplete.includes("structure")) continue;
+         }
          if (input.origin === "declared") {
             declared.push(input);
             findings.push(...checkDeclaredPrecision(input, relation, sources));
@@ -2343,7 +2417,9 @@ async function checkInputs(
          }
          findings.push(...checkInferred(input, relation, sources));
       }
-      findings.push(...(await checkDeclared(job, declared, sourcesOf)));
+      findings.push(
+         ...(await checkDeclared(job, declared, sourcesOf, softDeadline)),
+      );
       const large = contractLarge(
          contract,
          job.inputs?.contractLargeColumns ?? DEFAULT_CONTRACT_LARGE_COLUMNS,
@@ -2380,6 +2456,7 @@ async function checkDeclared(
    job: LoadPackageRequest,
    declared: readonly InputContract[],
    sourcesOf: (input: InputContract) => string[],
+   softDeadline: number,
 ): Promise<FindingDraft[]> {
    const checkFile = job.inputs?.checkFile;
    if (declared.length === 0 || !checkFile) return [];
@@ -2427,7 +2504,17 @@ async function checkDeclared(
    });
    let problems: { code?: string; message: string; line?: number }[] = [];
    try {
-      const model = await runtime.loadModel(url).getModel();
+      const model = await beforeDeadline(
+         runtime.loadModel(url).getModel(),
+         softDeadline,
+      );
+      // Not compiled by the load's deadline: each declared input it would
+      // have checked is incomplete, never taken as unchanged.
+      if (model === LATE) {
+         return [...sourceLine.values()].flatMap((input) =>
+            checkIncomplete(input, ["structure"], sourcesOf(input)),
+         );
+      }
       problems = model.problems
          .filter((p) => p.severity === "error")
          .map((p) => ({

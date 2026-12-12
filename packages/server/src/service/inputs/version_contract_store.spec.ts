@@ -84,6 +84,19 @@ async function version(env: Environment, versionId: string): Promise<Package> {
    });
 }
 
+/** A `versions` row for `versionId` holding `contentHash`, as a publish's commit writes one. */
+async function versionRow(
+   versionId: string,
+   contentHash: string,
+): Promise<void> {
+   const now = new Date().toISOString();
+   await db.run(
+      `INSERT INTO versions (version_id, environment_id, package_name, dir_name, content_hash, archive_status, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, 'active', CAST(? AS TIMESTAMP), CAST(? AS TIMESTAMP))`,
+      [versionId, ENV_ID, PKG, versionId, contentHash, now, now],
+   );
+}
+
 beforeEach(async () => {
    ({ root, envPath, db, repo } = await openTempStorage("version-contracts-", {
       id: ENV_ID,
@@ -128,12 +141,13 @@ describe("a version's input contract, standalone", () => {
          ...JSON.parse(row.contract!),
          capturedAt: "2001-01-01T00:00:00.000Z",
       };
-      await store.putCapturedVersionContract(ENV_ID, PKG, "1.0.0", {
-         contentHash: "other-content",
-         contract: JSON.stringify(marked),
-         contractsMalloy: "",
-         capturedAt: marked.capturedAt,
-      });
+      // A row left for other content (a version deleted and published
+      // again under its id): written past the store's version check.
+      await db.run(
+         `UPDATE version_contracts SET content_hash = 'other-content', contract = ?, captured_at = CAST(? AS TIMESTAMP)
+          WHERE environment_id = ? AND package_name = ? AND version_id = ?`,
+         [JSON.stringify(marked), marked.capturedAt, ENV_ID, PKG, "1.0.0"],
+      );
       const restarted = await version(await newEnvironment(), "1.0.0");
       expect(restarted.capturedInputContract()).toBe(true);
       expect(restarted.getInputContract()?.capturedAt).not.toBe(
@@ -183,6 +197,7 @@ describe("a version's input contract, standalone", () => {
    });
 
    it("forgets a recorded location when a capture is stored for other content", async () => {
+      await versionRow("9.0.0", "content-a");
       await store.setVersionContractLocation(
          ENV_ID,
          PKG,
@@ -203,6 +218,11 @@ describe("a version's input contract, standalone", () => {
          (await store.getVersionContract(ENV_ID, PKG, "9.0.0"))
             ?.contractLocation,
       ).toBe("/hosted/c.json");
+      // The version deleted and published again, as other content.
+      await db.run(
+         "UPDATE versions SET content_hash = 'content-b' WHERE environment_id = ? AND package_name = ? AND version_id = ?",
+         [ENV_ID, PKG, "9.0.0"],
+      );
       await store.putCapturedVersionContract(ENV_ID, PKG, "9.0.0", {
          ...captured,
          contentHash: "content-b",
@@ -210,6 +230,41 @@ describe("a version's input contract, standalone", () => {
       const row = await store.getVersionContract(ENV_ID, PKG, "9.0.0");
       expect(row?.contentHash).toBe("content-b");
       expect(row?.contractLocation).toBeNull();
+   });
+
+   it("is never written for a version with no row, or for content its row does not hold (a load a delete overtook)", async () => {
+      const captured = {
+         contract: "{}",
+         contractsMalloy: "",
+         capturedAt: "2026-01-01T00:00:00.000Z",
+      };
+      // No row: the version was deleted while its load ran.
+      await store.putCapturedVersionContract(ENV_ID, PKG, "7.0.0", {
+         ...captured,
+         contentHash: "content-a",
+      });
+      await store.setVersionContractLocation(
+         ENV_ID,
+         PKG,
+         "7.0.0",
+         "/hosted/c.json",
+         "content-a",
+      );
+      expect(await store.getVersionContract(ENV_ID, PKG, "7.0.0")).toBeNull();
+      // A row for other content: published again under the same id.
+      await versionRow("7.0.0", "content-b");
+      await store.putCapturedVersionContract(ENV_ID, PKG, "7.0.0", {
+         ...captured,
+         contentHash: "content-a",
+      });
+      expect(await store.getVersionContract(ENV_ID, PKG, "7.0.0")).toBeNull();
+      await store.putCapturedVersionContract(ENV_ID, PKG, "7.0.0", {
+         ...captured,
+         contentHash: "content-b",
+      });
+      expect(
+         (await store.getVersionContract(ENV_ID, PKG, "7.0.0"))?.contentHash,
+      ).toBe("content-b");
    });
 
    it("is kept by a strict capture when its first write was lost, and refused once kept", async () => {

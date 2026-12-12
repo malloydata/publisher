@@ -3,6 +3,7 @@
 
 import { settings } from "../settings";
 import {
+   contractUnreadable,
    finishFinding,
    inputCheckMode,
    type LoadFinding,
@@ -742,8 +743,10 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
    private inputs: LoadInputsResult | undefined;
    /** Whether this load captured {@link inputs}' contract, rather than being handed it. */
    private capturedContract = false;
-   /** The binding check's findings at this load; reported only (observe mode). */
+   /** The binding check's findings at this load. */
    private inputFindings: LoadFinding[] = [];
+   /** The `contractLocation` this load read its contract from, if any. */
+   private loadedContractLocation: string | undefined;
    /**
     * The package's materialization state: build plan, eligibility, bound
     * manifest, serve routing and persistence-policy findings.
@@ -2236,6 +2239,21 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
             detectedAt,
          ),
       );
+      // A contract that could not be read (docs/inputs.md, decided
+      // 2026-12-12): the version compiles live and nothing is checked.
+      if (inputs?.unreadable !== undefined) {
+         pkg.inputFindings.push(
+            finishFinding(
+               contractUnreadable(inputs.unreadable),
+               {
+                  environment: environmentName,
+                  package: packageName,
+                  versionId,
+               },
+               detectedAt,
+            ),
+         );
+      }
       if (pkg.inputFindings.length > 0) {
          logger.warn("A published version's inputs do not match its contract", {
             packageName,
@@ -2430,6 +2448,15 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
    /** The binding check's findings at this load (docs/inputs.md, §4); reported only. */
    public getInputFindings(): readonly LoadFinding[] {
       return this.inputFindings;
+   }
+
+   /** The `contractLocation` this copy compiled against, if it read one. */
+   public getLoadedContractLocation(): string | undefined {
+      return this.loadedContractLocation;
+   }
+
+   public setLoadedContractLocation(location: string | undefined): void {
+      this.loadedContractLocation = location;
    }
 
    /** Whether this load captured its contract (a strict load), rather than being handed one. */

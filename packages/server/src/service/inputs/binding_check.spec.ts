@@ -16,6 +16,7 @@ import {
 } from "../../test_helpers/temp_package";
 import {
    checkDeclaredPrecision,
+   checkIncomplete,
    checkInferred,
    declaredDrafts,
    INPUT_CHECK_MODE,
@@ -373,6 +374,70 @@ describe("the binding check's rules", () => {
    });
 });
 
+describe("a contract captured on DuckDB 1.x, checked on 2.0", () => {
+   // DuckDB 2.0 reports an untyped NULL column as "NULL" where 1.x reported
+   // INTEGER; read as 1.x's, so an upgrade refuses no source.
+   it("reads 2.0's \"NULL\" as 1.x's INTEGER, alone, in an array and in a struct", () => {
+      expect(nativeChange("INTEGER", '"NULL"')).toBe("same");
+      expect(nativeChange('"NULL"', "INTEGER")).toBe("same");
+      expect(nativeChange("INTEGER[]", '"NULL"[]')).toBe("same");
+      expect(nativeChange("STRUCT(x INTEGER)", 'STRUCT(x "NULL")')).toBe(
+         "same",
+      );
+      expect(nativeChange("VARCHAR", '"NULL"')).toBe("changed");
+   });
+
+   it('finds nothing for a column 1.x captured as an integer that 2.0 reports as sql native "NULL"', () => {
+      const input = {
+         connectionName: "duckdb",
+         handle: "sql:s",
+         kind: "sql" as const,
+         origin: "inferred" as const,
+         columns: [
+            {
+               name: "n",
+               type: "number",
+               numberKind: "integer" as const,
+               nativeType: "INTEGER",
+            },
+         ],
+         wholeRelation: true as const,
+         schema: {
+            fields: [{ name: "n", type: "number", numberType: "integer" }],
+         },
+      };
+      const live = {
+         schema: {
+            fields: [{ name: "n", type: "sql native", rawType: '"NULL"' }],
+         },
+      };
+      expect(checkInferred(input, live, ["s"])).toEqual([]);
+      const changed = {
+         schema: { fields: [{ name: "n", type: "string" }] },
+      };
+      expect(checkInferred(input, changed, ["s"]).map((f) => f.code)).toEqual([
+         "load-type-field-mismatch",
+      ]);
+   });
+});
+
+describe("a check that could not read all of an input", () => {
+   it("warns load-check-incomplete, naming what it did not read, and refuses nothing", () => {
+      const input = {
+         connectionName: "duckdb",
+         handle: "orders",
+         kind: "table" as const,
+         origin: "inferred" as const,
+         columns: [],
+      };
+      const [finding] = checkIncomplete(input, ["native"], ["orders"]);
+      expect(finding.code).toBe("load-check-incomplete");
+      expect(finding.severity).toBe("warn");
+      expect(finding.why).toContain("its native types");
+      expect(finding.detail?.virtualName).toBe("orders");
+   });
+});
+
 describe("a capture the contract decoder would refuse", () => {
    /** A `.sql()` source whose one column nests `depth` records deep. */
    async function loadNested(depth: number): Promise<Package> {
@@ -398,9 +463,13 @@ describe("a capture the contract decoder would refuse", () => {
       }
    }
 
-   it("is no capture, and the load stands (a leaf 33 records deep)", async () => {
-      expect((await loadNested(32)).getInputContract()).toBeDefined();
-      expect((await loadNested(33)).getInputContract()).toBeUndefined();
+   it("is left out of the capture, and the load stands (a leaf 33 records deep)", async () => {
+      expect((await loadNested(32)).getInputContract()?.inputs.length).toBe(1);
+      // The input a stored contract could not hold is left out, and compiles
+      // live, rather than make the whole contract unreadable.
+      expect(
+         (await loadNested(33)).getInputContract()?.inputs.length ?? 0,
+      ).toBe(0);
    });
 });
 

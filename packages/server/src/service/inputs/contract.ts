@@ -26,6 +26,7 @@ import {
    columnShape,
    declaredFieldsRefusal,
    defShape,
+   rawTypeRefusal,
    schemaRefusal,
 } from "./schema_shape";
 import type { InputKind, InputRead } from "../governance/ir/column_reads";
@@ -109,11 +110,17 @@ export function contractColumnOf(
    if (typeof field.name !== "string" || typeof field.type !== "string") {
       return undefined;
    }
-   const native =
+   const said =
       nativeType ??
       (field.type === "sql native" && typeof field.rawType === "string"
          ? field.rawType
          : undefined);
+   // A native type that does not read as a type name is not kept: a stored
+   // one is refused when the contract is read (rawTypeRefusal).
+   const native =
+      said !== undefined && rawTypeRefusal(said) === undefined
+         ? said
+         : undefined;
    return {
       name: field.name,
       type: field.type,
@@ -208,6 +215,16 @@ export function buildContract(
             ? captured.table(read.connectionName, read.handle)
             : captured.sql(read.connectionName, read.handle.slice(4));
       if (schema === undefined) continue;
+      // A schema a stored contract could not hold (a raw type that does not
+      // read as a type name) is left out: that input compiles live, as one
+      // with no contract does, rather than make the contract unreadable.
+      const shaped = defShape(
+         schema,
+         read.kind === "sql" ? "sql_select" : "table",
+      );
+      if (schemaRefusal(shaped, read.kind === "sql" ? "sql_select" : "table")) {
+         continue;
+      }
       const whole = read.columns === "all";
       const physical = fieldsOf(schema).filter(
          (f) => f.e === undefined && typeof f.name === "string",
@@ -250,7 +267,7 @@ export function buildContract(
          ...(whole ? { wholeRelation: true as const } : {}),
          // Only what a connection answers a schema with: the compile's own
          // annotations of the object (its location) are not kept.
-         schema: defShape(schema, read.kind === "sql" ? "sql_select" : "table"),
+         schema: shaped,
          ...(read.selectStr !== undefined ? { selectStr: read.selectStr } : {}),
       });
    }
@@ -483,7 +500,7 @@ export function decodeContract(raw: unknown): VersionContract {
                typeof c.name === "string" &&
                typeof c.type === "string" &&
                (c.nativeType === undefined ||
-                  typeof c.nativeType === "string") &&
+                  rawTypeRefusal(c.nativeType) === undefined) &&
                (c.numberKind === undefined || isNumberKind(c.numberKind)),
          )
       ) {
@@ -599,6 +616,12 @@ export interface PackageLoadInputs {
    contract?: VersionContract;
    /** False: capture none (a host's version with no contract). */
    capture?: boolean;
+   /**
+    * Why the version's contract could not be read (a recorded location, a
+    * stored contract, the store itself): the load compiles live, checks
+    * nothing, captures none, and reports `load-contract-unreadable`.
+    */
+   unreadable?: string;
 }
 
 /**

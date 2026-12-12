@@ -157,6 +157,19 @@ export interface VersionHost<P> {
     * does. Runs in the background; must not throw.
     */
    onVersionDeleted?(packageName: string, versionId: string): void;
+   /**
+    * Keep what a publish's load settled about the version's contract (the
+    * location the publish named, or the contract it captured), once its row
+    * exists: a contract is written only for a version that has a row.
+    */
+   keepCommittedContract?(
+      packageName: string,
+      version: { versionId: string; contentHash: string },
+      loaded: P,
+      contractLocation: string | undefined,
+   ): Promise<void>;
+   /** The contract location `loaded` compiled against, if it read one. */
+   loadedContractLocationOf?(loaded: P): string | undefined;
    /** Forget the contract a publish refused after its load recorded. */
    discardVersionContract?(
       packageName: string,
@@ -824,6 +837,12 @@ export class VersionService<P = unknown> {
             throw err;
          }
 
+         await host.keepCommittedContract?.(
+            packageName,
+            { versionId, contentHash: staged.contentHash },
+            loaded,
+            options.contractLocation,
+         );
          this.adopt(packageName, versionId, loaded);
          if (committed.promoted) this.latestSeen.set(packageName, versionId);
          if (held) {
@@ -1527,6 +1546,16 @@ export class VersionService<P = unknown> {
                refuseOnFailure: true,
             });
          }
+         // A copy already loaded compiled against the contract location it
+         // loaded with; one this bind names in its place reaches it only by
+         // a load, so the copy leaves the cache and the next read loads it.
+         if (
+            resident !== undefined &&
+            contractLocation !== undefined &&
+            host.loadedContractLocationOf?.(resident) !== contractLocation
+         ) {
+            this.cache.evict(packageName, versionId);
+         }
          return loaded;
       } catch (error) {
          // Nothing was bound: the row goes back, so it never names a
@@ -1555,7 +1584,19 @@ export class VersionService<P = unknown> {
          // that joined the load, or read it since), so it is not evicted
          // from under their queries: it is bound, in place, to what the row
          // names again, as a load of that row binds it.
-         if (resident === undefined && loaded !== undefined) {
+         //
+         // Unless this request also named a contract location: that copy
+         // compiled against the location just put back, so it leaves the
+         // cache (its connections drain before release) and the next read
+         // loads against the restored one (docs/inputs.md, decided
+         // 2026-12-12).
+         if (
+            resident === undefined &&
+            loaded !== undefined &&
+            restoreContractLocation !== undefined
+         ) {
+            this.cache.evict(packageName, versionId);
+         } else if (resident === undefined && loaded !== undefined) {
             await host
                .bindVersionManifest(loaded, current.manifestPath, {
                   withoutFetch: true,

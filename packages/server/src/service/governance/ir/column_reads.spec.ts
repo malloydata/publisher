@@ -16,7 +16,7 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import { extractCheckedModel } from "../../model_load_checks";
-import { ColumnReads, inputKey, type ColumnReadOptions } from "./column_reads";
+import { ColumnReads, readKey, type ColumnReadOptions } from "./column_reads";
 import { modelDefOf } from "./compiled_model";
 import { testFileURL } from "../../../test_helpers/test_file_url";
 
@@ -299,7 +299,7 @@ source: v is lake.virtual('shop.orders')::OrdersT`,
          .getModel();
       const reads = new ColumnReads();
       reads.addModel(modelDefOf(compiled), { surface: "all" });
-      const read = reads.inputs.get(inputKey("lake", "shop.orders"));
+      const read = reads.inputs.get(readKey("lake", "virtual", "shop.orders"));
       expect(read?.kind).toBe("virtual");
       expect([...(read?.columns as Set<string>)].sort()).toEqual([
          "amount",
@@ -369,6 +369,31 @@ source: o is lake.table('orders') include { public: id; internal: amount; privat
       });
    });
 
+   it("keeps a table() read and a virtual() read of one handle as two inputs, each with its own contract", async () => {
+      const text = `##! experimental.virtual_source
+type: T is { id :: number }
+source: t is lake.table('orders')
+source: v is lake.virtual('orders')::T`;
+      const runtime = new Runtime({
+         urlReader: new InMemoryURLReader(new Map([[`${ROOT}m.malloy`, text]])),
+         connections,
+      });
+      const compiled = await runtime
+         .loadModel(new URL(`${ROOT}m.malloy`))
+         .getModel();
+      const reads = new ColumnReads();
+      reads.addModel(modelDefOf(compiled), { surface: "all" });
+      const table = reads.inputs.get(readKey("lake", "table", "orders"));
+      const virtual = reads.inputs.get(readKey("lake", "virtual", "orders"));
+      // Keyed by handle alone, the second read joined the first: its
+      // declared fields were lost and its contract was never checked.
+      expect([...(table?.sources ?? [])]).toEqual(["t"]);
+      expect([...(virtual?.sources ?? [])]).toEqual(["v"]);
+      expect(
+         (virtual?.declaredFields as { name: string }[]).map((f) => f.name),
+      ).toEqual(["id"]);
+   });
+
    it("keeps every field any declaration of a virtual() handle declares", async () => {
       const declare = (fields: string) => `##! experimental.virtual_source
 type: T is { ${fields} }
@@ -389,7 +414,7 @@ source: v is lake.virtual('shop.orders')::T`;
             .getModel();
          reads.addModel(modelDefOf(compiled), { surface: "all" });
       }
-      const read = reads.inputs.get(inputKey("lake", "shop.orders"));
+      const read = reads.inputs.get(readKey("lake", "virtual", "shop.orders"));
       expect(
          (read?.declaredFields as { name: string }[]).map((f) => f.name),
       ).toEqual(["id", "amount"]);

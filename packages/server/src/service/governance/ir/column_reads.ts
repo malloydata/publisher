@@ -130,8 +130,23 @@ export function inputKey(connectionName: string, handle: string): string {
 }
 
 /**
+ * The key of one read in {@link ColumnReads.inputs}: per connection, kind
+ * and handle, so a `conn.table('t')` and a `conn.virtual('t')::T` of the same
+ * handle are two inputs, each held to its own contract (inputs.md, decided
+ * 2026-12-12). They still name one relation, so a refusal is per handle
+ * ({@link inputKey}).
+ */
+export function readKey(
+   connectionName: string,
+   kind: InputKind,
+   handle: string,
+): string {
+   return JSON.stringify([connectionName, kind, handle]);
+}
+
+/**
  * Accumulates the column reads of one or more compiled models into one map,
- * keyed by {@link inputKey}.
+ * keyed by {@link readKey}.
  */
 export class ColumnReads {
    readonly inputs = new Map<string, InputRead>();
@@ -210,7 +225,7 @@ export class ColumnReads {
          default:
             return undefined;
       }
-      const key = inputKey(connectionName, handle);
+      const key = readKey(connectionName, kind, handle);
       let read = this.inputs.get(key);
       if (!read) {
          read = {

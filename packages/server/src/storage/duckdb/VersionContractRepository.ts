@@ -6,6 +6,18 @@ import type { StoredVersionContract } from "../DatabaseInterface";
 
 const KEY = "environment_id = ? AND package_name = ? AND version_id = ?";
 
+/**
+ * Written only while the version's row exists, for the content it holds: a
+ * load a delete overtook never writes a deleted version's contract back
+ * (docs/inputs.md, decided 2026-12-12). In the statement that writes, so a
+ * delete's transaction and a late write serialize in the store.
+ */
+const VERSION_EXISTS = `EXISTS (
+   SELECT 1 FROM versions v
+   WHERE v.environment_id = ? AND v.package_name = ? AND v.version_id = ?
+      AND (CAST(? AS VARCHAR) IS NULL OR v.content_hash = ?)
+)`;
+
 interface Row {
    content_hash: string | null;
    contract: string | null;
@@ -58,7 +70,7 @@ export class VersionContractRepository {
       const now = new Date().toISOString();
       await this.db.run(
          `INSERT INTO version_contracts (environment_id, package_name, version_id, content_hash, contract, contracts_malloy, captured_at, updated_at)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+          SELECT ?, ?, ?, ?, ?, ?, CAST(? AS TIMESTAMP), CAST(? AS TIMESTAMP) WHERE ${VERSION_EXISTS}
           ON CONFLICT (environment_id, package_name, version_id) DO UPDATE SET
              content_hash = excluded.content_hash,
              -- A location is tied to the content it was recorded for: a
@@ -80,6 +92,11 @@ export class VersionContractRepository {
             captured.contractsMalloy,
             captured.capturedAt,
             now,
+            environmentId,
+            packageName,
+            versionId,
+            captured.contentHash,
+            captured.contentHash,
          ],
       );
    }
@@ -95,12 +112,24 @@ export class VersionContractRepository {
       const now = new Date().toISOString();
       await this.db.run(
          `INSERT INTO version_contracts (environment_id, package_name, version_id, content_hash, contract_location, updated_at)
-          VALUES (?, ?, ?, ?, ?, ?)
+          SELECT ?, ?, ?, ?, ?, CAST(? AS TIMESTAMP) WHERE ${VERSION_EXISTS}
           ON CONFLICT (environment_id, package_name, version_id) DO UPDATE SET
              content_hash = coalesce(excluded.content_hash, version_contracts.content_hash),
              contract_location = excluded.contract_location,
              updated_at = excluded.updated_at`,
-         [environmentId, packageName, versionId, contentHash, location, now],
+         [
+            environmentId,
+            packageName,
+            versionId,
+            contentHash,
+            location,
+            now,
+            environmentId,
+            packageName,
+            versionId,
+            contentHash,
+            contentHash,
+         ],
       );
    }
 

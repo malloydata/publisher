@@ -68,6 +68,12 @@ export interface LiveRelation {
    error?: string;
    /** A column's native type, by lower-cased name, when the catalog was read. */
    nativeTypes?: ReadonlyMap<string, string>;
+   /**
+    * What the check could not read by the load's deadline: the relation's
+    * structure, or its columns' native types. What was not read is unknown,
+    * never taken as unchanged ({@link checkIncomplete}).
+    */
+   incomplete?: ("structure" | "native")[];
 }
 
 function normalizeNative(t: string): string {
@@ -100,10 +106,48 @@ export function nativeChange(
    from: string,
    to: string,
 ): "same" | "widened" | "changed" {
+   from = withNullAsInteger(from);
+   to = withNullAsInteger(to);
    if (spelledType(from, undefined) === spelledType(to, undefined)) {
       return "same";
    }
    return losslessWidening(from, to) ? "widened" : "changed";
+}
+
+/**
+ * `t` with DuckDB 2.0's spelling of an untyped `NULL` column, `"NULL"`
+ * (alone, in an array or a struct), read as the `INTEGER` DuckDB 1.x
+ * reported for it, as an extract's describe reads it (`NARROWED_TYPES`), so
+ * a contract captured on one release holds on the other.
+ */
+export function withNullAsInteger(t: string): string {
+   const bare = t.trim();
+   if (bare === "NULL" || bare === '"NULL"') return "INTEGER";
+   return t.replace(/"NULL"/g, "INTEGER");
+}
+
+/**
+ * `column` as a contract column of DuckDB 1.x's reading: an untyped `NULL`
+ * column DuckDB 2.0 reports as `sql native` `"NULL"` is an `integer` number,
+ * as 1.x reported it (see {@link withNullAsInteger}).
+ */
+export function withNullColumnAsInteger(
+   column: ContractColumn,
+): ContractColumn {
+   if (
+      column.type === "sql native" &&
+      column.nativeType !== undefined &&
+      /NULL/.test(column.nativeType) &&
+      withNullAsInteger(column.nativeType) === "INTEGER"
+   ) {
+      return {
+         name: column.name,
+         type: "number",
+         numberKind: "integer",
+         nativeType: "INTEGER",
+      };
+   }
+   return column;
 }
 
 /** The finding text for one code, in model names. */
@@ -136,6 +180,16 @@ function wording(
          return {
             message: `The input of source ${source} does not exist.`,
             why: "The table the version's contract is bound to was not found. Restore it, or republish the version against the table that replaced it.",
+         };
+      case "load-check-incomplete":
+         return {
+            message: `The input of source ${source} was not fully checked.`,
+            why: "The binding check could not read all of the input by the load's deadline. What it did not read is unknown: the source keeps the verdict it had (a refused source stays refused), and the next check reads it again.",
+         };
+      case "load-contract-unreadable":
+         return {
+            message: "The version's input contract could not be read.",
+            why: "The contract stored for the version, or kept by its host, could not be read. The version compiles against its tables as they are, and its inputs are not checked. Send the version's contract again, or capture it with a reload that sets strict=true.",
          };
       case "load-connection-unavailable":
          return {
@@ -180,11 +234,17 @@ function nestedShape(field: unknown): string {
          fields?: unknown;
          elementTypeDef?: unknown;
       };
+      // DuckDB 2.0's untyped `"NULL"` member is 1.x's integer.
+      const nullMember =
+         x?.type === "sql native" &&
+         typeof x.rawType === "string" &&
+         /NULL/.test(x.rawType) &&
+         withNullAsInteger(x.rawType) === "INTEGER";
       return {
          name: x?.name,
-         type: x?.type,
-         numberType: x?.numberType,
-         rawType: x?.rawType,
+         type: nullMember ? "number" : x?.type,
+         numberType: nullMember ? "integer" : x?.numberType,
+         rawType: nullMember ? undefined : x?.rawType,
          ...(x?.type === "array" ? { element: shape(x.elementTypeDef) } : {}),
          // An array of records keeps its members on its own `fields`.
          ...(Array.isArray(x?.fields)
@@ -273,7 +333,7 @@ export function checkInferred(
             ? nativeTypeOf(live.nativeTypes, f.name)
             : undefined,
       );
-      if (column) liveColumns.push(column);
+      if (column) liveColumns.push(withNullColumnAsInteger(column));
    }
    const contractNames = new Set(input.columns.map((c) => c.name));
    const liveNames = new Set(liveColumns.map((c) => c.name));
@@ -288,7 +348,8 @@ export function checkInferred(
    const missing: string[] = [];
    const mismatched: string[] = [];
    const widened: string[] = [];
-   for (const want of input.columns) {
+   for (const captured of input.columns) {
+      const want = withNullColumnAsInteger(captured);
       // A live column another contract column names exactly is that
       // column's, never a case-folded stand-in for this one.
       const got =
@@ -349,6 +410,42 @@ export function checkInferred(
            })
          : []),
    ];
+}
+
+/**
+ * `load-contract-unreadable` (docs/inputs.md, decided 2026-12-12): the
+ * version's contract could not be read, so it compiles live and nothing is
+ * checked. A warning: it refuses nothing.
+ */
+export function contractUnreadable(why: string): FindingDraft {
+   const words = wording("load-contract-unreadable", "");
+   return {
+      scope: "package",
+      cause: "contract",
+      code: "load-contract-unreadable",
+      severity: "warn",
+      message: words.message,
+      why: words.why,
+      detail: { reason: why },
+   } as FindingDraft;
+}
+
+/**
+ * `load-check-incomplete` for an input the check could not fully read by the
+ * load's deadline (inputs.md, decided 2026-12-12): a warning naming what was
+ * not read. It refuses nothing and heals nothing: the handle keeps the
+ * verdict it had.
+ */
+export function checkIncomplete(
+   input: InputContract,
+   unread: readonly ("structure" | "native")[],
+   sources: readonly string[],
+): FindingDraft[] {
+   return drafts(input, sources, "load-check-incomplete", "warn", {
+      why: `${wording("load-check-incomplete", sources[0] ?? "").why} Not read: ${unread
+         .map((u) => (u === "structure" ? "its columns" : "its native types"))
+         .join(" and ")}.`,
+   }).map((d) => ({ ...d, cause: "origin" }));
 }
 
 /**

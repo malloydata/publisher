@@ -73,6 +73,123 @@ function isRecord(value: unknown): value is Record<string, unknown> {
    return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
+/** The longest native type a contract may name. */
+const MAX_RAW_TYPE_LENGTH = 512;
+
+/** SQL words that never appear, unquoted, in a type name. */
+const STATEMENT_WORDS = new Set([
+   "SELECT",
+   "FROM",
+   "UNION",
+   "INSERT",
+   "UPDATE",
+   "DELETE",
+   "DROP",
+   "CREATE",
+   "ALTER",
+   "INTO",
+   "EXEC",
+   "EXECUTE",
+   "CALL",
+   "GRANT",
+   "ATTACH",
+   "COPY",
+   "PRAGMA",
+]);
+
+/**
+ * Why `raw` is not a native type name, or undefined when it is one. A
+ * contract's `rawType` (and a column's `nativeType`) is the host's to keep and
+ * reaches the SQL Malloy generates (a cast, an array's element), so it must
+ * read as a type name in every dialect: one or more words (`DOUBLE
+ * PRECISION`, `TIMESTAMP WITH TIME ZONE`), then bracketed parameters
+ * (`DECIMAL(18,2)`, `ARRAY<STRING>`, `STRUCT("a b" INTEGER)`, `INTEGER[]`),
+ * balanced, with no comma outside them. Quoting it instead would change what
+ * type it names, so one that is not a type name is refused.
+ */
+export function rawTypeRefusal(raw: unknown): string | undefined {
+   if (typeof raw !== "string") return "a raw type is not text";
+   if (raw.length === 0 || raw.length > MAX_RAW_TYPE_LENGTH) {
+      return "a raw type is empty or too long";
+   }
+   if (!/^[A-Za-z_"]/.test(raw)) return "a raw type does not start with a word";
+   const close: Record<string, string> = { "(": ")", "<": ">", "[": "]" };
+   const stack: string[] = [];
+   let i = 0;
+   while (i < raw.length) {
+      const c = raw[i];
+      if (c === '"') {
+         // A quoted name (a member's, or Postgres's `"char"`): anything but
+         // a quote, a backslash or a control character, up to its close.
+         const end = raw.indexOf('"', i + 1);
+         if (end < 0) return "a raw type leaves a quote open";
+         // eslint-disable-next-line no-control-regex
+         if (/[\\\u0000-\u001f\u007f]/.test(raw.slice(i + 1, end))) {
+            return "a raw type quotes a name it may not";
+         }
+         i = end + 1;
+         continue;
+      }
+      if (/[A-Za-z_]/.test(c)) {
+         let j = i;
+         while (j < raw.length && /[A-Za-z0-9_]/.test(raw[j])) j++;
+         if (STATEMENT_WORDS.has(raw.slice(i, j).toUpperCase())) {
+            return "a raw type holds a statement word";
+         }
+         i = j;
+         continue;
+      }
+      if (/[0-9 ]/.test(c)) {
+         i++;
+         continue;
+      }
+      if (c === "(" || c === "<" || c === "[") {
+         stack.push(close[c]);
+         i++;
+         continue;
+      }
+      if (c === ")" || c === ">" || c === "]") {
+         if (stack.pop() !== c) return "a raw type's brackets do not balance";
+         i++;
+         continue;
+      }
+      // A qualified name (`myschema.mood`).
+      if (c === ".") {
+         i++;
+         continue;
+      }
+      if (c === "'") {
+         // A parameter's literal (ClickHouse's `DateTime64(3, 'UTC')`):
+         // only inside parameters, with no quote, backslash or control
+         // character in it.
+         const end = raw.indexOf("'", i + 1);
+         if (stack.length === 0 || end < 0) {
+            return "a raw type holds a literal outside its parameters";
+         }
+         // eslint-disable-next-line no-control-regex
+         if (/[\\\u0000-\u001f\u007f]/.test(raw.slice(i + 1, end))) {
+            return "a raw type holds a literal it may not";
+         }
+         i = end + 1;
+         continue;
+      }
+      if (c === "," || c === ":" || c === "=" || c === "-") {
+         if (stack.length === 0) {
+            return "a raw type has punctuation outside its parameters";
+         }
+         // `--` opens a comment in every dialect.
+         if (c === "-" && raw[i + 1] === "-") {
+            return "a raw type holds a comment";
+         }
+         i++;
+         continue;
+      }
+      return "a raw type holds a character a type name does not";
+   }
+   if (stack.length > 0) return "a raw type's brackets do not balance";
+   return undefined;
+}
+
 /** The one expression a column may carry: an array's `each` member, `value`. */
 function isEachOfValue(e: unknown): boolean {
    return (
@@ -103,8 +220,9 @@ function elementRefusal(t: unknown, depth: number): string | undefined {
    ) {
       return "an element type has an unknown number kind";
    }
-   if (t.rawType !== undefined && typeof t.rawType !== "string") {
-      return "an element type has a raw type that is not text";
+   if (t.rawType !== undefined) {
+      const why = rawTypeRefusal(t.rawType);
+      if (why) return `an element type: ${why}`;
    }
    return undefined;
 }
@@ -126,8 +244,9 @@ function fieldRefusal(
          return "a field carries an expression";
       }
    }
-   if (field.rawType !== undefined && typeof field.rawType !== "string") {
-      return "a field has a raw type that is not text";
+   if (field.rawType !== undefined) {
+      const why = rawTypeRefusal(field.rawType);
+      if (why) return `a field: ${why}`;
    }
    if (
       field.numberType !== undefined &&
