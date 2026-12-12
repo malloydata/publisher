@@ -69,3 +69,27 @@ When a fixture fails, rule out judge nondeterminism (`--repeat`) before you
 believe it. Then either you moved a verdict you did not mean to, or the fixture
 was wrong -- re-settle it and record why. Deleting it throws away the only case
 you had evidence about.
+
+## Judge a run's answers again (the sample mode)
+
+The fixtures check that the judge is right on settled cases. The sample mode
+checks how often it agrees with itself on a real run:
+`check_judge.py --from-run <run>` (what `R judge-check` calls, before the first
+quality candidate) judges a run's answers again, `--repeat` times each (3 by
+default), with the run's own judge.
+
+- **What it samples.** Every answer a judge decided, the ones the judges were
+  not sure of (`needs_human`) included, since those are the likeliest to split.
+  It leaves out an answer the script scored by code and one the `mustNotUse`
+  veto decided: no judge decided either. `--sample N` caps how many; `R
+  judge-check` passes every answer.
+- **What it compares.** Each new judgement is one raw vote, with no veto and no
+  second votes. It is compared with the run's first raw vote, by outcome: pass,
+  fail or neither (`score_rules.outcome`). A `match` against a `near_match` is a
+  change, because one is a pass and the other is neither. A `near_match`
+  against a `needs_human` is not. An answer is **mixed** when its repeats land
+  on different outcomes; a judgement that fails is an error, never a mix.
+- **The limit.** While more than `score_rules.JUDGE_MIXED_MAX` (10%) of the
+  answers it judged are mixed, `R candidate` refuses: those are usually rubric
+  problems, so fix the rubrics and run `R judge-check --again`, or go past with
+  `R candidate --why`, which leaves the mixed questions out of its targets.
