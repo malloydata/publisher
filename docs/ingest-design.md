@@ -193,8 +193,8 @@ is the newest committed generation, read in the transaction the build commits in
 per-source `maxDroppedRows: N` (§9) replaces the allowance as the bound (D9).
 
 **Retention** is an extract's ([building a generation](extracts.md#building-a-generation), "Retention in `auto` mode"),
-as the maintainers ruled (D6). A changed address (a renamed package or landing connection) is a new chain. Behind a host, its first build imports
-the old chain by the copy, which the host names through the instruction's `importFrom`, and the host can keep the old
+as the maintainers ruled (D6). A changed address (a renamed package or landing connection) is a new chain. Behind a host, its first build copies
+the old chain, named by the instruction's `importFrom`, and the host can keep the old
 version bound until then. Standalone, archiving the old version first lets `auto` drop its chain, and the first build
 pulls from the source.
 
@@ -312,7 +312,7 @@ no dlt child until it provides them.
 | **M2** | set up a sync and see each ingest's row in the Console | the browser tier (Appendix I) |
 | **M3** | have ingests fire on their windows | scheduler specs |
 
-Running ingest behind a host, in build runners, is the host's milestone, after M1's release.
+Running ingest behind a host, in build runners, is the host's milestone, after M1's release; the instruction's `importFrom` lands with it.
 
 ## 11. Open questions, and proposals
 
