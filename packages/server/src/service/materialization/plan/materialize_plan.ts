@@ -3094,14 +3094,13 @@ function chainIncremental(
    const { watermark: parentWatermark, mergeKeys: parentMergeKeys } =
       parent.incremental;
    const ownWatermark = plan.persist.watermark;
-   const same =
-      parentWatermark === undefined
-         ? "other"
-         : sameStoredColumn(plan, parent, ownWatermark, parentWatermark, defs);
    return {
       incremental: {
-         coordinate: same === "same" ? "delta" : "reseed_on_parent_change",
-         ...(same === "redefined" ? { watermarkRedefined: true as const } : {}),
+         coordinate:
+            parentWatermark !== undefined &&
+            sameStoredColumn(plan, parent, ownWatermark, parentWatermark, defs)
+               ? "delta"
+               : "reseed_on_parent_change",
          ...(parentWatermark !== undefined ? { parentWatermark } : {}),
          ...(parentMergeKeys !== undefined ? { parentMergeKeys } : {}),
       },
@@ -3120,11 +3119,9 @@ export interface ChainDefs {
 
 /**
  * Whether the extension's field `own` is its parent's field `theirs` read
- * through (`same`), both store a computed field of that name defined
- * differently (`redefined`), or neither (`other`). The same column is one
- * name, stored under it on both tables, computed on both or neither, and,
- * when computed, defined alike ({@link sameComputedDefinition}). An
- * extension that renames the parent's field away and declares another of
+ * through: one name, stored under it on both tables, computed on both or
+ * neither, and, when computed, defined alike ({@link sameComputedDefinition}).
+ * An extension that renames the parent's field away and declares another of
  * the name computes it from whatever it likes: `loaded_at is event_time`
  * over a parent's `loaded_at is ingest_time` is another column, and a delta
  * coordinated on the parent's start would not re-read the rows the parent's
@@ -3139,8 +3136,8 @@ function sameStoredColumn(
    own: string | undefined,
    theirs: string,
    defs: ChainDefs,
-): "same" | "redefined" | "other" {
-   if (own !== theirs) return "other";
+): boolean {
+   if (own !== theirs) return false;
    const ours = plan.columns.find((c) => c.dimension === own && !c.join);
    const parents = parent.columns.find(
       (c) => c.dimension === theirs && !c.join,
@@ -3151,12 +3148,10 @@ function sameStoredColumn(
       ours.column !== parents.column ||
       ours.computed !== parents.computed
    ) {
-      return "other";
+      return false;
    }
-   if (!ours.computed) return "same";
-   return sameComputedDefinition(defs.own, defs.parent, own)
-      ? "same"
-      : "redefined";
+   if (!ours.computed) return true;
+   return sameComputedDefinition(defs.own, defs.parent, own);
 }
 
 /**
@@ -3698,16 +3693,30 @@ export function extensionKeepsMovedRowsFinding(
  * that table changed (`reseed_on_parent_change`), and served.
  */
 export function extensionFullRefreshFinding(
-   plan: Pick<MaterializePlan, "sourceName" | "persist" | "buildsOver">,
+   plan: Pick<
+      MaterializePlan,
+      "sourceName" | "persist" | "buildsOver" | "columns"
+   >,
    model: string,
+   /** The extension's and its parent's compiled sources, when found. */
+   defs: ChainDefs = {},
 ): PackageAnnotationFinding | undefined {
    const parent = plan.buildsOver;
    const incremental = parent?.mode.incremental;
    if (incremental?.coordinate !== "reseed_on_parent_change") return undefined;
    const own = plan.persist.watermark;
-   // Both store a computed watermark of one name, defined differently
-   // (sameStoredColumn): the extension declares it again.
-   const redefined = incremental.watermarkRedefined === true;
+   // The extension stores a computed watermark of the parent's name, which
+   // the parent computes too, defined differently: it declares it again,
+   // or redefines a field or join it reads (sameStoredColumn). Anything
+   // else of one name (a watermark it does not store, say) is the generic
+   // case. Worked out here from the compiled sources, so the plan carries
+   // nothing more for it.
+   const redefined =
+      own !== undefined &&
+      own === incremental.parentWatermark &&
+      plan.columns.some((c) => c.dimension === own && !c.join && c.computed) &&
+      computedFields(defs.parent)?.get(own)?.e !== undefined &&
+      !sameComputedDefinition(defs.own, defs.parent, own);
    const why = redefined
       ? `its watermark "${own}" has the name of the parent's watermark but ` +
         `not its definition (the extension defines "${own}", or a field ` +

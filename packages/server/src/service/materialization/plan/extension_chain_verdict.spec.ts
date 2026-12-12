@@ -448,9 +448,18 @@ describe("an incremental extension on a computed watermark of its parent's name"
       },
    } as const;
    /** Rebuilt for a watermark of the parent's name defined differently. */
-   const REDEFINED = {
-      incremental: { ...RESEED.incremental, watermarkRedefined: true },
-   } as const;
+   const REDEFINED = RESEED;
+   /** The sources warned that their watermark is redefined. */
+   const redefinedWarnings = (
+      c: Awaited<ReturnType<typeof packages.plan>>["c"],
+   ) =>
+      (c.annotationFindings ?? [])
+         .filter(
+            (f) =>
+               f.code === "materialize-extension-full-refresh" &&
+               (f.message ?? "").includes("but not its definition"),
+         )
+         .map((f) => f.subject);
 
    it(
       "deltas only when the extension computes it as the parent does",
@@ -583,6 +592,10 @@ source: same_join is p extend { dimension: big is amount > 1 }
             modes.get("inherited_over_other_join"),
             modes.get("same_join"),
          ]).toEqual([REDEFINED, REDEFINED, DELTA]);
+         expect(redefinedWarnings(c).sort()).toEqual([
+            "inherited_over_other_join",
+            "redeclared",
+         ]);
       },
       { timeout: 60000 },
    );
@@ -682,6 +695,8 @@ source: inherited is p extend { dimension: big is amount > 1 }
          const modes = modeOf(c);
          expect(modes.get("other_expr")).toEqual(REDEFINED);
          expect(modes.get("inherited")).toEqual(DELTA);
+         // The warning finds the imported parent's definition too.
+         expect(redefinedWarnings(c)).toEqual(["other_expr"]);
       },
       { timeout: 60000 },
    );
