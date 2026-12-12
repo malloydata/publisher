@@ -440,7 +440,12 @@ describe("withAccessRecord", () => {
          );
          expect(answer).toBe("unread");
          expect(records()).toMatchObject([
-            { outcome: "cancelled", status: 499 },
+            {
+               outcome: "cancelled",
+               status: 499,
+               errorCode: "query_cancelled",
+               error: "Query cancelled: client disconnected",
+            },
          ]);
       } finally {
          info.mockRestore();

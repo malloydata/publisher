@@ -766,7 +766,13 @@ export async function withAccessRecord<T>(
       ...(audit.version ? { version: audit.version } : {}),
       ...audit.summary,
       ...(gone
-         ? { outcome: "cancelled" as const, status: 499 }
+         ? {
+              outcome: "cancelled" as const,
+              status: 499,
+              // As a run that failed for it records them.
+              error: "Query cancelled: client disconnected",
+              errorCode: "query_cancelled",
+           }
          : { outcome: "ok" as const, status: 200 }),
       durationMs: tookMs,
       ...(audit.servedFrom !== undefined
