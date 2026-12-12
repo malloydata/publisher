@@ -445,11 +445,12 @@ def convert_set(set_dir: pathlib.Path, shas: dict[str, str], target: str, dry: b
             if not line.strip():
                 out.append(line)
                 continue
-            c = json.loads(line)
+            c, was = json.loads(line), n
             for k in ("caseSha", "goldenSha"):
                 if c.get(k) in shas:
                     c[k], n = shas[c[k]], n + 1
-            out.append(json.dumps(c, ensure_ascii=False) if n else line)
+            # Only a line whose stamp moved is written again; the rest keep their bytes.
+            out.append(json.dumps(c, ensure_ascii=False) if n > was else line)
         if n:
             said.append(f"{p.relative_to(set_dir)}: {n} stamp(s) pointed at the new hashes")
             if not dry:

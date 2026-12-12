@@ -95,5 +95,18 @@ class Convert(unittest.TestCase):
         self.assertEqual({f: f.read_bytes() for f in self.rows.rglob("*.csv")}, before)
 
 
+class ConvertSet(unittest.TestCase):
+    def test_only_a_stamp_that_changed_is_written_again(self):
+        d = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, d, True)
+        moved = json.dumps({"qid": "a", "goldenSha": "old"})
+        kept = '{"qid":"b","goldenSha":"other"}'
+        (d / "cases.jsonl").write_text(moved + "\n" + kept + "\n")
+        said = convert_record.convert_set(d, {"old": "new"}, "", False)
+        self.assertEqual(said, ["cases.jsonl: 1 stamp(s) pointed at the new hashes"])
+        self.assertEqual((d / "cases.jsonl").read_text().splitlines(),
+                         [json.dumps({"qid": "a", "goldenSha": "new"}), kept])
+
+
 if __name__ == "__main__":
     unittest.main()
