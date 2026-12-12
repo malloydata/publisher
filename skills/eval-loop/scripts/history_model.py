@@ -885,10 +885,13 @@ SET_NOISE = """select c.target, c.workflow_run_id, c.check_n, c.at, c.compared, 
           group by cr.workflow_run_id, cr.check_n) r using (workflow_run_id, check_n)
     where {unedited_c} and c.verdict = 'VALID' and not c.voided"""
 
-# An answer is scored when it has an outcome other than `none`
-# (record.ANSWER_OUTCOMES): a near match is scored and did not pass. Every
-# count of scored answers here uses this, and record.quality_summary the same.
-SCORED = "outcome in ('pass', 'fail', 'near')"
+# An answer is scored when its outcome is pass or fail (record.ANSWER_OUTCOMES):
+# the pass rate is passes over these, as score_rules.pass_rate says. A near
+# match, "judges not sure" (`unsure`, or `near` with verdict `needs_human` on a
+# row stored before 2026-12-11) and an answer whose key the judge says is
+# wrong (`not_counted`) are none of them. Every count of scored answers here
+# uses this, and record.split_counts the same.
+SCORED = "outcome in ('pass', 'fail')"
 
 # Each question's stability over every run of the model people use now: the
 # model (content hash, else version) and set version of the latest
@@ -923,14 +926,15 @@ QUESTION_STABILITY = """with m as (
 ANSWER_DETAIL = """select a.* exclude (outcome), a.outcome as outcome_code, c.question, m.label as measurement_label, m.started_at as measured_at,
       m.role as measurement_role, m.rerun as measurement_rerun, m.candidate_id as measurement_candidate, m.check_n, m.base_version, m.draft,
       f.cause as flip_cause, f.owner as flip_owner, {cause_label} as flip_cause_label,
-      -- `needs_human` is scored as not right (record.answer_outcome reads it as near), but it is no near
-      -- match: the judges disagreed, or were not sure enough, and left it to a person. judge_agree
-      -- says which; it is null for one vote and on a row stored before it, and then neither is said
-      case when a.outcome = 'near' and a.verdict = 'needs_human' then
+      -- `unsure` (`needs_human`): neither right nor wrong. The judges disagreed, or were not sure
+      -- enough, and left it to a person. judge_agree says which; it is null for one vote and on a row
+      -- stored before it, and then neither is said. A row stored before 2026-12-11 holds it as `near`.
+      case when a.outcome = 'unsure' or (a.outcome = 'near' and a.verdict = 'needs_human') then
              case try_cast(a.judge_agree as boolean) when false then 'judges disagreed'
                   when true then 'judges not sure' else 'left for a person' end
            when a.outcome = 'pass' then 'right' when a.outcome = 'fail' then 'wrong'
-           when a.outcome = 'near' then 'near match' else 'no verdict' end as outcome
+           when a.outcome = 'near' then 'near match'
+           when a.outcome = 'not_counted' then 'not counted: key judged wrong' else 'no verdict' end as outcome
     from ({answer_retrieval}) a
     left join ({case}) c on c.target = a.target and c.qid = a.qid
     left join ({measurement_labelled}) m on m.run_id = a.run_id
@@ -1123,7 +1127,7 @@ STATE_LABEL = """(case when not {alias}.in_use
 # not a rerun of chosen questions, not focus questions, run to the end. A
 # try measured in parts is one row (`run_ids` lists the parts, `run_id` is
 # the first). Its answers split into right, near match, wrong and no verdict,
-# which add up to `answers`; a near match counts as not right. The same for
+# which add up to `answers`; a near match is neither right nor wrong. The same for
 # the working (dev) and holdout questions.
 QUALITY_TRIES = """select coalesce(m.workflow_run_id || '|' || m.check_n::varchar || '|' || nullif(m.side, ''), m.run_id)
         as try_key,
@@ -1137,9 +1141,9 @@ QUALITY_TRIES = """select coalesce(m.workflow_run_id || '|' || m.check_n::varcha
       max(nullif(m.content_hash, '')) as content_hash,
       count(*) as answers,
       count(*) filter (where a.outcome = 'pass') as right_answers,
-      count(*) filter (where a.outcome = 'near') as near_answers,
+      count(*) filter (where a.outcome in ('near', 'unsure')) as near_answers,
       count(*) filter (where a.outcome = 'fail') as wrong_answers,
-      count(*) filter (where coalesce(a.outcome, 'none') not in ('pass', 'near', 'fail')) as no_verdict_answers,
+      count(*) filter (where coalesce(a.outcome, 'none') not in ('pass', 'near', 'unsure', 'fail')) as no_verdict_answers,
       count(*) filter (where a.split = 'dev') as working_answers,
       count(*) filter (where a.split = 'dev' and a.outcome = 'pass') as working_right,
       count(*) filter (where a.split = 'holdout') as holdout_answers,
@@ -1334,7 +1338,7 @@ CANDIDATE_EVIDENCE = """select d.*, d.candidate_id || '|' || d.qid as evidence_k
     left join (select cr.candidate_id, a.qid, arg_max(a."key", a.run_id) as failed_answer_key,
                       arg_max(a.judge_reason, a.run_id) as failed_judge_reason
                from ({candidate_run}) cr join ({answer}) a on a.run_id = cr.run_id
-               where cr.role = 'candidate' and a.outcome in ('fail', 'near')
+               where cr.role = 'candidate' and a.outcome in ('fail', 'near', 'unsure')
                group by all) f on f.candidate_id = d.candidate_id and f.qid = d.qid"""
 
 # Every number the runs table shows for one workflow run, computed once.
@@ -2060,10 +2064,10 @@ source: answers is {db}.sql(\"\"\"{answer_detail}\"\"\") extend {{
   measure:
     answer_count is count()
     passed_count is count() {{ where: outcome_code = 'pass' }}
-    // Scored: any outcome but none (record.ANSWER_OUTCOMES); a near match is scored.
-    decided_count is count() {{ where: outcome_code != 'none' }}
+    // Scored: pass or fail (score_rules.pass_rate); a near match and judges not sure are neither.
+    decided_count is count() {{ where: outcome_code ? 'pass' | 'fail' }}
     # percent
-    pass_rate is count() {{ where: outcome_code = 'pass' }} / nullif(count() {{ where: outcome_code != 'none' }}, 0)
+    pass_rate is count() {{ where: outcome_code = 'pass' }} / nullif(count() {{ where: outcome_code ? 'pass' | 'fail' }}, 0)
   // One question across every measurement, newest first, filtered by qid. A rerun of chosen questions names its
   // round (measurement_rerun), so a page can tell it from a measurement of every question.
   view: by_run is {{
@@ -2628,7 +2632,7 @@ source: quality_history is {db}.sql(\"\"\"{quality_history}\"\"\") extend {{
   }}
 }}
 
-#(doc) One row per try of a full quality measurement (every question of the set; not a rerun of chosen questions). right_answers + near_answers + wrong_answers + no_verdict_answers = answers. A near match counts as not right.
+#(doc) One row per try of a full quality measurement (every question of the set; not a rerun of chosen questions). right_answers + near_answers + wrong_answers + no_verdict_answers = answers. near_answers holds the near matches and the answers the judges were not sure of: neither right nor wrong, so outside the share right.
 source: quality_tries is {db}.sql(\"\"\"{quality_tries}\"\"\") extend {{
   primary_key: try_key
   join_one: quality_history on check_key = quality_history.check_key

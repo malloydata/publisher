@@ -6,8 +6,8 @@ export const GLOSSARY = [
   { term: 'Run', match: ['runs'], plain: 'One request to the eval loop, start to finish: for example "improve quality on this package".' },
   { term: 'Measurement', match: ['measurements'], plain: 'One pass over the questions (each answered once and judged) or over the workload queries (each timed).' },
   { term: 'Check', match: ['checks', 'try 1', 'try 2', 'tries'], plain: 'The same model measured twice, try 1 and try 2, so a lucky answer is not taken for a real change. A number from a check is the average of its two tries.' },
-  { term: 'Verdict', plain: 'The judge’s call on one answer: right, wrong, a near match, or, when the judges disagreed or were not sure, left for a person to decide. Only right counts as right.' },
-  { term: 'Near match', match: ['near matches'], plain: 'The judge found the answer close to the right one, but not the same. It counts as not right.' },
+  { term: 'Verdict', plain: 'The judge’s call on one answer: right, wrong, a near match, or, when the judges disagreed or were not sure, left for a person to decide. The share right is right answers over right and wrong ones: a near match and one left for a person are neither, and are counted on their own.' },
+  { term: 'Near match', match: ['near matches'], plain: 'The judge found the answer close to the right one, but not the same. It is neither right nor wrong: left out of the share right, and counted on its own.' },
   { term: 'Right answer', match: ['key', 'keys', 'answer key', 'golden'], plain: 'The answer a question should get: a value worked out ahead of time by two different queries on the raw data, without the model. The judge compares each answer’s result with it.' },
   { term: 'Split', match: ['working questions', 'test split'], plain: 'Each question’s one use, chosen once: a working question (the loop reads it to choose a change) or a holdout question.' },
   { term: 'Holdout', match: ['held-out', 'holdout questions'], plain: 'Questions the loop never looks at while choosing a change. They check that a change helps beyond the questions it studied.' },
@@ -234,7 +234,7 @@ export const range = (low, high) => (low === null || low === undefined ? '' : `$
 export const between = (lo, hi, n) => (lo === null || lo === undefined ? null : lo === hi ? `${lo} of ${n}` : `${lo} to ${hi} of ${n}`)
 /** A verdict in words, with a mark a reader can scan for. */
 export function outcomeText(outcome) {
-  return { right: '✓ Right', wrong: '✗ Wrong', 'no verdict': '– No verdict', 'near match': '~ Near match, scored as not right' }[outcome] || outcome || ''
+  return { right: '✓ Right', wrong: '✗ Wrong', 'no verdict': '– No verdict', 'near match': '~ Near match, neither right nor wrong', 'not counted: key judged wrong': '– Not counted: the judge says the right answer is wrong' }[outcome] || outcome || ''
 }
 /** n things, with the word in the singular for one: plural(1, 'run') is "1 run". */
 export const plural = (n, word, many = `${word}s`) => `${n} ${n === 1 ? word : many}`
@@ -1788,7 +1788,7 @@ export function verdictParts(rows) {
 }
 /**
  * Which part of the whole one answer is in: right, near (a near match), human (the judges disagreed, or were not sure
- * enough, and left it to a person: verdict `needs_human`, scored as not right), wrong or none. A person's override
+ * enough, and left it to a person: verdict `needs_human`, neither right nor wrong), wrong or none. A person's override
  * (outcome right or wrong) wins over the judges' verdict.
  */
 export function verdictKey(a) {
@@ -1803,13 +1803,13 @@ export const humanWhy = (a) => (a?.judge_agree === false ? 'the judges disagreed
   : a?.judge_agree === true ? 'the judges agreed but were not sure' : 'the judges disagreed, or were not sure')
 /** One answer's verdict in words, with a mark a reader can scan for. */
 export const verdictText = (a) => (a?.no_golden ? '– Not scored: no right answer to compare with'
-  : { right: '✓ Right', wrong: '✗ Wrong', near: '~ Near match, not right', human: `? Left for a person to decide, because ${humanWhy(a)} (not counted as right)`, none: '– No verdict' }[verdictKey(a)])
+  : { right: '✓ Right', wrong: '✗ Wrong', near: '~ Near match, neither right nor wrong', human: `? Left for a person to decide, because ${humanWhy(a)} (neither right nor wrong)`, none: '– No verdict' }[verdictKey(a)])
 /** What a verdict left to a person means, said wherever one is counted. */
-export const NEEDS_HUMAN = 'The judges disagreed, or were not sure enough, so the answer is left for a person to check. Until one does, it counts as not right.'
+export const NEEDS_HUMAN = 'The judges disagreed, or were not sure enough, so the answer is left for a person to check. Until one does, it is neither right nor wrong: left out of the share right.'
 /** "81 right + 1 near match + 6 wrong = 88". */
 export const addsUpLine = ({ parts, total }) => `${parts.map((p) => p.text).join(' + ')} = ${total}`
 /** What a near match is, said wherever one is counted. */
-export const NEAR_MATCH = 'The judge found the answer close to the right one, but not the same. It counts as not right.'
+export const NEAR_MATCH = 'The judge found the answer close to the right one, but not the same. It is neither right nor wrong: left out of the share right, and counted on its own.'
 /** Why an answer that was not right went wrong, in one line, from what search returned for it. */
 export function notRightReason(a) {
   const g = String(a?.retrieval_group || '')

@@ -46,7 +46,7 @@ import config  # noqa: E402
 import golden_rows  # noqa: E402
 import ledger  # noqa: E402
 from score_retrieval import delivery, groups, score_case  # noqa: E402
-from flip_table import counts_toward_score, outcome  # noqa: E402  (same directory)
+from boxes.score_rules import counts, outcome  # noqa: E402  (Score's rules, one home)
 
 
 def read_jsonl(path: pathlib.Path) -> list[dict[str, Any]]:
@@ -390,7 +390,7 @@ def build(run_dirs: list[pathlib.Path], set_dir: pathlib.Path,
                            # the same function run_baseline.py uses before it
                            # prints one. Written as a column so the measures
                            # read the rule rather than restating it.
-                           "counts": counts_toward_score(s.get("gold_status")),
+                           "counts": counts(s),
                            **s})
 
             mine = tool_calls.get(kk, [])

@@ -205,8 +205,9 @@ class Voided(unittest.TestCase):
         write(self.d, "check_run", [{"workflow_run_id": wf, "check_n": n, "side": sd, "position": 0,
                                      "run_id": f"q-{wf}-{n}{sd}"} for n in (1, 2, 3) for sd in "ab"])
         self.assertNotIn(f"q-{wf}-2b", run_sql(self.d, "quality_tries", "select string_agg(run_id, ',') from {x}"))
-        # 6 tries of 4 questions, less the voided try's 4
-        self.assertEqual(run_sql(self.d, "question_status", "select sum(answers_scored) from {x}"), "20")
+        # 6 tries of 4 questions, less the voided try's 4, less the one near
+        # match in each of the 4 tries that count (a near match is neither)
+        self.assertEqual(run_sql(self.d, "question_status", "select sum(answers_scored) from {x}"), "16")
         # its check counts in no point of the trend; the kept change's check was the latest
         self.assertEqual(run_sql(self.d, "quality_points", "select check_n from {x} where split = 'all'"), "1")
         self.assertEqual(run_sql(self.d, "measurement_totals", f"select label, voided, void_why from {{x}} "
@@ -236,6 +237,17 @@ class AnswerWords(unittest.TestCase):
                                             ("q3", "needs_human", "true"), ("q4", "needs_human", ""))])
         self.assertEqual(run_sql(d, "answer_detail", "select outcome from {x} order by qid").splitlines(),
                          ["judges disagreed", "near match", "judges not sure", "left for a person"])
+
+    def test_the_outcomes_written_since_read_the_same(self):
+        """`unsure` is stored for needs_human now, and `not_counted` for a key the judge says is wrong."""
+        if not shutil.which("duckdb"):
+            self.skipTest("no DuckDB CLI")
+        d = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, d)
+        write(d, "answer", [{"run_id": "r", "qid": q, "attempt": 0, "verdict": v, "outcome": o, "judge_agree": "true"}
+                            for q, v, o in (("q1", "needs_human", "unsure"), ("q2", "match", "not_counted"))])
+        self.assertEqual(run_sql(d, "answer_detail", "select outcome from {x} order by qid").splitlines(),
+                         ["judges not sure", "not counted: key judged wrong"])
 
 
 class OptionChosen(unittest.TestCase):

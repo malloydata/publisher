@@ -81,8 +81,11 @@ needs more runs and 5 when it is inconclusive.
 
 - **Per case.** Read `lost` and `regressions`, not only the net. Name the
   lost qids, and any explanation, in the checkpoint commit message.
-- **Confident verdicts only.** `needs_human` and null verdicts are neither
-  passes nor failures; the delta is computed without them.
+- **What counts as a try.** Here every verdict is a try and anything but
+  `match` is a failure, `near_match` and `needs_human` included, because a
+  target must pass outright (`scripts/boxes/keep_answer.py`). A null verdict
+  is no try. This is the keep rule's own count: the pass rate a run or a check
+  prints leaves `near_match` and `needs_human` out (`scripts/boxes/score_rules.py`).
 - **Both splits.** The acceptance check runs the affected dev cases AND the holdout
   slice. Diagnose and improve never saw holdout; that is what makes its delta
   evidence rather than memorization. Name the affected cases as a slice in

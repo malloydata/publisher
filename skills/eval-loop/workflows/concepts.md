@@ -94,11 +94,14 @@ Two things about a target can be optimized:
   history app always says measurement, so that "run" there means a workflow
   run.
 - **answer**: one question answered once in one measurement, with its
-  **verdict**: `match` (right), `no_match` (wrong), `near_match` (neither;
-  never counted as right), or none (cut off, errored, set aside, or no usable
-  golden). The judge gives it, once, or three times when it was unsure or the
-  verdict changed since the previous run (the majority counts); where a
-  script can be sure of a match, code gives it instead. Split votes are the
+  **verdict**: `match` (right), `no_match` (wrong), `near_match` or
+  `needs_human` (neither: in no pass rate, each counted on its own), or none
+  (cut off, errored, set aside, or no usable golden). The pass rate is passes
+  over passes plus fails, over the answers that count: one whose key the
+  judge says is wrong counts in no total (`scripts/boxes/score_rules.py`).
+  The judge gives the verdict, once or three times (skill:eval-judge,
+  "Confidence, and being asked again", says when); where a script can be
+  sure, code or the `mustNotUse` veto gives it instead. Split votes are the
   judge's noise, not the answer's (`answer.judge_votes`).
 - **check**: two quality measurements of the same model, compared. A quality
   number counts only from a check (below).
@@ -223,11 +226,13 @@ A **check** is two runs of one model. **INVALID** means the harness failed,
 not the model. A check is VALID unless one of these holds; `R check` tests
 them and records the result:
 
-- cases with no verdict are more than 5% of the cases that have a golden.
+- cases with no verdict are more than 5% of the cases that have a golden
+  (`score_rules.MAX_UNSCORED_SHARE`). A `near_match` or `needs_human` is a
+  verdict here.
   A case with no established golden is skipped and counted; one a run did
   answer (`--include-unscorable`, or before 0.0.33) is counted apart as **no
   golden**, a gap in the set for a person to fill;
-- the judge doubted more than 2 goldens. A doubt counts only when no run of
+- the judge doubted more than 2 goldens (`score_rules.MAX_DOUBTED`). A doubt counts only when no run of
   the check matched that golden. A golden doubted in one run and matched in
   the other was reachable, so the doubt is the model's ambiguity: it is
   reported as "doubted, but matched in run X" and goes with the flip;
@@ -259,10 +264,13 @@ no quote it is not a slip.
 ## What counts as scored
 
 Each answer has one **outcome** (`answer.outcome`): `pass` (match), `fail`
-(no match), `near` (near match, or a person must decide) or `none` (no
-verdict). An answer is **scored** when its outcome is not `none`, so a near
-match is scored and is not a pass. A pass rate is passes of scored answers,
-in `R check`, the history app and every view of the history package.
+(no match), `near` (near match), `unsure` (the judges were not sure, so a
+person must decide; a row stored before 2026-12-11 says `near`),
+`not_counted` (the judge says the key is wrong) or `none` (no verdict). An
+answer is **scored** when its outcome is `pass` or `fail`. A pass rate is
+passes of scored answers, and near and unsure answers are counted beside it,
+in the run summary, `R check`, the flip table, the history app and every view
+of the history package. The rule is `scripts/boxes/score_rules.py`.
 
 ## Which questions are stable
 
@@ -393,8 +401,10 @@ when it asks for judgement. Read `../reference/keep-rule.md` before your first
 
 **Before the first candidate, check the judge.** `R judge-check` judges every
 baseline answer 3 times with the run's own judge; a failed judgement is an
-error, not a mixed verdict. Mixed verdicts on one answer are a rubric problem.
-While more than 10% of answers get them, `R candidate` refuses: usually fix
+error, not a mixed verdict. Mixed verdicts on one answer (repeats that land on
+different outcomes) are a rubric problem.
+While more than 10% of answers get them (`score_rules.JUDGE_MIXED_MAX`;
+`../reference/checking-the-judge.md` has the detail), `R candidate` refuses: usually fix
 those rubrics, then `R judge-check --again`. When repairs cannot get it under,
 `R candidate --why "..."` goes ahead and leaves those questions out of its
 targets. Every gate `R` lets you past with `--why` stores the reason on the

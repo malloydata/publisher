@@ -44,69 +44,19 @@ from typing import Any
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent / "eval-answer" / "scripts"))
 import slices  # noqa: E402
 
-# A flip is movement between PASS and FAIL. Everything else is neither.
-#
-# `near_match` is deliberately in NEITHER set. It means "defensibly different" --
-# a tie broken the other way, a caveat buried, a reading the rubric allows but
-# did not prefer -- and a verdict whose whole content is "this is arguable" has
-# no business deciding an acceptance check. As a pass it was a large share of the measured
-# noise -- the judge stepping across the match/near_match line on an unchanged
-# answer, which is noise wearing a verdict's clothes. It is still counted and
-# reported, just not as a pass or a fail. Per-set numbers live in that set's
-# calibration record, not here, where they would go stale unnoticed.
-#
-# Answer verdicts only. Retrieval scoring folds near_match into recall and
-# precision on purpose (`score_retrieval.py`), because there "the concept
-# overlaps" is a genuine retrieval success.
-PASS = {"match"}
-FAIL = {"no_match", "wrong", "refused_wrongly"}
-NEITHER = {"near_match", "needs_human"}
-
-
-def passed(verdict: str | None) -> bool | None:
-    """True for a pass, False for a fail, None for neither: outcome() as the
-    value a table column or a rate needs."""
-    return {"pass": True, "fail": False}.get(outcome(verdict))
-
-
-def outcome(verdict: str | None) -> str:
-    """"pass" / "fail" / "neither" -- the ONE classification of a verdict.
-
-    Exported because the run package used to re-derive this in Malloy and got a
-    different answer: it read anything that was not `match` as a non-pass, so a
-    judge that hedged in one arm and not the other manufactured a flip. The
-    package now reads this column instead of re-deciding, on the same grounds
-    build_run_package already imports its scoring rather than reimplementing it.
-
-    Anything unrecognised is "neither", never "fail". A verdict vocabulary this
-    file has not been taught is not evidence that a case failed.
-    """
-    if verdict in PASS:
-        return "pass"
-    if verdict in FAIL:
-        return "fail"
-    return "neither"
-
-
-# A golden a person has established is WRONG. Its verdict says nothing about
-# the model -- the answer was scored against a key that does not hold -- so it
-# leaves every aggregate.
-EXCLUDED_GOLD = {"verified_wrong"}
+# A flip is movement between pass and fail. What is a pass, a fail or neither,
+# and which scored answers count at all, are Score's rules: score_rules.outcome
+# and score_rules.counts. Imported here, under the names other scripts already
+# read from this module.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from boxes.score_rules import FAIL, NEITHER, PASS, outcome, passed  # noqa: E402,F401
+from boxes.score_rules import counts  # noqa: E402
 
 
 def counts_toward_score(gold_status: str | None) -> bool:
-    """Does this score belong in the run's aggregates?
-
-    Exported for the same reason `outcome` is. `run_baseline.py` dropped
-    `verified_wrong` before counting, `eval_run.malloy` did not, and the
-    package's own doc comment on `gold_status` said it did -- so one
-    `verified_wrong` golden made the printed pass rate and the notebook's
-    `pass_rate` disagree (92.31% against 91.67% on a real 13-case run) with
-    nothing to say which was right. One rule, three readers: this function,
-    the `counts` column `build_run_package.py` writes from it, and the
-    measures in `eval_run.malloy` that filter on that column.
-    """
-    return gold_status not in EXCLUDED_GOLD
+    """score_rules.counts for a bare `gold_status`: kept for callers that
+    hold only that field."""
+    return counts({"gold_status": gold_status})
 
 
 def verdicts(run: Path) -> dict[str, dict[str, Any]]:
@@ -146,7 +96,10 @@ def verdicts(run: Path) -> dict[str, dict[str, Any]]:
             # would manufacture a flip every time the judge hedged in one run
             # and not the other.
             "outcome": outcome(v),
-            "passed": {"pass": True, "fail": False}.get(outcome(v)),
+            # None for neither, and for an answer that does not count (the
+            # judge says its key is wrong): it is in no pass rate.
+            "passed": passed(v) if counts(e) else None,
+            "gold_status": e.get("gold_status"),
         }
     # Filled after the loop: an attempt event may follow its score event.
     for q, row in out.items():

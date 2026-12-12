@@ -312,8 +312,7 @@ RECOVERABLE_TESTS = ("unscored", "run_failed", "voided")
 # Validity of a check (concepts.md): the one place these numbers live. A
 # check is INVALID only for the harness's faults; the flip share is reported
 # with its range and never gated, because flips are often the model's gaps.
-MAX_UNSCORED_SHARE = 0.05
-MAX_DOUBTED = 2
+from boxes.score_rules import JUDGE_MIXED_MAX, MAX_DOUBTED, MAX_UNSCORED_SHARE  # noqa: E402
 MAX_TRIES = 3
 # The gates the conductor may go past with a written reason (`--why`), which
 # is stored on the row: R candidate's, on the candidate row; R repair's, in
@@ -321,7 +320,7 @@ MAX_TRIES = 3
 CANDIDATE_GATES = ("no_judge_check", "judge_mixed", "max_tries", "doubted_target", "mixed_target")
 REPAIR_GATES = ("max_repairs", "repeat_repair")
 GATE_WORDS = {"no_judge_check": "no judge check of this set version",
-              "judge_mixed": "more than 10% of answers got mixed verdicts in the judge check",
+              "judge_mixed": f"more than {JUDGE_MIXED_MAX:.0%} of answers got mixed verdicts in the judge check",
               "max_tries": f"more than {MAX_TRIES} candidates in one workflow run",
               "doubted_target": "a target whose key the judge doubted in the baseline check",
               "mixed_target": "a target the judge check gave mixed verdicts",
@@ -392,12 +391,15 @@ import host_build_rows  # noqa: E402
 import domains  # noqa: E402
 # The tables that hold the eval set rather than a run's results.
 SET_TABLES = ("case", "golden", "review", "case_ask", "set_meta")
-# What one answer's verdict means: it passed, it failed, the judge said
-# neither (a near match, or a person must decide), or it has no verdict.
+# What one answer's verdict means (answer_outcome, by score_rules): it passed,
+# it failed, a near match, the judges were not sure (`unsure`, written since
+# 2026-12-11; a row stored before holds `near` with verdict `needs_human`),
+# not counted because the judge says its key is wrong (`not_counted`, since
+# 2026-12-11), or no verdict.
 # The boxes' instruments (reference/boxes.md), and the search check's statuses.
 BOX_INSTRUMENTS = ("search", "answer", "simulation", "replay")
 SEARCH_STATUSES = ("ready", "shaky", "miss", "undecided")
-ANSWER_OUTCOMES = ("pass", "fail", "near", "none")
+ANSWER_OUTCOMES = ("pass", "fail", "near", "none", "unsure", "not_counted")
 # What the keep rule decided, as accept.py's result names it, and the part
 # each question played: a target, a regression, held for repair, set aside
 # (its question or key changed), or read only to look for regressions.
@@ -426,12 +428,18 @@ ISSUE_CODES = ("AMBIGUOUS-REFERENCE", "AMBIGUOUS", "ASSUMED", "BAD-QUESTION", "B
                "VAGUE", "WRONG-PICK", "WRONG-TYPE-OR-SCOPE", "OTHER")
 
 
-def answer_outcome(verdict: str | None) -> str:
-    """ANSWER_OUTCOMES for a verdict, by flip_table.outcome's one reading."""
-    import flip_table
+def answer_outcome(verdict: str | None, counts: bool = True) -> str:
+    """ANSWER_OUTCOMES for a verdict, by score_rules.outcome. `counts` is
+    score_rules.counts for the answer's row: False when the judge says its
+    key is wrong."""
+    from boxes import score_rules
     if verdict in (None, ""):
         return "none"
-    return {"pass": "pass", "fail": "fail"}.get(flip_table.outcome(verdict), "near")
+    if not counts:
+        return "not_counted"
+    if verdict == score_rules.UNSURE:
+        return "unsure"
+    return {"pass": "pass", "fail": "fail"}.get(score_rules.outcome(verdict), "near")
 # table -> (key columns, [(column, type, allowed values or None)])
 SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | None]]]] = {
     "workflow": (("workflow_run_id",), [
@@ -3122,14 +3130,17 @@ def wilson(passed: int, n: int) -> tuple[float, float] | None:
 
 
 def split_counts(rows: list[dict]) -> dict[str, dict[str, int]]:
-    """passed and scored per split, and `all` for the whole set. Scored is any
-    verdict, near_match included, as in `quality_summary`. A case with no split
-    is counted under `none`."""
+    """passed and scored per split, and `all` for the whole set. Scored is
+    the pass rate's denominator (score_rules.pass_rate): passed plus failed,
+    over the answers that count, so a near match, "judges not sure" and an
+    answer whose key the judge says is wrong are in neither. `passed` on a
+    row is already None for those. A case with no split is counted under
+    `none`."""
     out: dict[str, dict[str, int]] = {}
     for r in rows:
         for k in ("all", r.get("split") or "none"):
             c = out.setdefault(k, {"passed": 0, "scored": 0})
-            c["scored"] += r.get("verdict") is not None
+            c["scored"] += r.get("passed") is not None
             c["passed"] += r.get("passed") is True
     return out
 
@@ -3142,14 +3153,25 @@ def quality_summary(run: pathlib.Path, set_dir: pathlib.Path) -> dict:
     events = read_jsonl(run / "events.jsonl") if (run / "events.jsonl").is_file() else []
     import set_store
     cases = {c["qid"]: c for c in set_store.read_cases(set_dir)}
+    from boxes import score_rules
     rows = ex.rows_attempts(run, events, cases)
+    # Whether each answer counts (score_rules.counts) is read off its score
+    # event; one that does not is in no total, so it is not passed either.
+    scores = {(e.get("qid"), e.get("sample")): e for e in events if e.get("kind") == "score"}
+    for r in rows:
+        s = scores.get((r.get("qid"), r.get("sample"))) or {}
+        r["counts"] = score_rules.counts(s)
+        if not r["counts"]:
+            r["passed"] = None
     # A case whose golden is missing or not established gets no verdict by
     # design: that is the set's gap, not the run's, so it is counted apart.
     no_golden = sorted({e.get("qid") for e in events if e.get("kind") == "score"
                         and e.get("verdict") is None and str(e.get("reason") or "").startswith("golden_")})
     return {"rows": rows, "verdicts": {r["qid"]: r.get("verdict") for r in rows},
             "no_golden": no_golden, "detail": answer_detail(run, events, cases),
-            # Scored: any outcome but `none` (ANSWER_OUTCOMES), a near match included.
+            # Scored here means has a verdict (any outcome but `none`): what
+            # the check's unscored test counts. The pass rate's denominator is
+            # `splits` (passed plus failed).
             "scored": sum(answer_outcome(r.get("verdict")) != "none" for r in rows),
             "passed": sum(r.get("passed") is True for r in rows),
             "splits": split_counts(rows),
@@ -3392,7 +3414,7 @@ def record_measurement(a, st: State, run: pathlib.Path, seq: int, kind: str, rol
         write(a.out, "answer", rid, [{
             **base_row(st), "run_id": rid, "qid": r["qid"], "attempt": r.get("sample") or 0,
             "split": r.get("split") or "", "verdict": r.get("verdict"), "passed": r.get("passed"),
-            "outcome": answer_outcome(r.get("verdict")),
+            "outcome": answer_outcome(r.get("verdict"), r.get("counts", True)),
             "golden_revision": key_rev(r),
             "golden_sha": (shas.get(r["qid"]) or {}).get("golden_sha") or (sc.get(r["qid"]) or {}).get("goldenSha") or "",
             "case_sha": (shas.get(r["qid"]) or {}).get("case_sha") or (sc.get(r["qid"]) or {}).get("caseSha") or "",
@@ -4889,9 +4911,9 @@ def split_doubts(runs: list[dict]) -> tuple[list[str], dict[str, list[str]]]:
     matched that golden. When another run did match it exactly, the key was
     reachable and the doubt is the model's ambiguity, so it goes with the
     flip: matched elsewhere maps it to the labels of the runs that matched."""
-    import flip_table
+    from boxes import score_rules
     doubted = sorted({d for r in runs for d in r.get("doubted") or []})
-    matched = {q: [r["label"] for r in runs if flip_table.outcome((r.get("verdicts") or {}).get(q)) == "pass"]
+    matched = {q: [r["label"] for r in runs if score_rules.outcome((r.get("verdicts") or {}).get(q)) == "pass"]
                for q in doubted}
     return [q for q in doubted if not matched[q]], {q: m for q, m in matched.items() if m}
 
@@ -6928,7 +6950,7 @@ def cmd_judge_check(a) -> int:
           f"{r.get('unstable')} of {r.get('sampled')} split across {r.get('repeat')} judgements"
           + ("" if r.get("costUsd") is None else f", judge spend ${r['costUsd']:.2f}") + ".",
           file=sys.stderr)
-    mixed = sorted({x["qid"] for x in r.get("rows") or [] if not x.get("stable", True) and x.get("qid")})
+    mixed = mixed_qids(r)
     if mixed:
         print(f"# mixed verdicts: {', '.join(mixed)}. The judge disagrees with itself on these answers, "
               f"so a failure there is the rubric's before it is the answerer's.", file=sys.stderr)
@@ -6947,9 +6969,9 @@ def cmd_judge_check(a) -> int:
 
 # The judge check before a quality candidate (concepts.md, "The keep rule"):
 # every answer of a baseline run judged JUDGE_REPEAT times. More than
-# JUDGE_MIXED_MAX of them with mixed verdicts means rubrics to fix first.
+# JUDGE_MIXED_MAX (score_rules) of them with mixed outcomes means rubrics to
+# fix first.
 EVERY_ANSWER = 1_000_000
-JUDGE_MIXED_MAX = 0.10
 
 
 def judge_mixed_share(r: dict) -> float:
@@ -6982,7 +7004,14 @@ def judge_mixed_qids(a, st: State) -> list[str]:
         r = json.loads((run_dir(a, rows[-1].get("run_id") or "") / "judge_check.json").read_text())
     except (OSError, ValueError):
         return []
-    return sorted({x["qid"] for x in r.get("rows") or [] if not x.get("stable", True) and x.get("qid")})
+    return mixed_qids(r)
+
+
+def mixed_qids(report: dict) -> list[str]:
+    """The questions a judge check gave mixed outcomes (`mixed`; a report
+    written before 2026-12-11 says `stable: false`)."""
+    return sorted({x["qid"] for x in report.get("rows") or []
+                   if x.get("qid") and x.get("mixed", not x.get("stable", True))})
 
 
 def judge_check_refusal(a, st: State) -> tuple[str, str, str] | None:
