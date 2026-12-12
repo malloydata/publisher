@@ -117,4 +117,21 @@ describe("a catalog read that times out", () => {
       // So the upstream read does not try again with a spent budget.
       expect(observed.get("t")).toMatchObject({ unread: "timed_out" });
    });
+
+   it("is transient for a batch never sent because the shared deadline passed", async () => {
+      const observed = await readTableColumns({
+         tables: [table],
+         connection: async () =>
+            ({
+               dialectName: "postgres",
+               runSQL: async () => ({ rows: [] }),
+            }) as never,
+         timeoutMs: 5_000,
+         deadline: Date.now() - 1,
+      });
+      expect(observed.get("t")).toMatchObject({
+         unread: "timed_out",
+         transient: true,
+      });
+   });
 });

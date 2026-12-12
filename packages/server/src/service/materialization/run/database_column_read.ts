@@ -262,8 +262,15 @@ export async function readTableColumns(args: {
                args.deadline,
             );
             if (timeoutMs === undefined) {
+               // Never sent: nothing about these tables was learnt, so a
+               // refresh keeps what it has, as for a read that ran out of
+               // time waiting for a session.
                for (const key of batch.keys) {
-                  out.set(key, { unread: "timed_out", detail: OUT_OF_TIME });
+                  out.set(key, {
+                     unread: "timed_out",
+                     detail: OUT_OF_TIME,
+                     transient: true,
+                  });
                }
                return Promise.resolve();
             }
