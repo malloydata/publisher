@@ -216,9 +216,9 @@ def line(sc: values.Scorecard) -> str:
 
 def need_rows(sc: values.Scorecard) -> dict[str, list[dict[str, Any]]]:
     """The needs, keyed by the Scorecard, so two Scorecards of one Measurement
-    keep their own. retrieval_need, keyed by run, is the answer run's."""
+    keep their own. The answer run's Scorecard writes its needs here too."""
     return {"search_need": [{"scorecard_id": sc.id, "measurement_id": sc.measurement_id, "qid": v["qid"], **n}
-                            for v in sc.items for n in v["need_rows"]]}
+                            for v in sc.items for n in v.get("need_rows") or []]}
 
 
 def keep_rule(a: Any) -> dict[str, Any]:

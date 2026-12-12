@@ -108,7 +108,7 @@ class FakeEval:
                 qids = flag("--only").split(",")
             import ledger
             (d / "run.json").write_text(json.dumps({"status": "complete", "package": TARGET,
-                                                    "packageVersion": {"id": "1.0.0"},
+                                                    "packageVersion": {"id": "1.0.0"}, "modelSha": "c0ffee",
                                                     "datasetSha": ledger.dataset_sha(pathlib.Path(flag("--set"))),
                                                     "answererModel": "sonnet", "judgeModel": "opus",
                                                     "maxTurns": 30, "answererCostUsd": 1.5,
@@ -120,6 +120,14 @@ class FakeEval:
             for q in self.recovered.get(label, []):
                 (d / "voided" / q).mkdir(parents=True, exist_ok=True)
                 (d / "voided" / q / "recovered.json").write_text(json.dumps({"reason": "truncated"}))
+            from boxes import answer_fixtures
+            for q in qids:
+                # What the boxes read back: each answer's transcript and the judge's saved reply.
+                art = d / "artifacts" / q
+                art.mkdir(parents=True, exist_ok=True)
+                (art / "answerer.jsonl").write_text(answer_fixtures.transcript(f"It is 7 for {q}."))
+                if vs.get(q):
+                    (art / "judge.md").write_text(answer_fixtures.reply(vs[q]))
             with (d / "events.jsonl").open("w") as f:
                 for q in qids:
                     f.write(json.dumps({"kind": "attempt", "qid": q, "sample": 0, **self.attempt}) + "\n")
@@ -266,7 +274,9 @@ class Base(unittest.TestCase):
         self.tmp = pathlib.Path(tempfile.mkdtemp())
         self.out, self.work, self.set = self.tmp / "opt", self.tmp / "work", self.tmp / "set"
         self.set.mkdir()
-        (self.set / "cases.jsonl").write_text("".join(json.dumps({"qid": q, "split": "dev"}) + "\n" for q in QIDS))
+        golden = {"kind": "rubric", "rubric": "anything", "status": "verified"}
+        (self.set / "cases.jsonl").write_text("".join(json.dumps({"qid": q, "split": "dev", "golden": golden}) + "\n"
+                                                      for q in QIDS))
         (self.set / "slices.json").write_text(json.dumps({"half-a": {"qids": QIDS[:5]},
                                                           "half-b": {"qids": QIDS[5:]}}))
         (self.set / "workload.jsonl").write_text("{}\n")
@@ -353,6 +363,23 @@ class Base(unittest.TestCase):
 
 
 class ImproveQualityTest(Base):
+    def test_r_measure_records_the_run_as_a_measurement_and_a_scorecard(self):
+        self.R("begin", "--task", "improve-quality", "--target", TARGET)
+        wf = self.state()["workflow"]
+        self.fake.verdicts[f"q-{wf}-1a"] = {**self.fake.default, "q1": "no_match", "q2": "near_match"}
+        self.R("measure")
+        m = self.rows("opt_measurement__")[0]
+        self.assertEqual((m["run_id"], m["instrument"], m["role"]), (f"q-{wf}-1a", "answer", "baseline"))
+        self.assertTrue(m["measurement_id"].startswith("ms-"))
+        items = self.rows("opt_measurement_item__")
+        self.assertEqual(sorted(i["qid"] for i in items), sorted(QIDS))
+        self.assertEqual(json.loads(items[0]["event_json"])["answer_text"], f"It is 7 for {items[0]['qid']}.")
+        sc = self.rows("opt_scorecard__")[0]
+        self.assertEqual((sc["measurement_id"], sc["instrument"]), (m["measurement_id"], "answer"))
+        said = {v["qid"]: json.loads(v["detail_json"])["outcome"] for v in self.rows("opt_verdict__")}
+        self.assertEqual(said, {a["qid"]: a["outcome"] for a in self.rows("opt_answer__")})
+        self.assertEqual((said["q1"], said["q2"]), ("fail", "near"))
+
     def test_dry_walk_kept_then_pr(self):
         self.baseline()
         st = self.state()

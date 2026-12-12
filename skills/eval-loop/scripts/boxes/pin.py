@@ -163,6 +163,27 @@ def subject(server: argparse.Namespace, stall_window: float = pin_rules.STALL_WI
                           version_id=version)
 
 
+def subject_of_run(run: dict[str, Any]) -> values.Subject:
+    """The Subject an answer run measured, from the pins it wrote into its
+    run.json (what it served, the server, the search mode its gate read). It
+    asks no server: the run is over."""
+    pv = run.get("packageVersion") if isinstance(run.get("packageVersion"), dict) else {}
+    # The served package's hash when the run read one, else its version's
+    # hash of every file, else the hash of the model files it pinned.
+    content = run.get("packageSha") or pv.get("contentHash") or run.get("modelSha")
+    if not content:
+        raise PinRefused("the run's run.json names no packageSha, packageVersion or modelSha, so what it "
+                         "measured is not known.", "measure a run that run_baseline.py finished.")
+    return values.Subject(content_hash=content, environment=run.get("environment") or "",
+                          package=run.get("package") or "", model_path=run.get("modelPath") or "",
+                          mcp_url=ledger.public_url(run.get("mcpUrl")) or "", publisher=run.get("publisher") or "",
+                          search_mode=run.get("retrievalMode") or "lexical",
+                          gate=json.dumps(run.get("retrievalGate"), sort_keys=True) if isinstance(
+                              run.get("retrievalGate"), (dict, list)) else str(run.get("retrievalGate") or ""),
+                          version_id=pv.get("id"), model_repo=run.get("modelRepo") or "",
+                          model_commit=run.get("modelGitSha") or "")
+
+
 def workload_now(a: argparse.Namespace, st: Any, w: values.Workload) -> tuple[values.Workload, str]:
     """The Workload to score a Measurement of `w` with: the set as it is now
     (`a.set`). A Measurement reads the items only, so a golden repair since it was

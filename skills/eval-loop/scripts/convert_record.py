@@ -61,7 +61,7 @@ columns are renamed, and option_query.missed_code is read off the reason's
 prefix; an old reason with no prefix has no code.
 
 Other columns. A measurement with no status is complete, as the old reader
-read it. A decision question or pooled Comparison item with no fail counts
+read it; one box.py made, named by its id, gets that id as its measurement_id. A decision question or pooled Comparison item with no fail counts
 gets every try that did not pass as a fail: old rows cannot tell a near
 match from a fail, so they are read as the old app read them. retrieval_need.scorecard_id is dropped. A step with no
 `command` gets the one the old reader guessed (the step before it has the
@@ -249,6 +249,9 @@ def convert_row(table: str, r: dict, ctx: dict) -> dict:
     elif table == "measurement":
         # The old reader read a measurement with no status as complete.
         r["status"] = r.get("status") or "complete"
+        # A measurement box.py made was named by its id.
+        if r.get("instrument") and not r.get("measurement_id"):
+            r["measurement_id"] = r.get("run_id") or ""
     elif table == "search_hit":
         if r.get("matched") in (None, ""):
             r["matched"] = "false" if str(r.get("target_index")) == "0" else "true"

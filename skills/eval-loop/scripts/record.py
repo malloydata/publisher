@@ -370,12 +370,10 @@ import host_build_rows  # noqa: E402
 import domains  # noqa: E402
 # The tables that hold the eval set rather than a run's results.
 SET_TABLES = ("case", "golden", "review", "case_ask", "set_meta")
-# What one answer's verdict means (answer_outcome, by score_rules): it passed,
-# it failed, a near match, the judges were not sure (`unsure`), not counted
-# because the judge says its golden is wrong (`not_counted`), or no verdict.
+# What one answer's verdict means: score_rules.answer_outcome.
+from boxes.score_rules import ANSWER_OUTCOMES, answer_outcome  # noqa: E402
 # The boxes' instruments (reference/boxes.md).
 BOX_INSTRUMENTS = ("search", "answer", "simulation", "replay")
-ANSWER_OUTCOMES = ("pass", "fail", "near", "none", "unsure", "not_counted")
 # What the keep rule decided (Decide's three results; the reason code beside
 # it in `reason`), and the part each question played: a target, a
 # regression, held for repair, set aside (its question or key changed), or
@@ -400,17 +398,6 @@ from ledger import ISSUE_STATUSES as _ISSUE_STATUSES  # noqa: E402
 ISSUE_STATUSES = tuple(sorted(_ISSUE_STATUSES))
 
 
-def answer_outcome(verdict: str | None, counts: bool = True) -> str:
-    """ANSWER_OUTCOMES for a verdict, by score_rules.outcome. `counts` is
-    score_rules.counts for the answer's row: False when the judge says its
-    golden is wrong."""
-    from boxes import score_rules
-    if verdict in (None, ""):
-        return "none"
-    if not counts:
-        return "not_counted"
-    return {score_rules.UNSURE: "unsure", score_rules.NEAR: "near"}.get(
-        verdict, {"pass": "pass", "fail": "fail"}.get(score_rules.outcome(verdict), "none"))
 # table -> (key columns, [(column, type, allowed values or None)])
 SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | None]]]] = {
     "workflow": (("workflow_run_id",), [
@@ -494,7 +481,12 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         # How a box Measurement was run (its settings, as JSON). Empty on a row R writes.
         ("settings_json", "varchar", V),
         # The unfinished box Measurement this one finishes (boxes/finish.py).
-        ("finishes", "varchar", V)]),
+        ("finishes", "varchar", V),
+        # The Measurement's id (boxes/values.py). `run_id` is the name the
+        # workflow gives the run (its folder's label), which check_run,
+        # candidate_run, step and the app name it by; a measurement box.py
+        # makes alone has the id as its name too.
+        ("measurement_id", "varchar", V)]),
     # A measurement that must not count (`R void --run`): who voided it, when
     # and why. The measurement's own rows stay as written; readers leave a
     # voided run out of every number.
@@ -3404,7 +3396,7 @@ def record_measurement(a, st: State, run: pathlib.Path, seq: int, kind: str, rol
     meta = json.loads((run / "run.json").read_text())
     pv = meta.get("packageVersion") or {}
     rid = run.name
-    write(a.out, "measurement", measurement_batch(rid, role, cand), [{
+    row = {
         **base_row(st), "run_id": rid, "seq": seq, "kind": kind, "role": role, "candidate_id": cid,
         "check_n": check_n, "side": side, "slice": slice_ or "",
         "base_version": pv.get("id") or pv.get("baseVersion") or st.get("base_version"),
@@ -3425,8 +3417,10 @@ def record_measurement(a, st: State, run: pathlib.Path, seq: int, kind: str, rol
         "published": bool(pv.get("id")) if isinstance(meta.get("packageVersion"), dict) else None,
         "full": full_measurement(meta.get("status"), rerun, selection if kind == "quality" else ""),
         "model_sha": meta.get("modelSha"),
-        "latency_band": (compared or {}).get("band"), "min_delta_ms": (compared or {}).get("min_delta_ms")}])
+        "latency_band": (compared or {}).get("band"), "min_delta_ms": (compared or {}).get("min_delta_ms")}
     out: dict = {"label": rid, "slice": slice_, "status": meta.get("status")}
+    if kind != "quality":
+        write(a.out, "measurement", measurement_batch(rid, role, cand), [row])
     if kind == "quality":
         st["last_quality_run"] = rid
         q = quality_summary(run, a.set_dir)
@@ -3454,6 +3448,10 @@ def record_measurement(a, st: State, run: pathlib.Path, seq: int, kind: str, rol
         if (run / "events.jsonl").is_file():
             write_searches(a.out, base_row(st), rid, run, sc)
         write_issues(a, st, run, rid)
+        # The run as values (boxes/chain.py): its Measurement carries this row.
+        from boxes import chain, store as box_store
+        chain.answer_run(box_store.Store(a.out, st["target"], quiet=False, workflow_run_id=st.wf), a.set_dir,
+                         run, bookkeeping=row, batch=measurement_batch(rid, role, cand))
         out.update({k: v for k, v in q.items() if k not in ("rows", "detail")})
     else:
         timings, calls = timing_rows(base_row(st), rid, run, meta)

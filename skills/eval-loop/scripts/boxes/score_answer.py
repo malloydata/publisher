@@ -79,10 +79,48 @@ FREE_SETTINGS = ("tally", "veto")
 
 
 def goldens(set_dir: pathlib.Path, workload_id: str) -> values.Golden:
-    """Each case's golden and its revision, sealed held-out goldens read back in."""
+    """Each case's golden and its revision, sealed held-out goldens read back
+    in, and the model entities the golden needs (`expectedEntities`,
+    `coverage`), which score what search delivered."""
     return values.Golden(workload_id=workload_id, items=[
-        {"qid": c.get("qid"), "golden": c.get("golden"), "goldenRevision": c.get("goldenRevision")}
+        {"qid": c.get("qid"), "golden": c.get("golden"), "goldenRevision": c.get("goldenRevision"),
+         **{k: c[k] for k in ("expectedEntities", "coverage") if c.get(k) is not None}}
         for c in ledger.read_cases(set_dir)])
+
+
+# What a verdict says of search: the needed entities and the ones delivered
+# (comma-joined), `complete`, `short` or `not_checkable`, the credited and the
+# exact recall, and how many needs there were and were found.
+NOT_CHECKABLE = {"entities_required": None, "entities_delivered": None, "retrieval": "not_checkable",
+                 "retrieval_recall": None, "retrieval_recall_exact": None, "retrieval_needed": None,
+                 "retrieval_found": None}
+
+
+def retrieval(case: dict[str, Any], att: dict[str, Any], verdict: str | None) -> tuple[dict[str, Any], list[dict]]:
+    """What search delivered of what the golden needs, and each need with
+    why it was missed, read from the measured item's own calls alone
+    (score_retrieval, search_rows.needs)."""
+    import score_retrieval
+    import search_rows
+    if not score_retrieval.groups(case.get("expectedEntities") or {}):
+        return dict(NOT_CHECKABLE), []
+    qid = case["qid"]
+    key = (qid, None, None)
+    events = [{**c, "kind": "tool_call", "qid": qid, "sample": None, "phase": None} for c in att.get("calls") or []]
+    out = dict(NOT_CHECKABLE)
+    try:
+        scored = score_retrieval.score_case(case, events, key, verdict)
+        route = scored["delivery"]
+        out["entities_required"] = ",".join(sorted(route))
+        out["entities_delivered"] = ",".join(sorted(k for k, v in route.items() if v != "missing"))
+        recall = scored["recall"]
+        out["retrieval_recall"], out["retrieval_recall_exact"] = recall, scored.get("recall_exact")
+        if recall is not None:
+            out["retrieval"] = "complete" if recall >= 1.0 else "short"
+            out["retrieval_needed"], out["retrieval_found"] = scored.get("n_required"), scored.get("n_found")
+    except Exception:  # noqa: BLE001 -- calls this scorer cannot read: no state
+        out["retrieval"] = None
+    return out, search_rows.needs(case, events, key)
 
 
 def run_pins(m: values.Measurement) -> dict[str, Any]:
@@ -108,7 +146,16 @@ def scorer(m: values.Measurement, tally: str = "majority", veto: bool = True) ->
 def undecided(qid: str, why: str, item: dict[str, Any]) -> dict[str, Any]:
     return {"qid": qid, "status": UNDECIDED, "score": None, "verdict": None, "reason": why,
             "judge_doubt": None, "doubted": False, "must_not_use": [],
-            "split": item.get("split"), "tags": list(item.get("tags") or []), "judge": {}}
+            "split": item.get("split"), "tags": list(item.get("tags") or []), "judge": {},
+            "outcome": "none", "counts": True, "golden_revision": None, "no_golden": False,
+            "search": dict(NOT_CHECKABLE), "need_rows": []}
+
+
+def recorded_judge_costs(run_dir: pathlib.Path) -> dict[str, float]:
+    """What judging each item cost, as the run recorded it on its score events."""
+    p = run_dir / "events.jsonl"
+    return {e["qid"]: e["judge_cost_usd"] for e in (ledger.read_jsonl(p) if p.is_file() else [])
+            if e.get("kind") == "score" and e.get("judge_cost_usd")}
 
 
 def verdict(m_item: dict[str, Any], key: dict[str, Any] | None, w_item: dict[str, Any],
@@ -134,16 +181,28 @@ def verdict(m_item: dict[str, Any], key: dict[str, Any] | None, w_item: dict[str
         # The first saved vote alone, as a run judged once records it.
         one = saved_votes(pathlib.Path(att["artifacts"]) / qid)[0]
         v = {**one, "judge_votes": one.get("raw_verdict"), "judge_agree": None}
+    if v.get("scorer") == "llm" and not v.get("judge_cost_usd"):
+        # A reply read back carries no cost: the run kept it on its score event.
+        v["judge_cost_usd"] = recorded_judge_costs(pathlib.Path(att["artifacts"]).parent).get(qid)
     hits = settle_verdict(v, case, att)
     outcome = score_rules.row_outcome(v)
     status = {"pass": "pass", "fail": "fail", "neither": "near"}.get(outcome, UNDECIDED)
+    counts = score_rules.counts(v)
+    found, needs = retrieval({**case, **{k: key[k] for k in ("expectedEntities", "coverage") if k in key}},
+                             att, v.get("verdict"))
     return {"qid": qid, "status": status,
             "score": None if status == UNDECIDED else 1.0 if status == "pass" else 0.0,
             "verdict": v.get("verdict"), "reason": v.get("reason"), "judge_doubt": v.get("judge_doubt"),
             "doubted": v.get("judge_doubt") in DOUBTED, "must_not_use": hits,
             "split": w_item.get("split"), "tags": list(w_item.get("tags") or []),
             # The settled verdict whole (votes, scorer, the judge's own verdict under a veto).
-            "judge": {k: x for k, x in v.items() if k not in VOTE_ONLY_KEYS}}
+            "judge": {k: x for k, x in v.items() if k not in VOTE_ONLY_KEYS},
+            # The verdict in the record's words (score_rules.answer_outcome), whether it counts, the
+            # golden's revision, and no verdict because the golden is missing or not established.
+            "outcome": score_rules.answer_outcome(v.get("verdict"), counts), "counts": counts,
+            "golden_revision": key.get("goldenRevision"),
+            "no_golden": v.get("verdict") is None and str(v.get("reason") or "").startswith("golden_"),
+            "search": found, "need_rows": needs}
 
 
 def judge_settings(m: values.Measurement) -> dict[str, Any]:
@@ -247,6 +306,11 @@ def redo_refusal(old: values.Scorer, new: values.Scorer) -> str | None:
             f"and score that run.")
 
 
+def need_rows(sc: values.Scorecard) -> dict[str, list[dict[str, Any]]]:
+    from boxes import score_search
+    return score_search.need_rows(sc)
+
+
 def _spec():
     from boxes.instruments import Instrument, by_status
     return Instrument(
@@ -257,7 +321,9 @@ def _spec():
         headline=("working pass rate", "working_pass_rate"), keep_rule=keep_rule, pooled=True,
         rest_totals=lambda vs, t: totals(vs, t.get("settings")),
         # A failure is any verdict that is not a pass, near included, as accept.py counts it.
-        readings={"passed": by_status(("pass",), ("near", "fail"))}, redo_refusal=redo_refusal)
+        readings={"passed": by_status(("pass",), ("near", "fail"))}, redo_refusal=redo_refusal,
+        # Each need search had to deliver, keyed by the Scorecard, as the search check's are.
+        extra_rows=need_rows)
 
 
 SPEC = _spec()

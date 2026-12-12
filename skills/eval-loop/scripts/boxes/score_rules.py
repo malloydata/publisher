@@ -109,6 +109,23 @@ def row_outcome(row: dict[str, Any]) -> str | None:
     return outcome(row["verdict"])
 
 
+# What one answer came to, the one reading of its verdict: `pass` and `fail`
+# are scored; `near` and `unsure` are neither, counted on their own and left
+# out of the pass rate; `not_counted` (the judge says the golden is wrong) and
+# `none` (no verdict) are in no total.
+ANSWER_OUTCOMES = ("pass", "fail", "near", "none", "unsure", "not_counted")
+
+
+def answer_outcome(verdict: str | None, counts: bool = True) -> str:
+    """ANSWER_OUTCOMES for a verdict. `counts` is `counts` for the answer's
+    score: False when the judge says its golden is wrong."""
+    if verdict in (None, ""):
+        return "none"
+    if not counts:
+        return "not_counted"
+    return {UNSURE: "unsure", NEAR: "near"}.get(verdict, {"pass": "pass", "fail": "fail"}.get(outcome(verdict), "none"))
+
+
 def tally(rows: Iterable[dict[str, Any]]) -> dict[str, int]:
     """The counts every report shows beside its pass rate.
 

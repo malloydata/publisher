@@ -147,20 +147,21 @@ KIT = next((d / "malloy-html-data-apps" / "assets" / "data-app" / "kit"
             for d in (_SKILLS, _SKILLS.parent / "publisher-skills")
             if (d / "malloy-html-data-apps" / "assets" / "data-app" / "kit" / "kit.js").is_file()),
            _SKILLS / "malloy-html-data-apps" / "assets" / "data-app" / "kit")
-# The instruments whose measurements are a quality or a latency number: only
-# a row R writes, whose instrument is empty. Every box measurement is left
-# out of those numbers and read by its own sources:
+# The measurements that are a quality or a latency number: the ones the
+# workflow measured and named (R's, whose run_id is the run's name, not the
+# Measurement's id), of an instrument that is its loop's full one. A
+# measurement box.py made alone is named by its id, and is read by its own
+# sources:
 # - the search check and the simulation are quick instruments;
-# - the boxes' answer run reads a run run_baseline.py already finished, and
-#   R recorded that run's own measurement and answers, so counting the box
-#   row too would count the run twice;
+# - a box.py answer run reads a run the workflow may have recorded already,
+#   so counting it too would count the run twice;
 # - the boxes' replay keeps its times in `verdict`, not in `timing`, so a
 #   latency page would show it as a run with no numbers.
-# A box instrument moves here only once it replaces R's rows for its loop.
-FULL_INSTRUMENTS = {"quality": ("",), "latency": ("",)}
-FULL_INSTRUMENT_SQL = "(" + " or ".join(
+# An empty instrument is a row R wrote before its measurements were values.
+FULL_INSTRUMENTS = {"quality": ("", "answer"), "latency": ("",)}
+FULL_INSTRUMENT_SQL = "(coalesce(m.measurement_id, '') <> m.run_id and (" + " or ".join(
     f"(m.kind = '{k}' and coalesce(m.instrument, '') in ({', '.join(repr(i) for i in v)}))"
-    for k, v in FULL_INSTRUMENTS.items()) + ")"
+    for k, v in FULL_INSTRUMENTS.items()) + "))"
 LOST_AFTER_HOURS = 2  # a step started and never ended this long ago is lost, not running
 RECENT_DAYS = 7  # "recently asked": asked in this many days before a check
 
@@ -675,9 +676,9 @@ VERSION_WORDS = """(case when m.published = false
 # chart and "latest" leaves it out (`measurement_counted`, `answer_counted`,
 # a check's `voided`, USABLE_REPLAY).
 #
-# Only R's measurements are read (FULL_INSTRUMENTS): the boxes write
-# `measurement` rows too, and those are not a quality or a latency number.
-# Their own sources read them (search_scorecards and the rest, below).
+# Only the measurements the workflow named are read (FULL_INSTRUMENTS): a
+# measurement box.py made alone is not a quality or a latency number. Their
+# own sources read them (search_scorecards and the rest, below).
 MEASUREMENT_READ = """select m.* replace (coalesce(m."full", m.rerun is null
         and coalesce(nullif(m.selection, ''), 'all') = 'all' and {complete}) as "full"),
       v.run_id is not null as voided, v.why as void_why, v."at" as voided_at, v."by" as voided_by
@@ -685,11 +686,11 @@ MEASUREMENT_READ = """select m.* replace (coalesce(m."full", m.rerun is null
     left join ({measurement_void}) v on v.run_id = m.run_id
     where {full_instrument}"""
 
-# What an answer's searches were, without the rows a box measurement wrote:
-# the boxes write tool_call, search_target and search_hit rows under their
-# own measurement id, and the boxes' answer run copies the calls of a run R
+# What an answer's searches were, without the rows a box.py measurement
+# wrote: box.py writes tool_call, search_target and search_hit rows under its
+# measurement's id, and a box.py answer run copies the calls of a run R
 # already recorded. A box's own rows stay in the stored table.
-BOX_RUNS = """select run_id from ({measurement_stored}) where coalesce(instrument, '') <> ''"""
+BOX_RUNS = """select run_id from ({measurement_stored}) where coalesce(measurement_id, '') = run_id"""
 NOT_A_BOX_RUN = """select * from ({stored}) where run_id not in ({box_runs})"""
 
 # The measurements every number reads: none that was voided.

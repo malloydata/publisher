@@ -35,7 +35,7 @@ VERDICT_COLUMNS = ("qid", "status", "score", "item_sha", "golden_sha")
 # list of parents. `lineage` reads these; values.Value.parents() is the same
 # list, made from the value itself.
 PARENT_COLUMNS = {
-    "measurement": ("run_id", ("workload_id", "subject_id", "finishes"), ()),
+    "measurement": ("measurement_id", ("workload_id", "subject_id", "finishes"), ()),
     "scorecard": ("scorecard_id", ("measurement_id", "golden_id", "candidate_id", "scorer_id"), ()),
     "candidate": ("candidate_id", ("base_subject_id",), ()),
     "comparison": ("comparison_id", ("base_scorecard_id", "candidate_scorecard_id"),
@@ -85,14 +85,23 @@ def decision_reason(d: values.Decision) -> str:
 
 
 class Store:
-    def __init__(self, out: pathlib.Path, target: str):
+    def __init__(self, out: pathlib.Path, target: str, quiet: bool = True, workflow_run_id: str = ""):
         self.out = pathlib.Path(out)
         self.target = target
+        # The workflow run that wrote these values, when R writes them; box.py writes none.
+        self.workflow_run_id = workflow_run_id
+        # R prints each batch's load line, as for every row it writes; box.py prints its own line.
+        self.quiet = quiet
 
     # ------------------------------------------------------------ write
     def put(self, table: str, batch: str, rows: list[dict[str, Any]]) -> None:
+        if self.workflow_run_id:
+            rows = [{**r, "workflow_run_id": r.get("workflow_run_id") or self.workflow_run_id} for r in rows]
         # record.write prints a load line per batch for R's hosted loads; the
         # boxes print their own line, so it is kept off the terminal.
+        if not self.quiet:
+            record.write(self.out, table, batch, rows, strict=False)
+            return
         with contextlib.redirect_stdout(io.StringIO()):
             record.write(self.out, table, batch, rows, strict=False)
 
@@ -146,20 +155,33 @@ class Store:
         return [{k: r[k] for k in ("model_path", "source", "name", "kind", "described", "indexed")}
                 for r in self.rows("subject_field", subject_id=subject_id)] or None
 
-    def write_measurement(self, m: values.Measurement, s: values.Subject, w: values.Workload) -> str:
-        self.put("measurement", m.id, [{
-            "run_id": m.id, "target": self.target,
-            "kind": instruments.get(m.instrument).loop, "content_hash": s.content_hash,
-            "set_sha": w.version, "retrieval_mode": m.search_mode, "started_at": m.started_at,
-            "ended_at": m.ended_at, "status": "complete" if m.finished else "incomplete",
-            "package": s.package, "environment": s.environment, "host": record.host_of(s.publisher),
-            "full": m.finished, "instrument": m.instrument, "subject_id": m.subject_id,
-            "workload_id": m.workload_id, "settings_json": j(m.settings) if m.settings else "",
-            "finishes": m.finishes}])
-        self.put("measurement_item", m.id, [{
-            "run_id": m.id, "target": self.target, "qid": it["qid"], "seq": n, "latency_s": it["latency_s"],
+    def write_measurement(self, m: values.Measurement, s: values.Subject, w: values.Workload,
+                          run_id: str = "", bookkeeping: dict[str, Any] | None = None,
+                          searches: bool = True, batch: str = "") -> str:
+        """The Measurement as a `measurement` row and its `measurement_item`
+        rows. `run_id` is the name the workflow gives the run (R's run label);
+        box.py names it by its id. `bookkeeping` adds R's columns that say which
+        workflow step measured it (role, check, side, ...). `searches` False
+        leaves the search rows to a writer that has them already (R). `batch`
+        is R's batch name for the row, which `R begin --resume` reads."""
+        rid = run_id or m.id
+        own = {"run_id": rid, "measurement_id": m.id, "target": self.target,
+               "kind": instruments.get(m.instrument).loop, "content_hash": s.content_hash,
+               "set_sha": w.version, "retrieval_mode": m.search_mode, "started_at": m.started_at,
+               "ended_at": m.ended_at, "status": "complete" if m.finished else "incomplete",
+               "package": s.package, "environment": s.environment, "host": record.host_of(s.publisher),
+               "full": m.finished, "instrument": m.instrument, "subject_id": m.subject_id,
+               "workload_id": m.workload_id, "settings_json": j(m.settings) if m.settings else "",
+               "finishes": m.finishes}
+        self.put("measurement", batch or rid, [{**own, **(bookkeeping or {}),
+                                       **{k: own[k] for k in ("run_id", "measurement_id", "instrument",
+                                                              "subject_id", "workload_id", "settings_json")}}])
+        self.put("measurement_item", rid, [{
+            "run_id": rid, "target": self.target, "qid": it["qid"], "seq": n, "latency_s": it["latency_s"],
             "error": it["error"], "request_json": j(it["request"]), "event_json": j(it["event"])}
             for n, it in enumerate(m.items, 1)])
+        if not searches:
+            return m.id
         # The rows an answer run writes for what each search returned, with
         # the two columns that read a golden (is_required, required_returned)
         # left empty: Measure has no golden. Score writes the needs.
@@ -340,11 +362,16 @@ class Store:
                               model_untracked=json.loads(r["model_untracked_json"]) if r.get("model_untracked_json")
                               else [])
 
+    def measurement_row(self, mid: str) -> dict[str, Any]:
+        """The `measurement` row of a Measurement id."""
+        got = self.rows("measurement", measurement_id=mid)
+        return got[-1] if got else self.one("measurement", "measurement", measurement_id=mid)
+
     def measurement(self, mid: str) -> values.Measurement:
-        r = self.one("measurement", "measurement", run_id=mid)
+        r = self.measurement_row(mid)
         items = [{"qid": x["qid"], "request": json.loads(x["request_json"]), "event": json.loads(x["event_json"]),
                   "latency_s": x["latency_s"], "error": x["error"] or None}
-                 for x in self.rows("measurement_item", run_id=mid)]
+                 for x in self.rows("measurement_item", run_id=r["run_id"])]
         return values.Measurement(instrument=r["instrument"], workload_id=r["workload_id"],
                                   subject_id=r["subject_id"], search_mode=r["retrieval_mode"],
                                   started_at=r["started_at"], ended_at=r["ended_at"],
