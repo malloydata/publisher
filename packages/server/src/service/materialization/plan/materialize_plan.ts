@@ -3713,9 +3713,9 @@ export function extensionFullRefreshFinding(
         `not its definition (the extension defines "${own}", or a field ` +
         `or join it reads, differently), so it is another column and a ` +
         `delta of its own cannot tell which of its rows the parent's ` +
-        `refresh moved. Watermark the extension on the parent's ` +
-        `"${own}" as it inherits it, or name its own field differently, ` +
-        `to refresh it by delta.`
+        `refresh moved. To refresh it by delta, its watermark must be the ` +
+        `parent's "${own}" as it inherits it: drop its own definition, or ` +
+        `keep it under another name that is not the watermark.`
       : `its watermark ${own !== undefined ? `"${own}"` : "(none)"} is not ` +
         `the same stored column as the parent's watermark ` +
         `"${incremental.parentWatermark ?? "(none)"}", so a delta of its own ` +
