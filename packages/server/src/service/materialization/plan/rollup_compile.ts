@@ -610,12 +610,16 @@ async function compileOverStoredBases(args: {
    }
 }
 
-/** Log that a model's rollups build from the warehouse, and why. */
+/**
+ * Log that no stored-base variant could be prepared for a model's rollups,
+ * and why: the plan then refuses each over a persisted upstream and builds
+ * the others from the warehouse.
+ */
 function warnWarehouse(modelPath: string, error: unknown): void {
    reportPlanDiagnostic(
       "warn",
       "rollups_from_warehouse",
-      "The rollups of a model build from the warehouse: their companion over the bases' stored tables did not compile",
+      "No stored-base variant could be prepared for a model's rollups: the plan refuses those over a persisted upstream, and builds the others from the warehouse",
       {
          modelPath,
          code: errorCodeOf(error),
