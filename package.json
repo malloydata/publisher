@@ -97,6 +97,8 @@
   },
   "resolutions": {
     "pg": "8.23.1",
+    "@duckdb/node-api": "2.0.1-r.1",
+    "@duckdb/node-bindings": "2.0.1-r.1",
     "mysql2": "3.25.0",
     "esbuild": "0.25.9",
     "@malloydata/malloy-interfaces": "^0.0.442",
