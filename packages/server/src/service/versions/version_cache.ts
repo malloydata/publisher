@@ -85,11 +85,24 @@ export class VersionCache<T> {
             // Its own deadline, from its start, so what precedes the compile
             // (restoring missing files, waiting for the files lock) is
             // bounded and cancelled too, never a caller's deadline.
+            // A version the hook returned, though the deadline then refused
+            // the load (it passed during the binds after the compile), is
+            // released: nothing caches or serves it.
+            let produced: { value: T } | undefined;
             const value = await withPackageLoadDeadline(
                packageName,
-               () => this.hooks.load(packageName, versionId),
+               async () => {
+                  const loaded = await this.hooks.load(packageName, versionId);
+                  produced = { value: loaded };
+                  return loaded;
+               },
                { startedAt: performance.now() },
-            );
+            ).catch((error: unknown) => {
+               if (produced) {
+                  this.hooks.release(packageName, versionId, produced.value);
+               }
+               throw error;
+            });
             if ((this.generations.get(k) ?? 0) !== generation) {
                this.hooks.release(packageName, versionId, value);
                throw new VersionEvictedDuringLoadError(packageName, versionId);

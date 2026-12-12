@@ -82,4 +82,31 @@ describe("a shared version load", () => {
          restore();
       }
    });
+
+   it("releases a version its load returned after the deadline refused it", async () => {
+      const { restore } = installSettings({
+         env: { PUBLISHER_PACKAGE_LOAD_TIMEOUT_MS: "100" },
+      });
+      try {
+         const released: string[] = [];
+         const cache = new VersionCache<string>({
+            // Finishes past its deadline, ignoring the cancel, as a load
+            // whose last step does not observe it.
+            load: async () => {
+               await new Promise((r) => setTimeout(r, 250));
+               return "1.0.0 loaded";
+            },
+            release: (_pkg, versionId, value) =>
+               released.push(`${versionId}: ${value}`),
+         });
+         const failure = await cache
+            .get("pkg", "1.0.0")
+            .catch((error: unknown) => error);
+         expect(failure).toBeInstanceOf(PackageLoadTimeoutError);
+         expect(released).toEqual(["1.0.0: 1.0.0 loaded"]);
+         expect(cache.isLoaded("pkg", "1.0.0")).toBe(false);
+      } finally {
+         restore();
+      }
+   });
 });
