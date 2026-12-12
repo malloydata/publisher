@@ -11120,7 +11120,10 @@ components:
       description: "A loaded version's materialized items (each `#(materialize)` or `#@ persist` source, `#@ persist` view
         or named query, and `#(rollup)`) as counts by `state`, and the items queries are not answered from a table for
         right now (any not `bound`, or bound and answered live), each with its reason code. The same shape and values as
-        v0's `PackageStatusEntry.materializationDigest`, without v0's `tier`, which is always `database` there. Absent when the version materializes nothing."
+        v0's `PackageStatusEntry.materializationDigest`, except that a `reason` is spelled UPPER_SNAKE (v0's
+        `build_failed` and `extract_reader_stored` are `BUILD_FAILED` (name pending: Kyle) and `EXTRACT_READER_STORED`
+        here), and without v0's
+        `tier`, which is always `database` there. Absent when the version materializes nothing."
       required:
         - mode
         - counts
@@ -11203,12 +11206,12 @@ components:
                 description: "How queries on it are answered right now: `serves`, from its table; `after_build`, live
                   until a build binds one; `live`, live for `reason`; `extract`, a refused item with no table of its
                   own whose queries are answered from the extract it reads, never live (`reason`
-                  `extract_reader_stored`); `not_judged`, no serve verdict was computed. v0's
+                  `EXTRACT_READER_STORED`); `not_judged`, no serve verdict was computed. v0's
                   `MaterializationItem.serves`."
               reason:
                 type: string
-                description: A refusal's reason, `build_failed`, or the serve verdict's reason; absent for an item simply
-                  awaiting its build.
+                description: "A refusal's reason, `BUILD_FAILED` (name pending: Kyle), or the serve verdict's reason; absent
+                  for an item simply awaiting its build."
 
     VersionStatus:
       type: object
