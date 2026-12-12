@@ -550,7 +550,10 @@ imports it, `load-import-refused`) applies only to a compile failure on a non-st
 accepted version with no previous model (a placement, a restart, a manifest bind's load; decided
 item 27): the compile error is the file's finding (`load-model-refused`), and the rest of the
 package serves. A failed `index.malloy` refuses the version whole (422 `VERSION_LOAD_REFUSED`,
-`load-curation-refused`). Built in 0.25.0. A
+`load-curation-refused`). Only Malloy's diagnostics of the package's text count: a failure to read
+what a file reads (a table's or a `.sql()` source's schema that could not be fetched, a connection
+that could not be found or answered, an error with no diagnostics) fails the load as before, so the
+next load tries again rather than serving a cached refusal. Built in 0.25.0. A
 strict publish still fails on any compile error. Drift never refuses a file: it refuses sources,
 as above.
 

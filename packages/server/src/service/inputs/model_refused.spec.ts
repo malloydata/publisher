@@ -133,6 +133,25 @@ describe("an accepted version's load with a model file that does not compile", (
       expect([row.status, row.reason]).toEqual([422, "VERSION_LOAD_REFUSED"]);
    });
 
+   it("fails the load, as before, when what failed is reading a table rather than the model text", async () => {
+      // A schema read that fails (here a file that is not there; a timeout
+      // or a dropped connection reads the same) is no compile error of the
+      // file: the load fails, and the next load tries again, rather than
+      // caching a refusal.
+      const error = await load(
+         {
+            "good.malloy": GOOD,
+            "unread.malloy": `source: gone is duckdb.table('data/not_there.parquet')\n`,
+            "importer.malloy": `import "unread.malloy"\nsource: imp is gone extend {}\n`,
+         },
+         true,
+      ).catch((e: unknown) => e);
+      expect(error).toBeInstanceOf(Error);
+      expect(error).not.toBeInstanceOf(ModelRefusedError);
+      expect(error).not.toBeInstanceOf(VersionLoadRefusedError);
+      expect((error as Error).message).toContain("not_there");
+   });
+
    it("fails the whole load without it, as a publish does", async () => {
       await expect(
          load({ "good.malloy": GOOD, "broken.malloy": BROKEN }, false),

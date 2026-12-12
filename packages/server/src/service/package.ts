@@ -691,6 +691,41 @@ function boundedWait<T>(
    ]).finally(() => clearTimeout(timer));
 }
 
+/**
+ * Malloy's problem codes for a failure to read what a model reads, rather
+ * than a fault in its text: a table's or a `.sql()` source's schema that
+ * could not be fetched, and a connection that could not be found.
+ */
+const READ_FAILURE_CODES = new Set([
+   "failed-to-fetch-table-schema",
+   "failed-to-fetch-sql-source-schema",
+   "invalid-connection-for-table-source",
+   "invalid-connection-for-sql-source",
+]);
+
+/**
+ * Whether a model's compile error is one of the package's text: Malloy
+ * diagnostics, no error among them a failure to read a table, a `.sql()`
+ * source or a connection ({@link READ_FAILURE_CODES}). An error with no
+ * diagnostics (a connection lookup or transport failure the compile threw)
+ * is not.
+ */
+function compileOfText(error: { malloyProblems?: unknown[] }): boolean {
+   const problems = error.malloyProblems ?? [];
+   return (
+      problems.length > 0 &&
+      !problems.some((p) => {
+         const problem = p as { code?: unknown; severity?: unknown };
+         return (
+            problem.severity !== "warn" &&
+            problem.severity !== "debug" &&
+            typeof problem.code === "string" &&
+            READ_FAILURE_CODES.has(problem.code)
+         );
+      })
+   );
+}
+
 export class Package implements LoadGatedPackage, ReportViewPackage {
    private readonly environmentName: string;
    private packageName: string;
@@ -1729,6 +1764,25 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
             return undefined;
          }
       };
+      // Only a compile error of the package's text refuses a file. A failure
+      // to read what it reads (a schema fetch that timed out, a connection
+      // that dropped or could not be found, an error with no compile
+      // diagnostics at all) fails the load as before, so the next load
+      // tries again rather than serving a cached refusal.
+      for (const sm of outcome.models) {
+         if (!sm.compilationError || compileOfText(sm.compilationError)) {
+            continue;
+         }
+         const error =
+            models.get(sm.modelPath)?.getCompilationError() ??
+            Model.deserializeCompilationError(sm.compilationError);
+         logger.error("Model compilation failed", {
+            packageName: where.package,
+            modelPath: sm.modelPath,
+            error: error.message,
+         });
+         throw error;
+      }
       const findings: LoadFinding[] = [];
       const curationFindings: LoadFinding[] = [];
       for (const sm of outcome.models) {
