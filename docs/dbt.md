@@ -2,12 +2,13 @@
 
 > **Status: proposed. A design; nothing in it ships.** This page is the dbt kind of
 > [external pipeline](external-pipelines.md): how Publisher runs Apache dbt-core in a child process
-> as part of a build, the same way it runs dlt for [ingest](ingest.md) (the ingest design's page, pending), and how it accepts the signal
+> as part of a build, the same way it runs dlt for ingest (the ingest design (`docs/ingest-design.md`, proposed in #2476, not yet on main)), and how it accepts the signal
 > of a dbt run that happened elsewhere. The [dbt roadmap](dbt-roadmap.md) stays the roadmap; this
 > page is the design its [S13](dbt-roadmap.md#the-open-source-primitives) and phases P6 to P8 point
 > at. The shared child contract (transport, framing, secrets, identity, cancel) is in
 > [external pipelines](external-pipelines.md#2-the-child-contract) and is not restated here. Every
-> name introduced on this page is pending ("name pending: Kyle"). "Decided" below means Kyle
+> name introduced on this page is pending ("name pending: Kyle") unless it says otherwise;
+> `#(pipeline)` and its `dbt=` key are decided. "Decided" below means Kyle
 > confirmed it directly; "relayed, to confirm" means a ruling carried from another review that Kyle
 > has not yet confirmed.
 
@@ -19,7 +20,7 @@ it.
 | Path | Who runs dbt | How Publisher learns of it |
 | --- | --- | --- |
 | **The dbt child** | Publisher, as a [pipeline child](external-pipelines.md) in a build, started by an on-demand run, the [standalone scheduler](materialization.md#the-standalone-scheduler) or a host's control plane | the results of the child's own dbt steps ([§4](#4-plan-run-and-manifest)) |
-| **An external run** | dbt Cloud, Airflow, Dagster, a cron job, a developer's laptop | the run-finished hook, [S6](dbt-roadmap.md#the-open-source-primitives)'s `table-changes` route, as the roadmap describes it |
+| **An external run** | dbt Cloud, Airflow, Dagster, a cron job, a developer's laptop | the run-finished hook, [S6](dbt-roadmap.md#the-open-source-primitives)'s `table-changes` route, as the roadmap describes it. Its run start (decided) is `invocation_started_at` from the run results it is sent, or `runStartedAt` on the body (`dbt refresh --run-started-at`); with neither, the route refuses the call with `table-changes-run-start-missing` |
 
 A `publisher.json` key chooses the path, with the values `child` and `external`. Its name is
 pending (name pending: Kyle): the change list proposed `dbt.engine`, which the roadmap's
@@ -105,7 +106,7 @@ This reverses the roadmap's earlier ground rule that Publisher never runs dbt
     build, so it captures the state of any model it reads as of before this run's rebuild of that
     model; a snapshot meant to capture the rebuilt state needs its own later run. `dbt snapshot`
     runs no tests, so the planned snapshot's own tests join the follow-up test step below.
-  - **Tests the exclusion would drop** (refinement, relayed, to confirm with Kyle). dbt drops a
+  - **Tests the exclusion would drop** (decided). dbt drops a
     test whenever any of its parents is excluded, in every indirect-selection mode, so a test over
     a selected model or seed and an excluded snapshot would never run. The wrapper finds those tests in
     the committed manifest, together with the tests of any planned snapshot, and runs them by name
@@ -370,7 +371,7 @@ persisted query) may read a dbt output.
 
 ## 8. Freshness and scheduling
 
-**Relayed, to confirm with Kyle:**
+**Decided:**
 
 - **One cadence rule for dbt and ingest.** A dbt-provided source's cadence is set on its `#(pipeline) dbt=`
   injection point with whatever key [freshness](freshness.md#5-open-decisions) Decision 3 picks
@@ -485,8 +486,9 @@ keep their last good tables, and re-checks those handles; the hold lifts only on
 shows those relations complete ([inputs §6](inputs.md#6-drift-and-recovery)), not on the next run
 that merely succeeds.
 
-**Decision 3 (open, for the maintainers): run-start on the external path.** The child knows its run
-start; an external run does not, so S7's run-started signal stays open there
+**Decision 3 (open, for the maintainers): S7's run-started signal on the external path.** The
+child knows its run start; an external run does not tell Publisher when it starts, so S7's
+run-started signal stays open there (its run start for `asOf` is decided, [§1](#1-two-ways-a-dbt-run-reaches-publisher))
 ([S7](dbt-roadmap.md#the-open-source-primitives)).
 
 **Decision 4 (open, for the maintainers): the snapshot marker.** Where the primary-data marker
@@ -527,8 +529,8 @@ Some warehouses cannot repoint views in one transaction (BigQuery's transactions
 permanent-object DDL). Whether outside readers get an atomic switch, and how, is open.
 
 **Decision 10 (open, for the maintainers): incremental history over a pointer-view clone.** Where
-`dbt clone` makes a view rather than a table (outside the zero-copy warehouses, and on Databricks
-for row-filtered or masked tables), an incremental model built over it is rebuilt from its query,
+`dbt clone` makes a view rather than a table, which in generations mode (offered only on the
+zero-copy warehouses) is Databricks' case for a row-filtered or masked table, an incremental model built over it is rebuilt from its query,
 so rows its source no longer keeps are lost though the build succeeds. Options: require a
 table-backed copy for an incremental node, or refuse that case before binding.
 
@@ -554,7 +556,7 @@ Not in v1.
 - **MetricFlow in the runner.** Running `mf query` in the dbt child, for reconciliation against the
   imported metrics.
 - **dbt writing into the managed DuckLake.** dbt-duckdb in the child, attaching the destination's
-  DuckLake catalog. Its outputs become lake generations on the ingest path ([ingest](ingest.md)),
+  DuckLake catalog. Its outputs become lake generations on the ingest path (the ingest design (`docs/ingest-design.md`, proposed in #2476, not yet on main)),
   and the child holds a lake-only identity. Open within it:
   - **Writable only in its own schema: to probe.** DuckLake has no per-schema grants, so confining
     the child to its own schema needs a mechanism that is not yet shown to exist.

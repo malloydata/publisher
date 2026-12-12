@@ -1,7 +1,7 @@
 # External pipelines: the child contract
 
 > **Status: proposed. A design; nothing in it ships.** This page is the shared base for the
-> pipelines Publisher runs out of process: dlt ingestion ([ingest](ingest.md), the ingest design's page, pending) and dbt
+> pipelines Publisher runs out of process: dlt ingestion (the ingest design (`docs/ingest-design.md`, proposed in #2476, not yet on main)) and dbt
 > ([dbt](dbt.md)). It holds what both kinds share: how Publisher starts a pipeline child, how the
 > two talk, how a child receives secrets, how it is cancelled, and where it runs. Each kind's page
 > holds only what is its own. Every name introduced here is pending
@@ -23,9 +23,10 @@ through `buildInstructions`.
 
 **Relayed, to confirm with Kyle** (Kyle confirmed directly only that a hosted pipeline child needs
 runner isolation; the rest of this page, the child contract of [§2](#2-the-child-contract)
-included, is new in this design or carried from the ingest design's sketch, and is to confirm):
+included, is new in this design or carried from the ingest design's sketch, and is to confirm;
+[§3](#3-one-origin-kind-for-pipelines)'s `#(pipeline)` annotation is decided):
 
-- **Two kinds share one contract.** dlt ([ingest](ingest.md)) and dbt ([dbt](dbt.md)) run as
+- **Two kinds share one contract.** dlt (the ingest design) and dbt ([dbt](dbt.md)) run as
   pipeline children under this one contract. A third kind would join it, not add its own.
 - **Always out of process.** A pipeline tool never runs in Publisher's own process, standalone or
   hosted.
@@ -65,7 +66,7 @@ exactly one tool key, checked at load: `dbt="…"` names a dbt node by its `uniq
 Keys every tool shares (cadence, freshness, tests and the like) are defined once for the
 annotation, not per tool; any shared key's name beyond what [dbt](dbt.md) and
 [freshness](freshness.md) already describe is pending (name pending: Kyle). `#(pipeline)` replaces
-the reserved, unread `#(dbt)` and `#(ingest)` routes; reserving it and retiring those two with a
+the reserved, unread dbt and ingest routes; reserving it and retiring those two with a
 rewrite hint is a separate code change to the annotation registry.
 
 **Relayed, to confirm with Kyle:** a pipeline is one origin kind, with a `runner` of `dbt` or `dlt`
@@ -102,7 +103,7 @@ variant's adapters are in [dbt §2](dbt.md#2-the-dbt-child).
 
 | Kind | Tool | Page | What it adds |
 | --- | --- | --- | --- |
-| Ingest | dlt | [ingest](ingest.md) | a sync's streams landed in a DuckLake catalog, checked against the type before commit |
+| Ingest | dlt | the ingest design, `docs/ingest-design.md` (#2476, not yet on main) | a sync's streams landed in a DuckLake catalog, checked against the type before commit |
 | dbt | Apache dbt-core | [dbt](dbt.md) | a dbt project's nodes built in the warehouse, in place or as generations |
 
 The ingest page is owned by the ingest design.

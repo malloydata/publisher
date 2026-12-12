@@ -68,7 +68,7 @@ Read the cited sections for the rules. In brief:
   dependents' builds while a run is in progress, is open for an external run and needless for a
   run of Publisher's [dbt child](dbt.md) (proposed); the run's start time used as `dataAsOf` is
   Decision 10.
-  `#(pipeline) dlt=` source's `freshness.window` is the ingest design's author cadence, pending this pass
+  A `#(pipeline) dlt=` source's `freshness.window` is the ingest design's author cadence, pending this pass
   ([who fills a shape](dbt-roadmap.md#who-fills-a-shape)).
 
 **The host's half.** When a host drives builds, how it fires a refresh, retries and backs off is
@@ -131,8 +131,7 @@ already Publisher's [one grammar](materialization.md#freshness-a-window-and-a-fa
 
 ## 5. Open decisions
 
-Each is open, for the maintainers, except Decisions 2, 6, 10 and 12, which are decided (2 and 10
-relayed, to confirm with Kyle). Options are listed without a recommendation.
+Each is open, for the maintainers, except Decisions 2, 6, 10 and 12, which are decided. Options are listed without a recommendation.
 
 **Decision 1 (open, for the maintainers): one name for the window and the bound across annotations.**
 Today a stored table has a window and a fallback, and an extract has a window and a max; inputs
@@ -142,7 +141,7 @@ is possible (Decision 6);
 (b) keep each annotation's keys as today, and define "bound" per annotation in this page;
 (c) other names, chosen once and applied to every annotation in §1.
 
-**Decision 2 (decided, relayed, to confirm with Kyle): a dbt schedule key, or the host's refresh stream.**
+**Decision 2 (decided): a dbt schedule key, or the host's refresh stream.**
 A `#(pipeline) dbt=` provider's tables are rebuilt by dbt, wherever it runs. Options:
 (a) no Publisher key: dependents rebuild on S6's "new data arrived", and any cadence belongs to
 whoever runs dbt;
@@ -158,7 +157,7 @@ external run, the cadence is the external scheduler's, and the `freshness.*` key
 dependents' tolerance.
 
 **Decision 3 (open, for the maintainers): ingest cadence.** The ingest (dlt) design proposes
-`#(pipeline) dlt=` source's `freshness.window` as the author's cadence
+a `#(pipeline) dlt=` source's `freshness.window` as the author's cadence
 ([dbt roadmap](dbt-roadmap.md#who-fills-a-shape)). Options:
 (a) `freshness.window` is both tolerance and cadence, as the ingest design proposes;
 (b) `freshness.window` is tolerance only, and cadence is a trigger key (`refresh.cron`) or the
@@ -220,7 +219,7 @@ the occurrence"), and recovers exactly one occurrence missed across a restart. O
 (b) fold every binder's cron into a union and drop that rule;
 (c) allow one cron per table and refuse a second binder's.
 
-**Decision 10 (decided, relayed, to confirm with Kyle): is S6's `asOf` normative for hosts?**
+**Decision 10 (decided): is S6's `asOf` normative for hosts?**
 [S6](dbt-roadmap.md#the-open-source-primitives) took `asOf` from `run_results.json`'s
 `generated_at`. One host keeps `dataAsOf` at the run's start, because a host that rounds data age
 down takes the earlier time. Options:

@@ -57,7 +57,7 @@ A dbt developer should be able to:
     not a replacement. Either way it reads dbt's artifacts (`semantic_manifest.json`,
     `manifest.json`, `catalog.json`, `run_results.json`). This reverses the earlier rule that
     Publisher never runs dbt.
-  - **dlt** ([ingest](ingest.md), the ingest design's page, pending): raw data lands in a DuckLake catalog through the admin API's
+  - **dlt** (the ingest design (`docs/ingest-design.md`, proposed in #2476, not yet on main)): raw data lands in a DuckLake catalog through the admin API's
     loads ([ducklake.md](ducklake.md#managing-ducklake-catalogs-the-admin-api)); the `dlt-sync`
     skill runs a dlt pipeline locally and lands each stream that way today. Planned: ingestion
     declared in the package with `#(pipeline) dlt=`, which Publisher runs as a pipeline child.
@@ -378,7 +378,7 @@ Public names for the dbt integration, fixed ahead of the code so nothing ships u
   there is no `lint`; it compiles offline once bindings use the virtual form, where
   `publisher --check` compiles against real connections), `dbt check` (the same code path narrowed
   to the dbt checks), `dbt refresh --run-results <path> --environment <e> [--package <p>]
-  [--run-started-at <time>]` (the last flag proposed with S13),
+  [--run-started-at <time>]` (the last flag decided with S13),
   `dbt eject <source>`, `dbt exposures`, and `materialize --source <name...>` (repeatable, validated
   against the build plan). `--manifest`, `--semantic-manifest`, `--catalog`, `--select`,
   `--exclude`, `--connection` and `--package-dir` override the `dbt` block. The scaffolder takes
@@ -401,8 +401,8 @@ Public names for the dbt integration, fixed ahead of the code so nothing ships u
   binding's dbt node as a logical reference (`#(pipeline) dbt="model.shop.orders"`), or, for an
   ingest, `dlt="<sync>.<stream>"`. Keys every tool shares are defined once: the cadence key above
   and the `freshness.*` keys ([dbt §8](dbt.md#8-freshness-and-scheduling)), and the others the
-  docs name as they are designed (names pending: Kyle). It replaces the reserved, unread `#(dbt)`
-  and `#(ingest)` routes (a code change reserves `#(pipeline)` and retires them with a rewrite
+  docs name as they are designed (names pending: Kyle). It replaces the reserved, unread dbt
+  and ingest routes (a code change reserves `#(pipeline)` and retires them with a rewrite
   hint). A `dbt=` note always sits on the source that reads the node, the injection point in
   [inputs](inputs.md): a plain `conn.table()` source in P2, a `conn.table()::T` source in P4, and
   a `conn.virtual('<unique_id>')::T` source in the virtual form. The handle follows
@@ -415,7 +415,7 @@ Public names for the dbt integration, fixed ahead of the code so nothing ships u
   `POST …/packages/{pkg}/table-changes`, and the serve-verdict reason `upstream_rebuilding`.
   Proposed with S13 (names pending: Kyle): a manifest entry's `dbt { relation, runId,
   manifestHash }`, plus `generation` in generations mode
-  ([dbt §4](dbt.md#4-plan-run-and-manifest)). Also proposed with S13, its name approved:
+  ([dbt §4](dbt.md#4-plan-run-and-manifest)). Also decided with S13:
   `runStartedAt` on the `table-changes` body, the run's start for a caller with no
   `run_results.json`, required of any caller that is not dbt.
 - **Codes:**
@@ -427,7 +427,7 @@ Public names for the dbt integration, fixed ahead of the code so nothing ships u
     `dbt-selector-unsupported`, `dbt-selection-empty`, `dbt-relation-name-refused`,
     `dbt-name-collision`;
   - publish and refresh: `dbt-relation-missing`, `dbt-upstream-run-failed`,
-    `dbt-refresh-source-unknown`, `dbt-unknown-key`, and, proposed with S13,
+    `dbt-refresh-source-unknown`, `dbt-unknown-key`, and, decided with S13,
     `table-changes-run-start-missing` when a `table-changes` call carries neither
     `invocation_started_at` nor `runStartedAt`.
   - a run of the dbt child (S13, name pending: Kyle): `dbt-manifest-stale`, when the run's parse

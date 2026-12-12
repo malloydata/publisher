@@ -243,7 +243,7 @@ Each provider keeps its own ownership rule, defined on its own page; this page s
   [dbt child](dbt.md) runs the project that writes it, decided per environment and kept across
   restarts. When two packages' children would write overlapping relations, the package published
   first owns them; the second loads and serves, but its dbt runs do not start, with a warning naming
-  the owner ([dbt §10](dbt.md#10-ownership), proposed). This is not yet a single-writer guarantee:
+  the owner ([dbt §10](dbt.md#10-ownership), decided). This is not yet a single-writer guarantee:
   until the owner has run once, its names come from its committed manifest, so a later package can
   run first and write a relation the owner will write too, a window dbt §10 states. The handle is the table
   path, or in the literal `virtual()` form the `unique_id`, and either names one relation.
@@ -587,7 +587,7 @@ another of its inputs is in `changed[]`, so a partial write never reaches a rebu
 holds only from the batch on: Publisher does not know an external run has started, so a partial
 write it makes can reach a rebuild that another input's event starts before its batch arrives,
 until S7's run-started call ([S7](dbt-roadmap.md#the-open-source-primitives), open for external
-runs) closes that window. Two
+runs) closes that window. Three
 refinements, relayed, to confirm with Kyle:
 
 - **The hold outlasts the batch.** A relation that failed only because its generation did not
