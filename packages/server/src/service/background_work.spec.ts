@@ -5,7 +5,9 @@ import { describe, expect, it, spyOn } from "bun:test";
 import * as os from "os";
 
 import { backgroundWorkInFlight, trackBackgroundWork } from "./background_work";
+import { Environment } from "./environment";
 import { EnvironmentStore } from "./environment_store";
+import { PackageLoadTracker } from "./package_lifecycle";
 import { Package } from "./package";
 
 describe("trackBackgroundWork", () => {
@@ -69,5 +71,37 @@ describe("trackBackgroundWork", () => {
       await store.addEnvironment({ name: "env" });
       expect(during).toBe(before + 1);
       expect(backgroundWorkInFlight()).toBe(before);
+   });
+
+   it("counts a package load until it settles, even once its environment is gone from the store", async () => {
+      const store = new EnvironmentStore(os.tmpdir());
+      const before = store.packageLoadsInFlight();
+      let finish!: () => void;
+      const host = {
+         connectionGeneration: 0,
+         loadsInFlight: new PackageLoadTracker(),
+         settleStatusSnapshot: () => undefined,
+      };
+      const trackPackageLoad = (
+         Environment.prototype as unknown as {
+            trackPackageLoad: (
+               name: string,
+               fn: () => Promise<undefined>,
+            ) => Promise<undefined>;
+         }
+      ).trackPackageLoad;
+      const loading = trackPackageLoad.call(
+         host,
+         "pkg",
+         () =>
+            new Promise<undefined>(
+               (resolve) => (finish = () => resolve(undefined)),
+            ),
+      );
+      // The store holds no environment at all: the load is still counted.
+      expect(store.packageLoadsInFlight()).toBe(before + 1);
+      finish();
+      await loading;
+      expect(store.packageLoadsInFlight()).toBe(before);
    });
 });

@@ -1983,10 +1983,12 @@ export class Environment {
       const generation = this.connectionGeneration;
       const tracked = async (): Promise<T> => {
          let result: T | undefined;
+         Environment.loadsRunning++;
          try {
             result = await fn();
             return result;
          } finally {
+            Environment.loadsRunning--;
             // Before the load is marked settled: what it committed or
             // changed in place, for /status.
             this.settleStatusSnapshot(packageName, result);
@@ -2411,10 +2413,16 @@ export class Environment {
       this.memoryGovernor = governor;
    }
 
-   /** How many of this environment's packages are loading now. */
-   public packageLoadsInFlight(): number {
-      return this.loadsInFlight.size;
+   /**
+    * Package loads running in this process, in every environment, including
+    * one whose environment was deleted while it ran (its download is not
+    * cancelled): what the memory governor's stuck rule reads.
+    */
+   public static packageLoadsRunning(): number {
+      return Environment.loadsRunning;
    }
+
+   private static loadsRunning = 0;
 
    /**
     * Attach (or detach with `null`) a callback run each time a package enters

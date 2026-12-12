@@ -757,13 +757,12 @@ export class EnvironmentStore
       }
    }
 
-   /** How many packages are loading now, across every environment. */
+   /**
+    * Package loads running now, across every environment, a deleted one's
+    * included (see Environment.packageLoadsRunning).
+    */
    public packageLoadsInFlight(): number {
-      let loading = 0;
-      for (const env of this.environments.values()) {
-         loading += env.packageLoadsInFlight();
-      }
-      return loading;
+      return Environment.packageLoadsRunning();
    }
 
    /**
