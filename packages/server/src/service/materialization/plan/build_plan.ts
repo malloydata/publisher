@@ -724,6 +724,9 @@ async function collectGeneratedMaterialize(
    for (const [key, compile] of generated.checkCompilers) {
       args.keyCheckCompilers?.set(key, compile);
    }
+   // The compiled sources an extension's full-refresh warning compares its
+   // watermark on, an imported parent's through the registry.
+   const authorMap = SourceMap.of(authorDef);
    for (const plan of generated.plans) {
       if (plan.pairFullRefresh) {
          addAnnotationFinding(
@@ -737,7 +740,12 @@ async function collectGeneratedMaterialize(
          args.modelPath,
       );
       if (inlineLive) addAnnotationFinding(parts, inlineLive);
-      const reseeds = extensionFullRefreshFinding(plan, args.modelPath);
+      const reseeds = extensionFullRefreshFinding(plan, args.modelPath, {
+         own: authorMap.node(plan.sourceID)?.def,
+         parent: plan.buildsOver
+            ? authorMap.node(plan.buildsOver.sourceID)?.def
+            : undefined,
+      });
       if (reseeds) addAnnotationFinding(parts, reseeds);
       const keeps = extensionKeepsMovedRowsFinding(plan, args.modelPath);
       if (keeps) addAnnotationFinding(parts, keeps);

@@ -23,7 +23,7 @@ Each row cites the pull request that made the change. The release notes on the
 Every change below has merged to `main` and ships in 0.25.0. This guide is filled in as changes
 merge, so a section with no rows is not yet a statement that nothing changed there: until the
 release, the [Next release](https://github.com/malloydata/publisher/issues/2227) issue's notes are
-the full list. Each row cites the pull request that made it: #2363, #2395, #2452, #2459, #2482, #2485, #2495; and, since 0.24.0, #2472
+the full list. Each row cites the pull request that made it: #2363, #2395, #2452, #2459, #2482, #2485, #2486, #2495; and, since 0.24.0, #2472
 (released in 0.24.1).
 
 ## 1. Package authors (models)
@@ -75,6 +75,18 @@ with the same answers.
 | A stored source (`#@ persist` or `#(materialize)`) that its file's `export { … }` list leaves out | `#@ persist`: planned; `#(materialize)`: not built | **Stricter:** not planned under either spelling: refused, `generated_build_failed` ("its file's `export { … }` list leaves it out"), with a `materialize-not-built` warning, and answered live, as is an extension built over it | Add the source to the file's `export { … }` list |
 | A keyed `#@ persist` source whose keyed `#@ persist` extension, under another `name=`, inherits its given-reading `where:` | The source built at an address folded with its refused extension's | **Rebuilds once:** the source moves to its own address (a refused source is no member of its build's name fold); the extension is refused, as before. Its answers do not change | Nothing |
 | A stored source (`#@ persist` or `#(materialize)`) under a dot-directory (`.shared/…`, `..shared/…`) that a model reaches | `#@ persist`: planned; `#(materialize)`: not planned on a server | **Stricter:** not planned under either spelling: a `materialize-not-built` warning ("its file is under a dot-directory"), and the source is answered live. An extension or a persisted view, named query or rollup over it is refused (`upstream_table_unusable`) and answered live; a query-shaped source over it is built from the warehouse. Its lines are still validated as a model's own are: deprecated keys and unparseable lines are reported, and a malformed line (both annotations on one source, an invalid key) fails the load | Move the file out of the dot-directory to store the source |
+
+### An incremental extension on a computed watermark of its parent's name (#2486)
+
+An incremental `#(materialize)` extension whose watermark has the name of its incremental parent's
+was refreshed by a delta coordinated with the parent's. For a computed watermark that was decided by
+name only, so an extension that computes the field another way could miss a late row. It now follows
+the parent by delta only when it defines the watermark as the parent does.
+
+| Written | 0.24.x | 0.25.0 | What to do |
+| --- | --- | --- | --- |
+| An incremental extension whose computed watermark has its incremental parent's name, but which the extension defines differently: it declares the field again with another expression (`loaded_at is event_time` over the parent's `loaded_at is ingest_time`), or redefines a field, join or join key the watermark reads | Refreshed by delta from the parent's start, a value of the parent's column: the rows the parent restated were not re-read, and a late row below the extension's own start was missed | **Builds differently:** rebuilt in full over the parent's table whenever that table changed, with the package warning `materialize-extension-full-refresh` ("has the name of the parent's watermark but not its definition"). Its address is unchanged | Rows a delta already missed stay missing from its table until its next full rebuild, which runs the next time the parent's table changes. To recover them at once, rebuild it once with `reseed`. On a server that builds its own tables, run `malloy-pub materialize --environment <env> --package <pkg> --source <name> --reseed`: it also rebuilds in full the incremental sources the extension is built over, its parent among them (without `--source`, every incremental source in the package). A host that builds the package's tables sets `BuildInstruction.reseed` on that source alone; the CLI's local run is refused for a package bound to a host manifest. To refresh it by delta again, make its watermark read as the parent's does: inherit the watermark, and the fields and joins it reads, as the parent defines them, keeping any other computation under another name |
+| An extension that inherits the parent's computed watermark unchanged, or declares it again with the same definition, or a watermark that is a plain column of the same name | Delta | Delta, unchanged | Nothing |
 
 ### A BigQuery build that reads two dataset locations (#2452)
 
@@ -141,6 +153,14 @@ with the same answers.
   that had no table before (a table-shaped one, or one whose extension was refused with it, in the
   shapes listed in section 1) is built for the first time on the next run. Moving a line to
   `#(materialize)` rebuilds that source once.
+- **Full refreshes of a redefined watermark.** An incremental extension whose computed watermark has
+  its parent's name but another definition is rebuilt in full over the parent's table whenever that
+  table changed, in place of a delta, and warns `materialize-extension-full-refresh` (#2486). Expect
+  more compute for such a source, until its watermark is the parent's. Rows its deltas missed before
+  the upgrade stay missing until that first full rebuild; `reseed` it once to recover them at once
+  (section 1 says how). With the CLI's `--source <name> --reseed`, the incremental sources it is built
+  over, its parent among them, rebuild in full too; a host's `BuildInstruction.reseed` on the one
+  source rebuilds it alone.
 
 ### The memory governor
 
@@ -203,8 +223,16 @@ file); with it unset or `0` nothing here changes.
    ([section 3](#the-admin-listener)).
 7. **Find DuckDB connections whose `setupSQL` begins a transaction** it does not end, where
    `PUBLISHER_ALLOW_DUCKDB_SETUP_SQL` is set, and end it ([section 3](#configuration-that-fails-at-load)).
-7. **Find whether the memory governor is on**: `--memory-max-bytes` on the command line,
+8. **Find whether the memory governor is on**: `--memory-max-bytes` on the command line,
    `PUBLISHER_MEMORY_MAX_BYTES` (or the older `PUBLISHER_MAX_MEMORY_BYTES`) in the server's
    environment, or `memory.maxBytes` in `publisher.config.json`, nonzero. If it is, confirm the
    process runs under a restart policy, or set `memory.stuckExitAfterMs` to `0` there too, and give
    the container a `readinessProbe` on `/health/readiness`.
+9. **Look for `materialize-extension-full-refresh` warnings that say "has the name of the parent's
+   watermark but not its definition"** in a dry-run publish against a 0.25.0 server
+   ([section 1](#an-incremental-extension-on-a-computed-watermark-of-its-parents-name-2486)); each names an
+   extension that now rebuilds in full when its parent changes. Reseed each once after the upgrade:
+   rows its deltas missed are not restored until a full rebuild. On a server that builds its own
+   tables, `malloy-pub materialize --environment <env> --package <pkg> --source <name> --reseed`
+   (which also rebuilds in full the incremental sources it is built over); a host sets
+   `BuildInstruction.reseed` on that source alone.

@@ -2171,6 +2171,12 @@ async function crossFileParents(
       }
       return found;
    };
+   // Each extension's own compiled source, which a computed watermark is
+   // compared on (chainVerdict).
+   const ownMap = SourceMap.of({
+      ...modelContextOf(args),
+      contents: args.contents,
+   });
    const parents = new Map<string, CrossFileParent>();
    const chained = new Map<string, MaterializePlan>();
    const refused: MaterializeRefusal[] = [];
@@ -2219,7 +2225,14 @@ async function crossFileParents(
             stopAt(file, entryID, companion.unplanned);
             break;
          }
-         const found = chainOver(plan, companion, entryID, pathBelow, via);
+         const found = chainOver(
+            plan,
+            ownMap.node(plan.sourceID)?.def,
+            companion,
+            entryID,
+            pathBelow,
+            via,
+         );
          if (found && "refuse" in found) {
             if (!synonym) refused.push(found.refuse);
             break;
@@ -2308,6 +2321,8 @@ async function crossFileParents(
  */
 function chainOver(
    plan: MaterializePlan,
+   /** The extension's own compiled source. */
+   ownDef: unknown,
    companion: CrossFileCompanion,
    entryID: string,
    below: TermUse[],
@@ -2321,6 +2336,7 @@ function chainOver(
       contents?: unknown;
       sourceRegistry?: unknown;
    };
+   const parentMap = SourceMap.of(parentDef);
    for (const candidate of chainWithinFile(parentDef, entryID)) {
       const parent = generated?.plans.find(
          (p: MaterializePlan) => p.sourceID === candidate.sourceID,
@@ -2349,7 +2365,10 @@ function chainOver(
          }
          continue;
       }
-      const verdict = chainVerdict(plan, storedParentOf(parent));
+      const verdict = chainVerdict(plan, storedParentOf(parent), {
+         own: ownDef,
+         parent: parentMap.node(parent.sourceID)?.def,
+      });
       if ("refuse" in verdict) {
          return {
             refuse: extensionRefusal(plan, parent.sourceName, verdict.refuse),
