@@ -136,8 +136,7 @@ Ids that may exceed 2^53 and exact money are declared `string` (item 5).
 rule.** It is the package's own provider, step 2 of [the resolution order](inputs.md#the-resolution-order), and the
 binding record, the [binding check](inputs.md#4-the-binding-check), refusal and the codes are all inputs'. Step 2
 resolves the handle to the ingest's address, and each statement reads the bound generation (§7), so a new generation
-is no rebind. Today the skill's tables are read as plain relations, `lake.table('<sync>.<stream>')`
-(`SKILL.md:71`).
+is no rebind.
 
 ## 4. First: N0 and N1
 
@@ -243,8 +242,8 @@ keeps serving.*
 **Ingest uses the existing run slots, reader edges and freshness rule.**
 
 - **Runs.** One run is active per package, or per version when scoped or instructed, and the scheduler coalesces
-  ([build a materialization](materialization.md#build-a-materialization)). A host records generations as it records an
-  extract's, with no write path into the admin API's table loads.
+  ([build a materialization](materialization.md#build-a-materialization)). A host records generations as an extract's, never
+  as admin table loads.
 - **Readers are pinned to a generation.** An extract's readers compile to its address, and each statement is renamed to
   the bound generation at its snapshot, `<table> AT (VERSION => <n>)` (`extract_rename.ts:28-44`), so a new generation
   binds with no recompile ([the table's name](extracts.md#the-tables-name)); only a different target recompiles
@@ -261,7 +260,8 @@ keeps serving.*
   ingest with no window runs on demand.
 - **Failures back off; an ingest parks at once on a deterministic code,** `ingest-credential-rejected`,
   `ingest-stream-too-large`, `ingest-row-drop-guard`, `ingest-source-account-changed`, `ingest-plan-invalid`, or `ingest-staging-full` when
-  nothing committed (Appendix G). Parked is derived from the last build's failure code and holds while the sync's
+  it alone overflowed (Appendix G). A run that builds nothing for an ordered ingest keeps its newest entry, so it
+  serves while it fails or parks, unlike an extract ([extracts](extracts.md#building-a-generation)). Parked is derived from the last build's failure code and holds while the sync's
   `definitionRevision` is unchanged since that build, so it survives a restart. A write that changes `source`, `settings` or
   `secrets` bumps it and re-arms the ingest; a no-op write or push doesn't. Only Publisher's scheduler skips a parked
   ingest; a host parks one by not instructing it. This is an exception to the freshness draft's
@@ -298,7 +298,7 @@ no dlt child until it provides them.
 
 | Route | Does |
 |---|---|
-| `…/environments/{e}/syncs/{s}` | create, read, update, delete, keyed by (environment, name); `secrets` write-only; v1's `revision` (every write); `definitionRevision`, bumped only by a change to its definition (§7); and a `configEtag`, the host's push-confirmation tag as a connection's ([connections](connections.md#telling-whether-a-publisher-still-holds-the-config-you-sent-configetag)); a write that changes `source`, by route or push, answers 400 naming `source`, since another source is a new sync; deleting a sync, or removing it by a push, while a package ingests it answers 409 `SYNC_IN_USE`. Deleting a connection leaves syncs alone. |
+| `…/environments/{e}/syncs/{s}` | create, read, update, delete, keyed by (environment, name); `secrets` write-only; v1's `revision` (every write); `definitionRevision`, bumped only by a change to its definition (§7); and a `configEtag`, the host's push-confirmation tag as a connection's ([connections](connections.md#telling-whether-a-publisher-still-holds-the-config-you-sent-configetag)); a write that changes `source`, by route or push, answers 400 naming `source`, since another source is a new sync; deleting a sync, or removing it by a push, while a package ingests it answers 409 `SYNC_IN_USE`. |
 | `POST …/packages/{p}/materializations` | the existing run route: `sourceNames`, `reseed`, which applies to the selected sources (every ingest in the run without a selection), and `sources: {<key>: {maxDroppedRows?, interval?}}`, keyed by source name in v0 and by `sourceEntityId` in v1 (`RunOptions.sources`), mirrored per entry on the instruction; a field that doesn't fit the source's kind, or an unknown source answers 400; `sources` sets options and never selects |
 | `GET …/packages/{p}/status` | `extracts[]` rows with `kind: "ingest"`; the live warnings `ingest-pulled-twice` (D17) and `ingest-source-account-unreported` (Appendix F) |
 | `GET …/versions/{v}/inputs` | each handle's provider, verdict and `dataAsOf` ([inputs §7](inputs.md#7-the-read)) |
@@ -526,7 +526,7 @@ means exit, which is also how a cancel reaches the child.
 |---|---|
 | `runId`, `asOf`, `protocol` | the host's run id; its clock at run start, after which no interval ends; the contract's version |
 | `sources.dir`, `source`, `settings`, `secrets` | the host's per-run copy of `sync.sourcesDir`, the whole directory (no `.dlt/secrets.toml`, no symlinks, at most 50 MiB), which `source` must resolve inside; `<name>.py:<fn>`, or `builtin:<name>` resolved inside the `-dlt` image (§8); its parameters; its secrets by name, never logged |
-| `staging` | `{dir, maxBytes}`, one per (run, sync), made by the host before the first `RunInput` (an existing name is refused), `maxBytes` from `sync.stagingMaxBytes` (default 20 GiB; past it, `ingest-staging-full` and the checked prefix commits). It counts the staged objects, the child's scratch and temp files under the staging directory, and a URL download as it is written; dlt's extract and normalize of one range can peak past it by one range's normalized files, so the disk needs that much more. `sync.workDir` holds three trees: `sources/` (2750, the per-run copy, read-only to the child, capped at 50 MiB, `ingest-sources-too-large`), `staging/` (3770, sticky) and `host/` (0700, the parent's only) |
+| `staging` | `{dir, maxBytes}`, one per (run, sync), made by the host before the first `RunInput` (an existing name is refused), `maxBytes` from `sync.stagingMaxBytes` (default 20 GiB; past it, `ingest-staging-full`, Appendix G). It counts the staged objects, the child's scratch and temp files under the staging directory, and a URL download as it is written; dlt's extract and normalize of one range can peak past it by one range's normalized files, so the disk needs that much more. `sync.workDir` holds three trees: `sources/` (2750, the per-run copy, read-only to the child), `staging/` (3770, sticky) and `host/` (0700, the parent's only) |
 | `streams[].name`, `.type` | the stream; the type's top-level fields `{name, type}` in Malloy's names, which the child hints and stages |
 | `streams[].cursor`, `.key` | from the base snapshot's tag; null on a full generation from the source |
 | `streams[].boundary`, `.interval` | the base snapshot's boundary, or null; `{from, to}` for a repair, or null |
@@ -551,7 +551,7 @@ goes in `secrets.url`, read first. An operator's source that reports no account 
 **Rules.**
 - Stateless and pure: nothing is held between runs, and a rerun of one input plans the same ranges.
 - A stream's ranges run in index order, and its first failure ends it. A plan of more than one range must be keyed (the host refuses
-  a `planned` that isn't, `ingest-plan-invalid`, which parks): a failed range's checked rows may commit outside the boundary, and the next run's keyed
+  a `planned` that isn't, `ingest-plan-invalid`, which parks that stream while the sync's others end `ingest-child-lost`): a failed range's checked rows may commit outside the boundary, and the next run's keyed
   merge absorbs them. Every row in a range has `from <= cursor < to`,
   or a NULL cursor. For a `date` cursor, `from` is floored to its day after the lag is applied, so a row landing late on
   the boundary's day is pulled again and the keyed merge absorbs the overlap; an incremental's own `lag` on a `date`
@@ -595,7 +595,7 @@ goes in `secrets.url`, read first. An operator's source that reports no account 
 | Child, a hung run | it neither finishes nor exits | behind a host, the host's maximum run duration ends it ([build runner](build-runner.md#9-open-decisions), Decision 5). Standalone, as a hung extract query, only a cancel ends it, and until then it holds the one-child gate, so an operator alerts on run age |
 | Child to source | a refused credential, an API error, an unknown stream, a stream too large to stage | `ingest-credential-rejected` (parks), `ingest-source-error`, `ingest-stream-unknown` or `ingest-stream-too-large` (parks); other streams go on |
 | Host, before a run | the copy of `sync.sourcesDir` passes 50 MiB | `ingest-sources-too-large`; nothing is pulled |
-| Child, mid-run | staging passes `sync.stagingMaxBytes` (`STAGING_FULL`) | `ingest-staging-full`. When the run committed a checked prefix, an ordinary failure that backs off, and the next run resumes from the advanced boundary. When nothing committed (the first range alone is too large), it parks like `ingest-stream-too-large`, its fixed message saying to raise `sync.stagingMaxBytes` |
+| Child, mid-run | staging passes `sync.stagingMaxBytes` (`STAGING_FULL`) | `ingest-staging-full`. It parks like `ingest-stream-too-large`, its fixed message saying to raise `sync.stagingMaxBytes`, only when nothing committed and the stream alone overflowed: its first object passes the bound, or no other stream was in flight. Otherwise it backs off |
 | Host, at commit | the child reports another `sourceAccount` than the chain's tag | `ingest-source-account-changed`, refused before it commits, and the ingest parks; a reseed accepts the new account |
 | Host, before commit | a staged range breaks the type, has a NULL key, or names a path outside staging | `ingest-type-mismatch`, `extract-merge-key-null` or `ingest-path-outside-staging`; the checked prefix commits; never a reseed |
 | Host, a full generation from the source | it would drop past the allowance, or is empty over rows | `ingest-row-drop-guard`, refused before it commits, parked; the serving generation keeps serving until a run with `maxDroppedRows` covers the drop |
@@ -675,7 +675,7 @@ The arithmetic: (1000 + 2050 + 1200) / 100 = 42.50. By `created_at`'s day in UTC
 - **An `error`-severity test on the ingest's output** runs after the build and before the bind; a failure holds the
   new generation and the previous one keeps serving ([testing design](testing-design.md#decided), D8).
 
-**M1's test,** `packages/server/src/service/ingest/ingest_build.spec.ts`, builds the ingest from a fake child that
+**M1's test,** `packages/server/src/service/materialization/run/ingest_build.spec.ts`, builds the ingest from a fake child that
 stages the fixture as ranges, then the chained extract, and asserts through Publisher's runtime that `revenue` is 42.5
 and `daily_revenue` has the two rows. It also asserts: `EXTRACT_AWAITING_BUILD` before the first build, and,
 once I8 lands, a variant tagged `freshness.max="2h"` answering `SOURCE_REFUSED` with `load-table-expired` past it; `ingest-type-mismatch` with
