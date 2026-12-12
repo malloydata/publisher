@@ -264,8 +264,9 @@ one thing: `/mcp`, select `malloy`, Reconnect.
   to do next." Publisher also lists the tour bar as an app on the package page, "Intro to
   Publisher: FeederWatch"; say to ignore it.
 - **Reconnect.** Ask the person, as a numbered list, to run `/mcp`, select `malloy`, and choose
-  Reconnect (not Authenticate). Say why in one line: Claude Code tried to connect before
-  Publisher was running. Wait until `list_packages` answers. The session started in the clone's
+  Reconnect (not Authenticate), its last item ending "Then, in Claude Code, type *done*.", and
+  write the same list to `show.do`. Say why in one line: Claude Code tried to connect before
+  Publisher was running. When they type *done*, check that `list_packages` answers. The session started in the clone's
   root (checked before anything else), so if they say `malloy` is not in the list, the project's
   MCP servers were declined or are turned off for this folder. Give the one fix: run
   `claude mcp add --transport http malloy http://localhost:4040/mcp` from this folder, then

@@ -141,7 +141,8 @@ The agent does all of this, and shows each command before it runs it:
 
 1. In Claude Code, run `/mcp`.
 2. Select `malloy`.
-3. Choose **Reconnect**. Ignore "Authenticate", which the panel lists first.
+3. Choose **Reconnect**. Ignore "Authenticate", which the panel lists first. Then, in Claude
+   Code, type *done*.
 
 Claude Code tried to connect before Publisher was running, so it has to connect again.
 
@@ -256,7 +257,8 @@ Skills: malloy-reports. Look at: your report in Publisher.
    shape such as "How many Dark-eyed Juncos were counted at urban sites last winter?". Ask one
    or two, or your own. It answers from your model, never from the raw tables under it, and
    states its assumptions. When a question needs a measure or a view your model does not have
-   yet, the agent adds it and tells you.
+   yet, the agent adds it and tells you. When you're ready to move on, type *done* in Claude
+   Code.
 2. **How it found the answers.** Once, the agent says what its search matched and why: the
    descriptions you saw in step 2, and, for a value such as "urban", the field it indexed. The
    search reads those descriptions, so a clearer one is how a plain-English question finds the

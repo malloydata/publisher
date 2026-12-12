@@ -250,6 +250,12 @@ the shape "How many Dark-eyed Juncos were counted at urban sites last winter?". 
 place the column holds as a code (see 2c, "Value search"). The person asks one or two, theirs or
 yours; answer each with malloy-analysis, stating its assumptions.
 
+- The list, in the chat and in `show.do`:
+  1. In Claude Code, type one of the questions I suggested, or your own.
+  2. When you're ready to move on, in Claude Code, type *done*.
+
+Keep the same list after each answer. When the person types *done*, go on to 4b.
+
 For each, send one `get_context` call scoped to the person's package, one target per thing the
 question needs, each value inside the dimension that holds it, for instance:
 
@@ -264,7 +270,7 @@ a few seconds.
 
 ### 4b. How the answers were found
 
-Once, after the person's questions, explain briefly and in your own words how you found the
+Once, after the person types *done*, explain briefly and in your own words how you found the
 answers: what each search target matched, and why. Connect each match to the field's `#(doc)`
 (the description they saw in step 2), and a found value to its `#(index)`, quoting the model's
 lines where that helps. Make the point that the search reads those descriptions, so a clearer one
