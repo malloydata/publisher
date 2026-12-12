@@ -5365,7 +5365,10 @@ def base_findings(a, labels: list[str]) -> list[dict] | None:
                 by_id.setdefault(r.get("issue_id"), {"kind": "issue", "issue_id": r.get("issue_id"),
                                                      "owner": r.get("owner"), "component": r.get("component"),
                                                      "primary_code": r.get("code"), "qids": []})["qids"].append(r.get("qid"))
-        found += propose_rules.open_findings(list(by_id.values()), kind="quality")
+        # A stored issue row keeps no status: the run's findings are read as written, open.
+        found += propose_rules.open_findings(
+            [*by_id.values(), *({"kind": "issue_status", "issue_id": i, "status": "open"} for i in by_id)],
+            kind="quality")
     return found if diagnosed else None
 
 

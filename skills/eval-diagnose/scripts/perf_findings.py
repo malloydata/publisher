@@ -78,7 +78,7 @@ def findings(run: pathlib.Path) -> list[dict[str, Any]]:
             code, why = "SLOW-QUERY", f"queries on `{src}` take over the budget of {budget} ms."
         worst = max(r["median_ms"] for r in rs)
         out.append(ledger.event(
-            "issue", issue_id=f"perf-{src}", qids=sorted(r["qid"] for r in rs),
+            "issue", issue_id=f"perf-{src}", subject=src, qids=sorted(r["qid"] for r in rs),
             primary_code=code, component="performance", owner="model",
             diagnosis=(f"{len(rs)} quer{'y' if len(rs) == 1 else 'ies'} on `{src}`, "
                        f"{slow} over the budget; {why}"),
@@ -93,7 +93,7 @@ def findings(run: pathlib.Path) -> list[dict[str, Any]]:
             fallback.setdefault(r.get("source") or "(other)", []).append(r["qid"])
     for src, qids in sorted(fallback.items()):
         out.append(ledger.event(
-            "issue", issue_id=f"perf-fallback-{src}", qids=sorted(qids),
+            "issue", issue_id=f"perf-fallback-{src}", subject=src, qids=sorted(qids),
             primary_code="LIVE-FALLBACK", component="performance", owner="model",
             diagnosis=(f"the stored table for `{src}` failed at query time and the query ran "
                        "live. Read the server log before the model."),
@@ -101,7 +101,7 @@ def findings(run: pathlib.Path) -> list[dict[str, Any]]:
             evidence={"source": src}))
     for src, b in sorted(rules.string_gate_blocks(rows).items()):
         out.append(ledger.event(
-            "issue", issue_id=f"perf-gate-{src}", qids=sorted(map(str, b["qids"])),
+            "issue", issue_id=f"perf-gate-{src}", subject=src, qids=sorted(map(str, b["qids"])),
             primary_code="GATE-BLOCKED", component="performance", owner="publisher",
             diagnosis=(f"{rules.STRING_GATE_SAYS} on `{src}` ({b['reason']}"
                        + (f": {b['detail']}" if b.get("detail") else "") + "). It is not a grain "
@@ -113,7 +113,7 @@ def findings(run: pathlib.Path) -> list[dict[str, Any]]:
     if hot:
         src, ms, share, qids = hot
         out.append(ledger.event(
-            "issue", issue_id=f"perf-hot-{src}", qids=qids,
+            "issue", issue_id=f"perf-hot-{src}", subject=src, qids=qids,
             primary_code="HOT-SOURCE", component="performance", owner="model",
             diagnosis=(f"`{src}` takes {share:.0%} of the replay's time ({ms:g} ms across "
                        f"{len(qids)} quer{'y' if len(qids) == 1 else 'ies'} answered live, each "

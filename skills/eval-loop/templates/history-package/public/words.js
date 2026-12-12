@@ -879,14 +879,10 @@ export function measuredOnLatency({ queries = 0, runs = 0, sources = 0 } = {}) {
 }
 /** The "Why not all of them" block's title: "Why not 40 of 40". */
 export const whyNotTitle = () => 'Why not all right'
-/**
- * Who fixes a finding, in words, by the owner Diagnose stored: its one list of owners (eval-diagnose,
- * boxes/diagnose_rules.py OWNERS), and the flip owners rows stored before that list was used (set, harness, skills).
- */
+/** Who fixes a finding, in words, by the owner Diagnose stored: its one list of owners (boxes/diagnose_rules.py OWNERS). */
 export const OWNER = {
   model: 'The model', 'package-skill': 'The package’s guide, in the model’s repository', retrieval: 'The search tool',
-  'agent-skill': 'The agent’s guidance (a skill)', dataset: 'A person: the question, its key or its rubric', publisher: 'Publisher itself',
-  set: 'A person, in the set', harness: 'The harness', skills: 'Nobody: noise', agent: 'The agent'
+  'agent-skill': 'The agent’s guidance (a skill)', dataset: 'A person: the question, its key or its rubric', publisher: 'Publisher itself'
 }
 /**
  * One question a measurement did not get right, in words: what went wrong (the judge's first sentence), who owns the

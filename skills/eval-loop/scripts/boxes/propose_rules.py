@@ -38,10 +38,10 @@ import ledger  # noqa: E402
 # files, and the guides the package ships in its default skill set. Every
 # other owner (retrieval, agent-skill, dataset, publisher) is fixed elsewhere.
 ACTIONABLE_OWNERS = ("model", "package-skill")
-# Speed codes no edit closes: a table to build (TABLE-NOT-BUILT, and its old
-# name), or a stored read that failed at query time (LIVE-FALLBACK), which is
-# the server's log to read first.
-NO_EDIT_CODES = ("TABLE-NOT-BUILT", "PERSIST-NOT-BUILT", "LIVE-FALLBACK")
+# Speed codes no edit closes: a table to build (TABLE-NOT-BUILT), or a stored
+# read that failed at query time (LIVE-FALLBACK), which is the server's log to
+# read first.
+NO_EDIT_CODES = ("TABLE-NOT-BUILT", "LIVE-FALLBACK")
 WORKING_SPLITS = ("dev", None, "")
 CHECKS = ("not_working", "not_actionable", "leaked_key", "repeated_edit", "key_read")
 
@@ -58,9 +58,9 @@ def statuses(events: Iterable[dict[str, Any]]) -> dict[str, str]:
 
 
 def is_open(issue: dict[str, Any], status: dict[str, str]) -> bool:
-    """An issue with no status event is open: speed findings written before
-    they carried one have none. Otherwise its latest status says."""
-    return status.get(issue.get("issue_id") or "", "open") == "open"
+    """Open when its latest status event says `open`. Every finding is
+    written with one (diagnose.py, perf_findings.py)."""
+    return status.get(issue.get("issue_id") or "") == "open"
 
 
 def open_findings(events: list[dict[str, Any]], *, kind: str | None = None,

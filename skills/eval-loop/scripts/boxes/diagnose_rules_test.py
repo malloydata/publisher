@@ -18,7 +18,7 @@ class Codes(unittest.TestCase):
         self.assertEqual(dr.CODES["RULE_UNWRITTEN"], "quality")
         self.assertIn("RULE_UNWRITTEN", record.ISSUE_CODES)
         self.assertEqual(dr.stored_code("RULE_UNWRITTEN"), "RULE_UNWRITTEN")
-        self.assertEqual(dr.stored_code("PERSIST-NOT-BUILT"), "PERSIST-NOT-BUILT")
+        self.assertEqual(dr.stored_code("PERSIST-NOT-BUILT"), "OTHER")  # no old spellings kept
         self.assertEqual(dr.stored_code("NO-SUCH-CODE"), "OTHER")
 
     def test_each_code_has_one_kind(self):
@@ -105,8 +105,7 @@ class FindingKey(unittest.TestCase):
 
     def test_the_subject_of_an_issue(self):
         self.assertEqual(dr.subject_of({"subject": "summer"}), "summer")
-        self.assertEqual(dr.subject_of({"evidence": {"source": "orders"}}), "orders")
-        self.assertEqual(dr.subject_of({"issue_id": "run-1:season-window"}), "season-window")
+        self.assertEqual(dr.subject_of({"issue_id": "run-1:season-window"}), "")
 
 
 class Flips(unittest.TestCase):

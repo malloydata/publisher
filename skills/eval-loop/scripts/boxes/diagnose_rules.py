@@ -50,9 +50,6 @@ SEVERITY = ("low", "medium", "high")
 CODE_IN_TABLE = re.compile(r"^\|\s*`([A-Z][A-Z_-]+)`\s*\|", re.M)
 SECTION = re.compile(r"^#{2,3} .*$", re.M)
 PERFORMANCE_HEADING = re.compile(r"^### performance\b", re.M)
-# Codes a stored row may still hold under an old name: PERSIST-NOT-BUILT and
-# PERSIST-REFUSED were renamed TABLE-NOT-BUILT and TABLE-REFUSED.
-RENAMED = {"PERSIST-NOT-BUILT": "TABLE-NOT-BUILT", "PERSIST-REFUSED": "TABLE-REFUSED"}
 # What a stored row holds for a code no list knows.
 OTHER = "OTHER"
 
@@ -80,8 +77,8 @@ def load_codes(path: pathlib.Path = SKILL_MD) -> dict[str, str]:
 
 
 CODES: dict[str, str] = load_codes()
-# Every code a stored issue row may hold: today's codes, the renamed ones, and OTHER.
-STORED_CODES: tuple[str, ...] = (*sorted(CODES), *sorted(RENAMED), OTHER)
+# Every code a stored issue row may hold: the skill's codes, and OTHER.
+STORED_CODES: tuple[str, ...] = (*sorted(CODES), OTHER)
 
 
 def code_legal(code: Any, kind: str) -> bool:
@@ -92,7 +89,7 @@ def code_legal(code: Any, kind: str) -> bool:
 
 def stored_code(code: Any) -> str:
     """The code a stored row holds: the code itself when a list knows it, else OTHER."""
-    return code if code in CODES or code in RENAMED else OTHER
+    return code if code in CODES else OTHER
 
 
 # ------------------------------------------------------------------ one reply
@@ -208,15 +205,9 @@ def finding_key(target: str, code: str | None, component: str | None, subject: s
 
 
 def subject_of(issue: dict[str, Any]) -> str:
-    """What an issue event is about: its `subject`, else the source a speed
-    finding names, else the issue id without the run in front (the cluster's
-    own name), for an issue written before `subject` was."""
-    if issue.get("subject"):
-        return str(issue["subject"])
-    ev = issue.get("evidence")
-    if isinstance(ev, dict) and ev.get("source"):
-        return str(ev["source"])
-    return str(issue.get("issue_id") or "").split(":", 1)[-1]
+    """What an issue event is about: its `subject`, which every writer sets
+    (diagnose.py, its judge-gap issues, perf_findings.py)."""
+    return str(issue.get("subject") or "")
 
 
 # ------------------------------------------------------------------ why an answer flipped

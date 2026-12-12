@@ -17,11 +17,13 @@ def issue(iid, owner="model", qids=("q1",), component="get_context/model", code=
 
 class OpenFindings(unittest.TestCase):
     def test_open_means_one_thing_for_every_kind(self):
-        events = [issue("a"), issue("b"), {"kind": "issue_status", "issue_id": "b", "status": "fixed"},
-                  issue("c", owner="agent-skill"), issue("d", owner="package-skill"),
-                  issue("p", component="performance", code="SLOW-QUERY"),
-                  issue("nb", component="performance", code="TABLE-NOT-BUILT")]
-        # No status event reads as open; the latest status decides otherwise.
+        found = [issue("a"), issue("b"), issue("c", owner="agent-skill"), issue("d", owner="package-skill"),
+                 issue("p", component="performance", code="SLOW-QUERY"),
+                 issue("nb", component="performance", code="TABLE-NOT-BUILT"), issue("x")]
+        events = found + [{"kind": "issue_status", "issue_id": e["issue_id"], "status": "open"}
+                          for e in found if e["issue_id"] != "x"]
+        events.append({"kind": "issue_status", "issue_id": "b", "status": "fixed"})
+        # The latest status decides; a finding with none is not open.
         self.assertEqual([e["issue_id"] for e in pr.open_findings(events)], ["a", "d", "p"])
         self.assertEqual([e["issue_id"] for e in pr.open_findings(events, kind="quality")], ["a", "d"])
         self.assertEqual([e["issue_id"] for e in pr.open_findings(events, kind="performance")], ["p"])

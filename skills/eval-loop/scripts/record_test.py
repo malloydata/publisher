@@ -243,7 +243,8 @@ class FakeEval:
             d = self.work / "runs" / flag("--run")
             with (d / "events.jsonl").open("a") as f:
                 f.write(json.dumps({"kind": "issue", "issue_id": "i1", "qids": ["q1", "q2"],
-                                    "primary_code": "MISSING", "owner": "model"}) + "\n")
+                                    "primary_code": "MISSING", "owner": "model", "subject": "orders:season"}) + "\n")
+                f.write(json.dumps({"kind": "issue_status", "issue_id": "i1", "status": "open"}) + "\n")
             return 0, ""
         return self.rc_for.get(words[0], 0), ""
 
@@ -817,6 +818,7 @@ class CandidateChecksTest(ModelRepoBase):
                       {"kind": "issue", "issue_id": "x:model", "qids": ["q2"], "owner": "model",
                        "component": "get_context/model", "primary_code": "MISSING", "diagnosis": "d"}):
                 f.write(json.dumps(e) + "\n")
+                f.write(json.dumps({"kind": "issue_status", "issue_id": e["issue_id"], "status": "open"}) + "\n")
         self.R("candidate", "--targets", "q1,q2", "--title", "t")
         self.assertIn("q1 is left out of the targets: q1 is in no open finding owned by model or "
                       "package-skill", self.err)
