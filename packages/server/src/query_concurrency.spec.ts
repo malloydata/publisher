@@ -104,6 +104,66 @@ describe("QuerySlots.middleware", () => {
       expect(slots.active).toBe(0);
    });
 
+   it("keeps counting a query as running after its client disconnects, until the handler ends the response", () => {
+      setCap("2");
+      const res = makeRes();
+      callMiddleware(makeReq(), res);
+      res.fireClose();
+      // The slot is back; the handler is still working.
+      expect([slots.active, slots.running]).toEqual([0, 1]);
+      res.end();
+      expect([slots.active, slots.running]).toEqual([0, 0]);
+   });
+
+   it("releases the running count when a guarded handler settles without ending the response", async () => {
+      setCap("2");
+      const res = makeRes();
+      let handlerDone!: () => void;
+      const done = new Promise<void>((resolve) => (handlerDone = resolve));
+      const guarded = slots.guard(async () => {
+         await done;
+         // Returns without ending the response, as after a client went away.
+      });
+      callMiddleware(makeReq(), res);
+      res.fireClose();
+      const settled = guarded(makeReq(), res, () => undefined);
+      expect(slots.running).toBe(1);
+      handlerDone();
+      await settled;
+      expect(slots.running).toBe(0);
+   });
+
+   it("passes a guarded handler's failure to next, and still releases", async () => {
+      setCap("2");
+      const res = makeRes();
+      callMiddleware(makeReq(), res);
+      let passed: unknown;
+      await slots.guard(async () => {
+         throw new Error("boom");
+      })(makeReq(), res, (err?: unknown) => {
+         passed = err;
+      });
+      expect((passed as Error).message).toBe("boom");
+      expect(slots.running).toBe(0);
+   });
+
+   it("counts running queries with the cap on and off, for the memory governor", () => {
+      setCap("0");
+      const uncapped = makeRes();
+      callMiddleware(makeReq(), uncapped);
+      expect([slots.active, slots.running]).toEqual([0, 1]);
+      setCap("2");
+      const capped = makeRes();
+      callMiddleware(makeReq(), capped);
+      expect([slots.active, slots.running]).toEqual([1, 2]);
+      capped.fireFinish();
+      capped.fireClose();
+      expect([slots.active, slots.running]).toEqual([0, 1]);
+      uncapped.fireFinish();
+      uncapped.fireClose();
+      expect([slots.active, slots.running]).toEqual([0, 0]);
+   });
+
    it("admits the first request under the cap and increments the gauge", () => {
       setCap("2");
       const { error } = callMiddleware(makeReq(), makeRes());

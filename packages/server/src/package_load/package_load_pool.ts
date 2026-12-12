@@ -25,6 +25,7 @@
  *   ready and idle now, with nothing queued, and never queues or spawns: a
  *   query may be waiting on it, and its caller compiles inline instead.
  */
+import { trackBackgroundWork } from "../service/background_work";
 import { errorCodeOf } from "../error_code";
 import {
    upstreamTableKey,
@@ -1567,20 +1568,24 @@ export class PackageLoadPool {
             return;
          }
          const options = buildFetchOptions(msg.options);
-         const result = await this.retryingRefusedReads(
-            ctx,
-            msg.connectionName,
-            msg.tables,
-            (tables, retryRequestedAt) =>
-               options.refreshTimestamp !== undefined &&
-               ctx.refreshRequestedAt !== undefined
-                  ? this.refetchTables(
-                       conn,
-                       tables,
-                       options,
-                       retryRequestedAt ?? ctx.refreshRequestedAt,
-                    )
-                  : conn.fetchSchemaForTables(tables, options),
+         // Counted for the memory governor until the read settles: a load's
+         // deadline ends the worker, not this main-thread read.
+         const result = await trackBackgroundWork(() =>
+            this.retryingRefusedReads(
+               ctx,
+               msg.connectionName,
+               msg.tables,
+               (tables, retryRequestedAt) =>
+                  options.refreshTimestamp !== undefined &&
+                  ctx.refreshRequestedAt !== undefined
+                     ? this.refetchTables(
+                          conn,
+                          tables,
+                          options,
+                          retryRequestedAt ?? ctx.refreshRequestedAt,
+                       )
+                     : conn.fetchSchemaForTables(tables, options),
+            ),
          );
          this.noteRefusal(
             ctx,
