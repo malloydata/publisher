@@ -3,7 +3,12 @@
 
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { installSettings } from "../../test_helpers/settings_env";
-import { sessionCapFindings } from "./cap_findings";
+import {
+   recordSessionCapConnections,
+   sessionCapFindings,
+   sessionCapFindingsOf,
+} from "./cap_findings";
+import { sessionBroker } from "./instance";
 
 const duck = {
    name: "duck",
@@ -68,6 +73,56 @@ describe("sessions-cap-too-small", () => {
          ]);
       } finally {
          restore();
+      }
+   });
+
+   it("reports to an environment's packages the attaches the broker refused for it, not a forecast, never another environment's", async () => {
+      const broker = sessionBroker();
+      const noSessions = {
+         open: () => Promise.reject(new Error("none")),
+         reset: async () => undefined,
+         lend: async () => undefined,
+         cancel: async () => undefined,
+         close: () => undefined,
+         broken: () => true,
+         isRefusal: () => false,
+      };
+      const attach = (environment: string, connection: string) =>
+         broker.register<never>({
+            databaseKey: "postgres:refusals.example:5432/sales",
+            groupKey: "duckdb-attach",
+            connectionName: connection,
+            environment,
+            reuse: false,
+            driver: noSessions,
+            longLivedAttach: true,
+         });
+      // e1's attach holds the one slot above the floor; e2's same-named
+      // connection is refused.
+      const first = attach("e1", "duck");
+      const release = await first.reserve("query", 1, "attach");
+      const second = attach("e2", "duck");
+      await second.reserve("query", 1, "attach").catch(() => undefined);
+      const e1 = {};
+      const e2 = {};
+      // Neither environment's connections declare a second attach: a
+      // forecast would find nothing.
+      recordSessionCapConnections(e1, [duck as never], "e1");
+      recordSessionCapConnections(e2, [], "e2");
+      try {
+         expect(sessionCapFindingsOf(e1)).toEqual([]);
+         expect(sessionCapFindingsOf(e2)).toEqual([
+            expect.objectContaining({
+               code: "sessions-cap-too-small",
+               environment: "e2",
+               connection: "duck",
+            }),
+         ]);
+      } finally {
+         release();
+         await second.close();
+         await first.close();
+         broker.forgetRefusedAttaches("duck", "e2");
       }
    });
 });

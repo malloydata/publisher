@@ -110,6 +110,7 @@ import {
 import { secretFreeDigest } from "./secret_free_digest";
 import { recordSessionCapConnections } from "./sessions/cap_findings";
 import {
+   attachEnvironmentOf,
    noteAttachEnvironment,
    releaseAttachReservations,
 } from "./sessions/duckdb_attach";
@@ -2016,7 +2017,10 @@ export function buildEnvironmentMalloyConfig(
             releaseAttachReservations(connection);
             // A removed or replaced connection's refused attaches leave
             // /status with it; a replacement that is refused again says so.
-            sessionBroker().forgetRefusedAttaches(connection.name);
+            sessionBroker().forgetRefusedAttaches(
+               connection.name,
+               attachEnvironmentOf(connection),
+            );
          });
          closePromises.set(connection, closePromise);
       }
@@ -2064,7 +2068,7 @@ export function buildEnvironmentMalloyConfig(
    // Long-lived DuckDB attaches to Postgres on a database too small for one
    // (sessions-cap-too-small), for its packages' warnings.
    if (origin === "connection") {
-      recordSessionCapConnections(malloyConfig, connections);
+      recordSessionCapConnections(malloyConfig, connections, environmentName);
    }
    // Each DuckLake destination keeps its own sessions, all waiting on the
    // process's one native pool: warn when the sum outgrows it.

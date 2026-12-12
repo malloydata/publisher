@@ -100,15 +100,23 @@ export function sessionCapFindings(
    return findings;
 }
 
-/** The connections each environment's Malloy config serves, for its packages' findings. */
-const configured = new WeakMap<object, readonly ApiConnection[]>();
+/** The environment each environment's Malloy config serves, for its packages' findings. */
+const configured = new WeakMap<object, string>();
 
-/** Record what `malloyConfig` serves, logging each finding it has now. */
+/**
+ * Record which environment `malloyConfig` serves, and log the load-time
+ * check: each long-lived attach its connections declare past their
+ * database's room, in declaration order (the broker refuses the actual
+ * one as it attaches).
+ */
 export function recordSessionCapConnections(
    malloyConfig: object,
    connections: readonly ApiConnection[],
+   environmentName?: string,
 ): void {
-   configured.set(malloyConfig, connections);
+   if (environmentName !== undefined) {
+      configured.set(malloyConfig, environmentName);
+   }
    for (const finding of sessionCapFindings(connections)) {
       logger.warn("Database session cap too small for a long-lived attach", {
          code: finding.code,
@@ -135,12 +143,19 @@ export function inheritSessionCapConnections(
    inherited.set(malloyConfig, environmentConfig);
 }
 
-/** The findings of the connections `malloyConfig` serves, read now. */
+/**
+ * The long-lived attaches the broker actually refused for the environment
+ * `malloyConfig` serves, read now: the refusal itself, keyed by environment
+ * and connection, never a forecast, so another environment's same-named
+ * connection is never reported here.
+ */
 export function sessionCapFindingsOf(
    malloyConfig: object,
-): SessionCapFinding[] {
-   const connections =
+): { code: string; connection: string; message: string }[] {
+   const environment =
       configured.get(malloyConfig) ??
       configured.get(inherited.get(malloyConfig)?.() ?? {});
-   return connections ? sessionCapFindings(connections) : [];
+   return environment === undefined
+      ? []
+      : sessionBroker().refusalsFor(environment);
 }

@@ -5477,17 +5477,22 @@ components:
             database: such an attach holds one query session, from those above
             the query floor only, so direct queries keep their floor, and an
             attach past that room is refused at load. The message names the
-            cap that would hold every attach. Each of the environment's
-            packages carries it too when the environment's own attaches are
-            past the room; one refused because another environment's attaches
-            hold it is reported here and in the log only. Absent when there is
-            none.
+            cap that would hold every attach. Each package of the refused
+            connection's environment carries it too, from the refusal itself
+            (never a forecast, and never another environment's connection of
+            the same name), until the cap has room for it or the connection is
+            removed. Absent when there is none.
           items:
             type: object
             required: [code, connection, cap, message]
             properties:
               code:
                 type: string
+              environment:
+                type: string
+                description: >-
+                  The refused connection's environment. Absent for a
+                  connection no environment owns.
               connection:
                 type: string
               cap:

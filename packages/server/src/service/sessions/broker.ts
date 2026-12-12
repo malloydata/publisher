@@ -176,11 +176,37 @@ export class NestedSessionLeaseError extends Error {
 }
 
 /** `/status`'s `databases` entry for one database. */
+/** A long-lived attach the broker refused, by its environment and connection. */
+interface RefusedAttach {
+   environment?: string;
+   connection: string;
+   /** The attaches the database's connections then declared, this one included. */
+   attaches: number;
+}
+
+/** The refusal map's key: environment and connection, never confused across environments. */
+function refusalKey(
+   environment: string | undefined,
+   connection: string,
+): string {
+   return `${environment ?? ""}\u0000${connection}`;
+}
+
 /** A connection that reaches a database, by the environment that names it. */
 export interface DatabaseConnectionRef {
    /** Absent for a session no environment's connection owns (a connection test's, a build's own attach). */
    environment?: string;
    connection: string;
+}
+
+/** `sessions-cap-too-small`: a long-lived attach the broker refused. */
+export interface DatabaseFinding {
+   code: string;
+   /** The environment of the refused connection, when it has one. */
+   environment?: string;
+   connection: string;
+   cap: number;
+   message: string;
 }
 
 export interface DatabaseStatus {
@@ -199,12 +225,7 @@ export interface DatabaseStatus {
     * `sessions-cap-too-small`: each connection whose long-lived DuckDB attach
     * holds a session of a database whose cap is below 2. Absent when none.
     */
-   findings?: {
-      code: string;
-      connection: string;
-      cap: number;
-      message: string;
-   }[];
+   findings?: DatabaseFinding[];
 }
 
 interface Entry<S> {
@@ -296,7 +317,7 @@ interface Database<S> {
    /** Sessions long-lived attaches hold, within `reserved`. */
    longLived: number;
    /** Connections whose long-lived attach found no room, to the attaches then declared. */
-   refusedAttaches: Map<string, number>;
+   refusedAttaches: Map<string, RefusedAttach>;
    /** After a refused login, no other is tried before this (the cool-down). */
    loginsHeldUntil?: number;
    /** Wakes the waiters the cool-down held, as it ends, whatever the breaker does meanwhile. */
@@ -542,25 +563,53 @@ export class SessionBroker {
 
    private findings<S>(db: Database<S>): Pick<DatabaseStatus, "findings"> {
       const cap = this.attachCap(db);
-      const standing = [...db.refusedAttaches].filter(
-         ([, attaches]) => attaches > longLivedAttachesAllowed(cap),
-      );
+      const standing = this.standingRefusals(db);
       if (standing.length === 0) return {};
       return {
-         // Only while the cap still has no room for them: raised since, the
-         // refusal no longer stands (the attach is made at its next load).
-         findings: standing
-            .sort(([a], [b]) => a.localeCompare(b))
-            .map(([connection, attaches]) => {
-               const needed = capForLongLivedAttaches(attaches);
-               return {
-                  code: SESSIONS_CAP_TOO_SMALL,
-                  connection,
-                  cap,
-                  message: sessionCapMessage(connection, cap, attaches, needed),
-               };
-            }),
+         findings: standing.map((r) => this.finding(r, cap)),
       };
+   }
+
+   /**
+    * Refusals that still stand: the cap still has no room for them (raised
+    * since, the attach is made at its next load). In a stable order.
+    */
+   private standingRefusals<S>(db: Database<S>): RefusedAttach[] {
+      const cap = this.attachCap(db);
+      return [...db.refusedAttaches.entries()]
+         .filter(([, r]) => r.attaches > longLivedAttachesAllowed(cap))
+         .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+         .map(([, r]) => r);
+   }
+
+   private finding(r: RefusedAttach, cap: number): DatabaseFinding {
+      return {
+         code: SESSIONS_CAP_TOO_SMALL,
+         ...(r.environment !== undefined ? { environment: r.environment } : {}),
+         connection: r.connection,
+         cap,
+         message: sessionCapMessage(
+            r.connection,
+            cap,
+            r.attaches,
+            capForLongLivedAttaches(r.attaches),
+         ),
+      };
+   }
+
+   /**
+    * The refusals that stand for `environment`'s connections, on every
+    * database: what the broker actually refused, for its packages' warnings.
+    */
+   refusalsFor(environment: string): DatabaseFinding[] {
+      const out: DatabaseFinding[] = [];
+      for (const db of this.databases.values()) {
+         const cap = this.attachCap(db);
+         for (const r of this.standingRefusals(db)) {
+            if (r.environment === environment) out.push(this.finding(r, cap));
+         }
+      }
+      return out;
    }
 
    /** The cap long-lived attaches are measured against: the database's, or the server's where lower. */
@@ -572,9 +621,9 @@ export class SessionBroker {
     * Forget `connectionName`'s refused long-lived attaches: the connection
     * is gone, so /status no longer reports them.
     */
-   forgetRefusedAttaches(connectionName: string): void {
+   forgetRefusedAttaches(connectionName: string, environment?: string): void {
       for (const db of this.databases.values()) {
-         db.refusedAttaches.delete(connectionName);
+         db.refusedAttaches.delete(refusalKey(environment, connectionName));
       }
    }
 
@@ -712,7 +761,16 @@ export class SessionBroker {
             const attaches = db.longLived + queued + k;
             const cap = this.attachCap(db);
             if (attaches > longLivedAttachesAllowed(cap)) {
-               db.refusedAttaches.set(member.connectionName, attaches);
+               db.refusedAttaches.set(
+                  refusalKey(member.spec.environment, member.connectionName),
+                  {
+                     ...(member.spec.environment !== undefined
+                        ? { environment: member.spec.environment }
+                        : {}),
+                     connection: member.connectionName,
+                     attaches,
+                  },
+               );
                const needed = capForLongLivedAttaches(attaches);
                const message = sessionCapMessage(
                   member.connectionName,
@@ -891,7 +949,19 @@ export class SessionBroker {
          const allowed = longLivedAttachesAllowed(this.attachCap(db));
          if (db.longLived + k > allowed) {
             const attaches = db.longLived + k;
-            db.refusedAttaches.set(waiter.member.connectionName, attaches);
+            db.refusedAttaches.set(
+               refusalKey(
+                  waiter.member.spec.environment,
+                  waiter.member.connectionName,
+               ),
+               {
+                  ...(waiter.member.spec.environment !== undefined
+                     ? { environment: waiter.member.spec.environment }
+                     : {}),
+                  connection: waiter.member.connectionName,
+                  attaches,
+               },
+            );
             const cap = this.attachCap(db);
             this.served(waiter);
             waiter.settle({
@@ -969,7 +1039,12 @@ export class SessionBroker {
          db.reserved += k;
          if (waiter.member.spec.longLivedAttach) {
             db.longLived += k;
-            db.refusedAttaches.delete(waiter.member.connectionName);
+            db.refusedAttaches.delete(
+               refusalKey(
+                  waiter.member.spec.environment,
+                  waiter.member.connectionName,
+               ),
+            );
          }
          this.totalOpen += k;
          db.inUse[lane] += k;
