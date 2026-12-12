@@ -23,6 +23,12 @@ export const voided = (c) => c?.status === 'undecided' && c.reason === 'golden_r
 /** A result in words ("tried, not kept"), and a reason code in words. */
 export const resultWords = (result) => RULES?.outcomes?.[result] ?? result
 export const reasonWords = (code) => RULES?.reasons?.[code]?.words ?? null
+/** What a kept change of this kind was kept for, in the keep rule's words (rules.json kept_words). */
+export function keptWords(kind) {
+  if (!RULES) throw new Error('rules.json is not loaded: call setRules first')
+  if (!RULES.kept_words?.[kind]) throw new Error(`rules.json has no kept_words for ${kind}`)
+  return RULES.kept_words[kind]
+}
 const share = (x) => `${Math.round(Number(x) * 100)}%`
 const latencyKeepWords = () => `A latency change is kept only when a stored table answered the queries it was aimed at, every answer stayed the same and could be checked, and no query got slower by more than ${share(rule('latency_band'))} and ${rule('min_delta_ms')} ms; nothing requires a query to get faster.`
 
@@ -187,12 +193,13 @@ export const sameShown = (beforeMs, afterMs) => { const t = timesShown(beforeMs,
 export const secsChange = (beforeMs, afterMs) => { const t = timesShown(beforeMs, afterMs); return t && `${t[0]} → ${t[1]}` }
 /**
  * One query, before and with a candidate (history.malloy's query_pairs): "Slower, outside the noise: 0.68 s → 2.41 s".
- * Within the noise when the two ranges (fastest to slowest over the repeats) overlap. Null when either side has no time.
+ * Within the noise when the keep rule's band and floor say so (query_pairs' `move`, from decide_rules.speed). Null when
+ * either side has no time.
  */
 export function pairWords(p) {
   const change = secsChange(p.base_ms, p.candidate_ms)
   if (change === null) return null
-  if (p.bands_overlap === true || p.bands_overlap === 'true') return `Within the noise: ${change}`
+  if (p.move === 'within') return `Within the noise: ${change}`
   if (sameShown(p.base_ms, p.candidate_ms)) return `The same: ${change}`
   return `${Number(p.saved_ms) > 0 ? 'Faster' : Number(p.saved_ms) < 0 ? 'Slower' : 'The same'}, outside the noise: ${change}`
 }
@@ -833,7 +840,7 @@ export function caveatHead(caveat) {
 export function markWords(c) {
   const s = c?.status
   if (c?.kind === 'latency') {
-    if (['kept', 'published', 'merged'].includes(s)) return 'Faster tables kept: same answers, faster'
+    if (['kept', 'published', 'merged'].includes(s)) return `Faster tables kept: ${keptWords('latency')}`
     if (droppedAnswers(c)) return 'Faster tables tried, not kept: with them a query failed or an answer changed'
     if (droppedSlower(c)) return 'Faster tables tried, not kept: a query was slower with them'
     if (s === 'predicted' || s === 'pr_opened') return 'Faster tables proposed, not built yet'
@@ -1244,7 +1251,7 @@ export function latencyPairs(cands, pairs = []) {
     const refused = mine.find((p) => p.candidate_error && !p.base_error)
     const changed = mine.some((p) => p.same_rows === false || p.same_rows === 'false')
     const lines = refusalLines(mine)
-    const label = kept ? 'kept: same answers, faster'
+    const label = kept ? `kept: ${keptWords('latency')}`
       : droppedAnswers(c) ? `not kept: ${refused ? 'a query was refused' : changed ? 'an answer changed' : 'an answer could not be checked'}`
       : droppedSlower(c) ? 'not kept: a query was slower'
       : c.status === 'dropped' ? 'tried, not kept' : 'tried, not decided yet'
@@ -2072,11 +2079,13 @@ export function latencyMoves(c, r = null) {
   if (worse.length) out.push(`${cap1(andList(worse))}.`)
   return out.join(' ')
 }
-/** One query a stored table answered: "11.5 s → 51 ms, 11.4 s saved", or "about the same" when the noise bands overlap. */
+/**
+ * One query a stored table answered: "11.5 s → 51 ms, 11.4 s saved", or "about the same" when the keep rule's band and
+ * floor call the change within the noise (query_pairs' `move`).
+ */
 export function storedWords(p) {
-  const lo = (x, y) => (x ?? y)
-  const overlap = p.base_min_ms != null && p.candidate_min_ms != null && lo(p.candidate_min_ms, p.after) <= lo(p.base_max_ms, p.before) && lo(p.base_min_ms, p.before) <= lo(p.candidate_max_ms, p.after)
-  if (overlap || p.saved <= 0) return `${secsChange(p.before, p.after)}, about the same${overlap ? ' (inside the noise)' : ''}`
+  const within = p.move === 'within'
+  if (within || p.saved <= 0) return `${secsChange(p.before, p.after)}, about the same${within ? ' (inside the noise)' : ''}`
   return `${secsChange(p.before, p.after)}, ${secs(p.saved)} saved`
 }
 

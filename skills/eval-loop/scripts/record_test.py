@@ -1547,6 +1547,45 @@ class QueryPairsTest(unittest.TestCase):
         self.assertEqual(got, [("q1", "true", "false"), ("q2", "false", None)])
 
 
+    def test_within_the_noise_is_the_keep_rules_band_not_overlapping_ranges(self):
+        # q1's timed runs overlap (900-1300 against 1000-1500) but its time moved 40%: slower.
+        # q2's ranges do not overlap (100-101 against 105-106) but it moved 5 ms: within.
+        # q3 moved 25%: slower by the built-in band, within by the 0.3 its replay recorded.
+        if not shutil.which("duckdb"):
+            self.skipTest("no DuckDB CLI")
+        out = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, out, True)
+        t = {"target": TARGET, "workflow_run_id": "w1"}
+        timed = lambda run, q, ms, lo, hi: {**t, "run_id": run, "query_id": q, "median_ms": ms,  # noqa: E731
+                                             "min_ms": lo, "max_ms": hi, "rows_sha": "a"}
+        with contextlib.redirect_stdout(io.StringIO()):
+            record.write(out, "candidate_run", "c1", [
+                {**t, "candidate_id": "c1", "run_id": "l-1-2", "role": "confirm"},
+                {**t, "candidate_id": "c1", "run_id": "l-1-2b", "role": "beside_confirm", "paired_with": "l-1-2"}])
+            record.write(out, "timing", "l-1-2b", [timed("l-1-2b", "q1", 1000, 900, 1300),
+                                                    timed("l-1-2b", "q2", 100, 100, 101),
+                                                    timed("l-1-2b", "q3", 1000, 990, 1010)])
+            record.write(out, "timing", "l-1-2", [timed("l-1-2", "q1", 1400, 1000, 1500),
+                                                   timed("l-1-2", "q2", 105, 105, 106),
+                                                   timed("l-1-2", "q3", 1250, 1240, 1260)])
+        parts = {tb: [f"read_csv('{f}', all_varchar = true)" for f in sorted(out.glob(f"{record.PREFIX}{tb}__*.csv"))]
+                 for tb in record.SCHEMA}
+
+        def moves() -> list[str]:
+            body = history_model.sources(parts, TARGET)["query_pairs"]
+            r = subprocess.run(["duckdb", "-csv", "-noheader", "-c", f"select move from ({body}) x order by query_id"],
+                               capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            return r.stdout.split()
+        self.assertEqual(moves(), ["slower", "within", "slower"])
+        with contextlib.redirect_stdout(io.StringIO()):
+            record.write(out, "measurement", "l-1-2", [{**t, "run_id": "l-1-2", "kind": "latency", "status": "complete",
+                                                        "latency_band": 0.3, "min_delta_ms": 10}])
+        parts["measurement"] = [f"read_csv('{f}', all_varchar = true)"
+                                for f in sorted(out.glob(f"{record.PREFIX}measurement__*.csv"))]
+        self.assertEqual(moves(), ["slower", "within", "within"])
+
+
 class SelectionHistoryTest(SelectionBase):
     """The history model's selection numbers, run in DuckDB on the rows R wrote."""
 

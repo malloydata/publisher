@@ -121,6 +121,7 @@ from record import (EVENTS, OUTCOMES, RELEASE_EVENTS, KEYED_SCHEMA, KIND_LABEL, 
                     FALLBACK_LABEL, FLIP_LABEL, SCHEMA, SELECTION_LABEL, STATUS_LABEL, STEP_REASON_LABEL, TASK_LABEL,
                     TEST_LABEL, WILSON_Z)
 from boxes.compare_rules import REGRESSION_TRIES as REGRESSION_ATTEMPTS  # noqa: E402
+from boxes import decide_rules  # noqa: E402
 from boxes.decide_rules import KEPT_REPLAYED_WORDS, REASON_WORDS  # noqa: E402
 from boxes.diagnose_rules import FLIP_OWNER as FLIP_OWNER_OF  # noqa: E402
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent.parent / "eval-answer" / "scripts"))
@@ -1595,8 +1596,11 @@ TIMING_DETAIL = """select t.*, t.median_ms * coalesce(t.times_run, 1) as weighte
 # its tables on (the same server; the run's own baseline counts), else the candidate's own baseline (`base_kind` says
 # which: beside, same_run or baseline). One row per
 # query either side ran. `saved_ms` is the base's typical time less the
-# candidate's (negative: slower). `bands_overlap`: the two noise bands (min
-# to max over the repeats) overlap, so the change is within the noise.
+# candidate's (negative: slower). `move`: faster, slower or within, by the
+# keep rule's band and floor (decide_rules.speed, rendered as SQL by
+# speed_sql), the ones the candidate's replay recorded, else the built-in.
+# `*_min_ms` and `*_max_ms` are the range of a side's timed runs: shown, and
+# decide nothing.
 # `compared`: both sides timed the query; a query that failed on either side
 # (no time, no rows) is not compared, and every total reads compared pairs
 # only. `same_rows`: both sides returned the same rows; null when not compared.
@@ -1632,13 +1636,14 @@ QUERY_PAIRS = """with bl as (select candidate_id, max(run_id) as run_id from ({c
       ct.error as candidate_error,
       bt.median_ms - ct.median_ms as saved_ms,
       (bt.median_ms - ct.median_ms) * coalesce(ct.times_run, bt.times_run, 1) as weighted_saved_ms,
-      not (ct.max_ms < bt.min_ms or ct.min_ms > bt.max_ms) as bands_overlap,
+      {move} as move,
       bt.median_ms is not null and ct.median_ms is not null as compared,
       case when bt.rows_sha is null or ct.rows_sha is null then null
         else bt.rows_sha = ct.rows_sha end as same_rows
     from q
     left join ({timing}) ct on ct.run_id = q.candidate_run_id and ct.query_id = q.query_id
-    left join ({timing}) bt on bt.run_id = q.base_run_id and bt.query_id = q.query_id"""
+    left join ({timing}) bt on bt.run_id = q.base_run_id and bt.query_id = q.query_id
+    left join ({measurement}) cm on cm.run_id = q.candidate_run_id"""
 
 # The simulator's forecast for a candidate's option, per query, beside what
 # its confirm replay measured (QUERY_PAIRS). `forecast_saves_ms` is what the
@@ -1652,7 +1657,7 @@ FORECAST_MEASURED = """select o.target, o.candidate_id, o.simulation_id, o."opti
       o.stored_table as forecast_table, o.missed_because as forecast_missed_because,
       p.candidate_run_id, p.base_run_id, p.base_kind, p.base_ms, p.candidate_ms, p.saved_ms as measured_saves_ms,
       p.candidate_ms - o.predicted_ms as miss_ms, p.candidate_table_id is not null as answered_by_table,
-      p.candidate_tier, p.candidate_skipped, p.same_rows, p.bands_overlap,
+      p.candidate_tier, p.candidate_skipped, p.same_rows, p.move,
       coalesce(p.times_run, o.times_run) as times_run, p.query_text,
       o.candidate_id || '|' || o.simulation_id || '|' || o."option" || '|' || o.query_id
         || '|' || coalesce(p.candidate_run_id, '') as forecast_key
@@ -2347,8 +2352,9 @@ source: query_pairs is {db}.sql(\"\"\"{query_pairs}\"\"\") extend {{
     compared_count is count() {{ where: compared }}
     // Failed on either side: no time and no rows to compare.
     failed_count is count() {{ where: not compared }}
-    faster_count is count() {{ where: compared and saved_ms > 0 and not bands_overlap }}
-    slower_count is count() {{ where: compared and saved_ms < 0 and not bands_overlap }}
+    // Faster or slower by the keep rule's band and floor (`move`).
+    faster_count is count() {{ where: compared and move = 'faster' }}
+    slower_count is count() {{ where: compared and move = 'slower' }}
     rows_changed_count is count() {{ where: same_rows = false }}
   // The totals read the compared pairs only, so both sides sum the same queries.
   view: totals is {{
@@ -2359,7 +2365,7 @@ source: query_pairs is {db}.sql(\"\"\"{query_pairs}\"\"\") extend {{
       queries_failed is failed_count
       faster is faster_count
       slower is slower_count
-      within_noise is count() {{ where: compared and bands_overlap }}
+      within_noise is count() {{ where: compared and move = 'within' }}
       rows_changed is rows_changed_count
       base_total_ms is base_ms.sum() {{ where: compared }}
       candidate_total_ms is candidate_ms.sum() {{ where: compared }}
@@ -2370,7 +2376,7 @@ source: query_pairs is {db}.sql(\"\"\"{query_pairs}\"\"\") extend {{
   view: by_query is {{
     select: candidate_id, candidate_run_id, base_run_id, base_kind, query_id, source_name, times_run,
       base_ms, base_min_ms, base_max_ms, candidate_ms, candidate_min_ms, candidate_max_ms, saved_ms,
-      weighted_saved_ms, compared, bands_overlap, same_rows, base_served_from, candidate_served_from, candidate_tier,
+      weighted_saved_ms, compared, move, same_rows, base_served_from, candidate_served_from, candidate_tier,
       candidate_measured_on, candidate_served_by_stable, candidate_table_id, base_table_id, candidate_skipped,
       base_error, candidate_error, query_text
     order_by: weighted_saved_ms asc
@@ -2386,7 +2392,7 @@ source: forecast_measured is {db}.sql(\"\"\"{forecast_measured}\"\"\") extend {{
     select: candidate_id, simulation_id, `option`, candidate_run_id, query_id, source_name, times_run,
       forecast_before_ms, forecast_ms, forecast_saves_ms, base_ms, candidate_ms, measured_saves_ms, miss_ms,
       forecast_covered, answered_by_table, forecast_table, forecast_missed_because, candidate_tier, candidate_skipped,
-      same_rows, bands_overlap, query_text
+      same_rows, move, query_text
     order_by: miss_ms desc
     limit: 5000
   }}
@@ -3574,7 +3580,10 @@ def sources(batches: dict[str, list[str]], target: str | None = None) -> dict[st
     part("option_chosen", OPTION_CHOSEN, "option candidate candidate_status workflow",
          kept=", ".join(f"'{k}'" for k in KEPT))
     part("option_rows", OPTION_ROWS, "option_query option_chosen")
-    part("query_pairs", QUERY_PAIRS, "candidate_run timing")
+    part("query_pairs", QUERY_PAIRS, "candidate_run timing measurement",
+         move=decide_rules.speed_sql("bt.median_ms", "ct.median_ms",
+                                     f"coalesce(try_cast(cm.latency_band as double), {decide_rules.LATENCY_BAND})",
+                                     f"coalesce(try_cast(cm.min_delta_ms as double), {decide_rules.MIN_DELTA_MS})"))
     part("forecast_measured", FORECAST_MEASURED, "option_rows query_pairs")
     part("domain_results", DOMAIN_RESULTS, "domain_result workflow option")
     part("search_scorecards", SEARCH_SCORECARDS, "scorecard verdict workload_item subject",

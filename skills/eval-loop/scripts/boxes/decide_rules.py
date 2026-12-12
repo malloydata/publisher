@@ -103,6 +103,16 @@ def speed(before_ms: float, after_ms: float, band: float = LATENCY_BAND,
     return "faster" if delta < 0 else "slower"
 
 
+def speed_sql(before: str, after: str, band: str, min_delta_ms: str) -> str:
+    """`speed` as a SQL expression over four SQL expressions, for the history
+    model, which reads rows in SQL: 'faster', 'slower' or 'within', and NULL
+    when either time is missing. decide_rules_test holds it equal to `speed`."""
+    return (f"(case when ({before}) is null or ({after}) is null then null "
+            f"when abs(({after}) - ({before})) <= ({min_delta_ms}) or ({before}) = 0 "
+            f"or abs(({after}) / ({before}) - 1) <= ({band}) then 'within' "
+            f"when ({after}) < ({before}) then 'faster' else 'slower' end)")
+
+
 # ------------------------------------------------------------------ words
 # Why a candidate ended as it did: one code per reason, its words, and which
 # of the three results it is. The record stores the code (candidate_event
@@ -164,6 +174,10 @@ OUTCOME_WORDS = {"kept": "kept", "dropped": "tried, not kept", "undecided": "und
 # A latency change kept from a replay a stored table answered: its tables were
 # really built and the replay really run, as against a change kept on a forecast.
 KEPT_REPLAYED_WORDS = "kept, built and checked"
+# What a kept change was kept for, in the keep rule's words (the app's label
+# for it). A latency change: latency_keep, which asks nothing to get faster.
+KEPT_WORDS = {"latency": "a stored table answered the queries it was aimed at, every answer held, and no "
+                         "query got slower than the band"}
 
 
 def words(result: str, reason: str | None = None) -> str:
@@ -335,6 +349,7 @@ def app_rules(cfg: Any = None) -> dict[str, Any]:
     set uses it, else the built-in."""
     return {
         "outcomes": {k: OUTCOME_WORDS[k] for k in OUTCOMES},
+        "kept_words": dict(KEPT_WORDS),
         "reasons": {k: {"result": r, "words": w} for k, (r, w) in REASONS.items()},
         "triggers": dict(TRIGGER_WORDS),
         "keys": _key_rules(),

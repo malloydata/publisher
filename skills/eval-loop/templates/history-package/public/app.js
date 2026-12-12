@@ -1823,11 +1823,11 @@ function candidatePage(s) {
       }),
       tableBlock({
         kicker: 'Each query, before and with it', queries: () => [Q.candidatePairs(id), Q.names], hideEmpty: true, open: { entity: 'query', key: 'query_id' },
-        what: 'A latency candidate, query by query: each After replay (built and replayed) against the base replayed on the same server (beside it, or in the same run), else the candidate’s earlier baseline. The time is the typical (median) of the timed repeats, and its noise band runs from the fastest to the slowest. A difference whose two bands overlap is within the noise. Rows changed means the two sides returned different rows: the data moved between them, or the candidate changed an answer. What answered it is where the candidate’s last timed call was answered from: a stored table, or live (raw data). Most time lost first, counted as often as the workload runs each query.',
+        what: `A latency candidate, query by query: each After replay (built and replayed) against the base replayed on the same server (beside it, or in the same run), else the candidate’s earlier baseline. The time is the typical (median) of the timed repeats; the range of its timed runs is the fastest to the slowest of them. ${plainOf('Noise band')} Rows changed means the two sides returned different rows: the data moved between them, or the candidate changed an answer. What answered it is where the candidate’s last timed call was answered from: a stored table, or live (raw data). Most time lost first, counted as often as the workload runs each query.`,
         rows: ([rows]) => rows.map((p) => ({ ...p, replay: measurementName(p.candidate_run_id), moved: pairWords(p) ?? (p.candidate_error ? `Failed: ${errorText(p.candidate_error)}` : p.base_error ? `The base failed: ${errorText(p.base_error)}` : ''),
           bands: [secsRange(p.base_min_ms, p.base_max_ms), secsRange(p.candidate_min_ms, p.candidate_max_ms)].map((x) => x ?? '–').join(' → '), rowsSame: p.base_ms == null || p.candidate_ms == null ? '' : isTrue(p.same_rows) ? 'Same' : 'Changed',
           answered: `${cap(servedFromWords(p.candidate_tier))}${p.candidate_tier && p.candidate_measured_on === 'live' ? ', timed live' : ''}`, passedOver: passedOver(p.candidate_skipped) })),
-        columns: [{ key: 'query_id', label: 'Query' }, { key: 'replay', label: 'After' }, { key: 'moved', label: 'Before → with it' }, { key: 'bands', label: 'Noise bands' }, { key: 'times_run', label: 'Runs in the workload', align: 'right' },
+        columns: [{ key: 'query_id', label: 'Query' }, { key: 'replay', label: 'After' }, { key: 'moved', label: 'Before → with it' }, { key: 'bands', label: 'Range of its timed runs' }, { key: 'times_run', label: 'Runs in the workload', align: 'right' },
           { key: 'rowsSame', label: 'Rows' }, { key: 'answered', label: 'What answered it' }, { key: 'passedOver', label: 'Tables passed over, and why' }],
       }),
       block({
@@ -2344,7 +2344,7 @@ function questionPage(s) {
 // Where a replayed query was answered from (words.js servedFromWords), with the stored table's name when one did.
 // A stored_table that only names where it was served from (database, storage) is not a table's name: it is left out.
 const answeredBy = (t) => (t.error ? '' : t.stored_table ? `${cap(servedFromWords(t.served_tier || (['database', 'storage'].includes(t.stored_table) ? t.stored_table : 'database')))}${['database', 'storage'].includes(t.stored_table) ? '' : `: ${t.stored_table}`}` : cap(servedFromWords(null)))
-// A bar from `from` to `to` on a track that ends at `max`: a share of time, or a noise band.
+// A bar from `from` to `to` on a track that ends at `max`: a share of time, or the range of a query's timed runs.
 const bar = (from, to, max, cls = '') => h('span', { class: `bar ${cls}`, 'aria-hidden': 'true' }, h('i', { style: { left: `${max ? (from / max) * 100 : 0}%`, width: `${max && to > from ? Math.max(1.5, ((to - from) / max) * 100) : 0}%` } }))
 // The goal of the latency loop, in the words every latency page and run story uses.
 // The goal of the latency loop, in one sentence. The rules, with this package's values, are on the Latency page.
@@ -2439,7 +2439,7 @@ function queryTimes(id, { hideEmpty = false } = {}) {
           { label: 'Query', cell: (t) => h('code', { class: 'qline', text: queryLine(t) }) },
           counted ? { label: 'Runs in the workload', cell: (t) => t.times_run ?? '', num: true } : null,
           { label: 'Median time', cell: (t) => secs(t.median_ms) ?? '', num: true },
-          { label: 'Noise band (fastest to slowest repeat)', cell: (t) => (t.max_ms == null && t.min_ms == null ? '' : t.min_ms == null ? secsRange(null, t.max_ms) : h('span', { class: 'withbar' }, bar(t.min_ms, t.max_ms ?? t.median_ms, maxBand, 'bar--band'), secsRange(t.min_ms, t.max_ms))) },
+          { label: 'Range of its timed runs (fastest to slowest)', cell: (t) => (t.max_ms == null && t.min_ms == null ? '' : t.min_ms == null ? secsRange(null, t.max_ms) : h('span', { class: 'withbar' }, bar(t.min_ms, t.max_ms ?? t.median_ms, maxBand, 'bar--band'), secsRange(t.min_ms, t.max_ms))) },
           { label: 'Share of the replay’s time', cell: (t) => shareCell(t.share, maxShare, t.share) },
           weighed ? { label: 'Bytes read, one run', cell: (t) => bytesCell(t.bytes), num: true } : null,
           weighed ? { label: 'Bytes read a day', cell: (t) => bytesCell(t.weighted_bytes), num: true } : null,
@@ -2488,7 +2488,7 @@ function queryPage(s) {
           const name = top.querySelector('h1')
           if (name) name.textContent = queryTitles.get(id)
           put(body, plainTable(rows, [{ label: 'Replay', cell: (r) => stamp(r.measured_at, measurementTitle(r.measurement_label) || '') || r.run_id }, { label: 'Time', cell: (r) => secs(r.median_ms) ?? '', num: true },
-            { label: 'Noise band', cell: (r) => secsRange(r.min_ms, r.max_ms) ?? '' }, { label: 'Answered by', cell: answeredBy }, { label: 'Where it ran', cell: hostWords }, { label: 'Error', optional: true, cell: (r) => errorText(r.error) }], { open: (r) => ['measurement', r.run_id] }),
+            { label: 'Range of its timed runs', cell: (r) => secsRange(r.min_ms, r.max_ms) ?? '' }, { label: 'Answered by', cell: answeredBy }, { label: 'Where it ran', cell: hostWords }, { label: 'Error', optional: true, cell: (r) => errorText(r.error) }], { open: (r) => ['measurement', r.run_id] }),
             more('Its text, and its facts', text ? h('pre', { class: 'text', text }) : missing('Its text was not stored: these replays are older ones that did not record it.'),
               facts([['Reads the source', t.source_name], ['Runs in the workload', t.times_run], ['Share of the latest replay’s time', t.share == null ? null : pct(t.share)],
                 ['Bytes read, one run', bytes(t.bytes)], ['Bytes read a day', bytes(t.weighted_bytes)], ['Rows changed between repeats', t.stable === false ? 'Yes: its answer is not stable' : null], ['Id', t.query_id]])))
@@ -2542,7 +2542,7 @@ function queryPage(s) {
       }),
       tableBlock({
         kicker: 'Before and with the tables a change built', queries: () => [Q.queryPairs(id), Q.names], hideEmpty: true, open: { entity: 'candidate', key: 'candidate_id' },
-        what: 'Each latency candidate’s After replay of this query against the base replayed beside it. A difference whose two noise bands overlap is within the noise.',
+        what: `Each latency candidate’s After replay of this query against the base replayed beside it. ${plainOf('Noise band')}`,
         rows: ([rows]) => rows.map((p) => ({ ...p, cand: candidateName(p.candidate_id), replay: measurementName(p.candidate_run_id), moved: pairWords(p) ?? errorText(p.candidate_error || p.base_error) ?? '',
           rowsSame: p.base_ms == null || p.candidate_ms == null ? '' : isTrue(p.same_rows) ? 'Same' : 'Changed', answered: cap(servedFromWords(p.candidate_tier)), passedOver: passedOver(p.candidate_skipped) })),
         columns: [{ key: 'cand', label: 'Change' }, { key: 'replay', label: 'After' }, { key: 'moved', label: 'Before → with it' }, { key: 'rowsSame', label: 'Rows' }, { key: 'answered', label: 'What answered it' }, { key: 'passedOver', label: 'Tables passed over, and why' }],

@@ -11,6 +11,9 @@
   "repeat_repair": "a second repair of the same question in one workflow run",
   "repeated_edit": "an edit that repeats one already dropped"
  },
+ "kept_words": {
+  "latency": "a stored table answered the queries it was aimed at, every answer held, and no query got slower than the band"
+ },
  "keys": {
   "needs_review_because": {
    "disagreed": "the two derivations disagreed on the truth model",
