@@ -21,6 +21,7 @@ import {
    fcjVectorProgressOf,
    keyArrived,
    kickFcjBuild,
+   refreshValuesAfterBind,
    stillServed,
 } from "./engine_state";
 import type { EmbeddingIndexStatus } from "./embedding_index";
@@ -175,9 +176,12 @@ export async function getPackageEmbeddingStatus(
 
 /**
  * Start the search index build for a package that has just loaded, so the
- * index is ready before the first question. Only starts the build; see
- * {@link kickFcjBuild}. Wired to the environment store's package-loaded hook
- * at server start.
+ * index is ready before the first question, and build its values again
+ * whenever a run binds new data an `#(index)` dimension reads (a new
+ * extract generation, a rebuilt stored table), which is not a load. Only
+ * starts the build; see {@link kickFcjBuild} and
+ * {@link refreshValuesAfterBind}. Wired to the environment store's
+ * package-loaded hook at server start.
  */
 export function startPackageEmbeddingSync(
    registry: RetrievalRegistry,
@@ -186,12 +190,23 @@ export function startPackageEmbeddingSync(
    environmentName: string,
    pkg: Package,
 ): void {
-   kickFcjBuild({
+   const args = {
       registry,
       environmentStore,
       catalog,
       environmentName,
       packageName: pkg.getPackageName(),
       pkg,
-   });
+   };
+   kickFcjBuild(args);
+   // Once per Package: a reload is a new one, and its old one is dropped.
+   const mz = pkg.materialization?.();
+   if (mz && !registry.bindWatched.has(pkg)) {
+      registry.bindWatched.add(pkg);
+      mz.onBoundDataChanged((changed) =>
+         refreshValuesAfterBind(args, (fields) =>
+            mz.boundDataReachesIndex(changed, fields),
+         ),
+      );
+   }
 }

@@ -201,6 +201,15 @@ class Rules(unittest.TestCase):
         r = self.check(run(self.runs / "a", dev), run(self.runs / "b", dev))
         self.assertFalse(r["rules"]["both splits"]["ok"])
 
+    def test_a_one_group_set_skips_the_holdout_checks_and_says_so(self):
+        (self.set / "cases.jsonl").write_text("".join(json.dumps(c) + "\n" for c in (
+            {"qid": "fix", "split": "dev"}, {"qid": "keep", "split": "dev"}, {"qid": "held", "split": "dev"})))
+        r = self.check(*self.cands(5), bases=self.more_bases(4))
+        skipped = "No holdout: this set has one group, so this check is skipped"
+        self.assertEqual(r["rules"]["holdout held"], {"ok": True, "detail": skipped})
+        self.assertEqual(r["rules"]["both splits"], {"ok": True, "detail": skipped})
+        self.assertEqual(r["decision"], "kept")
+
     def test_a_dev_case_with_no_split_field_counts_as_dev(self):
         (self.set / "cases.jsonl").write_text("".join(json.dumps(c) + "\n" for c in (
             {"qid": "fix"}, {"qid": "keep"}, {"qid": "held", "split": "holdout"})))
@@ -254,17 +263,53 @@ class Rules(unittest.TestCase):
         self.assertFalse(r["rules"]["score rises"]["ok"])
         self.assertFalse(r["accepted"])
 
-    def test_a_doubt_no_candidate_run_matched_halts_it(self):
-        # One near_match in five runs is noise under --final, so only the
-        # doubt can reject this. The baseline matched `held`, which does not
-        # clear the doubt: an edit can change what a key means.
+    def test_a_doubt_no_candidate_run_matched_halts_it_when_the_holdout_hinges_on_it(self):
+        # The holdout question `held` passed every base try and missed its
+        # only candidate try, where the judge doubted its key. Counted as the
+        # worst case it is a holdout loss, the only one, so the decision
+        # hinges on the doubt and the check halts. The baseline matched
+        # `held`, which does not clear the doubt: an edit can change what a
+        # key means.
         hedged = {**self.GOOD, "held": "near_match"}
         rest = {"fix": "match", "keep": "match"}
         r = self.check(run(self.runs / "a", hedged, doubtedGoldens=[{"qid": "held"}]),
                        *[run(self.runs / n, rest) for n in "bcde"], bases=self.more_bases(4), final=True)
-        self.assertTrue(all(x["ok"] for x in r["rules"].values()), r["rules"])
-        self.assertEqual((r["doubtedGoldens"], r["doubtedButMatched"]), (["held"], {}))
+        self.assertEqual([k for k, x in r["rules"].items() if not x["ok"]], ["holdout held"])
+        self.assertEqual((r["doubtedGoldens"], r["doubtedButMatched"], r["heldForRepair"]), (["held"], {}, []))
+        self.assertEqual(r["haltWhy"], "the holdout drops only on the doubted question(s)")
         self.assertEqual(r["decision"], "rejected")
+
+    def with_fix2(self):
+        """The set with a second dev question the edit can fix."""
+        (self.set / "cases.jsonl").write_text("".join(json.dumps(c) + "\n" for c in (
+            {"qid": "fix", "split": "dev"}, {"qid": "fix2", "split": "dev"}, {"qid": "keep", "split": "dev"},
+            {"qid": "held", "split": "holdout"})))
+        return self.more_bases(4, fix2="no_match")
+
+    def test_an_edit_that_wins_without_a_doubted_lost_question_is_kept_and_holds_it(self):
+        # `keep` passed every base try and fails every candidate try, where
+        # the judge doubted its key. Counted as a loss, the edit still nets
+        # +1 (gained fix and fix2), so it is kept and `keep` is held for repair.
+        bases = self.with_fix2()
+        cand = {**self.GOOD, "fix2": "match", "keep": "no_match"}
+        r = self.check(*[run(self.runs / n, cand, doubtedGoldens=[{"qid": "keep"}]) for n in "abcde"],
+                       bases=bases, targets=["fix", "fix2"], final=True)
+        self.assertEqual(r["decision"], "kept", r["rules"])
+        self.assertEqual((r["score"]["gained"], r["score"]["lost"], r["score"]["net"]), (["fix", "fix2"], ["keep"], 1))
+        self.assertEqual((r["doubtedGoldens"], r["doubtedWithEdit"], r["heldForRepair"]), ([], ["keep"], ["keep"]))
+        self.assertEqual(r["heldWhy"], {"keep": "doubted only with the edit"})
+        self.assertEqual(r["rerun"], {"baseline": [], "candidate": []})
+
+    def test_an_edit_whose_net_hinges_on_a_doubted_question_halts(self):
+        # The same loss with only one question gained: net 0 counted as a
+        # loss, +1 without it. The doubt decides, so the check halts.
+        bases = self.with_fix2()
+        cand = {**self.GOOD, "fix2": "no_match", "keep": "no_match"}
+        r = self.check(*[run(self.runs / n, cand, doubtedGoldens=[{"qid": "keep"}]) for n in "abcde"],
+                       bases=bases, targets=["fix"], final=True)
+        self.assertEqual((r["decision"], r["score"]["net"]), ("rejected", 0))
+        self.assertEqual((r["doubtedGoldens"], r["doubtedWithEdit"], r["heldForRepair"]), (["keep"], [], []))
+        self.assertIn("net would be above 0 without the doubted question", r["haltWhy"])
 
     def test_a_doubt_matched_in_another_candidate_run_does_not_halt(self):
         # Run a missed `held` and doubted its key; runs b and c matched it

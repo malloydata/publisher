@@ -134,8 +134,10 @@ def worktree(src: pathlib.Path, ref: str, dst: pathlib.Path) -> pathlib.Path:
     if git(pathlib.Path(top), "worktree", "add", "--detach", str(dst), ref) is None:
         raise SystemExit(f"could not check out {ref!r} into {dst}: is it a commit or branch?")
     pkg = dst / sub
-    ignored = git(src, "ls-files", "--others", "--ignored", "--exclude-standard", ".") or ""
-    for rel in filter(None, ignored.splitlines()):
+    # -z: each path as it is. Without it git quotes a non-ASCII name, which
+    # names no file, and the ignored file was left out of the worktree.
+    ignored = git(src, "ls-files", "-z", "--others", "--ignored", "--exclude-standard", ".") or ""
+    for rel in filter(None, ignored.split("\0")):
         out = pkg / rel
         if not out.exists():
             out.parent.mkdir(parents=True, exist_ok=True)

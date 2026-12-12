@@ -94,6 +94,23 @@ export function stripDefinitionWrapper(name: string, code: string): string {
 }
 
 /**
+ * A view's tags put back above its stored declaration. The server stores a
+ * field's declaration from its keyword on, without the annotation lines above
+ * it, while the field still carries its tags; so a view written as
+ * `# bar_chart` / `view: by_state is { … }` would show without its chart tag.
+ * Each tag goes on a line of its own, `# <tag>`, in the order the field lists
+ * them. A declaration that already opens with annotation lines is left as it is.
+ */
+export function withTagLines(
+   code: string,
+   tags: ReadonlyArray<string> | undefined,
+): string {
+   if (!tags || tags.length === 0) return code;
+   if (code.replace(/^\s+/, "").startsWith("#")) return code;
+   return [...tags.map((tag) => `# ${tag}`), code].join("\n");
+}
+
+/**
  * A view's whole declaration for display — `view: by_year is { … }`, keyword
  * included, with its tags (`# line_chart`) above it and only the doc text dropped
  * (the row prints that already). A view is read as the thing a model declares, so

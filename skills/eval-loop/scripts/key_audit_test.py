@@ -334,6 +334,41 @@ class ConductorScopeTest(unittest.TestCase):
             os.environ.clear()
             os.environ.update(old)
 
+    def test_only_reads_before_the_decision_count(self):
+        # The audit counts a conductor's read only up to its last decision:
+        # a read after it (copying a recording) informed nothing it decided.
+        # A read before the next decision counts again.
+        decide = tool_use(5, "Bash", {"command": "R decide"})
+        end = tool_use(6, "Bash", {"command": "python3 scripts/record.py end --set s"})
+        self.write(self.main, [*begin(), decide, self.key_read(), end])
+        files = key_audit.transcript_files([str(self.main)])
+        self.assertEqual(key_audit.audit(self.set, files, marks=[MARK], before_decision=True), [])
+        self.assertEqual(len(key_audit.audit(self.set, files, marks=[MARK])), 1)
+        self.write(self.main, [*begin(), decide, self.key_read(), tool_use(7, "Bash", {"command": "R decide"})])
+        self.assertEqual(len(key_audit.audit(self.set, files, marks=[MARK], before_decision=True)), 1)
+        # With no decision yet, R end is the cut; with neither, every read counts.
+        self.write(self.main, [*begin(), self.key_read(), end])
+        self.assertEqual(len(key_audit.audit(self.set, files, marks=[MARK], before_decision=True)), 1)
+        self.write(self.main, [*begin(), end, self.key_read()])
+        self.assertEqual(key_audit.audit(self.set, files, marks=[MARK], before_decision=True), [])
+        self.write(self.main, [*begin(), self.key_read()])
+        self.assertEqual(len(key_audit.audit(self.set, files, marks=[MARK], before_decision=True)), 1)
+        # A run resumed in a second session: the read after the first session's
+        # decision came before the second session's, so it counts.
+        first, second = self.tmp / "first.jsonl", self.tmp / "second.jsonl"
+        self.write(first, [tool_use(1, "Bash", {"command": "R decide"}, ts="2026-12-06T10:00:00Z"),
+                           tool_use(2, "Read", {"file_path": str(self.set / "held-out" / "cases.jsonl")},
+                                    ts="2026-12-06T10:01:00Z")])
+        self.write(second, [tool_use(3, "Bash", {"command": "R decide"}, ts="2026-12-06T11:00:00Z")])
+        self.assertEqual(len(key_audit.audit(self.set, [first, second], scoped=True, before_decision=True)), 1)
+        # A second session that only ended decided nothing: it does not move
+        # the cutoff past the first session's decision.
+        self.write(second, [tool_use(3, "Bash", {"command": "R end"}, ts="2026-12-06T11:00:00Z")])
+        self.assertEqual(key_audit.audit(self.set, [first, second], scoped=True, before_decision=True), [])
+        self.assertEqual(key_audit.harness_verb("eval.py optimize --set s"), "optimize")
+        self.assertEqual(key_audit.harness_verb("R_SET=x R decide --explain y"), "decide")
+        self.assertIsNone(key_audit.harness_verb("cat decide"))
+
 
 if __name__ == "__main__":
     unittest.main()

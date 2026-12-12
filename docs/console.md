@@ -156,7 +156,11 @@ is a Console convenience.
   [configuration](configuration.md)), the model page is the model viewer instead, which builds no
   query: open a `.malloy` file to see one source at a time, picked from its "N sources" pill: the
   givens it reads, its views and the model's named queries (each runs when you open it), its
-  measures, calculations, dimensions and joins, each opening to its Malloy. A dimension tagged
+  measures, calculations, dimensions and joins, each opening to its Malloy. An open view or named
+  query switches between its **Result**, its **Malloy** and its **SQL**: the SQL is the one its
+  result ran, with the given values it ran with and the source's access filter applied, so it opens
+  once the view has run. A field another file declares shows the Malloy of that file's declaration,
+  as the package's `GET …/entities` lists it. A dimension tagged
   `#(index)` lists its most common values. Nothing runs until you open a row or a given's picker.
   The source and the given values are in the address (`?source=`, `?REGION=…`), so a link, and Copy
   link, opens on them.

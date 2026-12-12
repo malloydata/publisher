@@ -92,7 +92,7 @@ export function getEntityFromMalloyField(
    // <name> }` and matches the (sourceName, dimension) form a caller queries
    // by. Plain fields pass null and keep `field.name`.
    const name = nameOverride ?? field.name;
-   const field_type = inferType(field, docString);
+   const field_type = inferType(field);
    const field_data_type = inferFieldDataType(field);
    const code = extractCodeFromEntity(field, docString);
    const tags = getTags(field);
@@ -140,9 +140,11 @@ export function getEntityFromMalloyField(
 }
 
 /**
- * Infers the type of the field based on the code.
+ * The field's kind. An atomic field is a column when Malloy reads it straight
+ * from its table or query output (a rename included), and a dimension when
+ * the model computes it.
  */
-export function inferType(field: Field, docString: string): string {
+export function inferType(field: Field): string {
    if (!isFieldHidden(field)) {
       if (isFieldAggregate(field)) {
          return EntityTypeEnum.Measure;
@@ -151,11 +153,9 @@ export function inferType(field: Field, docString: string): string {
       } else if (fieldType(field) === "query") {
          return EntityTypeEnum.View;
       } else {
-         if (!isMalloyDefined(field, docString)) {
-            return EntityTypeEnum.Column;
-         } else {
-            return EntityTypeEnum.Dimension;
-         }
+         return field.isIntrinsic()
+            ? EntityTypeEnum.Column
+            : EntityTypeEnum.Dimension;
       }
    }
    return EntityTypeEnum.Unknown;
@@ -526,29 +526,6 @@ function isFieldAggregate(field: Field) {
 
 export function fieldType(field: Field) {
    return field.isAtomicField() ? field.type.toString() : "query";
-}
-
-/**
- * Returns true if the field is defined in the document.
- */
-export function isMalloyDefined(field: Field, docString: string): boolean {
-   const code = extractCodeFromEntity(field, docString);
-   // Remove any tags from the code
-   const lines = code.split("\n");
-   const keep: string[] = [];
-   for (const line of lines) {
-      if (!line.trim().startsWith("#")) {
-         keep.push(line);
-      }
-   }
-   // Strip backticks so quoted identifiers like `Major Recall` match the
-   // same regex as plain identifiers — field.name has backticks stripped
-   // by the compiler, but the source code keeps them.
-   const newCode = keep.join("\n").replace(/`/g, "");
-   const name = field.name;
-   const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-   const regex = new RegExp(`${escaped}\\s+is\\b`);
-   return regex.test(newCode);
 }
 
 export function getTags(field: Field): string[] {

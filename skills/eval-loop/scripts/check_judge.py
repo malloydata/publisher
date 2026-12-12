@@ -173,6 +173,9 @@ def judge_sample(a: argparse.Namespace) -> int:
     served = rb.served_model_path(a.publisher, a.environment, a.package, a.model_path)
     model_src = served.read_text() if served else ""
     rows = []
+    # What the judgements cost, from each judge call's own total; a
+    # code-scored answer costs nothing.
+    cost = 0.0
     want = {x.strip() for x in a.only.split(",")} if a.only else None
     for s in sample_answers(run, a.sample):
         c = cases.get(s["qid"])
@@ -183,8 +186,9 @@ def judge_sample(a: argparse.Namespace) -> int:
             art = pathlib.Path(tempfile.mkdtemp(prefix="judgesample-"))
             (art / s["qid"]).mkdir(parents=True, exist_ok=True)
             try:
-                got.append(rb.run_judge(c, s["attempt"], a, art, "", model_src,
-                                        bool(model_src)).get("verdict"))
+                v = rb.run_judge(c, s["attempt"], a, art, "", model_src, bool(model_src))
+                got.append(v.get("verdict"))
+                cost += float(v.get("judge_cost_usd") or 0)
             finally:
                 shutil.rmtree(art, ignore_errors=True)
         sure = isinstance(s["confidence"], int) and s["confidence"] > rb.LOW_CONFIDENCE
@@ -196,7 +200,7 @@ def judge_sample(a: argparse.Namespace) -> int:
                      "stable": len(set(judged)) <= 1})
         print(f"  {'changed' if rows[-1]['changed'] else 'same   '} {s['qid']:34s} "
               f"recorded {s['recorded']} (confidence {s['confidence']}) "
-              f"got {'/'.join(str(g) for g in got)}")
+              f"got {'/'.join(str(g) for g in got)}  (judge spend so far ${cost:.2f})")
     errors = sum(r["errors"] for r in rows)
     # An answer every judgement of which failed tells nothing about the judge.
     rows_judged = [r for r in rows if r["errors"] < len(r["got"])]
@@ -207,11 +211,13 @@ def judge_sample(a: argparse.Namespace) -> int:
               "sureChanged": sum(1 for r in sure_rows if r["changed"]),
               "changed": sum(1 for r in rows_judged if r["changed"]),
               "unstable": sum(1 for r in rows_judged if not r["stable"]),
+              "costUsd": round(cost, 4),
               "rows": rows}
     print(f"\n{report['sampled']} answers judged {a.repeat} times: "
           f"{report['sureChanged']} of {report['sure']} verdicts the judge was sure of "
           f"came out differently; {report['unstable']} split across repeats."
-          + (f" {errors} judgement(s) failed and are not counted." if errors else ""))
+          + (f" {errors} judgement(s) failed and are not counted." if errors else "")
+          + f" Judge spend ${cost:.2f}.")
     if a.out:
         a.out.write_text(json.dumps(report, indent=2))
     if not rows_judged:

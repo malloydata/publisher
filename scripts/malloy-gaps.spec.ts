@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { describe, expect, it } from "bun:test";
-import { markers, readMarker } from "./malloy-gaps.mjs";
+import { markers, markersInText, readMarker } from "./malloy-gaps.mjs";
 
 type Marker = { file: string; line: number; issue: string; text: string };
 
@@ -22,6 +22,19 @@ describe("malloy-gaps", () => {
   it("skips templates in prose and never reads node_modules", () => {
     expect(found.some((m) => m.text.startsWith("<"))).toBe(false);
     expect(found.some((m) => m.file.includes("node_modules"))).toBe(false);
+  });
+
+  it("reads markers from a CRLF file, as a Windows checkout has them", () => {
+    const text = [
+      "const a = 1;",
+      "// MALLOY-GAP(unfiled): Model.bindGivens",
+      "// MALLOY-GAP: the older form",
+      "",
+    ].join("\r\n");
+    expect(markersInText(text)).toEqual([
+      { line: 2, issue: "unfiled", text: "Model.bindGivens" },
+      { line: 3, issue: "unfiled", text: "the older form" },
+    ]);
   });
 
   const cases: [string, unknown][] = [

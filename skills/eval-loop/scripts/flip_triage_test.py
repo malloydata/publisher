@@ -73,6 +73,13 @@ class ModelInThePromptTest(unittest.TestCase):
                          ("answerer_slip", "measure"))
         self.assertEqual(ft.classify({"class": "nonsense"}), ("", ""))
 
+    def test_an_agent_cannot_call_a_run_failed(self):
+        # Only the run's record says a run failed (failed_run). An agent that
+        # says so about two finished runs leaves the flip unclassified, and
+        # the prompt does not offer the class.
+        self.assertEqual(ft.classify({"class": "run_failed", "dimension": "other"}), ("", "other"))
+        self.assertNotIn("- run_failed:", ft.PROMPT)
+
 
 if __name__ == "__main__":
     unittest.main()

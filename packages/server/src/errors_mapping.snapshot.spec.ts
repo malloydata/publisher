@@ -29,6 +29,7 @@ import {
    ConnectionFailedError,
    ConnectionNotFoundError,
    ConnectionPoolExhaustedError,
+   QueryResourcesExhaustedError,
    ConnectionSaveError,
    ResultShapeError,
    ResultTruncatedError,
@@ -62,6 +63,7 @@ import {
    TableOwnershipError,
    BuildInstructionsInvalidError,
    ExtractCatalogUnreadableError,
+   ExtractDeclarationsUnreadableError,
    ExtractDeclarationsRefusedError,
    ExtractDescribeOriginRefusedError,
    DuckDBQueryCrashedError,
@@ -375,6 +377,22 @@ const CASES: Array<[string, () => unknown]> = [
    ],
    ["StoreUnrecoverableError", () => new StoreUnrecoverableError()],
    ["ResultTruncatedError", () => new ResultTruncatedError(50000, 99000)],
+   [
+      "QueryResourcesExhaustedError",
+      () =>
+         new QueryResourcesExhaustedError(
+            "Query execution failed: this query needed more memory than the server allows.",
+            { exhaustion: "spill_refused" },
+         ),
+   ],
+   [
+      "QueryResourcesExhaustedError (memory)",
+      () =>
+         new QueryResourcesExhaustedError(
+            "Query execution failed: this query needed more memory than the server allows. Raise PUBLISHER_DUCKDB_MEMORY_LIMIT, or narrow the query.",
+            { exhaustion: "memory" },
+         ),
+   ],
    ["ResultShapeError", () => new ResultShapeError()],
    [
       "DestinationNotFoundError",
@@ -533,6 +551,13 @@ const CASES: Array<[string, () => unknown]> = [
       () =>
          new ExtractCatalogUnreadableError(
             "credible.orders cannot be read now: the destination's catalog could not be read: metadata read timed out. Retry shortly",
+         ),
+   ],
+   [
+      "ExtractDeclarationsUnreadableError",
+      () =>
+         new ExtractDeclarationsUnreadableError(
+            "The package's #(extract) declarations could not be read, so its routes on credible are refused until they can: reload the package once its models load.",
          ),
    ],
    [

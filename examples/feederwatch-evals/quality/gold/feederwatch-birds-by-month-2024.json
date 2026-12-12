@@ -1,0 +1,47 @@
+{
+ "qid": "feederwatch-birds-by-month-2024",
+ "truthQuery": "run: t_observations -> { where: `Year` = 2024 and `Month` <= 4; group_by: name is concat('2024-0', cast(`Month` as string)); aggregate: value is HOW_MANY.sum(); order_by: value desc }",
+ "verifyQuery": "run: t_observations -> { group_by: SUB_ID, d is concat(cast(`Year` as string), '-', cast(`Month` as string), '-', cast(`Day` as string))::date; aggregate: n is HOW_MANY.sum() } -> { where: d ? @2024-01 to @2024-05; group_by: m is d.month; aggregate: value is n.sum(); order_by: value desc }",
+ "truthRows": [
+  {
+   "name": "2024-01",
+   "value": 1904084
+  },
+  {
+   "name": "2024-02",
+   "value": 1547200
+  },
+  {
+   "name": "2024-03",
+   "value": 1496673
+  },
+  {
+   "name": "2024-04",
+   "value": 996955
+  }
+ ],
+ "verifyRows": [
+  {
+   "m": "2024-01-01T00:00:00.000Z",
+   "value": 1904084
+  },
+  {
+   "m": "2024-02-01T00:00:00.000Z",
+   "value": 1547200
+  },
+  {
+   "m": "2024-03-01T00:00:00.000Z",
+   "value": 1496673
+  },
+  {
+   "m": "2024-04-01T00:00:00.000Z",
+   "value": 996955
+  }
+ ],
+ "agreement": {
+  "agree": true,
+  "note": "agree on value"
+ },
+ "derivedAt": "2026-12-08",
+ "truthPackage": "feederwatch-truth"
+}

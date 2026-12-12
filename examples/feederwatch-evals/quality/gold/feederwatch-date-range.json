@@ -1,0 +1,23 @@
+{
+ "qid": "feederwatch-date-range",
+ "truthQuery": "run: t_observations -> { group_by: d is concat(cast(`Year` as string), '-', cast(`Month` as string), '-', cast(`Day` as string))::date } -> { aggregate: f is d.min(), l is d.max() } -> { select: first is cast(f as string), last is cast(l as string) }",
+ "verifyQuery": "run: t_observations -> { group_by: y is `Year`, m is `Month`, dd is `Day` } -> { aggregate: lo is min(y * 10000 + m * 100 + dd), hi is max(y * 10000 + m * 100 + dd) } -> { select: first is concat(substr(cast(lo as string), 1, 4), '-', substr(cast(lo as string), 5, 2), '-', substr(cast(lo as string), 7, 2)), last is concat(substr(cast(hi as string), 1, 4), '-', substr(cast(hi as string), 5, 2), '-', substr(cast(hi as string), 7, 2)) }",
+ "truthRows": [
+  {
+   "first": "2020-11-07",
+   "last": "2024-04-29"
+  }
+ ],
+ "verifyRows": [
+  {
+   "first": "2020-11-07",
+   "last": "2024-04-29"
+  }
+ ],
+ "agreement": {
+  "agree": true,
+  "note": "agree on first, last"
+ },
+ "derivedAt": "2026-12-09",
+ "truthPackage": "feederwatch-truth"
+}

@@ -1,0 +1,107 @@
+measured reads from: l-261210155008_1f735c-1, l-261210054255_5b8717-2
+goal: lower the latency of each query, with every answer unchanged: the share of runs over 1 s, then the p95, then the p50. Limits, not costs to net against the time saved: tables refresh daily, and a day's builds take at most 60 min of warehouse time
+cost: not priced (DuckDB: no list price)
+price basis: none: not priced (DuckDB: no list price), so every dollar field is empty; set [performance] prices to price it
+declared: a stored copy of checklists; its effect is measured only on a host, so it is not proposed again
+declared: a rollup of observations at [season, species.species_level_code, state_province]; its effect is measured only on a host, so it is not proposed again
+dry run: its tables would serve, or its extracts are planned (R predict --dry-run serves)
+build of a stored copy of checklists: its bytes and time are a guess (the largest query on checklists), because [performance] source_bytes does not size checklists. Fix: read the table's size through the stats API (the search_database_schema tool with tableName), or dry-run the build SQL, and set source_bytes = { checklists = <bytes> }
+collation unknown: 6 queries (by-month-since-2010, calendar-2023-by-date, export-site-seasons, heavy-yoy-growth, near-lab-by-season) are forecast to read a stored table that no replay read them from, so whether it compares their strings as the warehouse does is not known. Their forecast assumes it does. Fix: build the option and replay the workload, then simulate again
+
+  ok  fastest                                  p50 25 ms -> 25 ms, p95 2.02 s -> 464 ms, over 1 s: 7% -> 2% of runs; 6 faster, 16 answered by a table; build 16.8 s a refresh, 1 a day = 16.8 s a day of 60 min, stores 0.000771 GB
+  ok  candidate                                p50 25 ms -> 25 ms, p95 2.02 s -> 464 ms, over 1 s: 7% -> 2% of runs; 6 faster, 16 answered by a table; build 33.3 s a refresh, 1 a day = 33.3 s a day of 60 min
+  ok  baseline                                 p50 25 ms -> 25 ms, p95 2.02 s -> 2.02 s, over 1 s: 7% -> 7% of runs; 0 faster, 10 answered by a table
+
+fastest stores or builds: stored query stored_by_month_since_2010 (8 rows); stored query stored_calendar_2023_by_date (1 rows); stored query stored_export_site_seasons (96,270 rows); stored query stored_heavy_yoy_growth (10 rows); stored query stored_near_lab_by_season (36 rows); stored query stored_widespread_species (20 rows)
+
+fastest, query by query (today -> forecast, low to high; what would answer it):
+  heavy-state-profile                         16.3 s ->    16.3 s  live: no table in this option answers it
+  heavy-group-trend                           12.6 s ->    12.6 s  live: no table in this option answers it
+  state-season-top3                           10.7 s ->    10.7 s  live: no table in this option answers it
+  widespread-species                          4.94 s ->     40 ms (13.3 ms to 120 ms)  answer: small table (20 rows)
+  heavy-yoy-growth                            4.08 s ->     40 ms (13.3 ms to 120 ms)  answer: small table (10 rows)
+  heavy-first-seen                            2.65 s ->    2.65 s  live: no table in this option answers it
+  calendar-2023-by-date                       2.06 s ->     40 ms (13.3 ms to 120 ms)  answer: small table (1 rows)
+  by-month-since-2010                         2.02 s ->     40 ms (13.3 ms to 120 ms)  answer: small table (8 rows)
+  export-site-seasons                         1.93 s ->     40 ms (13.3 ms to 120 ms)  answer: small table (96,270 rows)
+  near-lab-by-season                          1.82 s ->     40 ms (13.3 ms to 120 ms)  answer: small table (36 rows)
+  share-of-checklists-2023                    808 ms ->    808 ms  live: no table in this option answers it
+  adhoc-cats-sparrows                         763 ms ->    763 ms  live: no table in this option answers it
+  dash-top-species-2023                       464 ms ->    464 ms  live: no table in this option answers it
+  adhoc-warblers                              401 ms ->    401 ms  live: no table in this option answers it
+  adhoc-raptors-by-density                    400 ms ->    400 ms  live: no table in this option answers it
+  drill-US-NY                                 264 ms ->    264 ms  live: no table in this option answers it
+  drill-CA-ON                                 250 ms ->    250 ms  live: no table in this option answers it
+  drill-US-PA                                 242 ms ->    242 ms  live: no table in this option answers it
+  drill-US-CA                                 235 ms ->    235 ms  live: no table in this option answers it
+  drill-US-TX                                 216 ms ->    216 ms  live: no table in this option answers it
+  cl-richness-buckets                         124 ms ->    124 ms  materialized: measured: already answered by a table
+  dash-country-avg-species                     51 ms ->     51 ms  materialized: measured: already answered by a table
+  dash-sites-season                            46 ms ->     46 ms  live: no table in this option answers it
+  cl-20plus-by-season                          25 ms ->     25 ms  materialized: measured: already answered by a table
+  dash-sites-density-2023                      25 ms ->     25 ms  live: no table in this option answers it
+  cl-avg-species-state-2023                    23 ms ->     23 ms  materialized: measured: already answered by a table
+  dash-season                                  21 ms ->     21 ms  view: measured: already answered by a table
+  map-grid-cells                               19 ms ->     19 ms  view: measured: already answered by a table
+  dash-richness-state-2023                     18 ms ->     18 ms  rollup: measured: already answered by a table
+  heavy-raptor-seasons                         17 ms ->     17 ms  view: measured: already answered by a table
+  dash-checklists-state-2023                   16 ms ->     16 ms  materialized: measured: already answered by a table
+  dash-decade                                  14 ms ->     14 ms  view: measured: already answered by a table
+
+by surface, today -> fastest (open time if a surface's queries load together; serial: the package's own DuckDB runs one query at a time, so tiles add up):
+  heavy                6 queries    15 runs/day  p95   16.3 s ->   16.3 s  over 1 s: 80% -> 67%  open   46.3 s ->   42.2 s
+  analysis             6 queries    28 runs/day  p95   4.94 s ->   124 ms  over 1 s: 46% -> 0%  open   8.95 s ->   292 ms
+  adhoc                4 queries    10 runs/day  p95   2.06 s ->   763 ms  over 1 s: 50% -> 0%  open   3.62 s ->    1.6 s
+  export               1 queries     1 runs/day  p95   1.93 s ->    40 ms  over 1 s: 100% -> 0%  open   1.93 s ->    40 ms
+  dashboard           10 queries   340 runs/day  p95   464 ms ->   464 ms  over 1 s: 0% -> 0%  open   1.48 s ->   1.48 s
+  drill                5 queries    50 runs/day  p95   264 ms ->   264 ms  over 1 s: 0% -> 0%  open   1.21 s ->   1.21 s
+
+Pareto front of the fastest search (no set beats one on the objective, the table count and the build time a day all at once):
+  tables  over slow   p95       p50     build/day   saved/day  set
+       0      7.0%    2.02 s    25 ms       0 ms       0 ms  (none: the model as it is)
+       1      6.3%    2.02 s    25 ms     1.82 s     5.33 s  stored query stored_near_lab_by_season
+       1      5.9%    1.93 s    25 ms     2.02 s     9.88 s  stored query stored_by_month_since_2010
+       2      5.2%    1.93 s    25 ms     3.83 s     15.2 s  stored query stored_by_month_since_2010, stored query stored_near_lab_by_season
+       2      5.6%    1.82 s    25 ms     3.94 s     11.8 s  stored query stored_by_month_since_2010, stored query stored_export_site_seasons
+       2      4.7%    808 ms    25 ms     4.07 s       20 s  stored query stored_by_month_since_2010, stored query stored_calendar_2023_by_date
+       3      4.0%    808 ms    25 ms     5.89 s     25.3 s  stored query stored_by_month_since_2010, stored query stored_calendar_2023_by_date, stored query stored_near_lab_by_season
+       3      3.6%    808 ms    25 ms     9.02 s     44.5 s  stored query stored_by_month_since_2010, stored query stored_calendar_2023_by_date, stored query stored_widespread_species
+       4      3.8%    808 ms    25 ms     7.82 s     27.2 s  stored query stored_by_month_since_2010, stored query stored_calendar_2023_by_date, stored query stored_export_site_seasons, stored query stored_near_lab_by_...
+       4      2.9%    808 ms    25 ms     10.8 s     49.8 s  stored query stored_by_month_since_2010, stored query stored_calendar_2023_by_date, stored query stored_near_lab_by_season, stored query stored_widespread_sp...
+       5      2.7%    763 ms    25 ms     12.8 s     51.7 s  stored query stored_by_month_since_2010, stored query stored_calendar_2023_by_date, stored query stored_export_site_seasons, stored query stored_near_lab_by_...
+       5      2.5%    464 ms    25 ms     14.9 s     57.9 s  stored query stored_by_month_since_2010, stored query stored_calendar_2023_by_date, stored query stored_heavy_yoy_growth, stored query stored_near_lab_by_sea...
+       6      2.2%    464 ms    25 ms     16.8 s     59.8 s  stored query stored_by_month_since_2010, stored query stored_calendar_2023_by_date, stored query stored_export_site_seasons, stored query stored_heavy_yoy_gr...
+
+how the fastest option's table reads were forecast:
+   10 queries: measured: already answered by a table
+    1 queries: small table (8 rows)
+    1 queries: small table (1 rows)
+    1 queries: small table (96,270 rows)
+    1 queries: small table (10 rows)
+    1 queries: small table (36 rows)
+    1 queries: small table (20 rows)
+
+no rollup can answer 3 queries (3% of the weighted time): a measure they use cannot be added up across rollup rows. A stored copy of the source can; each line says what one is forecast to take. Last, a change to the model's shape, approved with its diff:
+  cl-richness-buckets: avg_birds_per_checklist is an average
+  dash-sites-season: avg_feeders is an average
+  heavy-first-seen: season is aggregated in the query, not a measure the model names
+
+fastest: exact: every combination of 6 candidates tried; every table chosen earns its place (min_table_saved_ms_per_day, min_table_gain)
+
+assumptions:
+  - a table read is forecast, best first: measured in a replay of the built table (--measured); a table of at most 1,000,000 rows in table_read_ms = 40 ms; a larger stored copy of a source from its rows (--count-rows) at 64,000,000 rows a second, or 5,000,000 for a distinct count, within 4 times either way (speeds measured on a hosted deployment; set stored_scan_rows_per_second and stored_distinct_rows_per_second once this target's copy is measured); any other large table, unmeasured, at its live time (no gain)
+  - Publisher cannot simulate a read of a stored source: its dry run says whether the table would build and serve and how large it would be, not how long a query on it takes or how long its build runs. Both are measured over the built table: locally on a direct connection (malloy-pub materialize, then R measure --confirm), or on the host after a person publishes
+  - a stored copy is as of its build: a confirm replay compares it with the baseline on the same data, and a difference on a source whose data moved since is not a changed answer
+  - a build takes about as long as the slowest live query on the same source
+  - a stored copy's build reads its source's whole size (source_bytes is unset, so it reads only as much as the largest query, which is too low); a rollup's build reads about as much as the largest query on its source
+  - a build is an ordinary query: its rows come back the way any query's result does, with no separate transfer charge; a build that fails still scans, and is not priced
+  - each query's count is how often it runs in a day
+  - no run is answered by the warehouse's result cache (set cache_hit_rate)
+  - tables refresh every 24 h to meet max_staleness_hours
+  - storage is not priced: set lake_usd_per_gb_month (or usd_per_gb_month)
+  - serving is warehouse: each table is priced where it lives. A rollup and a stored copy live in the warehouse; no storage= is proposed, since it is retired. No extract is proposed
+  - a stored result (#(materialize) on a view or named query) answers only a call of it as written, exactly, distinct counts included; it is read like any table of its rows (the replay's row count of the answer) and built in the query's own live time
+  - a table in the fastest set earns its place: without it a run is back over 1 s, the objective is worse by more than 20%, or the workload loses at least 10 s of query time a day
+  - the model reads only Publisher's own DuckDB, which runs one query at a time: a surface's open time is the sum of its queries
+
+<workdir>/simulations/sim-l-261210155008_1f735c-1-candidate/options.json

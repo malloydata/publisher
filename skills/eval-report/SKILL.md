@@ -136,7 +136,7 @@ it becomes a good one.
 
 ## What ran
 
-- Set `<name>` v`<datasetVersion>`, N cases (N dev, N holdout)
+- Set `<name>` v`<datasetVersion>`, N cases (N dev, N holdout), and what that size supports, as the set audit's label says it: under about 100 questions, "a regression check, not a reliability claim" (`skill:eval-loop` `reference/sizing-a-set.md`)
 - Target `<env>/<package>`, model `<modelPath>`, pinned `<modelSha or targetVersion>`
 - Answerer `<model>`, judge `<model>`, cap `<maxTurns>` turns
 - Steps run: scrape/run, eval<, diagnose><, improve>

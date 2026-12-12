@@ -7,6 +7,7 @@ import {
 } from "@malloydata/malloy-filter";
 import { parseAnnotation } from "@malloydata/malloy-tag";
 import { describe, expect, it } from "bun:test";
+import { givensToRequest } from "../given/paramCodec";
 import {
    drillDestinations,
    drillGivenName,
@@ -259,6 +260,28 @@ describe("encodeDrillValue", () => {
       );
       expect(encodeDrillValue("-Outerwear", "string")).toBe("-Outerwear");
       expect(encodeDrillValue("100%", "string")).toBe("100%");
+   });
+
+   it("writes a list of one for a list-typed given, which the request splits", () => {
+      // Passed through raw, a clicked `Ben & Jerry, Inc` would be sent as two
+      // values once the request decoded the list form.
+      const seeded = encodeDrillValue("Ben & Jerry, Inc", "string[]");
+      expect(seeded).toBe("Ben & Jerry\\, Inc");
+      expect(
+         givensToRequest(
+            new Map([["G", seeded as string]]),
+            new Map([["G", "string[]"]]),
+         ),
+      ).toEqual({ G: ["Ben & Jerry, Inc"] });
+      expect(encodeDrillValue(-5, "number[]")).toBe("-5");
+      expect(
+         givensToRequest(
+            new Map([["G", encodeDrillValue(-5, "number[]") as string]]),
+            new Map([["G", "number[]"]]),
+         ),
+      ).toEqual({ G: [-5] });
+      expect(encodeDrillValue("West", "number[]")).toBe(undefined);
+      expect(encodeDrillValue(" ", "string[]")).toBe(undefined);
    });
 
    it("passes numbers and booleans through in their own type", () => {

@@ -100,8 +100,6 @@ function run(controller: QueryController, opts: Partial<QueryRequest> = {}) {
       environmentName: "env",
       packageName: "pkg",
       modelPath: "m.malloy",
-      sourceName: "s",
-      queryName: "",
       query: "run: s -> { group_by: a }",
       identity: {},
       ...opts,
@@ -178,6 +176,7 @@ describe("QueryController.getQuery", () => {
       const { controller, runQuery } = controllerWith();
       await run(controller, {
          query: null as unknown as string,
+         sourceName: "s",
          queryName: "q",
       });
       expect(runQuery.called).toBe(true);

@@ -1068,11 +1068,10 @@ def probe_arguments(a: argparse.Namespace) -> dict[str, Any]:
 def retrieval_probe(a: argparse.Namespace) -> tuple[str | None, str | None]:
     """One cheap `get_context`, reduced to (mode, detail).
 
-    `retrieval` ABSENT means no embedding provider is configured, which the
-    tool pins deliberately: absent, never defaulted, so a caller cannot read a
-    value invented for it. That is a permanent lexical server, not a warming
-    one, and it is reported as mode None so the gate below stops rather than
-    waiting for something that cannot arrive.
+    A server with no embedding provider is a permanent lexical server, not a
+    warming one. It is reported as mode None so the gate below stops rather
+    than waiting for something that cannot arrive. `retrieval_of` says how
+    such a server is recognised.
     """
     try:
         # `mcp_headers` is set by retrieval_replay.py, whose requests carry
@@ -1098,9 +1097,18 @@ def retrieval_of(payload: Any) -> tuple[str | None, str | None]:
     """(mode, detail) out of a `get_context` payload, however it was fetched.
 
     Mode is `retrieval` as the server sent it: "semantic", "indexing",
-    "error", or None when the field is absent (no embedding provider).
+    "error", "lexical", or None for a server with no embedding provider.
     Detail depends on the mode: for "indexing" the progress as
-    "embedded/total"; for "error" the `retrieval_reason`; otherwise None.
+    "embedded/total"; for "error" and "lexical" the `retrieval_reason`;
+    otherwise None.
+
+    No embedding provider reads two ways. An older server left `retrieval`
+    out. A current one answers "lexical" with no reason, names its
+    `judge_model`, and names no `retrieval_model`, because there is no
+    embedding model to name. A bare "lexical" from a server that names
+    neither model stays "lexical": that is an old server that could answer
+    so while a configured provider was still warming, and the gate refuses
+    it.
     A "lexical" answer whose reason is "vectors-rebuilding" (a key arrived
     and the vectors are being built behind the index that answered) reads as
     "indexing", so the gate waits for it.
@@ -1119,6 +1127,10 @@ def retrieval_of(payload: Any) -> tuple[str | None, str | None]:
         if isinstance(prog, dict):
             return mode, f"{prog.get('embedded', '?')}/{prog.get('total', '?')}"
         return mode, None
+    if (mode == "lexical" and not payload.get("retrieval_reason")
+            and payload.get("judge_model") is not None
+            and payload.get("retrieval_model") is None):
+        return None, None
     if mode in ("error", "lexical"):
         return mode, payload.get("retrieval_reason")
     return mode, None
@@ -2875,14 +2887,18 @@ def run_answerer(case: dict[str, Any], a: argparse.Namespace,
 def voided_reason(att: dict[str, Any]) -> str | None:
     """Why this attempt can carry no verdict, or None when it can.
 
-    The two harness-owned exclusions: an answer cut off at the turn cap, and
-    one whose isolation broke. Neither is evidence about the model, which is
-    the only reason answering it again is not answer-shopping.
+    The harness-owned exclusions: an answer cut off at the turn cap, one
+    whose isolation broke, and one whose answerer errored (run_judge gives it
+    no verdict, `environment_failure`). None is evidence about the model,
+    which is the only reason answering it again is not answer-shopping. An
+    attempt that finished and was judged, however wrong, is never one.
     """
     if att.get("error") == "error_max_turns":
         return "truncated"
     if att.get("breaches"):
         return "contaminated"
+    if att.get("error"):
+        return "failed"
     return None
 
 
@@ -2899,8 +2915,8 @@ def recover_voided(cases: list[dict[str, Any]], attempts: dict[str, dict[str, An
     """Answer each voided case once more, and return the qids answered again.
 
     A truncated case gets double the turn cap: the cap is a harness setting,
-    and the same cap would cut it off at the same place. A contaminated case
-    gets the same settings: a server that dropped recovers, and a harness
+    and the same cap would cut it off at the same place. A contaminated or
+    failed case gets the same settings: a server that dropped recovers, and a harness
     fault (a tool the CLI added, a path into the key) breaches again and stays
     voided, which is the right outcome.
 
@@ -4680,7 +4696,7 @@ def main(argv: list[str] | None = None) -> int:
                          "can pass it by up to --parallel cases. The run is "
                          "then aborted: it has no number and is not shared")
     ap.add_argument("--recover", action="store_true",
-                    help="answer each truncated or contaminated case once more "
+                    help="answer each truncated, contaminated or failed case once more "
                          "(a truncated one at double --max-turns), keeping the "
                          "first attempt under voided/. With --rebuild it "
                          "finishes a run that ended incomplete, in place. A run "

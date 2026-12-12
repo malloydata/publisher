@@ -15,7 +15,9 @@ On the case:
 | `qid` | their id, if they gave one, prefixed with the set name | derive from the question: a slug of its first words plus a counter. Stable, because scores are keyed on it |
 | `question` | the question text, byte for byte. One exception: a source hard-wrapped at a column width cannot be one line byte for byte, so a line break inside a question becomes one space, the seal is on the unwrapped text, and `sourceNote` says so | it is not a case. Do not reconstruct a question from a criterion |
 | `questionSha` | never from the source | stamped at conversion by `import_cases.py --stamp` |
-| `split` | rarely present | you choose, and freeze it at import |
+| `split` | rarely present | you choose, and freeze it at import: under about 100 questions every case is `dev`, or about 2/3 `dev` and 1/3 `holdout` to show that edits carry over; from about 100, by family, balanced by pattern (`skill:eval-loop` `reference/sizing-a-set.md`) |
+| `patterns` | almost never present; their `category` or `tags` may suggest it | propose a list of pattern names the question exercises, such as `["rank", "bird-sum", "season"]`, from the model's surface, and show them to the person. The set audit reads them |
+| `family` | almost never present | propose the template the question was written from, shared by its paraphrases and other instances, such as `top-species`. A family never spans two splits |
 | `source` | how it arrived: the filename, or the log query | say `unknown` rather than guessing a provenance |
 | `golden` | see the classification table in `SKILL.md` | absent. A case with no golden is legitimate |
 | `expectedEntities` | almost never present | leave it out. Guessing which fields an answer needs invents a retrieval expectation nobody stated, and it scores as a retrieval miss forever. The one exception is a key you derived yourself (`SKILL.md`, Deriving a key yourself): then you are not guessing, you are recording what you used |

@@ -44,7 +44,20 @@ table may be built. It is not yours to change.
    many different fields for one grain: write `#(materialize)` on the source
    as it is written. It needs no rewrite.
 3. One view or named query, called as written, takes most of the time: write
-   `#@ persist` on that view or query.
+   `#(materialize)` on that view or query (`#@ persist` with a key fails the
+   load). It answers only a call of that view or query as written, not a
+   refinement of it. A view or query whose result nests is never built, and
+   neither is one that reaches a row-level gate or reads a given: the
+   `malloy-materialization` skill's `reference/annotation.md`. `simulate`
+   proposes this form by default for each slow query (over `slow_query_ms`)
+   that no rollup or stored copy serves fast, on the view or named query the
+   query calls as written. An ad hoc query is proposed only with
+   `--rewrite-callers` (or `--answers`): as the query made a named query
+   with `#(materialize)` and its caller rewritten to `run:` it. That is a
+   change to the model's shape (`changes_shape: true`); the report prints
+   the lines to add. It skips nested results, givens and gated sources, and
+   says which queries it left out. Dry-run the edit like any other
+   candidate.
 4. Never `#(extract)` here.
 
 All three fall back to a live query when the table cannot answer, so a wrong
@@ -54,8 +67,8 @@ score `#(materialize)` too.
 **`lake`: no table may be built in the owner's warehouse.**
 
 The only form is `#(extract) into="<managed connection>.<name>"`.
-`#(materialize)`, `#(rollup)` and `#@ persist` all build in the warehouse, so
-write none of them. How to write an extract, and the keys it takes, is
+`#(materialize)` (on a source, a view or a named query) and `#(rollup)` all
+build in the warehouse, so write none of them. How to write an extract, and the keys it takes, is
 the `malloy-materialization` skill's `reference/serving.md`. Do not restate it
 here. `simulate` prints the line for each extract it proposes.
 
@@ -115,13 +128,25 @@ list, a measured read speed.
 
 **What every option reports**: each query's predicted time before and after,
 the p50 and p95 before and after, the build time of one refresh, the refresh
-cadence, the day's build time against the budget, and the stored size.
+cadence, the day's build time against the budget, the stored size, and per
+surface the workload names, its p95, its share of runs over `slow_query_ms`
+and its open time. On a package's own DuckDB, queries run one at a time, so
+a dashboard's open time is the sum of its tiles, not its slowest tile; on a
+warehouse its tiles load in waves on parallel slots.
+
+**A table earns its place.** `fastest` keeps a table only when, without it,
+some run is back over `slow_query_ms`, the objective is worse by more than
+the noise band, or the workload loses at least `min_table_saved_ms_per_day`
+(10 s) a day. A rollup that shaves 64 ms off queries a copy already serves in
+about 100 ms is not worth a build. `pareto` in the options lists the sets that
+trade speed against table count and build time; choose the smallest that is
+fast enough.
 
 **How a stored copy's time is known.** Publisher cannot simulate a read of a
 stored source: its dry run says whether the table would build and serve, and
 how large it would be, never how long a query on it takes or how long its
-build runs. An editable copy cannot build one either. So the simulator
-estimates: a copy of at most a million rows answers in `table_read_ms`; a
+build runs. So the simulator estimates, and a build measures (locally on
+a direct connection, or on the host): a copy of at most a million rows answers in `table_read_ms`; a
 larger one in its rows over a measured read speed
 (`stored_scan_rows_per_second`, and `stored_distinct_rows_per_second` for a
 distinct count, which reads far slower), within 4 times either way. The

@@ -1,0 +1,47 @@
+{
+ "qid": "feederwatch-us-states-by-season",
+ "truthQuery": "run: t_observations -> { where: SUBNATIONAL1_CODE ~ 'US-%'; group_by: name is concat(substr(cast(cast(substr(PROJ_PERIOD_ID, 5, 4) as number) - 1 as string), 1, 4), '-', substr(PROJ_PERIOD_ID, 7, 2)); aggregate: value is count(SUBNATIONAL1_CODE); order_by: name }",
+ "verifyQuery": "run: t_observations -> { where: substr(SUBNATIONAL1_CODE, 1, 3) = 'US-'; group_by: p is PROJ_PERIOD_ID, SUBNATIONAL1_CODE } -> { group_by: p; aggregate: value is count(); order_by: p }",
+ "truthRows": [
+  {
+   "name": "2020-21",
+   "value": 51
+  },
+  {
+   "name": "2021-22",
+   "value": 51
+  },
+  {
+   "name": "2022-23",
+   "value": 51
+  },
+  {
+   "name": "2023-24",
+   "value": 51
+  }
+ ],
+ "verifyRows": [
+  {
+   "p": "PFW_2021",
+   "value": 51
+  },
+  {
+   "p": "PFW_2022",
+   "value": 51
+  },
+  {
+   "p": "PFW_2023",
+   "value": 51
+  },
+  {
+   "p": "PFW_2024",
+   "value": 51
+  }
+ ],
+ "agreement": {
+  "agree": true,
+  "note": "agree on value"
+ },
+ "derivedAt": "2026-12-09",
+ "truthPackage": "feederwatch-truth"
+}

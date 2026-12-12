@@ -1,0 +1,21 @@
+{
+ "qid": "feederwatch-sites-with-squirrels-2022",
+ "truthQuery": "run: t_observations extend { join_one: st is t_sites on LOC_ID = st.loc_id and PROJ_PERIOD_ID = st.proj_period_id } -> { where: PROJ_PERIOD_ID = 'PFW_2023' and st.squirrels = 1; aggregate: value is count(LOC_ID) }",
+ "verifyQuery": "run: t_observations extend { join_one: st is t_sites on LOC_ID = st.loc_id and PROJ_PERIOD_ID = st.proj_period_id } -> { where: PROJ_PERIOD_ID = 'PFW_2023'; group_by: LOC_ID, sq is st.squirrels } -> { where: sq = 1; aggregate: value is count() }",
+ "truthRows": [
+  {
+   "value": 12633
+  }
+ ],
+ "verifyRows": [
+  {
+   "value": 12633
+  }
+ ],
+ "agreement": {
+  "agree": true,
+  "note": "agree on value"
+ },
+ "derivedAt": "2026-12-09",
+ "truthPackage": "feederwatch-truth"
+}

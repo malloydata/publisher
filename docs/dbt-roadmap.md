@@ -109,8 +109,9 @@ Every row reflects shipped Publisher behaviour.
    - A stored table's identity is a content address, not its name.
    - Adding measures, views, joins or extensions over a stored source needs no rebuild, because the
      served copy re-evaluates them at read.
-   - Rollups only accelerate: an unbuilt or stale rollup answers from the base (main today; for a
-     broken upstream, [inputs](inputs.md#5-serving-and-refusal) replaces this).
+   - Rollups only accelerate: an unbuilt or stale rollup answers from the base (main today;
+  [inputs](inputs.md#5-serving-and-refusal) replaces stale-rollup skipping generally: within its
+  bound a stale rollup answers, marked stale).
    - `compile_model` at package scope, and a `dryRun` publish, preview an edit.
 2. **Governance in the model.**
    - `index.malloy` [curates the published surface](discovery-and-access.md);
@@ -306,7 +307,7 @@ are `dbt-*` (listed under [the names](#the-names)). At load, a dbt binding maps 
 `user-type-*` codes onto the shared `load-type-field-*` codes with `detail.provider: "dbt"`
 ([inputs](inputs.md#4-the-binding-check)); `dbt-column-*` stays for `dbt check`
 and S4, which compare against dbt's own declaration. `--allow` accepts only `dbt-doc-changed` in
-v1. Drift is an `error` in a check and a `warn` as a package warning at serve time, so it never blocks serving on its own.
+v1. What `dbt-*` drift does, and how it differs from load-time binding drift, is the [check format](check-format.md#codes)'s rule.
 
 ## The open-source primitives
 
@@ -320,10 +321,10 @@ it happens, signals Publisher.
 | S1  | **A dbt project inside a package.** A `dbt/` directory beside the Malloy files, and a `dbt` block in `publisher.json` (keys under [the names](#the-names)). The key set is closed, like `persist`'s: an unknown key warns `dbt-unknown-key`, and keys a managed offering uses are reserved by name. Publisher ignores the dbt sources when loading models.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     | One repo, one package                                                                                                                                                   | design                                                                                                                                                                                                                                              |
 | S2  | **Committed code generation, checked for currency.** One generator, `malloy-pub dbt import`, writes `bindings/` (one relation per dbt node; P4 proposes a [declared shape](#declared-shapes-the-binding-to-dbt-and-hermetic-tests) for each) and `generated/` (the semantics), which hand-written files import and extend. The dbt check, `malloy-pub dbt check` (the narrow form of `malloy-pub check`), writes nothing and fails with `dbt-generated-stale` when they are stale against the current manifests.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               | A dbt metric change can't merge without its Malloy counterpart                                                                                                          | with P2                                                                                                                                                                                                                                             |
 | S3  | **Manifest-pinned versions.** At publish, Publisher records `Package.dbt { manifestHash, dbtVersion }` on the package version, and the package's `/status` entry shows `dbt.manifestHash`. The project's git ref is already covered by `contentHash`, `gitRef` and `gitCommitSha`; `dbt.gitCommitSha` is added only when `dbt.project` lies outside the package.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               | A version pins both halves, rollback restores the pinned metadata (the table contents only once S10 gives each version its own schema; until then a later dbt run can overwrite what a rolled-back version reads), and a mismatch between what dbt built and what Malloy expects is visible. One branch, one pin, with no hand pairing | design                                                                                                                                                                                                                                              |
-| S4  | **Manifest-at-publish validation.** A publish, or a `dryRun` publish, given a dbt manifest checks that every dbt relation the model reads exists with compatible columns, and refuses or warns with stable codes (`dbt-relation-missing`, `dbt-column-removed`, `dbt-column-retyped`, …).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      | No publish that serves against tables dbt hasn't built, or has changed                                                                                                  | design; uses the shared check format                                                                                                                                                                                                                |
+| S4  | **Manifest-at-publish validation.** A publish, or a `dryRun` publish, given a dbt manifest checks that every dbt relation the model reads exists with compatible columns, and reports with stable codes (`dbt-relation-missing`, `dbt-column-removed`, `dbt-column-retyped`, …) under the [check format](check-format.md#codes)'s rule for `dbt-*` drift; a bound table that breaks its contract is refused at load by the `load-*` check ([inputs §5](inputs.md#5-serving-and-refusal)).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      | No publish that serves against tables dbt hasn't built, or has changed                                                                                                  | design; uses the shared check format                                                                                                                                                                                                                |
 | S5  | **dbt-relation lineage.** The build plan answers which Malloy sources and stored tables read each dbt relation.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                | `table-changes` knows exactly what to rebuild, and lineage spans the dbt DAG and Malloy sources                                                                         | **Mostly shipped.** `PersistSourcePlan.reads` and `upstreamSchemas` are on the build plan ([`api-doc.yaml`](../api-doc.yaml)). What remains is mapping dbt `unique_id`s to those table paths, which the CLI does from `bindings/`. No new API name. |
-| S6  | **A run-finished hook, dbt's emitter of "new data arrived".** `POST …/packages/{pkg}/table-changes` with `{changedTables[], failedTables[]}` (items shaped like `TableRead`) answers 202 with the started materialization. It refetches the schemas of the changed tables (S11), re-checks the affected bindings against their types, and rebuilds exactly the dependent sources (via S5): by the data-version rule where a table has one (a lake table's snapshot id), and with `forceRefresh` where it has none, as a dbt relation in a warehouse usually does. Its core is an internal step keyed by connection and changed tables, and it is the one implementation of the [inputs](inputs.md#6-drift-and-recovery) event "new data arrived": every producer calls it once per run, as one batch `{changed[], failed[], asOf}`; the producers are those [inputs](inputs.md#6-drift-and-recovery) lists (dbt, ingest, an extract generation, an environment rebind). The route maps onto it directly: `changedTables` fills `changed[]` and `failedTables` fills `failed[]`, each item a `TableRead` to which Publisher adds the handle the binding names (the `unique_id`); `asOf` is the `generated_at` of the `run_results.json` that `dbt refresh` reads, or the time the route received the call when no run results are sent. The route, with its package and `TableRead` shape, is the front for dbt, and `malloy-pub dbt refresh --run-results target/run_results.json` is its client. dlt's runs call the core: an ingest is a plan entry in its own package's run, so that package's readers rebuild in the same run, after the ingest. Another package reads a landed table only by its path, as a plain relation, which is today's behaviour and not a provider resolution (cross-package references are on ice); for those readers the run calls the core once at its end, naming only the matched sources (`sourceNames`), so a rebuild there never pulls those packages' own ingests. The per-run grain matters for dlt too: a sync lands one table per stream, each with its own `loads` commit, so a rebuild per load could store a new `orders` joined with an old `customers` (the window S7 closes). One call after the run's last commit, naming every table it changed, avoids that, and brings the schema refetch (S11) dlt needs as a source's columns grow. Failed or skipped dbt models leave their dependents serving their last good tables, with a `dbt-upstream-run-failed` warning. A failed run does not override freshness: past its `freshness.window` a dependent answers per its own `freshness.fallback` (`live` reads the warehouse live, `stale_ok` keeps the last good table), as for any stored table ([materialization](materialization.md#freshness-a-window-and-a-fallback)); whether a failed upstream should change that waits for the annotation pass on freshness. | "dbt ran, so Malloy is fresh", from any orchestrator, and the same after a dlt sync. One run-driven pickup covers metadata and warehouse schema together                | The scoped materialize endpoint exists; the endpoint and the mapping are new. A hosted control plane can drive the same mechanics from its own events.                                                                                              |
-| S7  | **Consistency during a run, for stored tables.** While a dbt run is in progress, a materialized source whose dbt relations are mid-rebuild keeps answering from its last good stored table, within its freshness bound, and the answer carries the serve-verdict reason `upstream_rebuilding`. It answers live only when no table has been built and its upstream is healthy. This is the [inputs](inputs.md#5-serving-and-refusal) rule: a source that serves from a stored table keeps answering from it within its freshness bound. Past its `freshness.window` it is marked stale rather than taking `freshness.fallback="live"`, since a live answer would read the half-built relations; past its freshness bound it is refused, as in inputs. Both change main, which has no run-in-progress signal, answers live past the window under the default `live` fallback ([materialization](materialization.md#freshness-a-window-and-a-fallback)), and answers live once a table's upstream has changed under it (`upstream_altered`).                                                                                                                                                                                                                                                                                                                                                                                      | No window where a stored table is rebuilt from half-built dbt tables                                                                                                    | Partly shipped (column contracts, freshness, serve verdicts); the "run in progress" signal and `upstream_rebuilding` are new. The run-start signal is open. A sketch: a run-started call on S6's core names the relations the run will rebuild, holds scheduled builds of the sources that read them until the run-finished call, and carries a lease, so an interrupted run that never finishes clears itself when the lease expires. It can't protect live sources, which read dbt's tables directly mid-run; only S10 can.                                |
+| S6  | **A run-finished hook, dbt's emitter of "new data arrived".** `POST …/packages/{pkg}/table-changes` with `{changedTables[], failedTables[]}` (items shaped like `TableRead`) answers 202 with the started materialization. It refetches the schemas of the changed tables (S11), re-checks the affected bindings against their types, and rebuilds exactly the dependent sources (via S5): by the data-version rule where a table has one (a lake table's snapshot id), and with `forceRefresh` where it has none, as a dbt relation in a warehouse usually does. Its core is an internal step keyed by connection and changed tables, and it is the one implementation of the [inputs](inputs.md#6-drift-and-recovery) event "new data arrived": every producer calls it once per run, with the batch [inputs](inputs.md#6-drift-and-recovery) defines; the producers are those inputs lists (dbt, ingest, an extract generation, an environment rebind), and a new extract generation rebuilds nothing, since its readers answer from it ([inputs](inputs.md#6-drift-and-recovery)). The route maps onto it directly: `changedTables` fills `changed[]` and `failedTables` fills `failed[]`, each item a `TableRead` to which Publisher adds the handle the binding names (the table path in the `conn.table()` form, and the `unique_id` only in the literal `virtual()` form, as [inputs §2](inputs.md#2-contracts) says); `asOf` is the `generated_at` of the `run_results.json` that `dbt refresh` reads, or the time the route received the call when no run results are sent. The route, with its package and `TableRead` shape, is the front for dbt, and `malloy-pub dbt refresh --run-results target/run_results.json` is its client. dlt's runs call the core: an ingest is a plan entry in its own package's run, so that package's readers rebuild in the same run, after the ingest. Another package reads a landed table only by its path, as a plain relation, which is today's behaviour and not a provider resolution (cross-package references are on ice); for those readers the run calls the core once at its end, naming only the matched sources (`sourceNames`), so a rebuild there never pulls those packages' own ingests. The per-run grain matters for dlt too: a sync lands one table per stream, each with its own `loads` commit, so a rebuild per load could store a new `orders` joined with an old `customers` (the window S7 closes). One call after the run's last commit, naming every table it changed, avoids that, and brings the schema refetch (S11) dlt needs as a source's columns grow. Failed or skipped dbt models leave their dependents serving their last good tables, with a `dbt-upstream-run-failed` warning. A failed run does not override freshness: a dependent follows [inputs §5](inputs.md#5-serving-and-refusal), serving its last good table within its bound (stale past its window), and once no stored table satisfies its contract a failed dbt model leaves its table old but intact, which is not a broken upstream, so a warehouse-backed dependent keeps answering (from its table within the bound, live past it under `live`, with no `upstream_rebuilding` marker) and is refused only if the upstream actually fails its own contract; a dependent whose relations are still mid-rebuild follows S7 ([freshness](freshness.md), Decision 6). | "dbt ran, so Malloy is fresh", from any orchestrator, and the same after a dlt sync. One run-driven pickup covers metadata and warehouse schema together                | The scoped materialize endpoint exists; the endpoint and the mapping are new. A hosted control plane can drive the same mechanics from its own events.                                                                                              |
+| S7  | **Consistency during a run, for stored tables.** While a dbt run is in progress, a materialized source whose dbt relations are mid-rebuild keeps answering from its last good stored table within its freshness bound, and the answer carries the serve-verdict reason `upstream_rebuilding`. Past its bound, a warehouse-backed source under `freshness.fallback="live"` answers live, and that answer is marked `upstream_rebuilding`, since it may mix old and new relations; an extract or ingest source is refused. This is [inputs §5](inputs.md#5-serving-and-refusal)'s serving rule ([freshness](freshness.md), Decision 6). This changes main, which has no run-in-progress signal, answers live past the window under the default `live` fallback ([materialization](materialization.md#freshness-a-window-and-a-fallback)), and answers live once a table's upstream has changed under it (`upstream_altered`).                                                                                                                                                                                                                                                                                                                                                                                      | No window where a stored table is rebuilt from half-built dbt tables                                                                                                    | Partly shipped (column contracts, freshness, serve verdicts); the "run in progress" signal and `upstream_rebuilding` are new. The run-start signal is open. A sketch: a run-started call on S6's core names the relations the run will rebuild, holds scheduled builds of the sources that read them until the run-finished call, and carries a lease, so an interrupted run that never finishes clears itself when the lease expires. It can't protect live sources, which read dbt's tables directly mid-run; only S10 can.                                |
 | S8  | **Exposures write-back.** `malloy-pub dbt exposures` writes dbt `exposures:` YAML for Malloy sources (semantic entry points, not only dashboards), reports and data apps, so they appear in dbt's DAG and `dbt build -s +exposure:…` works.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    | Two-way lineage                                                                                                                                                         | P3                                                                                                                                                                                                                                                  |
 | S9  | **dbt tests as signals.** Read `run_results.json` test outcomes. A failing test on a relation a source reads surfaces as a package warning, and optionally a verdict, with dbt's severities.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   | Quality gates span both halves                                                                                                                                          | later, with P4                                                                                                                                                                                                                                      |
 | S10 | **Schema-parameterized bindings, with deferral.** A binding's logical `#(dbt) unique_id` references resolve against a schema chosen per package version or environment (e.g. `dbt_v8`), not a hard-coded one, and fall back to the serving schema for relations a version didn't rebuild. `dbt.schemaMode` chooses one shared schema or a schema per version. See [code moves forward, data stays put](#code-moves-forward-data-stays-put).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    | Per-version isolation: one version's dbt run never rewrites tables another version serves; promote switches schemas atomically                                          | **New.** Overlaps environment-resolved bindings for package variants. The mechanism's name waits for its design; it is not `target`, which stays dbt's own term (`dbt.target`). Until it lands, versions share one schema. Open in its design: a version records the schema each deferred relation resolved to, and a serving schema another version defers to is kept while any version that defers to it can still be promoted or rolled back to.                          |
@@ -335,9 +336,8 @@ it happens, signals Publisher.
 - **Logical references from the first release.** The importer writes logical dbt references
   (`#(dbt) unique_id`, resolved per environment), never hard-coded schema paths, so S10 needs no
   migration of existing packages later.
-- **Drift never blocks on its own.** Drift findings are issues with stable codes (note, warning,
-  error) that never block serving by themselves, matching the warning codes and serve verdicts
-  Publisher already has. Deliberate ignores are committed in code, and a refresh never auto-commits
+- **dbt drift never blocks on its own.** `dbt-*` findings follow the [check format](check-format.md#codes)'s
+  rule; a binding that breaks at load is refused per [inputs §5](inputs.md#5-serving-and-refusal). Deliberate ignores are committed in code, and a refresh never auto-commits
   changes to the model.
 - **The upstream ladder.** A query → a Malloy source → `#(materialize)` → a dbt model, once logic
   has stabilised. S12 is the last rung.
@@ -386,8 +386,9 @@ Public names for the dbt integration, fixed ahead of the code so nothing ships u
 - **In the model:** `#(dbt)` carries one key, `unique_id="…"`, which names a binding's dbt node as a
   logical reference. It always sits on the source that reads the node, the injection point in
   [inputs](inputs.md): a plain `conn.table()` source in P2, a `conn.table()::T` source in P4, and
-  a `conn.virtual('<unique_id>')::T` source in the virtual form, where the handle is the
-  `unique_id`. It never sits on the type, because a type names no producer. A type's fields carry
+  a `conn.virtual('<unique_id>')::T` source in the virtual form. The handle follows
+  [inputs §2](inputs.md#2-contracts)'s one rule: in the `conn.table()` forms it is the table path,
+  and only in the literal `virtual()` form is it the `unique_id`. It never sits on the type, because a type names no producer. A type's fields carry
   Malloy types only: there is no `#(column) type=`, and `dbt import` writes none
   ([inputs](inputs.md#9-decided-and-open), item 4); dbt `meta.malloy.access` carries access from
   dbt.
@@ -526,8 +527,12 @@ shape.
 
 ### The `virtual_source` assumption
 
-**This is an assumption about Malloy that has to hold, and part of it does not hold today.** The
-offline compile and the tests both rest on it. What the compiler does, read from Malloy's `TypedSource`
+**This assumption applies only to literal `conn.virtual()` handles.** Hermetic tests over
+`conn.table()` do not rest on it: a test fixture is a binding for a `conn.table()` handle, resolved
+first in a test run and compiled through the contract-backed connection
+([inputs §3](inputs.md#the-resolution-order), [§8](inputs.md#8-how-publisher-builds-it)). For a
+literal `virtual()` handle it is an assumption about Malloy that has to hold, and part of it does
+not hold today. What the compiler does, read from Malloy's `TypedSource`
 (checked against 0.0.442, the version main pins) and probed on DuckDB with
 the example above:
 
@@ -546,7 +551,7 @@ the example above:
   runs the query against them. Publisher already supplies a map for served copies
   (`buildVirtualMap` in `packages/server/src/service/materialization/serve/bindings.ts`).
 
-So the hermetic form of a binding is
+So the literal virtual form of a binding is
 `shop.virtual('model.jaffle_shop.orders')::orders_shape`. The importer emits both halves: the shape,
 with no producer on it, and the source, which reads `shop.virtual('<unique_id>')::<shape>` and
 carries `#(dbt) unique_id`, which `dbt check` diffs against the manifest. The handle is the
@@ -573,16 +578,16 @@ environment binding of a handle the package's `#(dbt)` provides is a load error,
   with the shape at load, in the load worker
   ([inputs](inputs.md#4-the-binding-check)), or a drifted relation fails at query
   time instead.
-- **A connection swap in tests.** Fixtures live on the duckdb sandbox, while `shop` is a warehouse
-  connection, so a test compiles the model with `shop` mapped to a DuckDB connection, and Malloy
-  writes DuckDB SQL. Whether a model compiles unchanged under that swap is the dialect-fidelity
-  limit below.
+- **A fixture on another connection.** Fixtures live on the duckdb sandbox, while `shop` is a
+  warehouse connection, so a test maps the handle to a DuckDB table, and Malloy writes DuckDB SQL.
+  Whether a model compiles unchanged across that change of dialect is the dialect-fidelity limit
+  below, and unprobed ([inputs](inputs.md#appendix-d-publisher-work-and-malloy-asks), I15).
 
 Binding by `unique_id` is Publisher's mapping, from handle to relation, not Malloy's; Malloy only
 needs the handle to be an opaque string, which it is (the probe used `model.jaffle_shop.orders`).
 The order follows from all this: P2 writes plain `conn.table()` bindings; P4's pins add the
-`conn.table()::shape` form, which compiles behind the flag; and the virtual form, the offline compile and the tests come once the four
-hold.
+`conn.table()::shape` form, which compiles behind the flag; and the literal virtual form comes once
+the four hold. Tests over `conn.table()` handles wait on none of them.
 
 ### Who fills a shape
 
@@ -591,9 +596,9 @@ provider tag sits on the source that reads the shape, never on the shape.
 
 | Producer                 | How it is named (sketch)                                                                                | Where the rows live                                                   | Open source |
 | ------------------------ | ------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------- | ----------- |
-| A dbt node               | `#(dbt) unique_id="…"` on the source, whose handle is the `unique_id`                                   | the dbt relation, in place; the schema resolves per environment (S10) | yes         |
+| A dbt node | `#(dbt) unique_id="…"` on the source; its handle is the table path in the `conn.table()` form, and the `unique_id` only in the literal `virtual()` form | the dbt relation, in place; the schema resolves per environment (S10) | yes         |
 | A plain relation         | no tag: `conn.table('schema.orders')::orders_shape`, or a virtual handle the environment binds          | in place                                                              | yes         |
-| A fixture, in tests only | a file per handle, `tests/fixtures/<set>/<connection>.<handle>.csv`                                     | the package's duckdb sandbox                                          | yes         |
+| A fixture, in tests only | a file per handle, `tests/fixtures/<set>/<connection>.<handle>.csv`: `shop.analytics.orders.csv` for `shop.table('analytics.orders')`, and `shop.model.jaffle_shop.orders.csv` only for a literal `shop.virtual('model.jaffle_shop.orders')` | the package's duckdb sandbox                                          | yes         |
 | A sync stream            | `#(ingest)` on a `virtual()` source whose handle is `<sync>.<stream>`                                    | the sync's load schema in the lake, as table `<sync>.<stream>`        | yes         |
 
 A plain relation needs no tag of its own: `conn.table()` already says which relation it is, and a
@@ -679,69 +684,11 @@ by default, and a narrower mode that lists only the columns the model reads.
 
 ### Tests (sketch)
 
-This supersedes the unit-test paragraph in [governance](#governance-tests-contracts-seeds). A test
-is a named query with a `#(test)` tag, in a `*.test.malloy` file beside the model it tests. It needs no Malloy language work,
-because `query:` exists and a tag on it already parses (probed); a `test:` statement with an
-`expect:` clause would read better, and would be language work.
-
-```malloy
-// models/revenue.test.malloy (sketch: #(test), fixtures/ and malloy-pub test do not exist)
-import "orders.malloy"
-
-#(test) fixtures="two_orders" expect.rows=[{ revenue=42.50 }]
-query: revenue_counts_refunds is orders -> { aggregate: revenue }
-
-#(test) fixtures="two_orders" givens.REGION="emea" expect.rows=[{ region="emea" }]
-query: emea_sees_only_emea is orders -> { group_by: region }
-
-#(test) on="data" severity="warn" expect.empty
-query: no_negative_amounts is orders -> {
-  where: amount < 0
-  select: order_id
-}
-```
-
-On a source, field tests and recency use the same tag:
-
-```malloy
-source: orders is shop.table('analytics.orders') extend {
-  #(test) unique not_null
-  dimension: order_id is id
-  #(test) accepted_values=["emea", "amer"] severity="warn"
-  dimension: region is region_code
-  #(test) relationships="customers.customer_id"
-  dimension: customer_id is cust_id
-  #(test) range.min=0 store_failures
-  dimension: amount is amount_usd
-}
-```
-
-and `#(test) recency.field="loaded_at" recency.warn="6h" recency.error="24h"` on the source itself.
-
-- **Fixtures.** A fixture is a test-scope provider
-  ([inputs](inputs.md#providers)), one file per handle,
-  `tests/fixtures/<set>/<connection>.<handle>.csv`, and it comes first in the resolution order in a
-  test run. For a dbt binding the handle is the `unique_id`, so the file is
-  `shop.model.jaffle_shop.orders.csv`: the connection is the part before the first dot. A fixture
-  that does not match its shape is a finding (`fixture-*`). `#(test) generate=100` generates rows from the shape, for shape and
-  null-handling tests.
-- **Expected results.** Literal rows (`expect.rows=[{ … }]`), a golden file (`expect.file="<path>"`,
-  written by `malloy-pub test --update` and reviewed in the pull request), or no rows (the bare flag
-  `expect.empty`).
-- **Options.** `on="fixtures"`, `on="data"` or `on="both"` says where a test runs;
-  `severity="error"` or `severity="warn"`; `givens.<NAME>="…"` passes a given. A flag is bare
-  (`store_failures`), never `=true`.
-- **What it covers.** Sources, joins, measures and views; access rules, by passing givens as a
-  gateway would (`#(authorize)`, `#(access_filter)`); and materialization routing, through the path
-  report. Join fan-out gets a check of its own: a measure over a joined source must equal the same
-  measure on the base.
-- **Running.** `malloy-pub test` reports in [the shared format](#the-shared-check-result-format),
-  with `test-*` codes. `--warehouse` reruns the same tests through the warehouse connection, with
-  fixture rows injected as literal CTEs (dbt's mechanism), for the expressions DuckDB cannot stand
-  in for.
-- **Package layout.** The loader serves every `.malloy` file in a package, and the duckdb sandbox
-  reads every CSV, so `*.test.malloy` files and `tests/fixtures/` need the exclusion S1 gives `dbt/`. Otherwise test
-  queries and fixture rows show up in discovery.
+Tests are designed in [the testing design](testing-design.md), which supersedes both the sketch that
+stood here and the unit-test paragraph in [governance](#governance-tests-contracts-seeds): the
+`#(test)` tag, fixture sets named for their handles, expected results, where a test runs, and the
+settled syntax ([its appendix](testing-design.md#appendix-consistency-across-dbt-extracts-and-testing)).
+This roadmap keeps only the comparison with dbt below.
 
 ### Against dbt's testing today
 
@@ -784,8 +731,8 @@ connection, except an experimental local mode on two platforms.
   which tests touched dialect-specific expressions.
 - **Contracts are optional in dbt.** Without `contract: enforced`, the shape is checked against a
   `catalog.json` snapshot, and `dbt check` warns and nudges towards contracts.
-- **`virtual_source` is experimental Malloy,** and the hermetic form depends on the assumption
-  [above](#the-virtual_source-assumption).
+- **`virtual_source` is experimental Malloy,** and the literal `virtual()` form depends on the
+  assumption [above](#the-virtual_source-assumption); hermetic tests over `conn.table()` do not.
 - **Semantics still map separately.** A shape covers columns; metrics and entities still map
   through `generated/`, as [the importer](#the-importer) describes.
 
@@ -887,9 +834,13 @@ example does not.
 **P5, the launch.** Drafted after P1, published once P2 ships, so "one command" is true.
 
 **Later:** S10 (its own design item, and the precondition for per-version isolation), then S12
-(eject to dbt), and SV3. The offline compile and `malloy-pub test`
-([declared shapes](#declared-shapes-the-binding-to-dbt-and-hermetic-tests)) wait on the
-[`virtual_source` assumption](#the-virtual_source-assumption), which also bears on S10.
+(eject to dbt), and SV3. `malloy-pub test`'s fixture and data runs (the testing design's T1 and
+T2) are hermetic over plain `conn.table()` sources: a fixture is a binding for the handle, compiled
+through the contract-backed connection ([inputs](inputs.md#the-resolution-order)). A fixture of
+another dialect than the source's depends on the dialect-rebind probe, inputs' I15. Only literal `virtual()` handles, in the offline compile against
+[declared shapes](#declared-shapes-the-binding-to-dbt-and-hermetic-tests) and in the testing
+design's T3, wait on the [`virtual_source` assumption](#the-virtual_source-assumption), which also
+bears on S10.
 
 ## Beyond P5: moving the seam
 
@@ -1008,9 +959,8 @@ Input welcome, especially from teams running dbt below Malloy in production.
   the answer is "model it natively"?
 - **SQL-source dependency edges.** Do build-plan edges arise when one SQL source consumes another
   persisted source? This decides how much of `ref()` Lane A replaces.
-- **Where tests are declared:** the [tests sketch](#tests-sketch) tags `query:` statements in
-  `*.test.malloy` files; the alternatives are a `test:` statement (language work) or a separate spec
-  file.
-- **Freshness objectives on one node.** Whether scheduling refresh against freshness objectives,
-  rather than a cron, gets a single-node analog.
+- **Where tests are declared:** answered in [the testing design](testing-design.md), which tags
+  `query:` statements in `*.test.malloy` files and leaves a `test:` statement for later.
+- **Freshness objectives on one node:** moved to [freshness](freshness.md) (refresh rule 10, and
+  Decision 4).
 - **Ossie as the default dbt input,** once 0.3 stabilises and dbt emits it.

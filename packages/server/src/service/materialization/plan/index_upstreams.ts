@@ -20,6 +20,10 @@
  * - The declared reach: every sourceID the indexed source reaches by its edges
  *   ({@link reachableSourceIDs}): the tables only Publisher reads
  *   (`#(materialize)`, which the served copy re-roots, joins included), and every rollup over any of them.
+ * - The tables read: an extract's reader compiles to a plain table on the
+ *   managed connection, named by the extract's address, which is stable
+ *   across its generations; the struct walk collects every table's name, and
+ *   the plan lists each planned extract whose address is among them.
  *
  * The first two give build IDs, matched to planned sources as the bind matches
  * them (an address, or the compiler key it is filed under); one that matches
@@ -70,8 +74,9 @@ export interface RootReachInputs {
       sourceID: string,
    ): { struct: object; modelDef: ModelDef } | undefined;
    /**
-    * The plan holds no stored source of any kind ({@link planStoresNothing}):
-    * no table any run builds, so every reach is empty and nothing is walked.
+    * The plan holds no stored source of any kind, extracts included
+    * ({@link planStoresNothing}): no table any run builds, so every reach is
+    * empty and nothing is walked.
     */
    storesNothing: boolean;
 }
@@ -93,22 +98,22 @@ type Matched = { bound: BoundSource[] } | { unknown: IndexUpstreamsUnknown };
  * Whether a derived plan holds no stored source of any kind: nothing
  * planned, refused, skipped (`buildConnectionNames` names every connection a
  * persist source builds on, skipped and refused ones included), omitted or
- * lost to a failed file, and no rollup. Then no run builds any table, so no
+ * lost to a failed file, no rollup and no extract (`holdsExtract`: one the
+ * package declares, planned or refused). Then no run builds any table, so no
  * index's reach can name one, and the struct walks are skipped. False for a
  * plan that was not derived (`derived` false): what it holds is not known.
  *
- * Every kind of stored table the plan can hold must count here: once
- * `#(extract)` targets reach the build plan, a plan holding one stores
- * something, and this must say so, or an index reading an extract would
- * list `[]` and never be re-embedded.
+ * Every kind of stored table the plan can hold must count here, or an index
+ * reading one lists `[]` and is never re-embedded.
  */
 export function planStoresNothing(
    derived: boolean,
    plan: BuildPlan | null,
    buildConnectionNames: Iterable<string>,
    rollupBases: Readonly<Record<string, unknown>>,
+   holdsExtract: boolean,
 ): boolean {
-   if (!derived) return false;
+   if (!derived || holdsExtract) return false;
    const empty = (o: object | undefined) =>
       o === undefined || Object.keys(o).length === 0;
    return (
@@ -211,6 +216,7 @@ export class RootReaches {
       if ("unknown" in first) return first;
       const buildIds = new Set(first.buildIds);
       const reachable = new Set(first.reachable);
+      const tables = new Set(first.tables);
       // Each reached source again, in the file that declares it: a file that
       // only imports an extension's base (an import of an import) holds no
       // definition of it, so its own edges are read only there. To a fixpoint.
@@ -230,6 +236,7 @@ export class RootReaches {
          }
          if ("unknown" in reach) return reach;
          for (const id of reach.buildIds) buildIds.add(id);
+         for (const table of reach.tables ?? []) tables.add(table);
          for (const next of reach.reachable) {
             if (!reachable.has(next)) {
                reachable.add(next);
@@ -237,7 +244,11 @@ export class RootReaches {
             }
          }
       }
-      return { buildIds: [...buildIds], reachable: [...reachable].sort() };
+      return {
+         buildIds: [...buildIds],
+         reachable: [...reachable].sort(),
+         tables: [...tables].sort(),
+      };
    }
 }
 
@@ -357,7 +368,7 @@ function yieldToEventLoop(): Promise<void> {
    return new Promise((resolve) => setImmediate(resolve));
 }
 
-/** What one struct reaches in `modelDef`: its persistent structs' build IDs and the sourceIDs it reads. */
+/** What one struct reaches in `modelDef`: its persistent structs' build IDs, the sourceIDs and the tables it reads. */
 type StructReach = RootReach;
 
 function structReachOf(
@@ -365,7 +376,7 @@ function structReachOf(
    modelDef: ModelDef,
    inputs: Pick<RootReachInputs, "connectionDigests">,
 ): StructReach {
-   const { structs, tooDeep, composite } = scanStruct(struct);
+   const { structs, tooDeep, composite, tablePaths } = scanStruct(struct);
    if (composite) return { unknown: "composite" };
    if (tooDeep) return { unknown: "depth_limit" };
    const buildIds: string[] = [];
@@ -383,7 +394,18 @@ function structReachOf(
    return {
       buildIds,
       reachable: [...reachableSourceIDs([struct], modelDef)],
+      tables: [...new Set(tablePaths.map(lastTableName))],
    };
+}
+
+/**
+ * A table path's last name, unquoted and lower case: what an extract's
+ * address is compared with (its readers compile to
+ * `<destination>.<schema>.<address>`).
+ */
+function lastTableName(tablePath: string): string {
+   const last = tablePath.slice(tablePath.lastIndexOf(".") + 1);
+   return last.replace(/^["`[]|["`\]]$/g, "").toLowerCase();
 }
 
 /** The recorded lookups joined with the root's reach, build IDs matched to sources. */
@@ -408,6 +430,7 @@ function reachOf(
          .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
          .map(([sourceID, connectionName]) => ({ sourceID, connectionName })),
       reachable: root.reachable,
+      ...(root.tables && root.tables.length > 0 ? { tables: root.tables } : {}),
    };
 }
 
@@ -458,7 +481,10 @@ interface IndexRenderInputs {
  * refuses or skipped it (no table, so no run changes it), and otherwise
  * makes the entry unknown: omitted, unaddressable, or gone. A reachable
  * source is listed while it is planned, with every rollup over it, and makes
- * the entry unknown when the plan could not say whether it is planned.
+ * the entry unknown when the plan could not say whether it is planned. An
+ * extract is listed while it is planned and a table the reach reads is at
+ * its address; a refused one has no table, so it is dropped. `plan` is the
+ * plan as served, its extracts joined.
  */
 export function renderIndexes(
    entries: readonly IndexUpstreamsEntry[],
@@ -537,5 +563,91 @@ function renderReach(
          ids.add(planned.sourceEntityId);
       }
    }
+   // An extract's readers read its address, whatever generation is bound.
+   const tables = new Set(reach.tables);
+   if (tables.size > 0) {
+      for (const planned of Object.values(sources)) {
+         if (planned.extract && tables.has(planned.sourceEntityId)) {
+            ids.add(planned.sourceEntityId);
+         }
+      }
+   }
    return [...ids].sort();
+}
+
+/** One `#(index)` dimension, as an entry of `BuildPlan.indexes` names it. */
+export interface IndexedField {
+   modelPath: string;
+   sourceName: string;
+   fieldName: string;
+}
+
+/**
+ * The entries of `indexes` that describe `field`: its own, or, when the plan
+ * lists none for it, every entry of its source in its model. Undefined when
+ * the plan is not known, lists nothing for its source, or lists one of them
+ * as `null`: its reach is not known.
+ */
+function entriesOf(
+   indexes: readonly WireIndexUpstreams[] | undefined,
+   field: IndexedField,
+): readonly WireIndexUpstreams[] | undefined {
+   if (!indexes) return undefined;
+   const ofSource = indexes.filter(
+      (e) =>
+         e.modelPath === field.modelPath && e.sourceName === field.sourceName,
+   );
+   const own = ofSource.filter((e) => e.fieldName === field.fieldName);
+   const entries = own.length > 0 ? own : ofSource;
+   if (entries.length === 0) return undefined;
+   return entries.some((e) => e.readsSourceEntityIds === null)
+      ? undefined
+      : entries;
+}
+
+/**
+ * Which bound data an `#(index)` dimension's values are read from, as text
+ * that changes exactly when a bind serves new data the dimension reads: the
+ * identity of each bound table its entries in `indexes` list (`identities`,
+ * by content address). A dimension whose reach is not known
+ * ({@link entriesOf}) reads every bound table. Empty when it reads none.
+ */
+export function indexedDataIdentity(
+   indexes: readonly WireIndexUpstreams[] | undefined,
+   identities: ReadonlyMap<string, string>,
+   field: IndexedField,
+): string {
+   const entries = entriesOf(indexes, field);
+   const ids = entries
+      ? new Set(entries.flatMap((e) => e.readsSourceEntityIds ?? []))
+      : new Set(identities.keys());
+   const read = [...ids]
+      .filter((id) => identities.has(id))
+      .sort()
+      .map((id) => [id, identities.get(id)!]);
+   return read.length === 0 ? "" : JSON.stringify(read);
+}
+
+/**
+ * Whether a bind that changed the data of `changed` (content addresses)
+ * changed what any of `fields` reads, by the rule {@link indexedDataIdentity}
+ * keys its values on: one whose entries list one of them, or one whose reach
+ * is not known (no entry, a `null` one, or no plan), which reads every bound
+ * table.
+ */
+export function fieldsReadAny(
+   indexes: readonly WireIndexUpstreams[] | undefined,
+   fields: readonly IndexedField[],
+   changed: ReadonlySet<string>,
+): boolean {
+   if (changed.size === 0) return false;
+   return fields.some((field) => {
+      const entries = entriesOf(indexes, field);
+      return (
+         !entries ||
+         entries.some((e) =>
+            (e.readsSourceEntityIds ?? []).some((id) => changed.has(id)),
+         )
+      );
+   });
 }

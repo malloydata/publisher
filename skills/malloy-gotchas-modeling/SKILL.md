@@ -120,6 +120,10 @@ The calendar units are real and exact. If one fails, read the message: it is tel
 a / b                 a / nullif(b, 0)
 ```
 
+## A Share of a Total: `all()` in a View, Never a Given
+
+Never choose a share's subject with a given, and never write `all()` or `exclude()` with field names in a source-level `measure:` (Malloy divides by the grand total there). Write it in a view, grouped by the subject. See `skill:malloy-model` `reference/share-of-total.md`.
+
 ## String Columns Need Casts for Aggregates
 
 ```malloy

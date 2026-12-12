@@ -50,6 +50,10 @@ def load(set_dir: pathlib.Path) -> dict[str, dict[str, Any]]:
         raise SystemExit(f"{path}: expected an object of named slices, got "
                          f"{type(data).__name__}. Fix: {{\"smoke\": {{\"qids\": [\"q1\"]}}}}")
     for name, spec in data.items():
+        # A slice's name goes into its runs' labels, and a run in parts lists those comma-joined.
+        if "," in name:
+            problems.append(f"{name}: a slice name cannot contain a comma. Fix: rename it, "
+                            f"such as {name.replace(',', '-')!r}")
         if not isinstance(spec, dict) or not (spec.get("tags") or spec.get("qids")):
             problems.append(f"{name}: expected {{\"tags\": [...]}} and/or {{\"qids\": [...]}}, "
                             f"got {json.dumps(spec)}")

@@ -42,6 +42,8 @@ export {
    readLocationBounded,
    readManifestBytes,
 } from "./run/manifest_loader";
+// The admin API refuses a write into a table a build marked as its own.
+export { parseOwnedTableComment } from "./run/table_mark_sql";
 export { MaterializationScheduler } from "./run/materialization_scheduler";
 // The statements the raw-SQL route tries, in order (Postgres needs row_to_json).
 export {

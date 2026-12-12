@@ -151,6 +151,7 @@ import {
    DUCKLAKE_CATALOG_UNAVAILABLE,
    DuckLakeCatalogUnavailableError,
 } from "./ducklake_catalog_unavailable";
+import { installDuckDBSpillMarking } from "./duckdb_spill";
 import { installDuckDBStatementGate } from "./duckdb_statement_gate";
 import {
    duckDBKillerOf,
@@ -195,6 +196,10 @@ installDuckDBHardClose();
 // Statements a locked instance refuses, checked before any of the above
 // (duckdb_lockdown.ts).
 installDuckDBStatementLockdown();
+// A spill a package sandbox could not write, told apart from an encrypted
+// write with the same words (duckdb_spill.ts). Last, so it sees what the
+// caller gets.
+installDuckDBSpillMarking();
 
 type AttachedDatabase = components["schemas"]["AttachedDatabase"];
 type ApiConnection = components["schemas"]["Connection"];

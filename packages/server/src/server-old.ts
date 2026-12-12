@@ -29,7 +29,6 @@ import {
 } from "./controller/package.controller";
 import { QueryController } from "./controller/query.controller";
 import { BadRequestError } from "./errors";
-import { parseNonNegativeIntParam } from "./query_param_utils";
 import { logger, redactSensitive } from "./logger";
 import { accessIdentityOf } from "./service/access_record";
 import {
@@ -48,6 +47,7 @@ import {
    assertNoCollectionReload,
    assertNoDropTables,
    limitParam,
+   offsetParam,
    versionRefOf,
 } from "./route_params";
 import { processStorageDestinationsOrThrow } from "./service/connection_config";
@@ -520,7 +520,7 @@ export function registerLegacyRoutes(
       `${LEGACY_API_PREFIX}/projects/:projectName/packages/:packageName/materializations`,
       apiRoute(async (req) => {
          const limit = limitParam(req);
-         const offset = parseNonNegativeIntParam(req.query.offset);
+         const offset = offsetParam(req);
          const builds = await materializationController.listMaterializations(
             req.params.projectName,
             req.params.packageName,

@@ -690,5 +690,20 @@ class Speed(Base):
         self.assertEqual(attempts.read(self.cfg.set_dir), [])
 
 
+class ChangedFiles(unittest.TestCase):
+    def test_a_model_file_with_a_non_ascii_name_is_read(self):
+        repo = pathlib.Path(tempfile.mkdtemp()).resolve()
+        self.addCleanup(shutil.rmtree, repo, True)
+        f = repo / "caf\u00e9.malloy"
+        f.write_text("source: orders is duckdb.table('o.parquet')\n")
+        sh(repo, "init", "-q", "-b", "main")
+        sh(repo, "add", ".")
+        sh(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "base")
+        f.write_text("#(materialize)\nsource: orders is duckdb.table('o.parquet')\n")
+        sh(repo, "add", ".")
+        sh(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "edit")
+        self.assertEqual(im.edit_sources(repo, {}), {"orders"})
+
+
 if __name__ == "__main__":
     unittest.main()

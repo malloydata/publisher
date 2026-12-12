@@ -829,6 +829,8 @@ describe("two overlapping bind commits", () => {
       // what was bound before either.
       expect(compiles).toHaveLength(1);
       expect(b.servedDatabaseEntries()).toBeUndefined();
+      // The bound data's identity is what queries read: none yet.
+      expect(b.boundDataIdentities().get(ADDRESS)).toBeUndefined();
       expect(b.hasUnreadDatabaseTables()).toBe(true);
 
       compiles[0].release();
@@ -837,6 +839,9 @@ describe("two overlapping bind commits", () => {
       expect(compiles).toHaveLength(2);
       // The second's compile sees the first's tables as served.
       expect(b.servedDatabaseEntries()?.[ADDRESS]?.tableName).toBe("orders_a");
+      // While the second compiles, the identity is still the first's: a
+      // value read keyed on it never reads older tables than it names.
+      expect(b.boundDataIdentities().get(ADDRESS)).toContain("orders_a");
       expect(
          Object.values(compiles[1].snapshot.entries).map(
             (e) => (e as { tableName: string }).tableName,
@@ -846,6 +851,7 @@ describe("two overlapping bind commits", () => {
       compiles[1].release();
       await second;
       expect(b.servedDatabaseEntries()?.[ADDRESS]?.tableName).toBe("orders_b");
+      expect(b.boundDataIdentities().get(ADDRESS)).toContain("orders_b");
       expect(b.hasUnreadDatabaseTables()).toBe(false);
    });
 

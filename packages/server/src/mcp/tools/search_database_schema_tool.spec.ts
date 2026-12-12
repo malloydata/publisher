@@ -1035,6 +1035,9 @@ describe("a DuckDB source line reads its table", () => {
    let connection: DuckDBConnection;
    beforeAll(async () => {
       connection = new DuckDBConnection("duckdb", ":memory:");
+      // Malloy shares one in-memory DuckDB per process, so another spec
+      // (record_columns.spec.ts) may already hold main.orders with other
+      // columns. Replace it, so every table here is this spec's own one row.
       for (const name of [
          "orders",
          "my-table",
@@ -1044,7 +1047,7 @@ describe("a DuckDB source line reads its table", () => {
          "Order.Items X",
       ]) {
          await connection.runSQL(
-            `create table main."${name}" as select 1 as id`,
+            `create or replace table main."${name}" as select 1 as id`,
          );
       }
    });

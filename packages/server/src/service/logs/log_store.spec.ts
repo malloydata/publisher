@@ -272,22 +272,27 @@ describe("logs store", () => {
    );
 
    it("keeps writing after its connection is replaced, when it looks the connection up each time", async () => {
-      const file = path.join(dir, "logs.duckdb");
       await exporter.attach(
          await LocalSink.open(lookedUpEachTime(async () => db)),
       );
       emit("publisher.tool_call", { "publisher.tool_call.tool": "before" });
       await flush();
+      const tools = async () =>
+         (await rows(`SELECT tool FROM "server"."tool_call"`)).map(
+            (r) => r.tool,
+         );
+      expect(await tools()).toEqual(["before"]);
       // As an environment does after evicting a connection: the old one is
-      // closed, and the next lookup gets a new one on the same file.
+      // closed, and the next lookup gets a new one. An environment reopens
+      // the same file; this opens a second one, because Windows keeps the
+      // first locked after close. The point holds either way: the write
+      // after the swap lands in the new connection, not the closed one.
       await db.close();
-      db = new DuckDBConnection("logs", file);
+      db = new DuckDBConnection("logs", path.join(dir, "logs2.duckdb"));
+      await LocalSink.open(db); // a fresh file needs the store's tables
       emit("publisher.tool_call", { "publisher.tool_call.tool": "after" });
       await flush();
-      const stored = await rows(
-         `SELECT tool FROM "server"."tool_call" ORDER BY tool`,
-      );
-      expect(stored.map((r) => r.tool)).toEqual(["after", "before"]);
+      expect(await tools()).toEqual(["after"]);
    });
 
    it("prunes only its own tables, by age, and leaves another schema alone", async () => {

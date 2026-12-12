@@ -173,6 +173,12 @@ export interface PlannedExtract {
     * build records in its generation's snapshot tag. Never on the wire.
     */
    decision?: string;
+   /**
+    * The package-file patterns its address hashes (a CSV in the package),
+    * as written: its build checks it read the files its load hashed
+    * (`ExtractBuildContext.packageFilesChanged`). Never on the wire.
+    */
+   packageFiles?: string[];
    /** Why it was refused at load, when it was. */
    refusal?: {
       code: string;

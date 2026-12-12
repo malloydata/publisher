@@ -299,10 +299,29 @@ export class PlanLifecycle {
       return this.extracts.refresh(plan);
    }
 
-   /** `persist`, the persist plan as served, with the package's extracts joined. */
+   /**
+    * `persist`, the persist plan as served, with the package's extracts
+    * joined: the same object while neither changes, so what is rendered
+    * against it is kept with it.
+    */
    servedBuildPlan(persist: BuildPlan): BuildPlan {
-      return withExtractPlan(persist, this.extractPlan);
+      const extracts = this.extractPlan;
+      const memo = this.servedMemo;
+      if (memo?.persist === persist && memo.extracts === extracts) {
+         return memo.served;
+      }
+      const served = withExtractPlan(persist, extracts);
+      this.servedMemo = { persist, extracts, served };
+      return served;
    }
+
+   private servedMemo:
+      | {
+           persist: BuildPlan;
+           extracts: readonly PlannedExtract[];
+           served: BuildPlan;
+        }
+      | undefined;
 
    /**
     * The persist build plan, computed once at load from the unbound models, so
@@ -817,15 +836,23 @@ export class PlanLifecycle {
 
    /**
     * Whether the plan in force was derived and holds no stored source of
-    * any kind (`planStoresNothing`), so no index can reach a table.
+    * any kind, extracts included (`planStoresNothing`), so no index can
+    * reach a table. An extract plan still being made may hold one.
     */
    storesNothing(): boolean {
       const current = this.state.current;
+      let holdsExtract: boolean;
+      try {
+         holdsExtract = this.extractPlan.length > 0;
+      } catch {
+         holdsExtract = true;
+      }
       return planStoresNothing(
          current !== null && !this.state.failed,
          current?.plan ?? null,
          current?.buildConnectionNames ?? [],
          current?.rollupBases ?? {},
+         holdsExtract,
       );
    }
 
