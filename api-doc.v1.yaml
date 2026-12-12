@@ -11210,8 +11210,8 @@ components:
                   `MaterializationItem.serves`."
               reason:
                 type: string
-                description: A refusal's reason, `BUILD_FAILED` (name pending: Kyle), or the serve verdict's reason; absent for an item simply
-                  awaiting its build.
+                description: "A refusal's reason, `BUILD_FAILED` (name pending: Kyle), or the serve verdict's reason; absent
+                  for an item simply awaiting its build."
 
     VersionStatus:
       type: object
