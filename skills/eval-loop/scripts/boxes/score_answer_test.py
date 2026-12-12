@@ -167,13 +167,36 @@ class JudgePrompt(unittest.TestCase):
         import ledger
         self.assertIn("judgePromptSha", ledger.RUN_OPTIONAL)
 
-    def test_a_stale_rubric_figure_loses_to_the_golden(self):
-        # An answer holding the golden's own figures was failed against a
-        # rubric still quoting the previous morning's. Stated as a rule the
-        # judge applies at any precision, rather than a regex over prose.
-        self.assertIn("Where the CASE RUBRIC quotes a figure that the GOLDEN "
-                      "contradicts", sa.JUDGE_PROMPT)
-        self.assertIn("the rubric's figure is stale prose", sa.JUDGE_PROMPT)
+    SKILL = (pathlib.Path(sa.__file__).resolve().parents[3] / "eval-judge" / "SKILL.md")
+
+    def test_the_prompt_states_no_rule_and_points_at_the_skill(self):
+        # The judge's rules live in eval-judge SKILL.md, once. The prompt is
+        # the case, the reply shape and the pointer.
+        p = sa.JUDGE_PROMPT
+        self.assertIn("Follow skill:eval-judge. It holds every rule for this verdict", p)
+        self.assertIn("fields in exactly this order", p)
+        self.assertNotIn("goldens in exactly this order", p)
+        for rule in ("ROWS are the prediction", "stale prose", "rather than failing",
+                     "number of queries", "the case rubric's call", "Measured:"):
+            self.assertNotIn(rule, p)
+
+    def test_a_rubric_the_model_contradicts_is_one_rule_in_the_skill(self):
+        # Before: the prompt said to fail no answer that matches the model,
+        # and the skill said to score against the golden as written.
+        text = " ".join(self.SKILL.read_text().split())
+        self.assertIn("Score against the golden as written even where a rubric clause "
+                      "asserts a definition the model contradicts", text)
+        self.assertIn("set `judge_doubt` to `suspect` and quote the model line in "
+                      "`judge_doubt_note`", text)
+        for rule in ("the rows are the prediction", "do not count the queries",
+                     "is the case rubric's call", "A figure in the case rubric that the "
+                     "golden contradicts is stale"):
+            self.assertEqual(text.count(rule), 1, rule)
+
+    def test_the_reply_shape_is_unchanged(self):
+        for f in ('"why"', '"verdict"', '"confidence"', '"column_pairing"', '"judge_doubt"',
+                  '"judge_doubt_note"', '"depends_on"', '"model_gap"'):
+            self.assertIn(f, sa.JUDGE_PROMPT)
 
 
 class TruncatedAttempt(unittest.TestCase):

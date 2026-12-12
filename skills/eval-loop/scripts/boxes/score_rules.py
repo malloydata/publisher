@@ -29,7 +29,7 @@ from typing import Any, Iterable
 from boxes import golden_rules  # Golden's: whether a golden can be scored, the one number comparison
 
 # ------------------------------------------------------------ the verdicts
-# The four verdicts the judge's prompt allows (run_baseline.JUDGE_PROMPT).
+# The four verdicts the judge's prompt allows (score_answer.JUDGE_PROMPT).
 JUDGE_VERDICTS = ("match", "near_match", "no_match", "needs_human")
 # A pass. Only `match`.
 PASS = ("match",)

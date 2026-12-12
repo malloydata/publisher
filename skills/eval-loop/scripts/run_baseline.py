@@ -2755,7 +2755,7 @@ def main(argv: list[str] | None = None) -> int:
         # The prompt the judge is actually SHOWN, hashed. `rubricSha` covers
         # `eval-judge/SKILL.md` -- the doctrine the judge loads -- and not this
         # file's JUDGE_PROMPT, which carries the golden rendering, the evidence
-        # blocks and the tie-breaking rules. Two runs whose prompts differed
+        # blocks and the reply shape. Two runs whose prompts differed
         # therefore compared as the same judge, which is exactly the blind spot
         # that let a golden-rendering defect run for three arms: every test
         # passed, because the tests covered the code paths and not the text the

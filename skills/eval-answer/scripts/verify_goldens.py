@@ -540,7 +540,7 @@ def rubric_number_findings(case: dict[str, Any],
     marked wrong -- is NOT reported here. Tokenising three-digit integers was
     measured on the same sets and takes the findings from 17 to 552, because a
     rubric that quotes a list of ids contributes one finding per id; a report
-    of 552 items is not read. The general rule lives in the judge prompt
+    of 552 items is not read. The general rule lives in eval-judge SKILL.md
     instead: where the rubric and the golden disagree about a figure, the
     golden is the golden. That holds at any precision and needs no regex. Lower
     the floor again only with a fresh measurement beside it. A figure matches if it is a
