@@ -109,8 +109,11 @@ class Phase(unittest.TestCase):
 class GainSql(unittest.TestCase):
     def test_the_history_models_sql_reaches_the_bar_exactly_when_the_loop_does(self):
         """The history app marks a search check that reached the bar from SQL; it must agree with the loop."""
+        import shutil
         import subprocess
         from boxes import loop_rules
+        if not shutil.which("duckdb"):
+            self.skipTest("no DuckDB CLI")
         cases = [(9, 12, 10, 12, 0), (7, 10, 10, 10, 0), (7, 10, 8, 10, 0), (7, 10, 10, 10, 1), (19, 20, 20, 20, 0),
                  (0, 0, 3, 10, 0), (40, 100, 45, 100, 0), (40, 100, 44, 100, 0)]
         rows = " union all ".join(f"select {i} as i, {loop_rules.search_gain_sql(*map(str, c))} as r"
