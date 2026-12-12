@@ -69,12 +69,14 @@ export function laneLimits(cap: number): LaneLimits {
  * Whether `lane` may take `k` more sessions, with `inUse` taken by lane now,
  * under `cap`: within its ceiling, within the cap, and leaving every other
  * lane's unused floor free. A `build` lease may take from `query`'s floor
- * what its own ceiling needs past the floors (a cap of 3), and never
- * `metadata`'s; while builds hold it, it is not held for `query` either.
- * `attached` of `inUse.query` are long-lived attaches: they take only the
- * slots above the query floor, so the whole floor stays held for direct
- * queries however many attaches hold sessions. `asAttach` asks for a
- * long-lived attach's session: it leaves that floor free too.
+ * what its own ceiling needs past the floors and the long-lived attaches,
+ * at any cap, and never `metadata`'s; while builds hold it, it is not held
+ * for `query` either. So a build never starves beside a long-lived attach,
+ * and direct queries keep at least one slot of their floor whenever it is
+ * more than one. `attached` of `inUse.query` are long-lived attaches: they
+ * take only the slots above the query floor, so without a build the whole
+ * floor stays held for direct queries. `asAttach` asks for a long-lived
+ * attach's session: it leaves that floor free too.
  */
 export function laneAdmits(
    lane: Lane,
@@ -87,12 +89,17 @@ export function laneAdmits(
    const { floor, ceiling } = laneLimits(cap);
    if (inUse[lane] + k > ceiling[lane]) return false;
    const held: PerLane = { ...floor };
-   // At a cap where the floors leave the build lane nothing (3), its one
+   // Where the floors and the long-lived attaches leave the build lane
+   // nothing (a cap of 3; a cap of 4 or 5 beside an attach), a build's
    // session comes out of query's floor: a build asks for it, and while a
-   // build holds it no other lane counts it as held for query.
+   // build holds it no other lane counts it as held for query. Direct
+   // queries keep at least one slot of a floor of more than one.
    const borrowed =
       lane === "build" ? ceiling.build : Math.min(inUse.build, ceiling.build);
-   held.query = Math.min(floor.query, cap - floor.metadata - borrowed);
+   held.query = Math.max(
+      floor.query > 1 ? 1 : 0,
+      Math.min(floor.query, cap - floor.metadata - borrowed - attached),
+   );
    const used = LANES.reduce((sum, l) => sum + inUse[l], 0);
    const direct: PerLane = { ...inUse, query: inUse.query - attached };
    const heldForOthers = LANES.filter((l) => l !== lane || asAttach).reduce(

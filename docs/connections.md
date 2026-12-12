@@ -757,7 +757,9 @@ A build's or an extract's DuckDB attach of a Postgres source reserves 1 session 
 for as long as the build holds it (DuckDB's pool for the attach is capped at 1, waiting for it when
 a scan wants more), and the build's own statements on that database run under that reservation, so
 a build never waits behind its own attach. As many builds run at once on one database as the build
-lane's ceiling allows: 1 at the default cap of 5, 2 at 6 or 7, 3 from a cap of 8. Not counted against the cap yet, so budget them beside it: a DuckLake catalog kept in
+lane's ceiling allows: 1 at the default cap of 5, 2 at 6 or 7, 3 from a cap of 8; one still runs
+beside a long-lived attach, borrowing the top slot of the query floor. A build's statements under
+its reservation are not held to `sessions.statementsPerDatabase`. Not counted against the cap yet, so budget them beside it: a DuckLake catalog kept in
 Postgres (DuckDB opens at most 2 sessions to it: at 1, a DuckLake transaction that
 reads its catalog again waits on itself; if DuckDB refuses that cap, the catalog keeps DuckDB's own
 pool and the log says so), the admin API's DuckLake table lock (one session per write on the admin
@@ -789,7 +791,11 @@ catalog's database), and each admin catalog read running at once (one session ea
   connection and the cap that would hold every attach (raise `sessions.perDatabase`, or the
   connections' `sessionLimit`). The packages count only their own environment's attaches: one
   refused because another environment's attaches hold the room is reported in `/status` and the
-  log only.
+  log only. A build is never starved beside them: where the floors and the attaches leave the build
+  lane no room (a cap of 3; a cap of 4 or 5 with an attached database), a running build borrows the
+  top slot of the query floor, and direct queries keep at least one slot of their floor whenever it
+  is more than one. A build's own statements under its reservation never take the slot held for
+  catalog reads' floor. The lanes serve their waiters strictly first in, first out.
 - **Waiting.** A statement that finds no session waits up to 10 s (`sessions.waitMs`) in a queue of
   at most 100 per database and lane (`sessions.queueMax`), then fails with `503
   CONNECTION_POOL_EXHAUSTED` and a `Retry-After`, whose body's `pool` names the connection, the

@@ -1512,6 +1512,35 @@ describe("SessionBroker", () => {
       await direct.close();
    });
 
+   it.each([4, 5])(
+      "at cap %i admits a build's attach beside a long-lived attach",
+      async (cap) => {
+         const f = fakeDriver();
+         const broker = new SessionBroker(
+            limits({ perDatabase: cap, waitMs: 50 }),
+         );
+         const attach = broker.register<FakeSession>({
+            databaseKey: "db1",
+            groupKey: "duckdb-attach",
+            connectionName: "duck",
+            reuse: false,
+            driver: f.driver,
+            longLivedAttach: true,
+         });
+         const releaseLongLived = await attach.reserve("query", 1, "attach");
+         const build = member(broker, f.driver, { name: "pg" });
+         // Builds never starve beside the attach.
+         const releaseBuild = await build.reserve("build", 1, "attach");
+         // And a direct query still runs.
+         const query = await build.acquire("query", "q");
+         query.release();
+         releaseBuild();
+         releaseLongLived();
+         await build.close();
+         await attach.close();
+      },
+   );
+
    it("serves another build while one build's statements fill its own reservation", async () => {
       const f = fakeDriver();
       const broker = new SessionBroker(
