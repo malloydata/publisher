@@ -59,7 +59,9 @@ export async function reservePostgresAttach(args: {
    /** The environment the attaching connection belongs to, for /status. */
    environment?: string;
 }): Promise<AttachReservation> {
-   const keys = attachDatabaseKeys(args.target);
+   // Taken in one order, so two connections that list the same hosts in a
+   // different order cannot each hold one and wait on the other.
+   const keys = [...attachDatabaseKeys(args.target)].sort();
    const { lane, k } = attachReservation(args.kind);
    const reservations =
       args.kind === "build" ? currentSessionScope()?.reservations : undefined;
