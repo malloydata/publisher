@@ -1384,6 +1384,30 @@ class SearchFirstTest(Base):
         self.R("measure", "--search")
         self.assertEqual(self.state()["search"]["runs"][:2], [f"q-{wf}-2a-k", f"q-{wf}-2b-k"])
 
+    def test_resume_rebuilds_the_search_loop_from_its_stored_decisions(self):
+        self.baseline()
+        wf = self.state()["workflow"]
+        self.R("measure", "--search")
+        self.R("candidate", "--targets", "q0", "--title", "bad")
+        self.served = "bad"
+        self.R("measure", "--search")
+        self.served = "base"
+        self.R("candidate", "--targets", "q0,q1,q2", "--title", "good")
+        self.served = "good"
+        self.R("measure", "--search")
+        before = self.state()
+        (self.out / "state.json").unlink()
+        self.R("begin", "--resume", wf, "--rows", str(self.out), "--target", TARGET)
+        st = self.state()
+        for k in ("base", "workload", "subject", "runs", "from", "decisions"):
+            self.assertEqual(st["search"][k], before["search"][k], k)
+        self.assertEqual((st["search_n"], st["search_screened"], st["base_candidate"]), (1, True, f"{wf}_c2"))
+        for n in ("1", "2"):
+            self.assertEqual(st["candidates"][n]["search"], before["candidates"][n]["search"])
+        self.assertEqual(st["candidates"]["2"]["selection"], "search")
+        # The loop goes on where it stood: at its bar, so the answer check is next.
+        self.assertIn("the search loop reached its bar", self.refused("candidate", "--targets", "q3", "--title", "x"))
+
     def test_an_edit_search_cannot_test_skips_it_with_its_reason(self):
         self.baseline()
         self.R("measure", "--search")
