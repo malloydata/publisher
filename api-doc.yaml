@@ -5686,7 +5686,8 @@ components:
                 `configured`: the operator set `duckdb.memoryLimit`.
                 `derived`: unset, so half the memory ceiling divided by
                 `duckdb.memoryBudgetInstances`. `off`: DuckDB's per-instance
-                default, counted at 80% of the ceiling each.
+                default, counted at 80% of the memory DuckDB detects (the
+                cgroup or host memory, independent of `memory.maxBytes`) each.
             instances:
               type: integer
               description: The DuckDB instances counted.

@@ -1549,6 +1549,32 @@ describe("memory pressure's unload of an idle version", () => {
       expect(old().pinned).toBe(false);
    });
 
+   it("pins a version that serves stored tables from its own in-memory sandbox", async () => {
+      await publish("1.0.0", 1, "version");
+      await publish("2.0.0", 2, "version");
+      const pkg = await env.getPackage(parsePackageName(PKG), false, {
+         versionId: VersionRef.parse("1.0.0"),
+      });
+      const mz = pkg.materialization();
+      const bound = spyOn(mz, "hasBoundTableNameManifest").mockReturnValue(
+         true,
+      );
+      const connections = spyOn(mz, "planConnectionNames");
+      const old = () =>
+         env.versionUnloadCandidates().find((c) => c.versionId === "1.0.0")!;
+      try {
+         // Built into the package's own `duckdb` sandbox: an unload loses it.
+         connections.mockReturnValue(new Set(["duckdb"]));
+         expect(old().pinned).toBe(true);
+         // Built into an environment connection's file: it survives.
+         connections.mockReturnValue(new Set(["warehouse"]));
+         expect(old().pinned).toBe(false);
+      } finally {
+         bound.mockRestore();
+         connections.mockRestore();
+      }
+   });
+
    it("takes a version a build registered since the pick out of service only after that build", async () => {
       await publish("1.0.0", 1, "version");
       await env.getPackage(parsePackageName(PKG), false, {

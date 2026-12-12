@@ -25,6 +25,7 @@ import {
 import { logger } from "../logger";
 import { duckDBErrorLogFields } from "./duckdb_fatal";
 import { isStorageDestinationConnection } from "./duckdb_instance_sharing";
+import { recordDuckDBInstanceMemoryLimit } from "./duckdb_instance_caps";
 import {
    clearAmbientS3Settings,
    duckDBInstanceOf,
@@ -146,6 +147,11 @@ export async function applySessionResourceLimits(
    }
    if (memoryLimit !== undefined) {
       await connection.runSQL(`SET memory_limit = '${escapeSQL(memoryLimit)}'`);
+      // The instance's cap from now on, over any its setupSQL set before.
+      recordDuckDBInstanceMemoryLimit(
+         duckDBInstanceOf(connection),
+         memoryLimit,
+      );
    }
    // memory_limit bounds what DuckDB holds, not what its allocator keeps after
    // a free. On Linux that memory goes back to the system only when a worker

@@ -89,7 +89,7 @@ import {
    runAsInternalStatement,
    runAsOperatorSetup,
 } from "./duckdb_lockdown";
-import { recordDuckDBInstanceMemoryLimit } from "./duckdb_instance_caps";
+import { recordRenderedDuckDBInstanceMemoryLimit } from "./duckdb_instance_caps";
 import {
    refuseSetupLeftTransactionOpen,
    rollBackFailedSetup,
@@ -149,7 +149,7 @@ async function recordSetupMemoryLimit(
       const rows = (result as { rows?: { memory_limit?: unknown }[] }).rows;
       const limit = rows?.[0]?.memory_limit;
       if (typeof limit === "string") {
-         recordDuckDBInstanceMemoryLimit(
+         recordRenderedDuckDBInstanceMemoryLimit(
             activeDBOf(connection)?.instance,
             limit,
          );

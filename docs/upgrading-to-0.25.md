@@ -23,7 +23,7 @@ made it: #2483.
 
 ## 1. Package authors (models)
 
-Nothing that loads on 0.24.x fails the load on 0.25.0, and nothing a model reports changes.
+Nothing a model reports changes. A model that loads on 0.24.x loads on 0.25.0, with one exception: on a server with `duckdb.memoryLimit` unset, every DuckDB instance now has a derived limit (at least `128MiB`), and that includes a connection's `setupSQL` and the schema reads a package load makes. A setup that builds a large table, or a load that reads a large file, can fail with a DuckDB out-of-memory error where it ran before. Set `duckdb.memoryLimit` higher, or `off`, for such a server (see [Defaults that changed](#defaults-that-changed)).
 
 ## 2. API clients and hosts
 

@@ -504,8 +504,11 @@ export async function releaseDuckDBMemory(
    let targets: Iterable<SqueezeTarget> = [];
    try {
       targets = deps.squeezeTargets();
-   } catch {
+   } catch (error) {
       // The instance cache was not where it is expected: nothing to squeeze.
+      logger.warn("Could not list DuckDB instances to squeeze", {
+         errorCode: errorCodeOf(error),
+      });
    }
    const squeeze = await squeezeIdleInstances(
       rotatedPast(targets, squeezeCursor),
@@ -521,8 +524,11 @@ export async function releaseDuckDBMemory(
    let mayUnload = false;
    try {
       mayUnload = unload();
-   } catch {
+   } catch (error) {
       // An unreadable answer unloads nothing.
+      logger.warn("Could not decide whether to unload under memory pressure", {
+         errorCode: errorCodeOf(error),
+      });
    }
    if (mayUnload) {
       try {

@@ -3,31 +3,73 @@
 
 /**
  * The `memory_limit` an open DuckDB instance runs under when something set
- * it after the instance opened: an admin load's session (`admin.memoryLimit`)
- * or an operator's setupSQL. duckdb_memory_budget.ts sums such an instance at
- * this cap rather than its owner's. A leaf, so the instance-sharing module
- * and the budget module can both use it.
+ * it after the instance opened: the session funnel, an admin load's session
+ * (`admin.memoryLimit`) or an operator's setupSQL. duckdb_memory_budget.ts
+ * sums such an instance at this cap rather than its owner's. The last write
+ * wins, as `SET memory_limit` does on the instance. A leaf, so the
+ * instance-sharing, session-setup and budget modules can all use it.
  */
 
-import { duckDBByteSize } from "../config";
+import { detectedMemoryBytes, duckDBByteSize } from "../config";
 
 const instanceOwnCaps = new WeakMap<object, number>();
 
+/** No instance can hold more than the memory DuckDB detects; an unlimited one (`-1`) is counted at that. */
+function record(instance: object | undefined, bytes: number): void {
+   if (!instance || !Number.isFinite(bytes) || bytes <= 0) return;
+   instanceOwnCaps.set(instance, Math.min(bytes, detectedMemoryBytes()));
+}
+
 /**
  * Record that the native `instance` now runs under `memoryLimit`, a DuckDB
- * size as written (`1.5GB`) or as DuckDB renders it (`3.0 GiB`). A size that
- * does not parse records nothing.
+ * size as Publisher wrote it (`1.5GB`). A size that does not parse records
+ * nothing.
  */
 export function recordDuckDBInstanceMemoryLimit(
    instance: object | undefined,
    memoryLimit: string,
 ): void {
-   if (!instance) return;
    try {
-      instanceOwnCaps.set(instance, duckDBByteSize(memoryLimit));
+      record(instance, duckDBByteSize(memoryLimit));
    } catch {
       // Not a size: the instance keeps its owner's cap in the sum.
    }
+}
+
+const RENDERED_UNITS: Record<string, number> = {
+   bytes: 1,
+   KiB: 2 ** 10,
+   MiB: 2 ** 20,
+   GiB: 2 ** 30,
+   TiB: 2 ** 40,
+   PiB: 2 ** 50,
+};
+
+/**
+ * An upper bound, in bytes, on a limit as `current_setting('memory_limit')`
+ * renders it: one decimal, truncated (`3GB` reads `2.7 GiB`), so the next
+ * tenth of the unit; DuckDB's unlimited `-1` reads `16383.9 PiB`. Undefined
+ * for text that is not one. Pure.
+ */
+export function renderedMemoryLimitUpperBound(
+   rendered: string,
+): number | undefined {
+   const match = /^(\d+(?:\.\d+)?)\s*(bytes|KiB|MiB|GiB|TiB|PiB)$/.exec(
+      rendered.trim(),
+   );
+   if (!match) return undefined;
+   const unit = RENDERED_UNITS[match[2]];
+   const tenth = match[2] === "bytes" ? 0 : 0.1;
+   return Math.ceil((Number(match[1]) + tenth) * unit);
+}
+
+/** Record a limit read back from DuckDB ({@link renderedMemoryLimitUpperBound}). */
+export function recordRenderedDuckDBInstanceMemoryLimit(
+   instance: object | undefined,
+   rendered: string,
+): void {
+   const bytes = renderedMemoryLimitUpperBound(rendered);
+   if (bytes !== undefined) record(instance, bytes);
 }
 
 /** The cap recorded for the native `instance`, if any. */

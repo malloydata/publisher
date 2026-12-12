@@ -7,7 +7,7 @@
 // the instance holds while a locked instance refuses it untouched.
 import { DuckDBInstance } from "@duckdb/node-api";
 import { DuckDBConnection } from "@malloydata/db-duckdb";
-import { describe, expect, it } from "bun:test";
+import { describe, expect, it, spyOn } from "bun:test";
 import fs from "fs";
 import os from "os";
 import path from "path";
@@ -435,14 +435,25 @@ describe("a squeeze and a lockdown of the same instance", () => {
          )!;
          let open: () => void = () => {};
          const gate = new Promise<void>((resolve) => (open = resolve));
+         const events: string[] = [];
+         // The lockdown's own connection, opened before the squeeze is watched.
+         const lockConnection = await activeDB.instance.connect();
          // A lockdown in progress: it holds the lane until it has locked.
          const lockdown = runExclusiveOnNativeInstance(
             activeDB.instance,
             async () => {
                await gate;
-               const fresh = await activeDB.instance.connect();
-               await fresh.run("SET lock_configuration = true");
-               fresh.disconnectSync();
+               await lockConnection.run("SET lock_configuration = true");
+               lockConnection.disconnectSync();
+               events.push("lockdown released the lane");
+            },
+         );
+         // Every native connect from here on is the squeeze's.
+         const original = activeDB.instance.connect.bind(activeDB.instance);
+         const connect = spyOn(activeDB.instance, "connect").mockImplementation(
+            () => {
+               events.push("squeeze connected");
+               return original();
             },
          );
          const squeeze = target.squeeze().then(
@@ -450,15 +461,17 @@ describe("a squeeze and a lockdown of the same instance", () => {
             (error: unknown) =>
                isLockedConfigurationError(error) ? "locked" : String(error),
          );
-         // Held in the lane: nothing settles while the lockdown holds it.
-         const early = await Promise.race([
-            squeeze,
-            new Promise((resolve) => setTimeout(() => resolve("waiting"), 300)),
-         ]);
-         expect(early).toBe("waiting");
+         // Let the squeeze run as far as it can while the lane is held.
+         await new Promise((resolve) => setTimeout(resolve, 50));
          open();
          await lockdown;
          expect(await squeeze).toBe("locked");
+         connect.mockRestore();
+         // Its native connect came only after the lockdown left the lane.
+         expect(events).toEqual([
+            "lockdown released the lane",
+            "squeeze connected",
+         ]);
       } finally {
          await connection.close();
       }

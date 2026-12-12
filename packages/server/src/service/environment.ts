@@ -99,6 +99,7 @@ import {
 } from "./connection";
 import {
    getStaticConnectionAttributes,
+   PACKAGE_SANDBOX_CONNECTION,
    storageDestinationRoot,
    processStorageDestinations,
    processStorageDestinationsOrThrow,
@@ -549,6 +550,19 @@ export function extractFindingsOf(error: unknown): {
    return error instanceof ExtractDeclarationsRefusedError
       ? { extractFindings: error.findings }
       : {};
+}
+
+/**
+ * Whether `pkg` serves stored tables a build wrote into its own in-memory
+ * sandbox: closing that sandbox loses them until the next build, so memory
+ * pressure never unloads such a copy.
+ */
+function servesTablesFromItsSandbox(pkg: Package): boolean {
+   const mz = pkg.materialization();
+   if (!mz.hasBoundTableNameManifest()) return false;
+   // Unknown connections are taken to include the sandbox.
+   const connections = mz.planConnectionNames();
+   return connections === null || connections.has(PACKAGE_SANDBOX_CONNECTION);
 }
 
 /** A version's key in the build registry (registerVersionBuild). */
@@ -6514,10 +6528,11 @@ export class Environment {
     * The loaded versions memory pressure may unload, least recently used
     * first: each with when it was last served, whether it may be its
     * package's `latest`, and whether in-flight work pins it: a DuckDB call
-    * on its own connections (its sandbox), or a materialization of it
+    * on its own connections (its sandbox), a materialization of it
     * registered and not yet settled (registerVersionBuild), from its
-    * planning to its last step, extract-only builds included. Loads and
-    * reads nothing.
+    * planning to its last step, extract-only builds included, or stored
+    * tables it serves from its own in-memory sandbox, which an unload would
+    * lose. Loads and reads nothing.
     */
    public versionUnloadCandidates(): {
       packageName: string;
@@ -6537,7 +6552,8 @@ export class Environment {
             mayBeLatest: versions.mayBeLatest(packageName, versionId),
             pinned:
                ownedDuckDBCallsInFlight(loaded.getMalloyConfig()) > 0 ||
-               this.isVersionBuilding(packageName, versionId),
+               this.isVersionBuilding(packageName, versionId) ||
+               servesTablesFromItsSandbox(loaded),
          }));
    }
 

@@ -14,6 +14,7 @@ import {
    cgroupMemoryFiles,
    cgroupMemoryLimit,
    deriveDuckDBMemoryLimitBytes,
+   detectedMemoryBytes,
    getDuckDBDestinationMemoryLimit,
    getDuckDBMemoryLimit,
    MIN_DERIVED_DUCKDB_MEMORY_LIMIT_BYTES,
@@ -33,7 +34,11 @@ import {
    runInternalSQL,
    sandboxedDuckDBOptions,
 } from "./duckdb_lockdown";
-import { duckDBInstanceOwnCap } from "./duckdb_instance_caps";
+import {
+   duckDBInstanceOwnCap,
+   renderedMemoryLimitUpperBound,
+} from "./duckdb_instance_caps";
+import { applySessionResourceLimits } from "./duckdb_session_setup";
 import { applyLoadSessionSettings } from "./materialization/run/materialization_build_session";
 
 const GiB = 2 ** 30;
@@ -260,7 +265,10 @@ describe("a cap an operator's setupSQL sets", () => {
             const shareKey = (connection as unknown as { shareKey: string })
                .shareKey;
             const instance = DuckDBConnection.activeDBs[shareKey].instance;
-            expect(duckDBInstanceOwnCap(instance)).toBe(3 * GiB);
+            // DuckDB reads it back as `3.0 GiB`: counted at the next tenth up.
+            const cap = duckDBInstanceOwnCap(instance)!;
+            expect(cap).toBeGreaterThanOrEqual(3 * GiB);
+            expect(cap).toBe(Math.ceil(3.1 * GiB));
             // Three such connections alone exceed 8 GiB; at the derived 512MiB
             // they would not.
             expect(
@@ -276,6 +284,68 @@ describe("a cap an operator's setupSQL sets", () => {
          }
       },
    );
+});
+
+describe("a cap read back from DuckDB", () => {
+   it.each([
+      ["3.0 GiB", 3.1 * GiB],
+      // `3GB` renders truncated: the bound stays above what was set.
+      ["2.7 GiB", 2.8 * GiB],
+      ["488.2 MiB", 488.3 * MiB],
+      ["16383.9 PiB", 16384 * 2 ** 50],
+      ["1000 bytes", 1000],
+   ])("bounds %s from above", (rendered, bytes) => {
+      expect(renderedMemoryLimitUpperBound(rendered)).toBe(Math.ceil(bytes));
+   });
+
+   it("reads `3GB` back no lower than 3GB, and DuckDB's unlimited at the detected memory", async () => {
+      installEnv({ PUBLISHER_MEMORY_MAX_BYTES: String(8 * GiB) });
+      installDuckDBInstanceSharing();
+      for (const [limit, check] of [
+         ["3GB", (cap: number) => expect(cap).toBeGreaterThanOrEqual(3e9)],
+         ["-1", (cap: number) => expect(cap).toBe(detectedMemoryBytes())],
+      ] as const) {
+         const connection = new DuckDBConnection({
+            name: `setup-${limit}`,
+            databasePath: ":memory:",
+            setupSQL: `SET memory_limit = '${limit}'`,
+         });
+         try {
+            await runInternalSQL(connection, "SELECT 1");
+            const shareKey = (connection as unknown as { shareKey: string })
+               .shareKey;
+            check(
+               duckDBInstanceOwnCap(
+                  DuckDBConnection.activeDBs[shareKey].instance,
+               )!,
+            );
+         } finally {
+            await connection.close();
+         }
+      }
+   });
+
+   it("is replaced by the limit the session funnel sets after the setup", async () => {
+      installEnv({ PUBLISHER_MEMORY_MAX_BYTES: String(8 * GiB) });
+      installDuckDBInstanceSharing();
+      const connection = new DuckDBConnection({
+         name: "attached",
+         databasePath: ":memory:",
+         setupSQL: "SET memory_limit = '3GiB'",
+      });
+      try {
+         await runInternalSQL(connection, "SELECT 1");
+         const shareKey = (connection as unknown as { shareKey: string })
+            .shareKey;
+         const instance = DuckDBConnection.activeDBs[shareKey].instance;
+         expect(duckDBInstanceOwnCap(instance)).toBeGreaterThan(3 * GiB - 1);
+         // An attached connection's lookup runs the funnel next.
+         await applySessionResourceLimits(connection);
+         expect(duckDBInstanceOwnCap(instance)).toBe(512 * MiB);
+      } finally {
+         await connection.close();
+      }
+   });
 });
 
 describe("duckDBMemoryCommitment", () => {
