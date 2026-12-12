@@ -24,9 +24,11 @@
  * error is retried: a failure that outlasts them (an offline build, say) is
  * logged and skipped, never aborting the others or the build.
  * Where CI_DUCKDB_EXTENSION_MIRROR is set (Credible's runners set it to a mirror
- * of DuckDB's two repositories inside their own network), an extension the CDN
- * did not serve within its attempts is installed from `<mirror>/core` or
- * `<mirror>/community` instead, once. The CDN comes first because DuckDB 2.0
+ * of DuckDB's two repositories inside their own network) and the bake is the
+ * Docker image's (DUCKDB_BAKE_STRICT=1), an extension the CDN did not serve
+ * within its attempts is installed from `<mirror>/core` or
+ * `<mirror>/community` instead, once. Any other bake (a test job's) installs
+ * from the CDN only, the repository every spec's and tool's INSTALL names. The CDN comes first because DuckDB 2.0
  * records where an extension came from and refuses a later plain INSTALL from
  * another repository ("the extension is already installed but the origin is
  * different"), which every INSTALL in the server and its specs is: an
@@ -52,7 +54,10 @@ const MIRROR = (process.env.CI_DUCKDB_EXTENSION_MIRROR ?? "").replace(
    /\/+$/,
    "",
 );
-const USE_MIRROR = /^https?:\/\/[^\s']+$/.test(MIRROR);
+// Only the Docker image's stage (STRICT) falls back to the mirror: a copy from
+// the mirror refuses every later plain INSTALL (see the header), which the
+// server tolerates but a spec's or a tool's own INSTALL does not.
+const USE_MIRROR = STRICT && /^https?:\/\/[^\s']+$/.test(MIRROR);
 
 // Every extension the connection layer (packages/server/src/service/connection.ts)
 // and storage manager INSTALL/LOAD at runtime, for cloud attach, the per-package
