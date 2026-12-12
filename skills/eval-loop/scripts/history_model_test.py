@@ -475,5 +475,82 @@ class IncompleteRecord(unittest.TestCase):
         self.assertIn(f"t/q2: case_sha {sha['case', 'q2'][:12]} named by set_member s", str(e.exception))
 
 
+def search_loop_rows(d: pathlib.Path) -> tuple:
+    """What the boxes write for one search check: a workload, a subject, a measurement, its scorecard
+    and findings, a candidate, a comparison and a decision dropping it (boxes/fixtures.py's chain)."""
+    from boxes import compare, decide, diagnose_search, fixtures, values
+    from boxes.store import Store
+    with tempfile.TemporaryDirectory() as t:
+        w, m, _, sc = fixtures.chain(pathlib.Path(t))
+    st, s = Store(d, "t"), fixtures.SUBJECT
+    cand = values.Candidate(base_subject_id=s.id, diff="--- a\n+++ b\n", aims=["missed"], title="say spend")
+    c = compare.compare(sc, sc)
+    dec = decide.decide(c, decide.SEARCH_RULE, cand.aims, cand.id, at="2026-12-11T00:00:00+00:00")
+    st.write_workload(w)
+    st.write_subject(s)
+    st.write_measurement(m, s, w)
+    st.write_scorecard(sc)
+    st.write_findings(sc.id, diagnose_search.diagnose(sc, m, at="2026-12-11T00:00:00+00:00"))
+    st.write_candidate(cand)
+    st.write_comparison(c)
+    st.write_decision(dec, c)
+    return sc, c, dec
+
+
+# The parts that hold what the boxes wrote, or read it on purpose: every other part must not move.
+BOX_PARTS = {"workload", "workload_item", "subject", "measurement_item", "scorecard", "search_verdict", "search_need",
+             "comparison", "comparison_item", "finding", "tool_call", "search_target", "search_hit", "decision",
+             "candidate_target", "model_edit", "measurement_stored", "candidate_stored", "model_edits",
+             "search_scorecards", "search_comparisons"}
+
+
+def every_part(d: pathlib.Path) -> dict[str, str]:
+    """A hash of every row of every part, in one DuckDB call."""
+    parts = {t: [f"read_csv('{f}', all_varchar = true)" for f in sorted(d.glob(f"{record.PREFIX}{t}__*.csv"))]
+             for t in record.SCHEMA}
+    src = history_model.sources(parts, "t")
+    sql = "".join(f"select '{n}' as part, md5(coalesce(string_agg(x::varchar, '|' order by x::varchar), ''))"
+                  f" from ({b}) x;\n" for n, b in sorted(src.items()))
+    r = subprocess.run(["duckdb", "-csv", "-noheader"], input=sql, capture_output=True, text=True)
+    if r.returncode:
+        raise AssertionError(r.stderr[:1000])
+    return dict(line.split(",") for line in r.stdout.split())
+
+
+class SearchLoop(unittest.TestCase):
+    def setUp(self):
+        if not shutil.which("duckdb"):
+            self.skipTest("no DuckDB CLI")
+        self.d = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.d)
+
+    def test_a_search_check_beside_an_answer_run_moves_no_quality_number(self):
+        """The search check writes measurement, candidate and decision rows; none may read as the answer run's."""
+        three_checks(self.d)
+        before = every_part(self.d)
+        with contextlib.redirect_stdout(io.StringIO()):
+            search_loop_rows(self.d)
+        after = every_part(self.d)
+        moved = sorted(n for n in before if before[n] != after[n])
+        self.assertEqual([n for n in moved if n not in BOX_PARTS], [])
+        # The search check's own sources did see it.
+        self.assertIn("search_scorecards", moved)
+        self.assertNotIn("retrieval_need", moved)
+
+    def test_the_search_loop_sources_read_found_share_and_each_decision(self):
+        with contextlib.redirect_stdout(io.StringIO()):
+            sc, c, dec = search_loop_rows(self.d)
+        # One of four items is found (ready); the other three are a miss and two undecided.
+        self.assertEqual(run_sql(self.d, "search_scorecards", "select scorecard_id, found, items, found_share, "
+                                 "working_found, working_items, recall_exact from {x}"),
+                         f"{sc.id},1,4,0.25,1,4,0.5")
+        self.assertEqual(run_sql(self.d, "search_comparisons", "select comparison_id, candidate_title, result, "
+                                 "base_found_share, candidate_found_share, items_same from {x}"),
+                         f"{c.id},say spend,dropped,0.25,0.25,4")
+        self.assertEqual(run_sql(self.d, "finding", "select cause, need, owner, qids from {x} order by cause"),
+                         "first hit not needed,measure:customers:total_spend,model,missed\n"
+                         "not returned,measure:customers:total_spend,model,missed")
+
+
 if __name__ == "__main__":
     unittest.main()
