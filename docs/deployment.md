@@ -119,7 +119,9 @@ The governor counts itself stuck when all of these hold for `memory.stuckReadine
   readiness stays down and the exit wait runs on.
 
 Any sample that breaks one starts the window again, so the waits run from when every condition last
-began to hold, not from when back-pressure set in. Stuck, it:
+began to hold, not from when back-pressure set in. Work that never settles (a database read that
+hangs with no timeout of its own) holds the rule off for as long as it hangs: the pod then keeps
+refusing, as it did before this rule, and restarting it is the operator's call. Stuck, it:
 
 1. fails `GET /health/readiness` with `503 {"status":"DOWN","reason":"MEMORY_STUCK"}`, sets
    `publisher_memory_stuck` to `1`, and logs a warning with RSS, heap, native and the open DuckDB

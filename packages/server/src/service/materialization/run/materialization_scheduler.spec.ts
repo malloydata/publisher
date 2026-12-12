@@ -240,10 +240,13 @@ describe("MaterializationScheduler", () => {
       const service = fakeService({ lastFireAt: new Date(t0 - 10 * 60_000) });
       let release!: () => void;
       const gate = new Promise<void>((resolve) => (release = resolve));
+      let entered!: () => void;
+      const blocked = new Promise<void>((resolve) => (entered = resolve));
       const anchor = service.getLatestScheduledFireAt.bind(service);
       service.getLatestScheduledFireAt = (async (
          ...args: Parameters<typeof anchor>
       ) => {
+         entered();
          await gate;
          return anchor(...args);
       }) as typeof anchor;
@@ -252,6 +255,9 @@ describe("MaterializationScheduler", () => {
          service,
       );
       const sweep = sched.tick(t0);
+      // Stopped while the sweep is blocked inside its anchor read, past the
+      // checks that come before it.
+      await blocked;
       sched.stop();
       release();
       await sweep;
