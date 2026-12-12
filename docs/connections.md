@@ -772,7 +772,10 @@ catalog's database), and each admin catalog read running at once (one session ea
   of `sessions.perDatabase`: it now applies per database, not per connection.
 - **Reuse.** A session goes back to the pool after each statement, reset (`ROLLBACK`, `DISCARD ALL`,
   the connection's setup again), and closes after 10 s idle (`sessions.idleMs`) or 30 min of life
-  (`sessions.maxLifetimeMs`). A connection behind a transaction-mode pooler (PgBouncer in
+  (`sessions.maxLifetimeMs`). A session on which a statement set a custom (dotted) setting
+  (`set_config(...)`, `SET app.tenant = ...`) is closed instead of reset: Postgres keeps such a
+  setting's name past `DISCARD ALL`, so the next caller would read `''` where a fresh session reads
+  null. A setting set inside a function the statement calls is not seen. A connection behind a transaction-mode pooler (PgBouncer in
   transaction mode, a cloud proxy) sets `pooler: "transaction"`, which turns reuse and every
   per-session setting off.
 - **Logins** go through a token bucket per database: 5 a second, a burst of 5

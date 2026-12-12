@@ -25,6 +25,34 @@ export interface PgSession {
    closed: boolean;
    /** The lane settings it was last lent with, to apply again after a setup that resets them. */
    laneSettings?: string;
+   /** A statement on it set a custom (dotted) setting, which its reset cannot remove. */
+   customSet?: boolean;
+}
+
+/**
+ * Whether `sql` may set a custom (dotted) setting: `set_config(...)`, or
+ * `SET [SESSION|LOCAL] a.b`. Postgres lists no such placeholder anywhere a
+ * reset could find it (not in pg_settings, not in SHOW ALL), and DISCARD
+ * ALL leaves it reading '' where a fresh session reads null, so the
+ * statement text is what tells.
+ */
+export function setsCustomSetting(sql: string): boolean {
+   return (
+      /\bset_config\s*\(/i.test(sql) ||
+      /\bSET\s+(?:SESSION\s+|LOCAL\s+)?"?[A-Za-z_][\w$]*"?\s*\.\s*"?[A-Za-z_]/i.test(
+         sql,
+      )
+   );
+}
+
+/** A session that set a custom setting a fresh login would not have. */
+export class CustomSettingLeftError extends Error {
+   constructor() {
+      super(
+         "the session set a custom setting that its reset cannot remove; closed rather than lent again",
+      );
+      this.name = "CustomSettingLeftError";
+   }
 }
 
 /**
@@ -250,6 +278,10 @@ export function postgresSessionDriver(
          // Each its own round trip: DISCARD ALL cannot run in a transaction.
          await session.client.query("ROLLBACK");
          await session.client.query("DISCARD ALL");
+         // DISCARD ALL resets a custom (dotted) setting's value but not the
+         // setting itself: the next borrower would read '' where a fresh
+         // session reads null. A session that set one is closed instead.
+         if (session.customSet) throw new CustomSettingLeftError();
          await spec.setup(session.client);
          session.laneSettings = undefined;
       },
@@ -462,6 +494,9 @@ export class BrokeredPgPool {
       const lease = await this.member.acquire(lane, path);
       let destroy = false;
       const client = lease.session.client;
+      if (typeof text === "string" && setsCustomSetting(text)) {
+         lease.session.customSet = true;
+      }
       try {
          // A catalog read is read-only. A session that was lent its lane's
          // settings is so already; one that was not (behind a
@@ -531,9 +566,26 @@ export class BrokeredPgPool {
                   (err !== undefined && err !== false) || lease.session.broken,
                );
             };
+            const query = (...args: unknown[]) => {
+               const first = args[0] as { text?: unknown } | string | undefined;
+               const sql =
+                  typeof first === "string"
+                     ? first
+                     : typeof first?.text === "string"
+                       ? first.text
+                       : undefined;
+               if (sql !== undefined && setsCustomSetting(sql)) {
+                  lease.session.customSet = true;
+               }
+               return (client.query as (...a: unknown[]) => unknown).apply(
+                  client,
+                  args,
+               );
+            };
             return new Proxy(client, {
                get(target, prop) {
                   if (prop === "release") return release;
+                  if (prop === "query") return query;
                   if (prop === LANE_SETTINGS) return lease.session.laneSettings;
                   const value = Reflect.get(target, prop) as unknown;
                   return typeof value === "function"

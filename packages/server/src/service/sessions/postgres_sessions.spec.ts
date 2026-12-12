@@ -21,6 +21,7 @@ const sessionBrokerStatus = () => sessionBroker().status();
 import {
    postgresSessionDriver,
    sendCancel,
+   setsCustomSetting,
    type PgSession,
 } from "./postgres_sessions";
 import { withSessionScope } from "./scope";
@@ -233,6 +234,19 @@ describe("a cancel request over TLS", () => {
    });
 });
 
+describe("a statement that sets a custom setting", () => {
+   it.each([
+      ["SELECT set_config('app.tenant', '7', false)", true],
+      ["SET app.tenant = '7'", true],
+      ["SET SESSION app.tenant TO '7'", true],
+      ['SET LOCAL "app"."tenant" = 1', true],
+      ["SET search_path = public", false],
+      ["SELECT a.b FROM t AS a", false],
+   ])("%s: %p", (sql, sets) => {
+      expect(setsCustomSetting(sql)).toBe(sets);
+   });
+});
+
 describe("a Postgres login", () => {
    it("gives up on an address that accepts and never answers", async () => {
       // Accepts the socket, never speaks: a blackholed database.
@@ -433,6 +447,44 @@ describe.skipIf(!url)("a brokered Postgres statement", () => {
       }
    });
 
+   it("closes a session that set a custom setting, so the next borrower reads null, not ''", async () => {
+      const broker = new SessionBroker(() => ({
+         perDatabase: 2,
+         total: 64,
+         waitMs: 5_000,
+         queueMax: 10,
+         idleMs: 10_000,
+         maxLifetimeMs: 0,
+         loginsPerSecond: 100,
+         loginBurst: 100,
+         statementsPerDatabase: undefined,
+         breaker: true,
+      }));
+      const pool = new BrokeredPgPool(
+         broker.register<PgSession>({
+            databaseKey: "custom-setting-spec",
+            groupKey: "g",
+            connectionName: "pg",
+            reuse: true,
+            driver: postgresSessionDriver({
+               clientConfig: { connectionString: url },
+               setup: async () => undefined,
+            }),
+         }),
+      );
+      try {
+         await pool.query("SELECT set_config('left.behind', 'yes', false)");
+         // Its reset ends; the next statement finds a session of its own.
+         await new Promise((r) => setTimeout(r, 100));
+         const next = (await pool.query(
+            "SELECT current_setting('left.behind', true) AS custom",
+         )) as { rows: { custom: string | null }[] };
+         expect(next.rows[0].custom).toBeNull();
+      } finally {
+         await pool.end();
+      }
+   });
+
    it("resets everything a caller left on a session, on the same backend", async () => {
       const driver = postgresSessionDriver({
          clientConfig: { connectionString: url },
@@ -460,7 +512,6 @@ describe.skipIf(!url)("a brokered Postgres statement", () => {
          await c.query("PREPARE left_plan AS SELECT 1");
          await c.query("SELECT pg_advisory_lock(4242)");
          await c.query("LISTEN left_channel");
-         await c.query("SELECT set_config('left.behind', 'yes', false)");
          await c.query("BEGIN");
          await c.query("DECLARE left_cursor CURSOR WITH HOLD FOR SELECT 1");
          await c.query("COMMIT");
@@ -480,7 +531,6 @@ describe.skipIf(!url)("a brokered Postgres statement", () => {
             (SELECT count(*)::int FROM pg_prepared_statements) AS prepared,
             (SELECT count(*)::int FROM pg_locks WHERE locktype = 'advisory' AND pid = pg_backend_pid()) AS advisory,
             (SELECT count(*)::int FROM pg_listening_channels()) AS listening,
-            coalesce(current_setting('left.behind', true), '') AS custom,
             (SELECT count(*)::int FROM pg_cursors) AS cursors,
             current_setting('default_transaction_read_only') AS read_only,
             now() = statement_timestamp() AS no_open_transaction`);
@@ -493,7 +543,6 @@ describe.skipIf(!url)("a brokered Postgres statement", () => {
             prepared: 0,
             advisory: 0,
             listening: 0,
-            custom: "",
             cursors: 0,
             read_only: "off",
             no_open_transaction: true,
