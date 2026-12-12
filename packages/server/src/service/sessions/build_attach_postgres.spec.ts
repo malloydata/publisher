@@ -74,10 +74,18 @@ describe.skipIf(!PG_URL)("a build's DuckDB attach to Postgres", () => {
 
    afterAll(async () => {
       restoreSettings?.();
+      // Both done, then a failure reported: a database left behind says so.
+      const failures: unknown[] = [];
       await admin
          ?.query(`DROP DATABASE IF EXISTS ${warehouse} WITH (FORCE)`)
-         .catch(() => undefined);
-      await admin?.end().catch(() => undefined);
+         .catch((error: unknown) => failures.push(error));
+      await admin?.end().catch((error: unknown) => failures.push(error));
+      if (failures.length > 0) {
+         throw new AggregateError(
+            failures,
+            "the test database was not dropped",
+         );
+      }
    });
 
    /**
@@ -200,10 +208,14 @@ describe.skipIf(!PG_URL)("a build's DuckDB attach to Postgres", () => {
    });
 
    it("scans and writes through a 1-session attach while its own statement runs, without waiting on itself", async () => {
-      const result = await within(
-         120_000,
-         build("alone", async () => undefined),
-      );
+      // Settled before the database is dropped, even when the watchdog fires.
+      const work = build("alone", async () => undefined);
+      let result: Awaited<typeof work>;
+      try {
+         result = await within(120_000, work);
+      } finally {
+         await Promise.allSettled([work]);
+      }
       expect(result).toEqual({ copied: 2 * ROWS, own: ROWS, pool: "1/wait" });
       // Everything given back.
       for (const g of sessionBroker().gauges()) {

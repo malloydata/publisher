@@ -292,33 +292,46 @@ describe.skipIf(!url)("a brokered Postgres statement", () => {
          }),
       });
       const pool = new BrokeredPgPool(member);
-      const controller = new AbortController();
-      const started = Date.now();
-      const marker = `cancel_spec_${process.pid}_${Date.now()}`;
-      const sleeping = withSessionScope({ signal: controller.signal }, () =>
-         pool.query(`SELECT pg_sleep(30) AS ${marker}`),
-      ).catch((err: { code?: string }) => err);
-      setTimeout(() => controller.abort(), 300);
-      const err = (await sleeping) as { code?: string; message?: string };
-      // Cancelled by the server (57014), or the session closed under it.
-      expect(Date.now() - started).toBeLessThan(5_000);
-      expect(err).toBeInstanceOf(Error);
-      // The statement stopped on the database, not only for the caller.
       const watcher = new Client({ connectionString: url });
       await watcher.connect();
       try {
-         const { rows } = await watcher.query(
-            "SELECT count(*)::int AS n FROM pg_stat_activity WHERE state = 'active' AND query LIKE $1 AND pid <> pg_backend_pid()",
-            [`%${marker}%`],
-         );
-         expect(rows[0].n).toBe(0);
+         const controller = new AbortController();
+         const marker = `cancel_spec_${process.pid}_${Date.now()}`;
+         const running = async () =>
+            (
+               await watcher.query(
+                  "SELECT pid FROM pg_stat_activity WHERE state = 'active' AND query LIKE $1 AND pid <> pg_backend_pid()",
+                  [`%${marker}%`],
+               )
+            ).rows.map((r: { pid: number }) => r.pid);
+         const sleeping = withSessionScope({ signal: controller.signal }, () =>
+            pool.query(`SELECT pg_sleep(30) AS ${marker}`),
+         ).catch((err: { code?: string }) => err);
+         // Aborted only once the statement runs on the database.
+         let pids: number[] = [];
+         const until = Date.now() + 5_000;
+         while (pids.length === 0 && Date.now() < until) {
+            pids = await running();
+            if (pids.length === 0) await new Promise((r) => setTimeout(r, 20));
+         }
+         expect(pids).toHaveLength(1);
+         const started = Date.now();
+         controller.abort();
+         const err = (await sleeping) as { code?: string; message?: string };
+         // Cancelled by the server (57014), or the session closed under it.
+         expect(Date.now() - started).toBeLessThan(5_000);
+         expect(err).toBeInstanceOf(Error);
+         // The statement stopped on the database, not only for the caller.
+         expect(await running()).toEqual([]);
+         // A fresh session for the next statement: the cancelled one is gone.
+         const next = (await pool.query("SELECT pg_backend_pid() AS pid")) as {
+            rows: { pid: number }[];
+         };
+         expect(next.rows[0].pid).not.toBe(pids[0]);
       } finally {
          await watcher.end();
+         await pool.end();
       }
-      // A fresh session for the next statement: the cancelled one is gone.
-      const next = await pool.query("SELECT 1 AS one");
-      expect((next as { rows: unknown[] }).rows).toEqual([{ one: 1 }]);
-      await pool.end();
    });
 
    it("keeps a catalog read's lane timeout when a .sql() read runs the setup again", async () => {
@@ -423,8 +436,10 @@ describe.skipIf(!url)("a brokered Postgres statement", () => {
    it("resets everything a caller left on a session, on the same backend", async () => {
       const driver = postgresSessionDriver({
          clientConfig: { connectionString: url },
+         // A setup the server's default would not give, so a reset that
+         // skipped it shows.
          setup: async (client) => {
-            await client.query("SET TIME ZONE 'UTC'");
+            await client.query("SET TIME ZONE 'Pacific/Chatham'");
          },
       });
       const session = await driver.open();
@@ -440,6 +455,7 @@ describe.skipIf(!url)("a brokered Postgres statement", () => {
          await c.query(`CREATE ROLE ${role} NOLOGIN`);
          // Everything a caller can leave behind on its session.
          await c.query("SET search_path = nowhere");
+         await c.query("SET TIME ZONE 'UTC'");
          await c.query("CREATE TEMP TABLE left_behind (x int)");
          await c.query("PREPARE left_plan AS SELECT 1");
          await c.query("SELECT pg_advisory_lock(4242)");
@@ -458,6 +474,7 @@ describe.skipIf(!url)("a brokered Postgres statement", () => {
          const { rows } = await c.query(`SELECT
             pg_backend_pid() AS pid,
             current_user AS who,
+            current_setting('TimeZone') AS tz,
             current_setting('search_path') AS search_path,
             to_regclass('pg_temp.left_behind') IS NULL AS no_temp,
             (SELECT count(*)::int FROM pg_prepared_statements) AS prepared,
@@ -470,6 +487,7 @@ describe.skipIf(!url)("a brokered Postgres statement", () => {
          expect(rows[0]).toEqual({
             pid,
             who: login,
+            tz: "Pacific/Chatham",
             search_path: '"$user", public',
             no_temp: true,
             prepared: 0,
