@@ -805,13 +805,14 @@ Return ONLY a JSON object:
 
 {{"query": "the Malloy you ran",
   "rows": "what it returned, verbatim",
-  "computed": "the number your query produced",
+  "computed": "the number your query produced, in the unit the sentence uses (12.5 for 12.5%)",
   "verdict": "confirmed | contradicted | unverifiable",
   "why": "one sentence"}}
 
-`confirmed` only when your query produced this figure. `contradicted` when it
-produced a different one -- say both. `unverifiable` when the sentence does not
-pin down what to compute; do not guess a reading and confirm it."""
+`unverifiable` when the sentence does not pin down what to compute; do not
+guess a reading. Otherwise `confirmed` or `contradicted`, and say both numbers
+in `why`. A script compares `computed` with the figure by the set's one number
+comparison and sets the verdict from that."""
 
 
 def verify_figures(case: dict[str, Any], a: argparse.Namespace,
@@ -898,11 +899,29 @@ def verify_figures(case: dict[str, Any], a: argparse.Namespace,
                     # check exists to replace.
                     rec.update(verdict="unverifiable",
                                why="confirmed without the query that computed it")
+                elif rec["verdict"] != "unverifiable":
+                    figure_verdict(rec)
                 out.append(rec)
     return out
 
 
 FIGURE_VERDICTS = ("confirmed", "contradicted", "unverifiable")
+
+
+def figure_verdict(rec: dict[str, Any]) -> None:
+    """Set a checked figure's verdict from its number, not the checker's word:
+    `confirmed` when `computed` is the figure by golden_rules.close_enough
+    (the figure as written sets its precision), else `contradicted`."""
+    got = as_number(rec.get("computed"))
+    if got is None:
+        if rec["verdict"] == "confirmed":
+            rec.update(verdict="unverifiable", why="confirmed without a number the script can compare")
+        return
+    said = rec["verdict"]
+    rec["verdict"] = "confirmed" if close_enough(rec["figure"], rec["computed"]) else "contradicted"
+    if rec["verdict"] != said:
+        rec["why"] = (f"the checker said {said}; the script compared computed {rec['computed']} with "
+                      f"{rec['figure']} (golden_rules.close_enough). " + str(rec.get("why") or ""))[:400]
 
 
 def axis_findings(case: dict[str, Any], set_dir: pathlib.Path) -> list[str]:

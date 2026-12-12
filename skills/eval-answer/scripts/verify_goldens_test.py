@@ -1414,6 +1414,36 @@ class VerifyQuotedFigures(unittest.TestCase):
         self.assertEqual(out[0]["why"],
                          "confirmed without the query that computed it")
 
+    def reply(self, verdict, computed):
+        return self.cli(json.dumps({"verdict": verdict, "query": "q", "computed": computed,
+                                    "why": "w"}))
+
+    def test_the_script_compares_the_number_not_the_checker(self):
+        # Before: the prompt said `confirmed` "only when your query produced
+        # this figure" and named no tolerance, so each checker chose its own.
+        case = self.case("The total was 8,817.56 last year.")
+        for said, computed, want in (("confirmed", "8817.561", "confirmed"),
+                                     ("contradicted", "8817.559", "confirmed"),
+                                     ("confirmed", "8817.62", "contradicted"),
+                                     ("confirmed", 9000, "contradicted"),
+                                     ("contradicted", "8,817.56", "confirmed")):
+            with self.subTest(said=said, computed=computed):
+                out = verify_goldens.verify_figures(case, self.args(), run=self.reply(said, computed))
+                self.assertEqual(out[0]["verdict"], want)
+                if said != want:
+                    self.assertIn("golden_rules.close_enough", out[0]["why"])
+
+    def test_a_confirmation_with_no_number_is_unverifiable(self):
+        out = verify_goldens.verify_figures(self.case("We sold 12,345 units."), self.args(),
+                                            run=self.reply("confirmed", "about twelve thousand"))
+        self.assertEqual(out[0]["verdict"], "unverifiable")
+        self.assertEqual(out[0]["why"], "confirmed without a number the script can compare")
+
+    def test_the_prompt_names_no_tolerance_and_asks_for_the_unit(self):
+        self.assertIn("A script compares `computed` with the figure", verify_goldens.FIGURE_JUDGE)
+        self.assertIn("in the unit the sentence uses", verify_goldens.FIGURE_JUDGE)
+        self.assertNotIn("only when your query produced this figure", verify_goldens.FIGURE_JUDGE)
+
     def test_a_verdict_outside_the_vocabulary_is_unverifiable(self):
         out = verify_goldens.verify_figures(
             self.case("We sold 12,345 units."), self.args(),
