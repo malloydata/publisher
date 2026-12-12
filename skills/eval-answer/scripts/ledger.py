@@ -352,10 +352,11 @@ RUN_OPTIONAL = {"label", "effort", "environment", "package", "modelPath",
                 "getContextUrl", "caseScopes",
                 # A query replay (eval-loop's query_replay.py): the run its
                 # queries came from, how it timed them, what the package
-                # persisted and had built when it ran, and the sources the
-                # edit touched (a cut-off result is judged by them).
+                # persisted and had built when it ran, the sources the edit
+                # touched (a cut-off result is judged by them), the replay
+                # it was compared with and the callers rewritten on purpose.
                 "fromRun", "repeats", "cold", "asOf", "budgetMs", "latencyBand",
-                "minDeltaMs", "materialization", "touched"} | RUN_RECOMMENDED
+                "minDeltaMs", "materialization", "touched", "baselineRun", "rewritten"} | RUN_RECOMMENDED
 
 
 def dataset_sha(set_dir: pathlib.Path) -> str | None:

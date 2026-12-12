@@ -105,25 +105,47 @@ def replay_comparison(st: box_store.Store, run_dir: pathlib.Path, base: str | No
     return compare.compare(score_replay.score(bm, score_replay.goldens(bm, bw.id), bw), sc)
 
 
+def replay_scorecard(run_dir: pathlib.Path, base: values.Measurement | None
+                     ) -> tuple[values.Workload, values.Subject, values.Measurement, values.Scorer, values.Scorecard]:
+    """A finished replay folder measured (measure_replay.measure_run) and each
+    query checked against `base`'s rows (itself when None), scored as the
+    replay compared itself (its run.json): the sources the edit touched, the
+    callers it rewrote on purpose, and, for a replay narrowed with --only or
+    --slice, the queries it set out to run (every one it ran)."""
+    meta = json.loads((run_dir / "run.json").read_text())
+    w = pin_replay.workload_of_run(run_dir)
+    s = pin_replay.subject_of_run(meta)
+    m = measure_replay.measure_run(run_dir, w, s)
+    by = score_replay.scorer(touched=set(meta["touched"]) if meta.get("touched") is not None else None,
+                             rewritten=set(meta.get("rewritten") or ()),
+                             expected={it["qid"] for it in m.items} if meta.get("slice") else None)
+    return w, s, m, by, score_replay.score(m, replay_keys(base or m, w), w, by=by)
+
+
+def folder_comparison(run_dir: pathlib.Path) -> values.Comparison | None:
+    """A replay folder beside the replay it was compared with (run.json
+    `baselineRun`, a folder beside it), both read from their folders: the
+    base scored against its own rows, then Compare. None when it names no
+    base or the base's folder is gone. Raises compare.CompareRefused."""
+    from boxes import compare
+    base = json.loads((run_dir / "run.json").read_text()).get("baselineRun")
+    folder = run_dir.parent / str(base)
+    if not base or not (folder / "results.jsonl").is_file():
+        return None
+    bw = pin_replay.workload_of_run(folder)
+    bm = measure_replay.measure_run(folder, bw, pin_replay.subject_of_run(json.loads((folder / "run.json").read_text())))
+    return compare.compare(score_replay.score(bm, score_replay.goldens(bm, bw.id), bw), replay_scorecard(run_dir, bm)[4])
+
+
 def replay_run(st: box_store.Store, run_dir: pathlib.Path, base: str | None = None,
-               bookkeeping: dict[str, Any] | None = None, batch: str = "",
-               rewritten: set[str] | None = None) -> tuple[values.Measurement, values.Scorecard]:
+               bookkeeping: dict[str, Any] | None = None, batch: str = ""
+               ) -> tuple[values.Measurement, values.Scorecard]:
     """Record a finished latency replay as values, under its own name: the
     queries it ran (the Workload), what it ran against (the Subject), each
     query's replay row whole (the Measurement) and each query checked
     against the base replay's rows (the Scorecard; `base` is the base
     replay's name, none for a baseline, which is scored against itself)."""
-    meta = json.loads((run_dir / "run.json").read_text())
-    w = pin_replay.workload_of_run(run_dir)
-    s = pin_replay.subject_of_run(meta)
-    m = measure_replay.measure_run(run_dir, w, s)
-    keys = replay_keys(replay_base(st, run_dir, base) if base else m, w)
-    # Scored as the replay compared itself: the sources the edit touched, and, for a replay narrowed with
-    # --only or --slice, the queries it set out to run (every one it ran).
-    by = score_replay.scorer(touched=set(meta["touched"]) if meta.get("touched") is not None else None,
-                             rewritten=rewritten,
-                             expected={it["qid"] for it in m.items} if meta.get("slice") else None)
-    sc = score_replay.score(m, keys, w, by=by)
+    w, s, m, by, sc = replay_scorecard(run_dir, replay_base(st, run_dir, base) if base else None)
     if not any(r.get("goldens_version") == w.goldens_version for r in st.rows("workload", workload_id=w.id)):
         st.write_workload(w)
     if not st.rows("subject", subject_id=s.id):

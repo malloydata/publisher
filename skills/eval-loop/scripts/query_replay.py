@@ -1135,6 +1135,9 @@ def replay(a: argparse.Namespace, cfg: config.Config) -> int:
         # The sources the edit touched (--touched), which a cut-off result is judged by: the Scorer
         # R records the replay with reads it back.
         "touched": sorted({s.strip() for s in a.touched.split(",") if s.strip()}) if a.touched is not None else None,
+        # The replay it was compared with, and the queries compared across a rewrite of their caller.
+        "baselineRun": a.baseline.name if a.baseline else None,
+        "rewritten": sorted({s.strip() for s in (a.rewritten or "").split(",") if s.strip()}) if a.baseline else None,
         "materializationMode": summary["materialization_mode"],
         "harnessVersion": ledger.skills_git_sha(),
     }

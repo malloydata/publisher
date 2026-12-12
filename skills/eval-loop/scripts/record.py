@@ -3353,8 +3353,7 @@ def record_measurement(a, st: State, run: pathlib.Path, seq: int, kind: str, rol
         from boxes import chain, store as box_store
         _, out["scorecard"] = chain.replay_run(
             box_store.Store(a.out, st["target"], quiet=False, workflow_run_id=st.wf), run, base, bookkeeping=row,
-            batch=measurement_batch(rid, role, cand),
-            rewritten={q.strip() for q in (getattr(a, "rewritten", None) or "").split(",") if q.strip()})
+            batch=measurement_batch(rid, role, cand))
         write(a.out, "build", rid, build_rows(st, rid, cid, meta.get("materialization") or {}))
         write_host_builds(a.out, base_row(st), rid, run, meta)
         write(a.out, "source_size", rid, replay_sizes(st, run, meta))

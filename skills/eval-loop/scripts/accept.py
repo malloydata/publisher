@@ -199,7 +199,7 @@ def find_aa(cfg: config.Config, baseline: pathlib.Path,
 # boxes' Decide run one copy; its numbers are Decide's (boxes/decide_rules.py).
 # The pairing is Compare's (boxes/compare.pool): each run is Measured and
 # Scored (boxes/chain.run_scorecard), and the two sides' Scorecards pooled.
-from boxes import chain, compare, keep_answer, pin, score_answer, score_rules  # noqa: E402
+from boxes import chain, compare, decide, decide_rules, keep_answer, pin, score_answer, score_rules  # noqa: E402
 from boxes.keep_answer import CRITICAL_TAG, KEEP_RULE_VERSION  # noqa: E402,F401
 
 
@@ -267,8 +267,15 @@ def check(cfg: config.Config, baseline: pathlib.Path | list[pathlib.Path], candi
                       and run_config(c_).get(k) != base_pins.get(k)})
     extra: dict[str, dict[str, Any]] = {}
     if replay is not None:
-        s = json.loads((replay / "summary.json").read_text()) if (replay / "summary.json").exists() else {}
-        cmp_ = s.get("compare")
+        # The replay beside the one it was compared with, through Compare (boxes/chain.folder_comparison).
+        meta = run_config(replay)
+        try:
+            c_ = chain.folder_comparison(replay) if (replay / "run.json").is_file() else None
+        except compare.CompareRefused:
+            c_ = None
+        cmp_ = decide.replay_lists(c_, meta.get("latencyBand") or decide_rules.LATENCY_BAND,
+                                   meta.get("minDeltaMs") if meta.get("minDeltaMs") is not None
+                                   else decide_rules.MIN_DELTA_MS) if c_ else None
         # A comparison over no query held nothing: every query errored, was
         # missing, or changed its text.
         extra["rows held"] = {"ok": bool(cmp_) and not cmp_.get("blocked") and cmp_.get("compared", 0) > 0,

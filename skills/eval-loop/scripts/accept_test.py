@@ -261,14 +261,25 @@ class Rules(unittest.TestCase):
         self.assertEqual(r["rerunTries"], {"baseline": {"fix": 4}, "candidate": {"fix": 3}})
 
     def test_rows_held_needs_a_query_compared(self):
-        rp = self.root / "replay"
-        rp.mkdir()
+        def replay(name, text, **pins):
+            d = self.root / "replays" / name
+            d.mkdir(parents=True, exist_ok=True)
+            (d / "run.json").write_text(json.dumps({"phase": "query-replay", "status": "complete", "package": "p",
+                                                    "publisher": "http://localhost:1", "environment": "e", **pins}))
+            (d / "results.jsonl").write_text("".join(json.dumps(
+                {"qid": f"w{i}", "query": text, "givens": None, "median_ms": 100.0, "rows_sha": f"r{i}",
+                 "error": None, "source": "s", "served_from": ["none"]}) + "\n" for i in range(3)))
+            return d
+        replay("base", "run: s -> v")
         bases, cands = self.more_bases(4), self.cands(5)
-        for compared, ok in ((0, False), (3, True)):
-            (rp / "summary.json").write_text(json.dumps({"compare": {
-                "compared": compared, "blocked": False, "rows_changed": [], "broke": [], "missing": []}}))
-            r = accept.check(self.cfg, bases, cands, None, rp)
-            self.assertEqual(r["rules"]["rows held"]["ok"], ok, compared)
+        # Every query changed its text, so none was compared; then the same queries, the same rows.
+        for text, ok, detail in (("run: s -> other", False, "0 changed, 0 broke, 0 missing, over 0"),
+                                 ("run: s -> v", True, "0 changed, 0 broke, 0 missing, over 3")):
+            r = accept.check(self.cfg, bases, cands, None, replay("edit", text, baselineRun="base"))
+            self.assertEqual((r["rules"]["rows held"]["ok"], r["rules"]["rows held"]["detail"]), (ok, detail))
+        r = accept.check(self.cfg, bases, cands, None, replay("alone", "run: s -> v"))
+        self.assertEqual(r["rules"]["rows held"], {"ok": False, "detail": "no comparison in that replay: run it "
+                                                                          "with --baseline"})
 
     def test_a_moved_judge_is_not_one_change(self):
         good = {"fix": "match", "keep": "match", "held": "match"}
