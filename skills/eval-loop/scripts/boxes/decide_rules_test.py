@@ -176,6 +176,20 @@ class OneHome(unittest.TestCase):
                          (dr.LATENCY_BAND, dr.MIN_DELTA_MS))
         self.assertEqual(set(got["outcomes"]), set(dr.OUTCOMES))
 
+    def test_the_app_says_the_search_rule_in_its_homes_words(self):
+        from boxes import decide, loop_rules, score_rules, search_loop
+        got = dr.app_rules()
+        # Every condition of the search rule a decision can stop at has words, as R's events store its name.
+        for cond in decide.SEARCH_RULE["conditions"]:
+            self.assertIn(cond["name"], got["reasons"])
+        self.assertEqual(got["reasons"]["search_undecided"]["result"], "undecided")
+        s = got["search"]
+        self.assertEqual(s["bar"], {k: loop_rules.SEARCH[k] for k in ("gain_points", "gain_items")})
+        self.assertEqual((s["max_candidates"], s["dropped_in_a_row"]),
+                         (loop_rules.SEARCH["max_candidates"], loop_rules.SEARCH["dropped_in_a_row"]))
+        self.assertEqual(s["found"], list(search_loop.FOUND))
+        self.assertEqual(s["statuses"], score_rules.SEARCH_STATUS_WORDS)
+
 
 if __name__ == "__main__":
     unittest.main()

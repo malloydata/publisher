@@ -61,6 +61,10 @@
    "result": "undecided",
    "words": "most calls of its After replay failed"
   },
+  "aimed_items_improve": {
+   "result": "dropped",
+   "words": "search did not get better for the questions it was aimed at"
+  },
   "answerer_unknown": {
    "result": "undecided",
    "words": "the server did not say what answered the calls it was aimed at"
@@ -97,6 +101,14 @@
    "result": "undecided",
    "words": "the judge doubted the golden of a question the decision hinges on: a person must check that golden before the candidate can be decided"
   },
+  "every_item_judged": {
+   "result": "undecided",
+   "words": "search could not judge a question on both sides"
+  },
+  "exact_recall_holds": {
+   "result": "dropped",
+   "words": "search returned fewer of the fields the questions need under their own names"
+  },
   "golden_read": {
    "result": "undecided",
    "words": "not measured: an agent of the run read a held-out golden"
@@ -112,6 +124,10 @@
   "needs_reason": {
    "result": "undecided",
    "words": "a trigger asked for a written reason and nobody was there to write it"
+  },
+  "no_found_item_lost": {
+   "result": "dropped",
+   "words": "a question search found before was missed with it"
   },
   "no_table_serves": {
    "result": "dropped",
@@ -157,6 +173,10 @@
    "result": "dropped",
    "words": "the working questions did not pass more often with it: net was 0 or less"
   },
+  "search_undecided": {
+   "result": "undecided",
+   "words": "the search check could not decide it"
+  },
   "serving_rule": {
    "result": "dropped",
    "words": "it stores a table where the [performance] serving setting does not allow"
@@ -194,6 +214,36 @@
    "neither: {near} near match, {unsure} unsure"
   ],
   "tries": "over its {tries} tries, {near} near match and {unsure} unsure were left out of the rate"
+ },
+ "search": {
+  "bar": {
+   "gain_items": 2,
+   "gain_points": 5.0
+  },
+  "dropped_in_a_row": 3,
+  "found": [
+   "ready",
+   "shaky"
+  ],
+  "max_candidates": 10,
+  "statuses": {
+   "miss": {
+    "label": "missed",
+    "words": "a field it needs did not come back"
+   },
+   "ready": {
+    "label": "found",
+    "words": "every field the question needs came back under its own name, and each search's first result was a field it needs"
+   },
+   "shaky": {
+    "label": "shaky",
+    "words": "every field it needs came back, but some only under another source or named in a description, or a search's first result was a field it does not need. It counts as found"
+   },
+   "undecided": {
+    "label": "not judged",
+    "words": "the search failed, or its golden names no field, so search could not be judged"
+   }
+  }
  },
  "triggers": {
   "critical_lost": "it lost a question tagged critical",

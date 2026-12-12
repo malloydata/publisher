@@ -29,7 +29,7 @@ counted.
   (`skill:eval-answer`'s `reference/ledger-schema.md`), validated by
   `import_cases.py`. `target_type` and `search_text` are sent as written; a
   target with no `search_text` lists every entity of its type.
-  `example_values` is not sent.
+  `example_values` is sent on a `dimension` target, the only type that takes it.
 - The case's labels are its own `expectedEntities` plus every target's,
   merged; `required`, `requiredAnyOf` and `acceptable` mean what
   `reference/ledger-schema.md` says. An any-of group answered by different

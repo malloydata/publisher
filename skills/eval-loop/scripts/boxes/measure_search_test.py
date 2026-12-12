@@ -63,3 +63,19 @@ class NoKeys(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SendsWhatTheAgentSent(unittest.TestCase):
+    def test_a_dimension_targets_example_values_are_sent(self):
+        # The searches taken from an answer run carry the values the agent named; the free check
+        # must ask search the same question. Publisher's get_context takes them on a dimension
+        # target only, so they are not sent on any other type.
+        case = {"qid": "q", "searchTargets": [
+            {"target_type": "dimension", "search_text": "product category", "example_values": ["Jeans"]},
+            {"target_type": "measure", "search_text": "revenue", "example_values": ["10"]},
+            {"target_type": "dimension", "search_text": "brand", "example_values": []}]}
+        got = measure_search.request_for(case, {"environment": "e", "package": "p"})
+        self.assertEqual(got["search_targets"], [
+            {"target_type": "dimension", "search_text": "product category", "example_values": ["Jeans"]},
+            {"target_type": "measure", "search_text": "revenue"},
+            {"target_type": "dimension", "search_text": "brand"}])

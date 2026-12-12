@@ -40,6 +40,28 @@ ROUTINE_MAX_DROPPED_IN_A_ROW = 3
 # and two items with no found item lost.
 SEARCH = {"max_candidates": 10, "dropped_in_a_row": 3, "gain_points": 5.0, "gain_items": 2}
 
+
+
+def search_gain_reached(before_found: int, before_items: int, after_found: int, after_items: int, lost: int,
+                        settings: dict[str, Any] | None = None) -> bool:
+    """Whether the search loop's gain reached the bar (SEARCH, or `settings`): the found share of working
+    items rose by gain_points and found items by gain_items, with no found item lost. Rounded so 5 points
+    read as 5.0, not 4.999..."""
+    cfg = {**SEARCH, **(settings or {})}
+    if not before_items or not after_items:
+        return False
+    rise = round(100 * (after_found / after_items - before_found / before_items), 9)
+    return rise >= cfg["gain_points"] and after_found - before_found >= cfg["gain_items"] and not lost
+
+
+def search_gain_sql(before_found: str, before_items: str, after_found: str, after_items: str, lost: str) -> str:
+    """search_gain_reached in DuckDB SQL over five column expressions, for the history model."""
+    return (f"(coalesce({before_items}, 0) > 0 and coalesce({after_items}, 0) > 0 "
+            f"and round(100 * ({after_found} * 1.0 / {after_items} - {before_found} * 1.0 / {before_items}), 9) "
+            f">= {SEARCH['gain_points']} and {after_found} - {before_found} >= {SEARCH['gain_items']} "
+            f"and coalesce({lost}, 0) = 0)")
+
+
 STOP_WORDS = {"candidates": "the most candidates it may try were tried",
               "dropped": "too many candidates were dropped in a row",
               "cost": "the money spent reached its cap",

@@ -33,9 +33,9 @@ HOMES = {
                     "delivered", "best_route", "SEARCH_SPLIT", "SEARCH_OUTCOME", "search_group",
                     "search_group_sql", "MEASURED_GAPS", "miss_cause", "ROWS_SHA_DIGITS",
                     "FLOAT_REL_TOL", "rows_close", "canon_coarse", "SCORE_LINE", "NONE_DECIDED", "SCORE_TRIES", "TRIES_WORDS", "score_parts",
-                    "score_line", "ANSWER_OUTCOMES", "answer_outcome"],
+                    "score_line", "ANSWER_OUTCOMES", "answer_outcome", "SEARCH_STATUS_WORDS"],
     "diagnose_rules": ["OWNERS", "OWNER_WORDS", "OWNERS_BY_KIND", "REVIEW_OWNERS", "REPORTED_ONLY", "ANSWER_OWNER",
-                       "answer_owner", "COMPONENTS", "STORED_CODES", "owner_for",
+                       "answer_owner", "NEVER_ASKED_OWNER", "never_asked_owner", "COMPONENTS", "STORED_CODES", "owner_for",
                        "finding_key", "FLIP_CLASSES", "FLIP_OWNER", "FLIP_DIMENSIONS", "flip_owner", "flip_class",
                        "table_miss", "TABLE_MISS_ORDER"],
     "propose_rules": ["ACTIONABLE_OWNERS", "NO_EDIT_CODES", "WORKING_SPLITS", "is_open", "open_findings",
@@ -48,7 +48,7 @@ HOMES = {
                      "KEPT_WORDS", "decide_quality", "latency_keep", "app_rules", "move_sql", "band_of",
                      "min_delta_of"],
     "loop_rules": ["MAX_CANDIDATES", "ROUTINE_MAX_EDITS", "ROUTINE_MAX_DROPPED_IN_A_ROW", "dropped_in_a_row",
-                   "open_owned"],
+                   "open_owned", "search_gain_reached", "search_gain_sql"],
 }
 
 # A function that keeps a home's name and calls the home, in a shape its own

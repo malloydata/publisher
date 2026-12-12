@@ -70,6 +70,8 @@ class Codes(unittest.TestCase):
         for cause, (code, owner) in diagnose_search.CAUSES.items():
             self.assertIn(owner, dr.OWNERS_BY_KIND["quality"], cause)
             self.assertTrue(code == "" or dr.code_legal(code, "quality"), cause)
+        for owner in dr.NEVER_ASKED_OWNER.values():
+            self.assertIn(owner, dr.OWNERS_BY_KIND["quality"])
 
 
 class Groups(unittest.TestCase):

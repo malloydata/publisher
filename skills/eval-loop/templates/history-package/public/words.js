@@ -106,6 +106,7 @@ export const QUALITY_LOOP = [
   { say: 'Each answer is scored', page: ['quality-score'], more: 'A judge compares each answer’s result with the right answer: right or not. The model is measured twice (two tries), so one lucky answer does not count.' },
   { say: 'Find why the wrong answers were wrong', page: ['quality-failures'], more: 'For each answer that was not right: did search return what the question needs? When it did not, the model’s descriptions are the likely fix.' },
   { say: 'Try a change to the model', page: ['quality-candidates'], from: 'quality-candidate', more: 'The loop edits the model, usually a description, to close one gap. That edit is a change: Quality change 1, 2 and so on.' },
+  { say: 'Check search first, for free', page: ['quality-search'], more: 'The last answer run’s searches are sent again with the change in place: free, in seconds. A change that does not help search is dropped, and no answer run is paid for it. A rename can make the searches stale, so an answer run checks the rest.' },
   { say: 'Ask again', page: ['quality'], from: 'quality-run', more: 'The same questions are asked again with the change in place, twice over.' },
   { say: 'Keep it only if more answers come out right, else undo', page: ['quality-candidates'], more: 'The change stays only when the working questions, taken together, come out right more often with it, and no holdout question that passed every try before starts to fail (the keep rule). Otherwise it is undone.' },
 ]
@@ -117,6 +118,8 @@ export const LATENCY_LOOP = [
   { say: 'Keep only if every answer is the same and nothing is slower', page: ['latency'], from: 'latency-candidate', get more() { return `${latencyKeepWords()} Otherwise the tables are removed, or the change is left undecided when the replay could not show it either way.` } },
 ]
 
+/** Said once above both loops. */
+export const LOOPS_LINE = 'Each loop has a quick, free check and a full check, and the quick one comes first.'
 /** Under each ring, before a reader has touched it. One wording for a mouse, a keyboard and a touch screen. */
 export const RING_HINT = 'Point at a step, or tap it, to read it.'
 /**
@@ -1700,6 +1703,7 @@ export const DETAIL_PAGES = [
   { id: 'quality-score', parent: 'quality', name: 'Score over time' },
   { id: 'quality-failures', parent: 'quality', name: 'Why answers failed' },
   { id: 'quality-candidates', parent: 'quality', name: 'Changes' },
+  { id: 'quality-search', parent: 'quality', name: 'Search' },
 ]
 const PARENT_NAME = { latency: 'Latency', quality: 'Quality' }
 /** "Latency › Replays". */
@@ -2022,6 +2026,9 @@ export function runLead(cands, name = (c) => c.title || c.candidate_id) {
     // A latency change: what got better first, then what stayed about the same (latencyMoves).
     if (kept.length === 1 && kept[0].kind === 'latency') { const m = latencyMoves(kept[0]); if (m) out.push(m) }
   }
+  // A change kept at the search check that no answer check has measured: not kept yet (status `waiting`, set by the app).
+  const wait = list.filter((c) => c.status === 'waiting')
+  if (wait.length) out.push(`${wait.map(name).join(' and ')} passed the search check and ${wait.length === 1 ? 'waits' : 'wait'} for ${wait.length === 1 ? 'its' : 'their'} answer check.`)
   return out.join(' ')
 }
 
@@ -2419,3 +2426,69 @@ export function originWords(n, source) {
   if (m) return `${count} ${m[1].toLowerCase()}${/^[A-Z][a-z]{2} \d/.test(m[2]) ? ' on' : ''} ${m[2]}`.replace(/\s+/g, ' ').trim()
   return `${count} from ${said}`
 }
+
+// ---- The search check: the quality loop's free check, before an answer check is paid for ----
+// Its rules (the bar, the limits, what each status means) are rules.json's `search`, from the rules' homes; the counts
+// and the decisions are the history model's search_checks and search_items rows.
+/** The one line a part of the app shows where a search check would be, when the record has none. */
+export const NO_SEARCH_CHECK = 'No search check was recorded for this run.'
+/** A change kept at the search check that no answer check has measured yet, as its status. */
+export const WAITING_LABEL = 'passed search, waiting for its answer check'
+const searchRules = () => {
+  if (!RULES?.search) throw new Error('rules.json has no search rules: call setRules first')
+  return RULES.search
+}
+/** A question's status at the search check in a word or two: found, shaky, missed, not judged. */
+export const searchStatusLabel = (s) => searchRules().statuses[s]?.label ?? String(s ?? '')
+/** What that status means, in a sentence. */
+export const searchStatusWords = (s) => searchRules().statuses[s]?.words ?? ''
+/** Whether a status counts as found. */
+export const searchFound = (s) => searchRules().found.includes(s)
+/** When the loop pays for an answer check, from the bar. */
+export function searchBarLine() {
+  const b = searchRules().bar
+  return `An answer check is paid for once search finds at least ${b.gain_points} points more of the working questions, and at least ${plural(b.gain_items, 'more question')}, with none it found before lost.`
+}
+/** How far the loop goes at the search check, from its limits. */
+export function searchLimitLine() {
+  const r = searchRules()
+  return `It tries up to ${plural(r.max_candidates, 'change')} this way, and stops after ${r.dropped_in_a_row} dropped in a row.`
+}
+/** What the free check cannot see. */
+export const SEARCH_STALE = 'The searches are the ones the agent sent in its last answer run. After a rename an agent may search differently, so a change is kept for good only when an answer check keeps it.'
+/** One search check's counts (a search_checks row, or its `base_` side with prefix 'base_'). Null with no counts. */
+export function searchCountLine(r, prefix = '') {
+  const v = (k) => r?.[`${prefix}${k}`]
+  if (v('working_found') == null || v('working_items') == null) return null
+  const n = (k) => Number(v(k) ?? 0)
+  return `Search found ${v('working_found')} of ${plural(v('working_items'), 'working question')}. Over every question: ${n('ready')} found, ${n('shaky')} shaky, ${n('miss')} missed, ${n('undecided')} not judged.`
+}
+/** The answer checks the search check saved: a change dropped there cost no answer run. */
+export function avoidedLine(n) {
+  if (n == null) return null
+  if (!Number(n)) return 'No change was dropped at the search check.'
+  const one = Number(n) === 1
+  return `${plural(n, 'change')} ${one ? 'was' : 'were'} dropped at the search check, so ${plural(n, 'answer check')} ${one ? 'was' : 'were'} not paid for.`
+}
+/** Where a change stands after its search check (a search_checks row's `state`), in a sentence or two. */
+export function searchStateWords(r) {
+  const why = r?.reason_words || ''
+  if (r?.state === 'dropped') return `Dropped at the search check, for free${why ? `: ${why}` : ''}. No answer run was paid for it.`
+  if (r?.state === 'waiting') return 'Passed the search check. Waiting for its answer check: it is not kept for good until the answer check keeps it.'
+  if (r?.state === 'answer_checked') return 'Passed the search check, so it went on to its answer check, which decides whether it is kept.'
+  return `The search check could not decide it${why ? `: ${why}` : ''}.`
+}
+/** The Quality page's Search card: the latest check of the model in use, and the answer checks saved. */
+export function searchCard(latest, avoided) {
+  if (!latest) return { numbers: [], say: NO_SEARCH_CHECK }
+  return { numbers: [['Found', `${latest.working_found} of ${latest.working_items}`], ['Answer checks saved', String(avoided ?? 0)]],
+    say: 'Each question at the latest search check: the searches sent, what came back first, and why the ones not found were missed.' }
+}
+/** Whether a change kept at search brought the loop to its bar (a search_checks row), in a sentence. */
+export function searchBarState(r) {
+  if (r?.loop_base_found == null) return null
+  const now = `Search now finds ${r.working_found} of ${r.working_items} working questions, against ${r.loop_base_found} of ${r.loop_base_items} at the base`
+  if (isTrueish(r.bar_reached)) return `${now}, with none lost. That ${r.state === 'answer_checked' ? 'reached the bar, so the answer check came next' : 'reaches the bar, so the answer check is next'}.`
+  return `${now}${Number(r.loop_lost) ? `, with ${plural(Number(r.loop_lost), 'question')} lost` : ''}. That has not reached the bar yet. ${searchBarLine()}`
+}
+const isTrueish = (v) => v === true || v === 'true'

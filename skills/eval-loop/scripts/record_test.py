@@ -1384,6 +1384,9 @@ class SearchFirstTest(Base):
         sr = self.state()["search"]
         self.assertEqual(set(sr["from"].values()), {"run"})
         self.assertEqual(self.sent[0]["search_targets"], [{"target_type": "measure", "search_text": "total q0"}])
+        # The region was never asked for, by the answerer's own searches: the agent's skills own it.
+        self.assertEqual({(r["cause"], r["owner"]) for r in self.rows("opt_finding__")},
+                         {("never asked", "agent-skill")})
         self.assertIn("the base's search check is measured", self.refused("measure", "--search"))
 
         # An edit that loses what search found: dropped for free, no answer run.
@@ -1411,6 +1414,15 @@ class SearchFirstTest(Base):
         decisions = {r["candidate_id"]: r["result"] for r in self.rows("opt_decision__")
                      if r.get("instrument") == "search"}
         self.assertEqual(decisions, {f"{wf}_c1": "dropped", f"{wf}_c2": "kept"})
+        # The history app's search checks: c1 cost no answer run, c2 waits for its answer check.
+        checks = {r["run_id"]: r for r in self.view("search_checks")}
+        self.assertEqual({k: (r["state"], r["working_found"], r["is_current"], r["bar_reached"]) for k, r in checks.items()}, {
+            f"s-{wf}-base1": ("base", "7", "false", "false"), f"s-{wf}-c1": ("dropped", "0", "false", "false"),
+            f"s-{wf}-c2": ("waiting", "10", "true", "true")})
+        self.assertEqual(checks[f"s-{wf}-c1"]["reason_words"],
+                         record.decide_rules.REASON_WORDS[checks[f"s-{wf}-c1"]["reason_code"]])
+        self.assertEqual({(r["qid"], r["moved"]) for r in self.view("search_moves") if r["candidate_id"] == f"{wf}_c2"
+                          and r["moved"] != "same"}, {("q0", "gained"), ("q1", "gained"), ("q2", "gained")})
 
         # The answer check: the confirm check of the kept edits, on every question.
         self.fake.accept_rules = {"score rises": {"ok": True, "detail": "net +3"}, "holdout held": {"ok": True}}
@@ -1423,9 +1435,34 @@ class SearchFirstTest(Base):
         self.assertEqual((st["confirm"]["decided"], st["confirmed"]), ("kept", [f"{wf}_c2"]))
         self.assertIsNone(st["search"])
         self.assertEqual(st["base_labels"], [f"q-{wf}-2a-k", f"q-{wf}-2b-k"])
+        self.assertEqual({r["run_id"]: r["state"] for r in self.view("search_checks")}[f"s-{wf}-c2"], "answer_checked")
         # The searches are taken again, from the confirm check's runs.
         self.R("measure", "--search")
         self.assertEqual(self.state()["search"]["runs"][:2], [f"q-{wf}-2a-k", f"q-{wf}-2b-k"])
+
+    def test_resume_rebuilds_the_search_loop_from_its_stored_decisions(self):
+        self.baseline()
+        wf = self.state()["workflow"]
+        self.R("measure", "--search")
+        self.R("candidate", "--targets", "q0", "--title", "bad")
+        self.served = "bad"
+        self.R("measure", "--search")
+        self.served = "base"
+        self.R("candidate", "--targets", "q0,q1,q2", "--title", "good")
+        self.served = "good"
+        self.R("measure", "--search")
+        before = self.state()
+        (self.out / "state.json").unlink()
+        self.R("begin", "--resume", wf, "--rows", str(self.out), "--target", TARGET)
+        st = self.state()
+        for k in ("base", "workload", "subject", "runs", "from", "decisions"):
+            self.assertEqual(st["search"][k], before["search"][k], k)
+        self.assertEqual((st["search_n"], st["search_screened"], st["base_candidate"]), (1, True, f"{wf}_c2"))
+        for n in ("1", "2"):
+            self.assertEqual(st["candidates"][n]["search"], before["candidates"][n]["search"])
+        self.assertEqual(st["candidates"]["2"]["selection"], "search")
+        # The loop goes on where it stood: at its bar, so the answer check is next.
+        self.assertIn("the search loop reached its bar", self.refused("candidate", "--targets", "q3", "--title", "x"))
 
     def test_an_edit_search_cannot_test_skips_it_with_its_reason(self):
         self.baseline()

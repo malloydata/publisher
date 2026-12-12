@@ -202,7 +202,7 @@ field and a cause into one Finding:
 | Cause | Code | Owner |
 | --- | --- | --- |
 | not returned | NOT-RETURNED | model |
-| never asked (the workload sends no search of its kind) | NEVER-ASKED | dataset |
+| never asked (the workload sends no search of its kind) | NEVER-ASKED | agent-skill when the searches are an answer run's; dataset when the set's |
 | only under a sibling source | AMBIGUOUS | model |
 | only named in a description | NOT-RETURNED | model |
 | first hit not needed (the field came back, with no other cause) | LOW-RANK | model |

@@ -2528,6 +2528,37 @@ def resume(a) -> int:
         st["sample_id"] = max(R["log_sample"], key=lambda r: (r.get("window_end") or "", r["sample_id"]))["sample_id"]
     if R["option"]:
         st["option_n"] = len({r.get("simulation_id") for r in R["option"]})
+    # The search loop (R measure --search), from its stored values: each candidate's search decision,
+    # and the loop on the newest base search check, unless a confirm check was measured after it.
+    base_runs = sorted((r for r in R["measurement"] if r.get("instrument") == "search"
+                        and re.fullmatch(rf"s-{re.escape(wf)}-base\d+", r["run_id"])),
+                       key=lambda r: r.get("started_at") or "")
+    if base_runs:
+        from boxes import store as box_store
+        bs = box_store.Store(rows_dir, target, workflow_run_id=wf)
+        # Times compared to the second: a measurement's end in Z, a decision's in +00:00.
+        st["search_n"], since = len(base_runs), (base_runs[-1].get("started_at") or "")[:19]
+        sc = bs.run_scorecard(base_runs[-1]["run_id"])
+        done = sorted((d for d in bs.rows("decision", workflow_run_id=wf) if d.get("instrument") == "search"),
+                      key=lambda d: ((d.get("at") or "")[:19], cand_n(d["candidate_id"]) or 0))
+        for d in done:
+            c = st.cands().get(str(cand_n(d["candidate_id"])))
+            if c is not None:
+                cmp = bs.one("comparison", "comparison", comparison_id=d["comparison_id"])
+                c["search"] = {"result": d["result"], "decision": d["decision_id"], "comparison": d["comparison_id"],
+                               "scorecard": cmp["candidate_scorecard_id"]}
+                if d["result"] == "kept":
+                    c["selection"] = "search"
+                    st["search_screened"], st["base_candidate"] = True, d["candidate_id"]
+        confirmed_after = any((meas.get(x, {}).get("started_at") or "")[:19] > since for ck in st["checks"].values()
+                              if ck.get("mark") == "confirm" for x in ck["a"] + ck["b"])
+        if sc and not confirmed_after:
+            items = bs.workload(sc.workload_id).items
+            st["search"] = {"base": sc.id, "workload": sc.workload_id, "subject": sc.subject_id,
+                            "runs": search_runs(st), "decisions": [[d["decision_id"], d["comparison_id"]]
+                                                                   for d in done if (d.get("at") or "")[:19] >= since],
+                            "from": {i["qid"]: i.get("searchesFrom") or ("set" if i.get("searchTargets") else "none")
+                                     for i in items}}
     if st.get("pending"):
         rebuild_selection(a, st, st["pending"], rows_dir)
     st.save()

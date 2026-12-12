@@ -80,8 +80,8 @@ def account(base: values.Scorecard, steps: list[tuple[values.Decision, values.Co
     # Rounded so 5 points read as 5.0, not 4.999...: the bar is compared on it.
     rise = None if before["share"] is None or after["share"] is None \
         else round(100 * (after["share"] - before["share"]), 9)
-    reached = (rise is not None and rise >= cfg["gain_points"] and after["found"] - before["found"] >= cfg["gain_items"]
-               and not lost)
+    reached = loop_rules.search_gain_reached(before["found"], before["items"], after["found"], after["items"],
+                                             len(lost), cfg)
     codes = loop_rules.stops(tried=len(tried), results=[s["result"] for s in tried],
                              max_candidates=cfg["max_candidates"], max_dropped=cfg["dropped_in_a_row"])
     ends = [{"candidates": f"{len(tried)} candidates tried, the budget",

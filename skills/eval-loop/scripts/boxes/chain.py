@@ -154,6 +154,8 @@ def searched_workload(set_dir: pathlib.Path, runs: list[pathlib.Path]
             where[qid] = FROM_RUN
         else:
             where[qid] = FROM_SET if item.get("searchTargets") else FROM_NONE
+        if where[qid] != FROM_NONE:
+            item["searchesFrom"] = where[qid]
         items.append(item)
         parts.append(part)
         gold.append(key)

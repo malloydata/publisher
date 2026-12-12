@@ -557,6 +557,8 @@ def check_targets(cases: list[dict[str, Any]], mcp_url: str, environment: str,
             sent = {"target_type": t.get("target_type")}
             if t.get("search_text"):
                 sent["search_text"] = t["search_text"]
+            if t.get("target_type") == "dimension" and t.get("example_values"):
+                sent["example_values"] = list(t["example_values"])
             try:
                 payload = get_context(mcp_url, [sent], environment, package)
             except (urllib.error.URLError, RuntimeError, OSError) as e:

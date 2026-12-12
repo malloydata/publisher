@@ -139,6 +139,12 @@ REASONS: dict[str, tuple[str, str]] = {
     "cannot_check": ("undecided", "the acceptance check could not read its runs"),
     "golden_read": ("undecided", "not measured: an agent of the run read a held-out golden"),
     "reruns_not_served": ("undecided", "nobody could serve each model for its reruns: set [optimize] serve or [model] repo in eval.toml"),
+    # quality, the free search check: the search rule's conditions (boxes/decide.py SEARCH_RULE)
+    "every_item_judged": ("undecided", "search could not judge a question on both sides"),
+    "aimed_items_improve": ("dropped", "search did not get better for the questions it was aimed at"),
+    "no_found_item_lost": ("dropped", "a question search found before was missed with it"),
+    "exact_recall_holds": ("dropped", "search returned fewer of the fields the questions need under their own names"),
+    "search_undecided": ("undecided", "the search check could not decide it"),
     # latency, dropped
     "rows_changed": ("dropped", "a call returned other rows with its tables"),
     "query_failed": ("dropped", "a call that answered before failed with its tables"),
@@ -330,6 +336,16 @@ def _loop_numbers() -> dict[str, Any]:
     return {"max_candidates": loop_rules.MAX_CANDIDATES}
 
 
+def _search_rules() -> dict[str, Any]:
+    """The search check's rules the app shows: the bar its gain must reach before an answer check is paid
+    for, its limits, which statuses count as found, and each status in words."""
+    from boxes import loop_rules, score_rules, search_loop  # here: loop_rules imports this module
+    return {"bar": {k: loop_rules.SEARCH[k] for k in ("gain_points", "gain_items")},
+            "max_candidates": loop_rules.SEARCH["max_candidates"],
+            "dropped_in_a_row": loop_rules.SEARCH["dropped_in_a_row"],
+            "found": list(search_loop.FOUND), "statuses": dict(score_rules.SEARCH_STATUS_WORDS)}
+
+
 def _score_line() -> dict[str, Any]:
     from boxes import score_rules
     return {"parts": list(score_rules.SCORE_LINE), "none_decided": score_rules.NONE_DECIDED,
@@ -356,6 +372,7 @@ def app_rules(cfg: Any = None) -> dict[str, Any]:
         "owners": _owner_words(),
         "gates": _gate_words(),
         "score_line": _score_line(),
+        "search": _search_rules(),
         "numbers": {"latency_band": band_of(cfg), "min_delta_ms": min_delta_of(cfg),
                     "min_tries": MIN_TRIES, "min_tries_one_target": MIN_TRIES_ONE_TARGET,
                     "stable_base_tries": compare_rules.STABLE_BASE_TRIES,

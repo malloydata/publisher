@@ -33,6 +33,10 @@ def request_for(case: dict[str, Any], scope: dict[str, str]) -> dict[str, Any]:
         target = {"target_type": t["target_type"]}
         if t.get("search_text"):
             target["search_text"] = t["search_text"]
+        # The values the agent named, as it sent them. Publisher takes them on a dimension target
+        # only, and refuses them on any other type.
+        if t["target_type"] == "dimension" and t.get("example_values"):
+            target["example_values"] = list(t["example_values"])
         sent.append(target)
     # A case's own scope replaces the set's: a set built from real requests
     # spans packages, model files and pinned sources.
@@ -138,7 +142,9 @@ def measure(items: list[dict[str, Any]], subject: values.Subject, workload_id: s
         args = request_for(it, scope)
         payload, error, latency = ask(args, send)
         out.append({"qid": it["qid"], "request": args, "event": call_event(it["qid"], args, payload, error),
-                    "latency_s": latency, "error": error})
+                    "latency_s": latency, "error": error,
+                    # Whose searches these are (the search check's items say), for Diagnose's owner.
+                    **({"searches_from": it["searchesFrom"]} if it.get("searchesFrom") else {})})
         if progress:
             progress(n, len(items))
     return values.Measurement(
