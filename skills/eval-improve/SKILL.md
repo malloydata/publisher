@@ -269,15 +269,16 @@ Its acceptance is a query replay, not an answer run (`skill:eval-loop`,
 
 Your prompt carries the attempts already made on this set, from
 `<set>/attempts.jsonl`: each edit put to the acceptance check, whether it was
-accepted, and the rule it failed if not. Read them before Step 3.
+kept, dropped or left undecided, and the rule it failed if not. Read them
+before Step 3.
 
-- Do not make a rejected edit again, and do not make it again in other words.
-  If the rejection names a regression, your edit has to be one that could not
-  cause it. If you think the rejection was noise, or something has changed
+- Do not make a dropped edit again, and do not make it again in other words.
+  If the drop names a regression, your edit has to be one that could not
+  cause it. If you think the drop was noise, or something has changed
   since (a repaired key, a different base), say so in `disagreement` and say
   what differs. The conductor decides whether the same edit is tried again
   (`improve.py --repeat-ok`, with that reason).
-- An accepted edit is already in the model. Build on it.
+- A kept edit is already in the model. Build on it.
 
 Two things about your diff are checked by a script when you finish, and
 either one stops the acceptance check until the conductor has looked. It goes
@@ -366,8 +367,8 @@ each one, because a rerun against stale goldens measures nothing.
 ## Step 5: Verify, report, hand off
 
 Compile, reload, run one trivial query against each source you touched.
-Then record the proposal. Every proposal is recorded, accepted or not; a
-rejected direction keeps its record. Where it goes depends on the loop:
+Then record the proposal. Every proposal is recorded, kept or not; a
+dropped direction keeps its record. Where it goes depends on the loop:
 
 - **An optimize workflow, run with `R`:** `R candidate` opened the candidate
   before you edited (`improve-quality.md`, step 2.2), and `R decide` records

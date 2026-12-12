@@ -229,7 +229,7 @@ class Mode(unittest.TestCase):
         r = im.on_a_branch(R, im.open_issues(self.run), one, "nothing")
         # The undecided and the unmeasured edits count as tried, not as drops.
         self.assertEqual(tried, [1, 2, 3, 4])
-        self.assertIn("stopped before edit 5 of 5: the last 2 edits were rejected (--max-rejected 2)", r["capped"])
+        self.assertIn("stopped before edit 5 of 5: the last 2 edits were dropped (--max-rejected 2)", r["capped"])
 
     def test_the_pr_body_names_the_set_version_the_failures_the_evidence_and_the_human_list(self):
         (self.repo / "evals" / "set.json").write_text('{"name": "s", "version": "prod-20261126"}')
@@ -572,13 +572,25 @@ class Mode(unittest.TestCase):
         self.assertEqual(sh(self.repo, "show", "HEAD:pkg/m.malloy"), "source: orders is t")
         self.assertNotIn("run", [n.split()[0] for n, _ in R.ran])
 
+    def test_propose_s_checks_stop_an_edit_aimed_at_a_held_out_question_before_it_is_measured(self):
+        # Improve mode runs propose_rules.check_candidate on the finished
+        # edit, as R candidate and R decide do: a target that is not a
+        # working question is refused, and nothing is measured.
+        self.issue([{"id": "night:c1", "qids": ["fix", "held"], "owner": "model"}])
+        r, R = self.go()
+        e = r["edits"][0]
+        self.assertEqual(e["outcome"], "skipped")
+        self.assertEqual(e["why"], "held is not a working question, so it is never a target.")
+        self.assertNotIn("run", [n.split()[0] for n, _ in R.ran])
+        self.assertEqual(sh(self.repo, "show", "HEAD:pkg/m.malloy"), "source: orders is t")
+
     def test_why_an_edit_was_not_measured_names_the_most_specific_reason(self):
         f = im.stopped_because
         self.assertIsNone(f(0, {}, True))
         self.assertIn("doubts the answer key on q1, so it made no edit",
                       f(2, {"goldenSuspect": [{"qid": "q1"}], "disagreement": "both bases"}, False))
         self.assertIn("states a case's answer (q2)", f(2, {"goldenLeak": [{"qid": "q2"}]}, True))
-        self.assertIn("same as one rejected on 2026-11-01",
+        self.assertIn("same as one dropped on 2026-11-01",
                       f(2, {"duplicateOf": {"at": "2026-11-01"}}, True))
         self.assertIn("made no edit: not a model fault", f(0, {"disagreement": "not a model fault"}, False))
         self.assertIn("failed (exit 1)", f(1, {}, False))

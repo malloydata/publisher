@@ -255,10 +255,10 @@ of the skill says when to read it.
 WHAT WAS ALREADY TRIED ON THIS SET
 
 Each entry is an edit that was put to the acceptance check, newest first,
-those aimed at your cases before the rest. A REJECTED edit failed for the
+those aimed at your cases before the rest. A DROPPED edit failed for the
 reason given: do not make it again, and do not make a reworded version of it.
-If you believe a rejected edit was right and the rejection was noise, say so
-in `disagreement` and make no edit. An ACCEPTED edit is already in the model.
+If you believe a dropped edit was right and the drop was noise, say so in
+`disagreement` and make no edit. A KEPT edit is already in the model.
 
 {prior}
 
@@ -757,7 +757,7 @@ def run(argv: list[str] | None, started: dict[str, Any]) -> int:
                          "answer. Needs --why; recorded on the cluster result")
     ap.add_argument("--repeat-ok", default="", metavar="ISSUE_IDS",
                     help="go on past the repeat stop for these clusters: the "
-                         "edit repeats a rejected one, and something else "
+                         "edit repeats a dropped one, and something else "
                          "differs. Needs --why, saying what; recorded on the "
                          "cluster result")
     ap.add_argument("--why", default="",
@@ -787,7 +787,7 @@ def run(argv: list[str] | None, started: dict[str, Any]) -> int:
     if (a.leak_ok or a.repeat_ok) and not a.why:
         raise SystemExit("--leak-ok and --repeat-ok go past a stop, so they need "
                          "a reason. Fix: --why \"<why the figure is not the "
-                         "answer, or what differs from the rejected edit>\"")
+                         "answer, or what differs from the dropped edit>\"")
     cfg = config.load(a.set_dir)
     a.model_dir = cfg.need(a.model_dir, "model", "repo", "--model-dir")
     a.environment = cfg.need(a.environment, "model", "environment",
@@ -915,7 +915,7 @@ def run(argv: list[str] | None, started: dict[str, Any]) -> int:
                 print(f"  ! {leak_said(x)}")
             if r.get("duplicateOf"):
                 dup = r["duplicateOf"]
-                print(f"  ! this same edit was REJECTED on {dup.get('at')} ({dup.get('what')}): "
+                print(f"  ! this same edit was DROPPED on {dup.get('at')} ({dup.get('what')}): "
                       + "; ".join(f"{k}: {v}" for k, v in (dup.get("failedRules") or {}).items()))
 
     # Keyed by issue_id so a re-run replaces its own candidates instead of
@@ -966,7 +966,7 @@ def run(argv: list[str] | None, started: dict[str, Any]) -> int:
     if blocked:
         print(f"\nACCEPTANCE CHECK BLOCKED: {len(blocked)} cluster(s) either may "
               f"have invalidated a golden, were never checked, state a case's "
-              f"answer, or repeat a rejected edit. Settle each "
+              f"answer, or repeat a dropped edit. Settle each "
               f"through the golden side door in skill:eval-loop, and re-run any "
               f"verification that failed to start, before re-answering.")
         for r, g, aud in blocked:
@@ -982,7 +982,7 @@ def run(argv: list[str] | None, started: dict[str, Any]) -> int:
                       f"of the edit; or, when it is a constant of the business and not "
                       f"the answer, --leak-ok {x['qid']} --why \"business constant: ...\"")
             if r.get("duplicateOf") and not r.get("repeatOk"):
-                print(f"    the same edit was rejected on {r['duplicateOf'].get('at')}; "
+                print(f"    the same edit was dropped on {r['duplicateOf'].get('at')}; "
                       f"read why in {attempts.path(a.set_dir)} before paying to reject it again. "
                       f"To try it again anyway: --repeat-ok {r['issue_id']} --why \"<what differs>\"")
             if aud.get("ran") and not aud.get("clean"):

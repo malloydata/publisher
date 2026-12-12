@@ -25,7 +25,7 @@ eval/<label>: nothing is published, pushed or merged. Opening a pull request
 from that branch is for whoever, or whatever, runs the routine.
 
 It needs the model's repository to be a git checkout with nothing uncommitted
-anywhere in it: it commits there, and takes a rejected edit off with a reset.
+anywhere in it: it commits there, and takes a dropped edit off with a reset.
 With uncommitted work it tries no edit and says so.
 """
 from __future__ import annotations
@@ -46,7 +46,7 @@ from boxes import keep_answer, loop_rules  # noqa: E402
 from ledger import read_jsonl  # noqa: E402
 import ledger  # noqa: E402
 import rules  # noqa: E402
-from boxes import propose_rules  # noqa: E402
+from boxes import diagnose_rules, propose_rules  # noqa: E402
 
 IDENTITY = ("-c", "user.name=eval-loop", "-c", "user.email=eval-loop@localhost")
 
@@ -111,7 +111,7 @@ NO_EDIT = "the agent made no edit"
 def stopped_because(code: int, result: dict[str, Any], edited: bool) -> str | None:
     """Why an improve step's result is not put to the acceptance check, or None
     when it is. The most specific reason first: a reader acts differently on a
-    doubted answer key than on an edit that repeats a rejected one."""
+    doubted answer key than on an edit that repeats a dropped one."""
     doubted = [g.get("qid") for g in result.get("goldenSuspect") or [] if g.get("qid")]
     said = (result.get("disagreement") or "")[:300]
     if doubted:
@@ -125,7 +125,7 @@ def stopped_because(code: int, result: dict[str, Any], edited: bool) -> str | No
         return ("the edit states a case's answer ("
                 + ", ".join(named + (["a held-out case"] if held else [])) + "), so it was not measured")
     if result.get("duplicateOf"):
-        return (f"the edit is the same as one rejected on {result['duplicateOf'].get('at')}, "
+        return (f"the edit is the same as one dropped on {result['duplicateOf'].get('at')}, "
                 f"so it was not measured again")
     if code == 2:
         return ("the improve step stopped it: its check of the answer key failed or could "
@@ -206,6 +206,11 @@ def make_edit(R: Any, repo: pathlib.Path, issue: dict[str, Any], k: int,
         return {**out, "outcome": "skipped", "why": stop, **({"noEdit": True} if declined else {})}, \
             cluster, False
     git(repo, "add", "-A", "--", ".")
+    refused = propose_check(R, repo, targets, issue, cluster) if diagnose_rules.kind_of(issue) == "quality" else None
+    if refused:
+        git(repo, "reset", "-q", "--hard")
+        git(repo, "clean", "-fdq", "--", ".")
+        return {**out, "outcome": "skipped", "why": refused}, cluster, False
     checked = annotation_check(repo)
     if checked["legacy"]:
         out["legacyAnnotations"] = checked["legacy"]
@@ -221,13 +226,33 @@ def make_edit(R: Any, repo: pathlib.Path, issue: dict[str, Any], k: int,
     return out, cluster, True
 
 
+def propose_check(R: Any, repo: pathlib.Path, targets: list[str], issue: dict[str, Any],
+                  cluster: pathlib.Path) -> str | None:
+    """Propose's checks on a quality finding's finished edit
+    (propose_rules.check_candidate), as R candidate and R decide run them: its targets are working questions,
+    it states no key, it repeats no dropped edit, and the agent that wrote it
+    read no sealed key. Unattended, nobody can write the reason a passable
+    check asks for, so any refusal stops the edit before it is measured.
+    None when it passes."""
+    import attempts
+    diff = git(repo, "diff", "--cached", "--", ".").stdout
+    transcript = cluster / "improver.jsonl"
+    got = propose_rules.check_candidate(
+        targets=targets, splits={c["qid"]: c.get("split") or "" for c in ledger.read_cases(R.cfg.set_dir)},
+        findings=[issue], diff=diff, leaks_of=lambda d: propose_rules.leaks(d, R.cfg.set_dir),
+        rejected=attempts.read(R.cfg.set_dir),
+        key_read=lambda: propose_rules.strong(propose_rules.key_reads(
+            R.cfg.set_dir, since=None, agent_files=[transcript])) if transcript.is_file() else [])
+    return "; ".join(r["said"] for r in got) or None
+
+
 def keep_or_drop(R: Any, repo: pathlib.Path, out: dict[str, Any], accepted: bool,
                  message: str, why: str | None, measured: bool, before: int,
                  outcome: str | None = None) -> dict[str, Any]:
     """Settle the candidate commit: amend it into the checkpoint, or take it off.
 
     Either way the line the acceptance wrote to attempts.jsonl is committed: a
-    rejected attempt nobody can read is one somebody pays to reject again.
+    dropped attempt nobody can read is one somebody pays to drop again.
     `before` is how many attempts the file held before this one.
     """
     import attempts
@@ -248,7 +273,7 @@ def keep_or_drop(R: Any, repo: pathlib.Path, out: dict[str, Any], accepted: bool
     if in_repo and kept is not None and recorded:
         line.write_text(kept)
         git(repo, "add", "-A", "--", str(line))
-        commit(repo, f"eval: record a rejected attempt at {out['issue']}\n\n{out['what']}")
+        commit(repo, f"eval: record a dropped attempt at {out['issue']}\n\n{out['what']}")
     return {**out, "outcome": outcome or ("dropped" if measured else "skipped"),
             "why": why or "not kept"}
 
@@ -415,14 +440,14 @@ def one_edit(R: Any, repo: pathlib.Path, issue: dict[str, Any], k: int,
                                                 "unstable", "doubtedGoldens", "result", "reason")}
     out["acceptance"]["rules"] = {k: v.get("ok") for k, v in (r.get("rules") or {}).items()}
     # The one quality decision, as R decide makes it (decide_rules.decide_quality):
-    # every run finished, no held-out key read by the agent that wrote the
-    # edit, the rule, and the triggers. Nobody is here to write the reason a
-    # trigger asks for, so a trigger leaves the edit undecided, never kept.
+    # every run finished, the rule, and the triggers (a read of a held-out key
+    # by the agent that wrote the edit stopped it before it was measured:
+    # propose_check). Nobody is here to write the reason a trigger asks for,
+    # so a trigger leaves the edit undecided, never kept.
     d = decide_rules.decide_quality(
         r, checks=[*((f"run {lab}", "VALID" if run_status(cfg, lab) == "complete" else run_status(cfg, lab))
                      for lab in [*base, *cand]),
                    *((f"the {side} runs", validity(cfg, labs)) for side, labs in (("base", base), ("candidate", cand)))],
-        key_read=key_read(cfg.set_dir, cluster / "improver.jsonl"),
         flips=keep_answer.flips(*earlier_kept(cfg.workdir(), name), r.get("questions") or []),
         explanation=None)
     out["acceptance"]["result"], out["acceptance"]["reason"] = d["result"], d["reason"]
@@ -458,17 +483,6 @@ def run_status(cfg: Any, lab: str) -> str | None:
         return json.loads((cfg.workdir() / "runs" / lab / "run.json").read_text()).get("status")
     except (OSError, ValueError):
         return None
-
-
-def key_read(set_dir: pathlib.Path, transcript: pathlib.Path) -> list[str]:
-    """The key-read check on the agent that wrote the edit: Propose's
-    (propose_rules.key_reads), over that agent's one transcript, read whole.
-    No transcript, no read found."""
-    if not transcript.is_file():
-        return []
-    from boxes import propose_rules
-    hits = propose_rules.strong(propose_rules.key_reads(set_dir, since=None, agent_files=[transcript]))
-    return [f"{pathlib.Path(h['file']).name}:{h['line']} read {', '.join(h['what'])}" for h in hits]
 
 
 def earlier_kept(workdir: pathlib.Path, name: str) -> tuple[dict[str, str], dict[str, str]]:
@@ -724,14 +738,14 @@ def repo_not_ready(repo: pathlib.Path) -> str | None:
     """Why improve mode cannot leave edits in `repo`, or None."""
     if git(repo, "rev-parse", "--is-inside-work-tree").stdout.strip() != "true":
         return f"{repo} is not a git checkout, so there is no branch to leave an edit on"
-    # The whole repository, not only the package: a rejected edit is taken off
+    # The whole repository, not only the package: a dropped edit is taken off
     # with a hard reset, which would take any other uncommitted work with it.
     top = pathlib.Path(git(repo, "rev-parse", "--show-toplevel").stdout.strip())
     dirty = git(top, "status", "--porcelain").stdout.strip()
     if dirty:
         return (f"the repository at {top} has uncommitted changes "
                 f"({len(dirty.splitlines())} path(s)). Commit or stash them: "
-                f"an edit is committed there and a rejected one is reset away")
+                f"an edit is committed there and a dropped one is reset away")
     return None
 
 
@@ -775,7 +789,7 @@ def on_a_branch(R: Any, found: list[dict[str, Any]], try_one: Any, nothing: str)
             if "dropped" in ends:
                 in_a_row = loop_rules.dropped_in_a_row(e["outcome"] for e in edits)
                 capped = (f"stopped before edit {k} of {len(issues)}: the last {in_a_row} "
-                          f"edits were rejected (--max-rejected {stop_after})")
+                          f"edits were dropped (--max-rejected {stop_after})")
                 break
             e = try_one(R, repo, issue, k, base)
             e["costUsd"] = edit_cost(R, issue, e)

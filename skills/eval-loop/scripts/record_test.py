@@ -193,7 +193,8 @@ class FakeEval:
                                            "questions": self.accept_questions or [
                                                {"qid": "q1", "split": "dev", "role": "target", "moved": "gained",
                                                 "baseFailures": 2, "baseAttempts": 2,
-                                                "candidateFailures": 0, "candidateAttempts": 2},
+                                                "candidateFailures": 0, "candidateAttempts": 2,
+                                                "baseFails": 2, "candidateFails": 0},
                                                {"qid": "q3", "split": "dev", "role": "regression", "moved": "lost",
                                                 "baseFailures": 0, "baseAttempts": 2,
                                                 "candidateFailures": 2, "candidateAttempts": 2,
@@ -3977,7 +3978,7 @@ class RetrievalSplitTest(unittest.TestCase):
         base = {"target": TARGET, "workflow_run_id": "w1"}
         m = lambda rid, role, at, side="a": {**base, "run_id": rid, "kind": "quality", "role": role,  # noqa: E731
                                               "check_n": 1, "side": side, "started_at": at,
-                                              "content_hash": "h1", "set_sha": "s1"}
+                                              "content_hash": "h1", "set_sha": "s1", "status": "complete"}
         a = lambda rid, q, outcome, state="", recall=None, req="", got="": {  # noqa: E731
             **base, "run_id": rid, "qid": q, "attempt": 0, "outcome": outcome, "retrieval": state,
             "retrieval_recall": recall, "entities_required": req, "entities_delivered": got}

@@ -27,7 +27,7 @@ Edit rules live in `skill:eval-improve`.
 Do not merge **eval** into **diagnose**. A conductor who scores while
 explaining writes the explanation into the score. Do not skip the **acceptance
 check** inside improve. The acceptance check decides whether *this* edit
-stays. **Checkpoint** decides whether a *sequence* of accepted edits can be
+stays. **Checkpoint** decides whether a *sequence* of kept edits can be
 undone.
 
 ## Where the rest of this lives
@@ -73,7 +73,7 @@ produces a confident wrong answer rather than an error.
 | **b. eval** | Judge the answer; score which required entities retrieval delivered | `score` |
 | **c. diagnose** | Why it failed, who owns it | `issue` / `issue_status`, in the run's `findings.jsonl`. Stop. Do not edit. |
 | **d. improve** | One smallest model edit, then the acceptance check | improve writes `candidate`; you write `acceptance_check`. Revert on reject. |
-| **e. checkpoint** | Git commit after an accepted acceptance check | `checkpoint` event, then the commit |
+| **e. checkpoint** | Git commit after an acceptance check that kept the edit | `checkpoint` event, then the commit |
 
 Every run then **reports** (below). A run whose result exists only as JSONL and
 a scrolled-away console summary has not been delivered.

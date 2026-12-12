@@ -481,13 +481,12 @@ CANDIDATE_STATUS = """with ro as (
     -- the change itself.
     lc as (select cr.candidate_id, arg_max(m.run_id, m.started_at) as confirm_run_id
            from ({candidate_run}) cr join ({measurement_counted}) m using (run_id)
-           where cr.role = 'confirm' and m.kind = 'latency' and coalesce(m.status, '') <> 'aborted'
-             and coalesce(m.from_storage, 0) > 0
+           where cr.role = 'confirm' and m.usable_replay and coalesce(m.from_storage, 0) > 0
            group by cr.candidate_id),
     sr as (select lc.candidate_id, arg_max(s.run_id, s.started_at) as run_id
            from lc join ({measurement_counted}) c on c.run_id = lc.confirm_run_id
            join ({measurement_counted}) s on s.workflow_run_id = c.workflow_run_id and s.kind = 'latency'
-             and s.run_id <> c.run_id and coalesce(s.status, '') <> 'aborted' and s.total_ms is not null
+             and s.run_id <> c.run_id and s.usable_replay and s.total_ms is not null
              -- a replay another candidate measured with its tables is not a base; a run's own
              -- baseline replay is, though candidate_run links it to its candidates as `baseline`
              and s.run_id not in (select run_id from ({candidate_run}) where role <> 'baseline')
@@ -833,9 +832,8 @@ def unedited(col: str) -> str:
 def complete(col: str) -> str:
     """A measurement that ran to the end (run.json's `status`). An incomplete
     or aborted run is stored, and its own page shows it, but it never joins a
-    trend: its answers are a part of the set. A row written before the status
-    was stored reads as complete, as run_index reads it."""
-    return f"coalesce(nullif({col}, ''), 'complete') = 'complete'"
+    trend: its answers are a part of the set."""
+    return f"{col} = 'complete'"
 
 
 # A replay that measured something: its stored status is complete (Measure's
@@ -1297,17 +1295,19 @@ LOG_SAMPLES = """select ls.*, coalesce(c.questions, 0) as stored_questions_asked
 # The failed answer and its judge's reason come from the candidate's runs.
 CANDIDATE_EVIDENCE = """select d.*, d.candidate_id || '|' || d.qid as evidence_key, c.question,
       d.role = 'target' as is_target, d.role = 'regression' as regression, d.moved = 'lost' as lost,
-      -- the question by question comparison: fixed (failed every try before,
-      -- passed every try with it, or an unstable target that passed every one
-      -- of at least compare_rules.REGRESSION_TRIES tries with it), regressed (the
-      -- keep rule's regression), unstable (passed some tries and failed
-      -- others, on either side), or same
+      -- the question by question comparison, over passes and fails (a near
+      -- match or judges not sure is a try that is neither): fixed (failed and
+      -- never passed before, passed and never failed with it, or an unstable
+      -- target that passed at least compare_rules.REGRESSION_TRIES tries with
+      -- it and failed none), regressed (the keep rule's regression), unstable
+      -- (passed some tries and failed others, on either side), or same
       case when d.role = 'regression' then 'regressed'
-           when d.base_attempts > 0 and d.candidate_attempts > 0 and d.base_failed = d.base_attempts
-                and d.candidate_failed = 0 then 'fixed'
-           when d.role = 'unstable' and d.candidate_failed = 0 and d.candidate_attempts >= {stable_tries} then 'fixed'
-           when (d.base_failed > 0 and d.base_failed < d.base_attempts)
-                or (d.candidate_failed > 0 and d.candidate_failed < d.candidate_attempts) then 'unstable'
+           when d.base_fails > 0 and d.base_attempts - d.base_failed = 0
+                and d.candidate_fails = 0 and d.candidate_attempts - d.candidate_failed > 0 then 'fixed'
+           when d.role = 'unstable' and d.candidate_fails = 0
+                and d.candidate_attempts - d.candidate_failed >= {stable_tries} then 'fixed'
+           when (d.base_fails > 0 and d.base_attempts - d.base_failed > 0)
+                or (d.candidate_fails > 0 and d.candidate_attempts - d.candidate_failed > 0) then 'unstable'
            else 'same' end as change,
       k.statistic as decision_statistic, k.result as decision_result,
       k.gained as decision_gained, k.lost as decision_lost, k.net as decision_net,
@@ -1320,7 +1320,7 @@ CANDIDATE_EVIDENCE = """select d.*, d.candidate_id || '|' || d.qid as evidence_k
     left join (select cr.candidate_id, a.qid, arg_max(a."key", a.run_id) as failed_answer_key,
                       arg_max(a.judge_reason, a.run_id) as failed_judge_reason
                from ({candidate_run}) cr join ({answer}) a on a.run_id = cr.run_id
-               where cr.role = 'candidate' and a.outcome in ('fail', 'near', 'unsure')
+               where cr.role = 'candidate' and a.outcome = 'fail'
                group by all) f on f.candidate_id = d.candidate_id and f.qid = d.qid"""
 
 # Every number the runs table shows for one workflow run, computed once.

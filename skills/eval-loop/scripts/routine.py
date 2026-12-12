@@ -548,7 +548,7 @@ def main(argv: list[str] | None = None) -> int:
                          "the cases it aimed at")
     ap.add_argument("--max-rejected", type=int, default=loop_rules.ROUTINE_MAX_DROPPED_IN_A_ROW,
                     help="improve mode: stop trying edits after this many in a row were "
-                         "rejected (an undecided edit is not a rejection), and say so. 0 means "
+                         "dropped (an undecided edit is not a drop), and say so. 0 means "
                          "never stop for that")
     ap.add_argument("--label", default=None,
                     help="default: <kind>-<UTC date and time, to the second>. A label "

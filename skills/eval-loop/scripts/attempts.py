@@ -114,7 +114,7 @@ def row(*, what: str, outcome: str, baseline: str, candidates: list[str],
 
 
 def same_edit(rows: list[dict[str, Any]], diff: str | None) -> dict[str, Any] | None:
-    """The newest REJECTED attempt that made this same edit, or None."""
+    """The newest dropped attempt that made this same edit, or None."""
     sha = patch_sha(diff)
     if sha is None:
         return None

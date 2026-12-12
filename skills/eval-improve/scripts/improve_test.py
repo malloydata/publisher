@@ -555,7 +555,7 @@ class WhatTheImproverIsToldAndWhatItsDiffIsCheckedFor(unittest.TestCase):
             targets=["q1"], failed={"no regression": "keep in a"},
             effect={"targets": 1, "targetsFixed": 1, "regressions": ["keep in a"]}, diff=patch)
         r = self.improve("  #(doc) Net sales. Excludes returned lines.", prior=[rejected])
-        self.assertIn("REJECTED", self.prompt)
+        self.assertIn("DROPPED", self.prompt)
         self.assertIn("dropped because: no regression: keep in a", self.prompt)
         self.assertEqual(r["duplicateOf"]["what"], "doc net sales")
 

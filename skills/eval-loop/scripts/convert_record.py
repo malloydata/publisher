@@ -60,7 +60,10 @@ row loses its owner (it follows from its cause). The simulation's why_not
 columns are renamed, and option_query.missed_code is read off the reason's
 prefix; an old reason with no prefix has no code.
 
-Other columns. retrieval_need.scorecard_id is dropped. A step with no
+Other columns. A measurement with no status is complete, as the old reader
+read it. A decision question or pooled Comparison item with no fail counts
+gets every try that did not pass as a fail: old rows cannot tell a near
+match from a fail, so they are read as the old app read them. retrieval_need.scorecard_id is dropped. A step with no
 `command` gets the one the old reader guessed (the step before it has the
 same task). A search hit with no `matched` is matched unless its
 target_index is 0. A simulation Scorecard that named its Candidate in key_id
@@ -207,6 +210,19 @@ def convert_row(table: str, r: dict, ctx: dict) -> dict:
                                                     r["subject"])
     elif table == "option_query":
         r["missed_code"] = r.get("missed_code") or record.miss_code(r.get("missed_because")) or ""
+    elif table == "decision_question":
+        # An old row counted every try that did not pass as failed, and cannot
+        # say which of those were neither: read as fails, as the old app did.
+        for side in ("base", "candidate"):
+            if r.get(f"{side}_fails") in (None, ""):
+                r[f"{side}_fails"] = r.get(f"{side}_failed") or ""
+    elif table == "comparison_item":
+        for side in ("base", "candidate"):
+            if r.get(f"{side}_fails") in (None, "") and r.get(f"{side}_tries") not in (None, ""):
+                r[f"{side}_fails"] = str(int(r[f"{side}_tries"]) - int(r.get(f"{side}_passes") or 0))
+    elif table == "measurement":
+        # The old reader read a measurement with no status as complete.
+        r["status"] = r.get("status") or "complete"
     elif table == "search_hit":
         if r.get("matched") in (None, ""):
             r["matched"] = "false" if str(r.get("target_index")) == "0" else "true"

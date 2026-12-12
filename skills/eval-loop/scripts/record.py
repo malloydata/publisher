@@ -44,12 +44,13 @@ into <out> and prints one JSON line per CSV, to load into storage.
                     verdicts, past 3 candidates, a flagged target) opens with
                     --why, stored on the candidate row
   R decide [--no-auto]
-                    quality: the keep rule, by eval.py accept: kept, rejected,
-                    inconclusive, or more runs needed. When R can serve each
+                    quality: the keep rule, by eval.py accept: kept, dropped
+                    or undecided (with a reason; more_runs asks for reruns).
+                    When R can serve each
                     model ($R_SERVE, or eval.toml's [model] repo) it
                     runs the reruns itself, inside the budget, and decides;
                     with an agent set ($R_AGENT) it repairs each doubted key
-                    and says when a rejected candidate can be reopened
+                    and says when a dropped candidate can be reopened
   R show [--json]   the run as the conductor needs it: scores for each group,
                     each working question's verdicts, the failure clusters,
                     each candidate, and what the keep rule waits for. No
@@ -5366,7 +5367,7 @@ def reopen_candidate(a, st: State) -> int:
     c.pop("plan", None)
     c.pop("repaired_after_decision", None)
     # The next decision is a new round, so it never overwrites the one that
-    # rejected it, and it gets the usual rerun rounds after it.
+    # dropped it, and it gets the usual rerun rounds after it.
     rounds = int(c.get("rounds") or 0) + 1
     c.update(rounds=rounds, max_rounds=rounds + MAX_RERUN_ROUNDS)
     c.setdefault("reopened", []).append({"at": now(), "why": why, "changed": changed})
@@ -5490,7 +5491,7 @@ def candidate_checks(a, st: State, targets: list[str], base_runs: list[str]) -> 
     whichever path made it: (the targets kept, the gates gone past). A target
     in no open finding owned by the model or a package skill is left out, as
     a doubted one is, unless --target-ok keeps it with --why. A leak of a
-    working key or a repeat of a rejected edit needs --why; a leak of a
+    working key or a repeat of a dropped edit needs --why; a leak of a
     held-out key, or a read of one by the candidate's author, cannot be
     passed. The edit is the diff of the model's files from the base as it
     stands: under `eval.py optimize` the edit is made before this runs; in
@@ -8326,7 +8327,7 @@ def parser() -> argparse.ArgumentParser:
     cd.add_argument("--option", default="", help="latency: the simulated option it writes")
     cd.add_argument("--title", default="")
     cd.add_argument("--reopen", default="", metavar="CANDIDATE",
-                    help="quality: open a rejected or inconclusive candidate again, when the keep rule or a "
+                    help="quality: open a dropped or undecided candidate again, when the keep rule or a "
                          "key it was decided on changed since; needs --why. R decide then reuses its runs")
     cd.add_argument("--what", default="")
     cd.add_argument("--base-tree", default=None, help=argparse.SUPPRESS)
