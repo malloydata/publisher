@@ -351,6 +351,51 @@ describe("a host's push of a version's binding record", () => {
    });
 });
 
+describe("a push while a load finishes", () => {
+   it("reaches the copy a load accepted before it is cached", async () => {
+      const { env, loaded, connectionName, handle } = await served();
+      const versions = env.getVersionService()!;
+      versions.cache.evict(PKG, "1.0.0");
+      const creates = spyOn(Package, "create");
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => (release = resolve));
+      let reached = false;
+      const hooks = env as unknown as {
+         rebindServeBindingsFromLocalStore(pkg: Package): Promise<void>;
+      };
+      const original = hooks.rebindServeBindingsFromLocalStore.bind(env);
+      const rebind = spyOn(
+         hooks,
+         "rebindServeBindingsFromLocalStore",
+      ).mockImplementation(async (pkg: Package) => {
+         // The load's last await, after its generation check.
+         reached = true;
+         await gate;
+         return original(pkg);
+      });
+      try {
+         const loading = version(env, "1.0.0");
+         while (!reached) await new Promise((r) => setTimeout(r, 5));
+         await env.pushBindingRecord(
+            PKG,
+            "1.0.0",
+            record(1, connectionName, handle, "refused"),
+            loaded,
+         );
+         release();
+         const now = await loading;
+         expect(creates).toHaveBeenCalledTimes(1);
+         expect(now).not.toBe(loaded);
+         expect(versions.cache.peek(PKG, "1.0.0")).toBe(now);
+         expect(now.refusedInputCount()).toBe(1);
+         expect(env.appliedGenerationOf(PKG, "1.0.0")).toBe(1);
+      } finally {
+         rebind.mockRestore();
+         creates.mockRestore();
+      }
+   });
+});
+
 describe("a binding record on a placement and a manifest bind (I16)", () => {
    /** Publish `location` with `bindingRecord`, as a host's placement does. */
    async function place(

@@ -3638,7 +3638,10 @@ export class Environment {
                // A version published again under this id starts unmarked,
                // with no binding record applied.
                this.hostOwnedVersionKeys.delete(`${packageName}@${versionId}`);
-               this.appliedGenerations.delete(versionInputsKey(packageName, versionId));
+               this.appliedGenerations.delete(
+                  versionInputsKey(packageName, versionId),
+               );
+               this.compiledCopies.delete(versionInputsKey(packageName, versionId));
                this.versionDeletedHook?.(packageName, versionId);
             },
             reclaimOwedBy: async (packageName, versionId) => {
@@ -3745,6 +3748,14 @@ export class Environment {
     * (standalone, the record is recomputed on each load).
     */
    private readonly appliedGenerations = new Map<string, number>();
+   /**
+    * Each version's copy a load compiled and accepted, by
+    * `<package>@<version>`, until a later load replaces it: a record applied
+    * after the load's generation check, while the copy is not yet in the
+    * cache, is applied to it too, so it never serves without the record.
+    * Held weakly, so an evicted copy is not kept.
+    */
+   private readonly compiledCopies = new Map<string, WeakRef<Package>>();
    /** A re-check of each version under way, which a second one joins. */
    private readonly rechecks = new Map<string, Promise<Package>>();
    /** When each version was last re-checked because a query failed at the warehouse. */
@@ -3946,11 +3957,28 @@ export class Environment {
          return;
       }
       const served = this.versionService?.cache.peek(packageName, versionId);
-      const target = served ?? copy;
+      // The copy served, the one a placement is about to serve, and one a
+      // load accepted that has not reached the cache yet.
+      const pending = this.compiledCopies.get(key)?.deref();
+      const targets = [
+         ...new Set(
+            [pending, served, copy].filter(
+               (p): p is Package => p !== undefined,
+            ),
+         ),
+      ];
       const at = new Date();
-      const verdicts = recordVerdicts(record, target?.getInputContract(), at);
-      if (target?.applyRecordedVerdicts(verdicts, at)) {
-         const now = target.getInputVerdicts();
+      const verdicts = recordVerdicts(
+         record,
+         targets[0]?.getInputContract(),
+         at,
+      );
+      let appliedTo: Package | undefined;
+      for (const target of targets) {
+         if (target.applyRecordedVerdicts(verdicts, at)) appliedTo ??= target;
+      }
+      if (appliedTo) {
+         const now = appliedTo.getInputVerdicts();
          if (now) this.lastVerdicts.set(key, now);
       } else if (inputCheckMode() === "enforce") {
          // No copy to set them on: the next load keeps them.
@@ -4581,6 +4609,9 @@ export class Environment {
             );
             if (this.appliedGenerations.get(verdictKey) === startedUnder) {
                loaded = compiled;
+               // From here a record applied before the copy reaches the
+               // cache is applied to it as well (applyBindingRecord).
+               this.compiledCopies.set(verdictKey, new WeakRef(compiled));
                break;
             }
             this.retireConnectionGeneration(
