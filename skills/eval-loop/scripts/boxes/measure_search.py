@@ -33,6 +33,10 @@ def request_for(case: dict[str, Any], scope: dict[str, str]) -> dict[str, Any]:
         target = {"target_type": t["target_type"]}
         if t.get("search_text"):
             target["search_text"] = t["search_text"]
+        # The values the agent named, as it sent them. Publisher takes them on a dimension target
+        # only, and refuses them on any other type.
+        if t["target_type"] == "dimension" and t.get("example_values"):
+            target["example_values"] = list(t["example_values"])
         sent.append(target)
     # A case's own scope replaces the set's: a set built from real requests
     # spans packages, model files and pinned sources.
