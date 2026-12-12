@@ -245,10 +245,10 @@ do steps 1 to 3 below. Instead:
   for it (`concepts.md`, "When something is stuck"). A flip classed `key_wrong`
   is a lead for the same check; diagnose's owner still decides.
 
-**You were started by `improve.py`** (a plain local run). Your prompt names the
-case file. It can hold holdout and test goldens, so open it only once your edit
-is final, and do not change the edit after reading it. Search it for each entity
-on your list: every case whose rubric,
+**You were started by `improve.py`** (a plain local run). Your prompt names a
+case file: the working cases whole, and the holdout and test cases as their
+questions only. Read no other case file, and never the set's own folder. Search
+it for each entity on your list: every case whose rubric,
 `canonicalQuery` or stated value mentions one is in question. Report each as
 `golden_suspect` with the entity and the case. Do not re-derive or repair the
 golden yourself: deriving a golden is the Golden step's job (the eval-import

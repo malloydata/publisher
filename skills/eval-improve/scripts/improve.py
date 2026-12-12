@@ -249,8 +249,10 @@ THE CLUSTER
 THE CASES IN IT
 {cases}
 
-Every case of the set, not only this cluster's, is in {cases_file}. Step 4
-of the skill says when to read it.
+Every case of the set, not only this cluster's, is in {cases_file}: the
+working cases whole, the holdout and test cases as their questions only. It is
+the one case file you may read. Never open the set's own folder. Step 4 of the
+skill says when to read it.
 
 WHAT WAS ALREADY TRIED ON THIS SET
 
@@ -285,9 +287,9 @@ the failure this field exists to prevent.
 WHEN YOU ARE DONE
 
 Give the report block, then emit the JSON object as the LAST thing in your
-reply, with nothing after it. Both shapes, and the golden re-derivation you run
-BEFORE either, are defined in `reference/output-contract.md` of the eval-improve
-skill -- read that file; a shape invented here is dropped.
+reply, with nothing after it. Both shapes, and the golden-suspect list of Step 4
+that comes BEFORE either, are defined in `reference/output-contract.md` of the
+eval-improve skill -- read that file; a shape invented here is dropped.
 
 A reply that ends in prose is a lost result. The edit still happened and the
 receipts -- probes, edit tier, golden-suspect list -- are gone, so the
@@ -524,6 +526,22 @@ def cluster_members(issue: dict[str, Any], cases: dict[str, Any],
     return out
 
 
+def improver_cases(set_dir: pathlib.Path, dest: pathlib.Path) -> pathlib.Path:
+    """The case file the improver is handed: every case of the set, with each
+    holdout and test case cut to what Pin hands an answerer (`pin.item_of`).
+
+    The set's own `cases.jsonl` holds every held-out golden until the set is
+    sealed, so it is never the file named. `dest` is a folder of its own, the
+    only one added to the improver's reach for it."""
+    from boxes.pin import item_of  # Pin's: a case with its key left out
+    dest.mkdir(parents=True, exist_ok=True)
+    out = dest / "cases.jsonl"
+    out.write_text("".join(
+        json.dumps(item_of(c) if ledger.is_held_out(c) else c, ensure_ascii=False) + "\n"
+        for c in ledger.read_cases(set_dir)))
+    return out
+
+
 def improve_cluster(issue: dict[str, Any], cases: dict[str, Any],
                     a: argparse.Namespace, art: pathlib.Path) -> dict[str, Any]:
     cid = issue["issue_id"]
@@ -555,6 +573,7 @@ def improve_cluster(issue: dict[str, Any], cases: dict[str, Any],
     helper.chmod(0o755)
 
     members = cluster_members(issue, cases, a.set_dir, getattr(a, "run", None))
+    case_file = improver_cases(a.set_dir, d / "improver-cases").resolve()
 
     r = spawn_agent(
         IMPROVE_PROMPT.format(
@@ -575,10 +594,11 @@ def improve_cluster(issue: dict[str, Any], cases: dict[str, Any],
             unattended=(UNATTENDED if getattr(a, "unattended", False) else "")
             + STORAGE_RULE.get(getattr(a, "table_storage", None), ""),
             prior=attempts.brief(attempts.relevant(a.prior, issue.get("qids", [])))[:6000],
-            cases_file=(a.set_dir / "cases.jsonl").resolve()),
+            cases_file=case_file),
         skills=["eval-improve", *a.role_skills], skills_root=a.roots,
         model=a.model,
         mcp_url=a.mcp_url, tools=IMPROVE_TOOLS, cwd=a.model_dir,
+        add_dirs=(case_file.parent,),
         turns=a.max_turns, timeout=a.timeout, retries=a.retries,
         save_transcript=d / "improver.jsonl")
     (d / "improver.md").write_text(r.text)

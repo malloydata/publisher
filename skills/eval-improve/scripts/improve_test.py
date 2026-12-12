@@ -485,6 +485,51 @@ class WhatTheImproverIsToldAndWhatItsDiffIsCheckedFor(unittest.TestCase):
             return improve.improve_cluster(issue or {"issue_id": "r:c1", "qids": ["q1"]},
                                            self.cases, a, self.root / "run" / "artifacts")
 
+    def test_the_case_file_it_is_handed_holds_no_held_out_golden(self):
+        # Before: the prompt named the set's own cases.jsonl, which in a set
+        # that was never sealed holds every holdout and test golden.
+        lines = [{"qid": "q1", "split": "dev", "question": "net sales?",
+                  "golden": {"kind": "value", "value": 464861.37, "rubric": "WORKING RUBRIC"}},
+                 {"qid": "h1", "split": "holdout", "question": "Held?", "tags": ["x"],
+                  "golden": {"kind": "value", "value": 731942, "rubric": "SECRET RUBRIC"},
+                  "goldenRevision": 2},
+                 {"qid": "t1", "split": "test", "question": "Test?",
+                  "golden": {"kind": "value", "value": 987654}}]
+        (self.set / "cases.jsonl").write_text("".join(json.dumps(c) + "\n" for c in lines))
+        seen = {}
+
+        def agent(prompt, **kw):
+            path = pathlib.Path(prompt.split("is in ", 1)[1].split()[0].rstrip(".,:"))
+            seen["file"], seen["text"], seen["add_dirs"] = path, path.read_text(), list(kw.get("add_dirs") or ())
+            seen["prompt"] = prompt
+            return types.SimpleNamespace(text="done", json={"edit": "NONE"}, cost_usd=0.1,
+                                         wall_seconds=1, attempts=1, error=None)
+        a = argparse.Namespace(
+            rest_url="http://x", environment="e", package="p", watch_mode=True, server_root=None,
+            model_dir=self.model, set_dir=self.set, role_skills=[], roots=[], model="opus",
+            mcp_url="http://x/mcp", max_turns=5, timeout=5, retries=0, isolate=True, force=False,
+            prior=[], experiment=None, run=None)
+        a.keys, a.golden_queries, a.accepted = improve.golden_keys(self.cases, self.set)
+        with mock.patch.object(improve, "spawn_agent", side_effect=agent), \
+                mock.patch.object(improve, "verify_goldens", return_value={"ran": True, "clean": True}):
+            improve.improve_cluster({"issue_id": "r:c1", "qids": ["q1"]}, self.cases, a,
+                                    self.root / "run" / "artifacts")
+        self.assertNotEqual(seen["file"].resolve(), (self.set / "cases.jsonl").resolve())
+        self.assertEqual(seen["add_dirs"], [seen["file"].parent])
+        got = {c["qid"]: c for c in map(json.loads, seen["text"].splitlines())}
+        self.assertEqual(got["q1"]["golden"]["rubric"], "WORKING RUBRIC")
+        self.assertEqual(got["h1"], {"qid": "h1", "question": "Held?", "split": "holdout", "tags": ["x"]})
+        self.assertEqual(got["t1"], {"qid": "t1", "question": "Test?", "split": "test"})
+        for secret in ("731942", "SECRET RUBRIC", "987654"):
+            self.assertNotIn(secret, seen["text"])
+        self.assertIn("the holdout and test cases as their questions only", seen["prompt"])
+        self.assertIn("Never open the set's own folder", seen["prompt"])
+
+    def test_it_is_told_to_list_suspects_not_to_re_derive(self):
+        self.improve("  #(doc) Net sales.")
+        self.assertNotIn("re-derivation", self.prompt)
+        self.assertIn("the golden-suspect list of Step 4", self.prompt)
+
     def test_an_edit_that_states_the_answer_is_reported(self):
         r = self.improve("  #(doc) Net sales, about 464,861 last year")
         self.assertEqual([(x["qid"], x["kind"]) for x in r["goldenLeak"]], [("q1", "value")])
