@@ -662,6 +662,15 @@ class WhatTheImproverIsToldAndWhatItsDiffIsCheckedFor(unittest.TestCase):
         self.assertIn("(none recorded for this set)", self.prompt)
 
 
+class SuspectLines(unittest.TestCase):
+    def test_a_suspect_is_said_as_a_changed_meaning_not_a_re_derivation(self):
+        # The improver lists suspects (Step 4) and re-derives nothing, so a
+        # line saying it "no longer re-derives" claimed a check nobody ran.
+        src = pathlib.Path(improve.__file__).read_text()
+        self.assertNotIn("no longer re-derives", src)
+        self.assertEqual(src.count("changed; check it\")"), 2)
+
+
 class StorageRule(unittest.TestCase):
     """Where a stored table may live is the case's; which form to write is
     latency-concepts.md's. A warehouse rule that offered `#@ persist`

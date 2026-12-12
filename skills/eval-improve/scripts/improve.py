@@ -927,10 +927,10 @@ def run(argv: list[str] | None, started: dict[str, Any]) -> int:
                 for line in (aud.get("tail") or [])[-6:]:
                     print(f"      {line}")
             for g in (r.get("goldenSuspect") or []):
-                # The stored and re-derived values are a golden's, held-out
-                # ones included: they stay in the cluster's artifacts.
-                print(f"  ! golden_suspect {g.get('qid')} via {g.get('entity')}: no longer "
-                      f"re-derives to its stored value")
+                # The improver lists suspects and re-derives nothing
+                # (eval-improve Step 4), so this names the entity only.
+                print(f"  ! golden_suspect {g.get('qid')}: reads {g.get('entity')}, whose meaning "
+                      f"the edit changed; check it")
             for x in (r.get("goldenLeak") or []):
                 print(f"  ! {leak_said(x)}")
             if r.get("duplicateOf"):
@@ -1012,10 +1012,9 @@ def run(argv: list[str] | None, started: dict[str, Any]) -> int:
                 print(f"    verify_goldens DID NOT RUN ({aud.get('why')}); this "
                       f"cluster is unverified, not clean")
             for x in g:
-                # The stored and re-derived values are a golden's: they stay in
-                # the cluster's artifacts and are never printed.
-                print(f"    {x.get('qid')}: {x.get('entity')} no longer re-derives to its "
-                      f"stored value")
+                # A suspect names an entity, never a golden's value.
+                print(f"    {x.get('qid')}: reads {x.get('entity')}, whose meaning the edit "
+                      f"changed; check it")
         return 2
     if a.isolate and edited:
         print(f"\nEach edit is a patch under {art}/clusters/<issue_id>/"
