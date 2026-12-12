@@ -4,46 +4,37 @@
 
 ## Which run to reach for
 
-Running the whole set for every idea is the slow, expensive habit this section
-replaces. Three sizes of run, from cheapest to most expensive, and a query
-replay beside them for speed:
+From cheapest to dearest:
 
 1. **Retrieval replay** (`eval.py replay`, `reference/retrieval-replay.md`).
-   No answering agent and no judge: each case's `searchTargets` go to
-   `get_context` and the fields that come back are scored. Minutes, almost no
-   cost. Reach for it when diagnosis says the field never came back
-   (`get_context/retrieval` in `skill:eval-diagnose`). A replay says nothing
-   about the answer, so it never accepts an edit on its own.
+   No answerer and no judge: each case's `searchTargets` go to `get_context`
+   and the fields that come back are scored. Use it when diagnosis says a
+   field never came back (`get_context/retrieval` in `skill:eval-diagnose`).
+   It says nothing about the answer, so it never accepts an edit alone.
 2. **Targeted run** on a slice (`--slice <name>` or `--tag <t>` on
-   `run_baseline.py`, `diagnose.py` and `flip_table.py`). Ten to twenty cases
-   that share the failure being fixed, plus a few passing cases with the same
-   tags. Work it like a unit test: watch the targeted cases fail first, make
-   the fix, watch them pass. This is how the acceptance check
-   (`reference/acceptance-check.md`) picks its cases, under its existing rules.
-   Serve the fix as an experiment (`eval.py experiment start <name>`, then
-   `--experiment <name>` on the run) so the main package and its record stay
-   as they are, and `eval.py accept` checks the rules.
-3. **Full run**: the whole set. Nightly, or when a package version is
-   published. It is the record of how that version scored, and the stored
-   baseline a targeted run is compared against (`--baseline record`). Batch
-   several targeted fixes into one full run rather than running the set after
-   each. `eval.py routine --kind quality` is the full run with everything
-   around it: check, verify, run, diagnose, package and history, stopping at
-   the first step that fails. `--kind speed` is the same for a query replay. `reference/team-workflow.md` is the day-to-day
-   version of this section.
+   `run_baseline.py`, `diagnose.py` and `flip_table.py`): ten to twenty cases
+   that share the failure, plus a few passing cases with the same tags. Watch
+   them fail, fix, watch them pass. Serve the fix as an experiment
+   (`eval.py experiment start <name>`, then `--experiment <name>` on the run)
+   so the main package and its record stay as they are, and run
+   `eval.py accept` (`reference/acceptance-check.md`).
+3. **Full run**: the whole set, nightly or when a package version is
+   published. It is the stored baseline a targeted run is compared against
+   (`--baseline record`). Batch several fixes into one full run.
+   `eval.py routine --kind quality` runs check, verify, run, diagnose, package
+   and history, stopping at the first step that fails; `--kind speed` does the
+   same for a query replay. `reference/team-workflow.md` is the day-to-day
+   version.
 
 **Query replay** (`eval.py query-replay --from <run>`,
-`reference/query-performance.md`). No agent and no judge: the queries behind a
-run's passing answers are re-run and timed, and their rows hashed. Reach for it
-to time the model, to accept a materialization edit, and for acceptance step 3
-on any edit (stored queries still run and return the same rows).
+`reference/query-performance.md`) re-runs and times the queries behind a run's
+passing answers and hashes their rows. Use it to time the model, to accept a
+materialization edit, and for acceptance step 3 on any edit.
 
 A slice is a name in the set's `slices.json` (`scripts/slices.py` in
-`skill:eval-answer` lists them). Editing `slices.json` never moves `datasetSha`,
-so it voids no stored run and no calibrated band. A run that used one records
-the qids it resolved to in `run.json` as `slice`.
-
-To compare a targeted run with the same cases of a stored full run:
+`skill:eval-answer` lists them). Editing `slices.json` never moves
+`datasetSha`. A run records the qids its slice resolved to in `run.json` as
+`slice`. To compare a targeted run with the same cases of a full run:
 
 ```bash
 python3 skills/eval-loop/scripts/flip_table.py --a <full-run> --b <targeted-run> \
@@ -52,22 +43,19 @@ python3 skills/eval-loop/scripts/flip_table.py --a <full-run> --b <targeted-run>
 
 Without `--slice`, two runs over different cases are refused.
 
-`eval.py runs --set <set>` lists every run of the set with its kind, package
-version and score. `eval.py versions --set <set>` gives one row per package
-version: whether it is `latest` or archived, its most recent full run, and what
-that run fixed and broke against the previous version's, and under it the
-version's most recent query replay.
+`eval.py runs --set <set>` lists every run with its kind, package version and
+score. `eval.py versions --set <set>` gives one row per package version: latest
+or archived, its latest full run, what it fixed and broke against the previous
+version, and its latest query replay.
 
 ## Running one, concretely
 
-`scripts/run_baseline.py` does steps 3 and 7 and the whole of **Per question**:
-one fresh answerer per case with only the Publisher MCP tools, a contamination
-check, a judge, and a conformant `events.jsonl`.
+`scripts/run_baseline.py` answers each case with a fresh answerer holding only
+the Publisher MCP tools, checks contamination, judges, and writes
+`events.jsonl`.
 
-Every step reads the set's `eval.toml`: the model server's environment,
-package, repo and ports, and the truth server's. Write it once per set, beside
-`set.json`. Relative paths resolve against the file. A set that does not exist
-yet starts at `setting-up-a-set.md`, beside this file.
+Every step reads the set's `eval.toml`, beside `set.json` (relative paths
+resolve against it). A new set starts at `setting-up-a-set.md`.
 
 ```toml
 [model]                  # the Publisher the answerer queries
@@ -83,195 +71,116 @@ port        = 4881
 mcp_port    = 4882
 ```
 
-No script defaults to any particular set's environment or package. A missing
-one stops with the key to add. Runs, built packages and server roots go under
-`~/.malloy-eval/<set>-<hash>/` unless `[paths] workdir` says otherwise, never inside
-the repository: a run holds a `model.malloy` snapshot and a built package is a
-Malloy package, and nested in the package under test either can put that
-package into `loadErrors`. The hash is of the set's path, so two sets with one
-name never share a `runs/`. Each command below is `python3 skills/eval-loop/scripts/eval.py`,
-and any flag the underlying script takes passes through.
+No script defaults an environment or package; a missing one stops with the key
+to add. Runs, built packages and server roots go under
+`~/.malloy-eval/<set>-<hash>/` unless `[paths] workdir` says otherwise, never
+inside the repository (a nested run or built package puts the package under
+test into `loadErrors`). Each command is
+`python3 skills/eval-loop/scripts/eval.py`; any flag the underlying script takes
+passes through.
 
 ```bash
-# 0. every gap in the set at once, before anything starts: missing files, a
-#    case the importer refuses, a truth package the model server would serve,
-#    a table path that resolves to nothing once served, a port already held.
-#    Free, and it starts nothing. Exits 1 until nothing blocks a run.
+# 0. every gap in the set at once (files, refused cases, ports). Free; exits 1 until nothing blocks.
 eval.py check --set <set>
 
-# 1. serve the model under test, and the TRUTH package on a second server the
-#    answerer has no route to. Each runs in its own session, so the shell's
-#    exit cannot take it down, and returns only once it answers a query. The
-#    script writes each server's publisher.config.json from eval.toml, and
-#    refuses a truth server on the model server's ports.
-#    --warm-retrieval also waits for the embedding index to settle and exits 3
-#    if it does not reach `ready`: while the index builds, get_context returns
-#    `retrieval: "indexing"` with no sources, so without the wait the first
-#    cases would record empty answers as retrieval misses. run_baseline.py's
-#    own gate waits too, for as long as `retrieval_progress.embedded` rises,
-#    and fails only after two minutes with no progress. It stops at once on
-#    `retrieval_reason: "no-credential"` (the Publisher has no key) and on a
-#    `lexical` answer with a reason: `credential-withheld` (its credential
-#    file has no key for now) or `vectors-rebuild-failed` (building the
-#    vectors with a new key failed). A `lexical` answer with
-#    `vectors-rebuilding` is waited on, as `indexing` is.
-#    Semantic retrieval needs PUBLISHER_RETRIEVAL_EMBEDDING_API_KEY in the server's environment
-#    (the Publisher does not read OPENAI_API_KEY). The script warns when it is
-#    unset; without it the status is `lexical` with no `reason`, and every
-#    ranking is lexical. A `lexical` with a `reason` is not that: the
-#    server has a provider and the key is the problem. `credential-withheld`
-#    means its credential file holds no key for now. `cooldown` means
-#    building the vectors with a new key failed, and is tried again at
-#    `lastError.retryAt`. A key the provider rejects on a first build shows
-#    as status `error`. The warm-up prints the `reason` and
-#    `lastError.message` in every case.
+# 1. serve the model, and the truth package on a second server the answerer cannot reach.
+#    --warm-retrieval waits for the embedding index and exits 3 if it is not ready.
+#    Readiness and the retrieval reasons (indexing, lexical, no-credential, credential-withheld,
+#    vectors-rebuilding, vectors-rebuild-failed, cooldown) are in reference/pinning-a-run.md.
+#    Semantic retrieval needs PUBLISHER_RETRIEVAL_EMBEDDING_API_KEY in the server's
+#    environment; the Publisher does not read OPENAI_API_KEY.
 eval.py serve model --set <set> --warm-retrieval \
   [--allow-proxy]   # required for a `publisher`-type (proxied) connection
 eval.py serve truth --set <set> [--allow-proxy]
 
-# 2a. audit the set against the package it is about to be scored on. Free, and
-#     it catches the failure that reads as a model regression: an entity id
-#     naming a field this package does not have scores as a retrieval miss on
-#     every run. Pass --model on a platform target too, from a checkout of the
-#     served version, since the harness cannot see the model text there.
-#     Exits 3 when set.json names no truthPackage: the audits ran, no
-#     golden was re-derived, and 0 would have claimed otherwise. With
-#     --definitions <ledger> (verify_definitions.py), a set whose every
-#     value-bearing case rests on validated definitions exits 0 instead:
-#     the composition rule, values not re-derived but their definitions
-#     checked. --model adds the entity-id audit; it greps the model text, so a
-#     column a source exposes implicitly reads as missing.
+# 2a. audit the set against the package it will be scored on. Free. A wrong entity id scores
+#     as a retrieval miss on every run. --model adds the entity-id audit (it greps the model
+#     text; pass it on a platform target too, from a checkout of the served version).
+#     Exits 3 when set.json names no truthPackage. With --definitions <ledger>
+#     (verify_definitions.py), a set whose values all rest on validated definitions exits 0.
 eval.py verify --set <set> [--model <package>]
 
-# 2b. ONLY on a set whose keys are still provisional -- an imported one is,
-#     throughout, by design. Nothing else in this toolchain writes
-#     golden.status, so without this the set scores 0 of 0 forever (run_baseline
-#     warns, and runs). It promotes only what re-derived cleanly
-#     AND carries a second derivation, and prints the reason for every golden
-#     it left alone. `--refresh` is NOT this: it rewrites a drifted value and
-#     never touches a status.
+# 2b. only on a set whose goldens are still provisional: promote what re-derived and has a
+#     second derivation (the eval-import skill's deriving-a-golden.md). `--refresh`
+#     rewrites a drifted value and never changes a status.
 eval.py verify --set <set> --promote
 
-# 2. smoke one case first ($0.13), then the arm. Goldens are re-derived from
-#    the truth server before either starts; a drifted set refuses to run.
-#    [model] repo is the model PACKAGE directory. The run records the commit
-#    of the checkout it sits in as modelGitSha, and decides the -dirty marker
-#    over that package directory only, so an untracked file elsewhere in the
-#    repository does not mark the model dirty. It cannot be inferred:
-#    Publisher serves a copy under publisher_data/, whose surrounding tree is
-#    the server's storage, not the model's history.
+# 2. smoke one case, then the arm. Goldens are re-derived first; a drifted set refuses.
+#    [model] repo is the model PACKAGE directory; its commit is recorded as modelGitSha,
+#    with -dirty decided over that directory only.
 eval.py run --set <set> --label smoke --only <qid> --no-judge
 eval.py run --set <set> --parallel 4
-#    the run names itself <set>-<phase>-<nn> (ecommerce-baseline-01, then -02
-#    for the second arm of the A/A) and prints its directory. Pass --label
-#    only for a run that needs a human name; hand-typed arm names stop being
-#    readable within an afternoon.
+#    the run names itself <set>-<phase>-<nn>; pass --label only when a person needs the name.
 
-# 3. compare two arms, or two runs of one arm. It exits 2 when the arms used
-#    different retrievers, because those flips measure the retriever.
+# 3. compare two arms. Exits 2 when the arms used different retrievers.
 python3 skills/eval-loop/scripts/flip_table.py --a <run a> --b <run b>
 
-# 3a. on an A/A, write the band into the set's calibration record. Nothing
-#     else may quote a band, and a band only covers runs whose pins match.
+# 3a. on an A/A, write the band into the set's calibration record (reference/measurement.md).
 python3 skills/eval-loop/scripts/flip_table.py \
   --a <aa-1 run> --b <aa-2 run> --calibration >> <set>/CALIBRATION.md
 
-# 3b. check the JUDGE, not the model, after any change to the judge skill, a
-#     rubric, or what the judge is shown. It also reports which fixtures are
-#     unpinned and which decision classes nothing covers.
+# 3b. check the judge after any change to the judge skill, a rubric, or what the judge is shown
+#     (reference/checking-the-judge.md).
 python3 skills/eval-loop/scripts/check_judge.py --set <set> --repeat 3
 
-# 4. FIRST: any golden in doubt, from the judge or the set. `jq .doubtedGoldens
-#    <run>/run.json` -- non-empty means settle those through the golden side
-#    door before diagnosing, or you send a modelling agent at a model that is
-#    already right. It probes the server the run recorded.
+# 4. first settle any doubted golden (`jq .doubtedGoldens <run>/run.json`) through
+#    reference/golden-side-door.md, then diagnose. It probes the server the run recorded.
 eval.py diagnose --set <set> --label <label>
-#    (cluster_failures.py gives a free mechanical first look, as
-#     clusters-mechanical.jsonl; it groups by retrieval outcome and is not a
-#     diagnosis)
+#    (cluster_failures.py writes clusters-mechanical.jsonl, a grouping by retrieval
+#     outcome; it is not a diagnosis)
 
 # 5. build the browsable package. Refused until every run has a diagnosis
-#    (--without-diagnosis overrides); a run where everything passed records an
-#    empty one. Pass --run twice for an A/B.
+#    (--without-diagnosis overrides). Pass --run twice for an A/B.
 eval.py package --set <set> --label <label>
 ```
 
 ### What the run prints at the end
 
-Three layers, in this order, and the order is what makes it readable:
-
-1. **RESULTS.** Passed of decided, the near_match/needs_human remainder, cost.
-2. **Alarms, if any.** A golden the judge does not believe, or an answer that
-   used a forbidden field. Both are DATASET problems: acting on them as model
-   failures sends a modelling agent at a model that is already right.
+1. **RESULTS.** One `score` line, the same words `R check` and the history app
+   use ("8 right of 12 asked; 8 of 10 decided (80%); neither: 2 near match, 0
+   unsure"), then cost.
+2. **Alarms.** A golden the judge does not believe, or an answer that used a
+   forbidden field. Both are dataset problems, not model failures.
 3. **COVERAGE & RETRIEVAL.** Which retriever answered, entity recall, and where
-   failures attribute to. Coverage is named here but not computed by the run:
-   it reads the MODEL rather than the answers, asking whether a correct answer
-   is expressible at all, so it is the first question a low score raises and
-   the summary prints the command for it.
-4. **DEEP DIVE.** A run directory is JSONL, which is a record and not a
-   report, so this layer is the two commands that turn it into something you
-   read: `build_run_package.py` (a Malloy model over the run's CSVs,
-   `run_report.malloy` for the aggregate tables, and an in-package HTML app for
-   the case matrix and its per-case drawer), registered on a Publisher that
-   is already running, with no restart. `eval.py package` builds it,
-   registers it on the TRUTH server, and prints both URLs; the package holds
-   the answer key, and that is the server the answerer has no route to. The
-   registration command is also written into the package's README.md, for
-   serving it again later; `--no-register` builds without registering.
+   failures attribute. Coverage is not computed by the run; the summary prints
+   its command.
+4. **DEEP DIVE.** The commands that build the run package
+   (`build_run_package.py`, `templates/eval-run-package/README.md`).
+   `eval.py package` builds it, registers it on the truth server (the package
+   holds the golden) and prints both URLs; `--no-register` builds without
+   registering.
 
-Order of magnitude for planning, **calibrated on ecommerce over local duckdb**:
-a Sonnet arm over a few dozen cases costs single-digit dollars and finishes in
-minutes, at roughly a dime and a handful of turns per case. A proxied warehouse
-is a different regime: a proxied-warehouse set ran at $0.33 per case on Sonnet and
-$0.57–0.71 on Opus, ~100 s per case, driven by warehouse latency and query
-errors -- budget 4x when the data is not local. Budget **five** such arms for a
-defensible claim -- a baseline, two for the A/A, and two post-edit -- plus the
-diagnose and improve agents, which are far cheaper per case but use a larger
-model. Measured per-arm figures for a given set belong in that set's
-`CALIBRATION.md`.
+Cost, for planning: on local DuckDB a Sonnet arm over a few dozen cases costs
+single-digit dollars, about a dime per case. A proxied warehouse runs about
+$0.33 per case on Sonnet and $0.57 to 0.71 on Opus, about 100 s per case:
+budget 4x when the data is not local. A defensible claim takes five arms (a
+baseline, two for the A/A, two after the edit) plus diagnose and improve.
+Record measured figures in the set's `CALIBRATION.md`.
 
-`--rebuild` re-derives the ledger from saved transcripts without calling a model,
-and `--rebuild --rejudge` re-scores existing answers in place. Re-deriving can
-CHANGE an attempt's `final_query` -- a fix to the query capture is exactly such
-a change -- so the re-executed prediction is keyed on the query and is re-run
-whenever the derived query differs from the cached one. That needs the server
-up; without it the judge is told the prediction was not re-executed rather than
-being handed rows from the previous query. Narrowing a rebuild in place
-(`--only`, a slice or tag, `--limit`) names the cases to re-judge: every case
-with a transcript is still re-derived, the others keep their saved verdicts,
-and run.json's status, voided lists and costs still describe the whole run.
-Another stage's events in the ledger, such as eval-diagnose's `issue` events,
-are kept. `--from <run>
---out <new>` does the same into a NEW run directory -- the answers copied, the
-judge fresh, the old verdicts untouched -- which is what a golden repair or a
-rubric change calls for. Use them after a scoring or schema change; re-running
-the answerers would confound the change you are measuring with fresh answerer
-variance.
+`--rebuild` re-derives the ledger from saved transcripts without calling a
+model; `--rebuild --rejudge` re-scores existing answers in place. A re-derived
+`final_query` that differs is re-executed, which needs the server up. Narrowing
+a rebuild (`--only`, a slice or tag, `--limit`) names the cases to re-judge;
+the rest keep their verdicts. Other stages' events and `findings.jsonl` are
+kept. `--from <run> --out <new>` does the same into a new run directory, which
+is what a golden repair or rubric change calls for. Do not re-run the
+answerers for a scoring change.
 
-The scripts import each other by path (`ledger`, `mcp_payload`,
-`score_retrieval` live in `eval-answer/scripts`; the loop scripts insert that
-path). Run them **in place** from the skills checkout; a copy patched elsewhere
-chases `ModuleNotFoundError` three times.
+Run the scripts in place from the skills checkout: they import each other by
+path (`ledger`, `mcp_payload` and `score_retrieval` live in
+`eval-answer/scripts`).
 
-Two failure modes worth pre-empting, because both produce a clean-looking run:
+Before an arm:
 
-- **Pre-approve the tools.** A headless answerer that has to ask permission for
-  `get_context` stalls until the timeout and lands as a harness error.
-- **Check the served revision is the one you edited.** Publisher serves a
-  snapshot copy, so a model fix can be absent from the run that is supposed to
-  measure it. Query the changed measure once before spending an arm on it.
+- **Pre-approve the tools.** A headless answerer that must ask permission for
+  `get_context` stalls until the timeout.
+- **Check the served revision is the one you edited.** Query the changed
+  measure once before spending an arm.
 
 ## Tracing on open-source Publisher
 
-Open-source Publisher has no trace lookup. `PUBLISHER_MCP_TRACE=retrieval`
-is set by `serve.py` and makes Publisher write one "Retrieval trace" line per
-ranked call to its log (stage counts and timings, not the ranked results).
-Nothing reads that line yet: there is no trace store and no trace tool, so
-`traceId` is null on every local attempt. This
-does not block a scored run, because attribution never depended on it:
-`rankedSummary` is copied onto the `tool_call` event at capture, precisely so
-the evidence survives without a store. So do not refuse a local run for want
-of tracing -- an earlier version of this rule did, and it refused every local
-run there has ever been. Refuse one whose `tool_call` events carry no
-`rankedSummary`, which is what attribution actually reads.
+`serve.py` sets `PUBLISHER_MCP_TRACE=retrieval`, which logs one "Retrieval
+trace" line per ranked call. Nothing reads it, so `traceId` is null locally.
+Do not refuse a local run for that: attribution reads `rankedSummary` on the
+`tool_call` event. Refuse a run whose `tool_call` events carry no
+`rankedSummary`.

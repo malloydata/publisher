@@ -114,11 +114,13 @@ when no annotation can help, and then as a separate proposal.
 Each also has settings to choose: how often it rebuilds, and whether it
 rebuilds in full or adds new rows.
 
-**A distinct count or an average cannot go in a rollup.** `count(customer_id)`
-across rows of a rollup double-counts a customer who appears in two groups, so
-the router refuses it, and so does every query that uses it. When most of a
-workload's measures are distinct counts, rollups over the source as written
-answer almost nothing. Try a stored copy first.
+**An average cannot go in a rollup, and a distinct count only with its field
+in the grain.** `count(customer_id)` across rows of a rollup double-counts a
+customer who appears in two groups, so it is stored only when `customer_id`
+is in the grain: then the rollup keeps one row per customer and counts them
+exactly. Outside the grain the load fails (`rollup-not-mergeable`). A grain
+that holds the counted field is often nearly as large as the source, so when
+most of a workload's measures are distinct counts, try a stored copy first.
 
 **Last, a change to the model's shape.** Propose it only when no annotation
 helps, show the user the diff, and get a yes for each one on its own:

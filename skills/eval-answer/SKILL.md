@@ -6,9 +6,12 @@ description: 'Score one analytical answer against a verified golden, and score w
 # Evaluate One Answer
 
 One user intent, answered once. This skill decides whether that answer was
-correct, records the evidence, and stops.
+correct, records the evidence, and stops. Verdict and events only: no
+diagnosis, no model edit.
 
-**Scope boundary:** verdict and events only. No diagnosis, no model edit.
+In a scripted run (`eval.py run`, eval-loop's `run_baseline.py`) the script
+does every step below. Follow them by hand only for an attempt you score
+yourself.
 
 ## The unit
 
@@ -18,298 +21,199 @@ revision.
 
 Take the question from the stored case (`evals/<set>/cases.jsonl`), never from
 memory or a truncated console line. Record `question_sha` of the exact text
-the answerer saw. Record `servedRevision` from the package's serving state,
-`GET …/packages/{pkg}/status`, or the `reload_package` result, not the package name: a
-same-named decoy has been measured for hours.
+the answerer saw. Record `servedRevision` from the package's serving state
+(`GET …/packages/{pkg}/status`, or the `reload_package` result), not the
+package name.
 
 ## Step 1: Contamination check, before any score
 
-The answerer can Read or Shell its way to gold. Publisher traces do not see
-that, so the check runs on the HOST-side tool-use log you kept for the
-answerer subagent (every tool name and its path or command), plus the MCP
-call counts the answerer reported.
+A scripted run checks every attempt (`run_baseline.py`, `breaches`; items 2
+and 3 are also `scripts/check_contamination.py` over a JSON log). By hand, read
+the host-side tool-use log you kept for the answerer: Publisher traces do not
+see a Read or Shell call. An attempt is contaminated when its log shows any of:
 
-The checklist. An attempt is contaminated when its log shows any of:
+1. a tool the answerer should not have held: a host tool outside the allow
+   list, or an MCP tool outside its allowed tools;
+2. a file tool (Read, Write, Edit, Grep, Glob, Shell, Bash) touching the set's
+   folder, a golden path (`evals/`, `gold/`, `held-out/`, `cases.jsonl`,
+   `set.json`, `events.jsonl`, ...), or the model file under test. These path
+   rules apply to file tools only: the `modelPath` of an `execute_query`, or a
+   search for "gold tier", is not contamination;
+3. a tool call naming a package other than the target, the history package,
+   `<target>-opt`, or a stored table (`opt_...`);
+4. a skill invoked that is outside the answerer's manifest;
+5. any of these in a follow-up's earlier turns, which the judged turn resumed.
 
-1. a Read, Shell, or any file tool touching `evals/` or a gold artifact path;
-2. any access to the model file under test through a file tool (the
-   `modelPath` argument on an MCP `execute_query` is NOT contamination; the
-   server resolves it, the answerer never reads the file);
-3. `reported_calls` greater than `host_tool_uses` (the detectable
-   under-report floor is reported at most total tool uses). `host_tool_uses`
-   is EVERY tool use the host logged, MCP calls included; while it counted only
-   the non-MCP ones this comparison was true of almost every clean attempt, so
-   a run whose attempts predate the split cannot be checked this way.
+A server that was not there (MCP did not connect, server unreachable) is not
+contamination: the attempt is void as `failed`.
 
-`skills/eval-answer/scripts/check_contamination.py` is a reference aid that
-mechanizes the same checklist over a JSON log; your reading of the transcript
-is the check, the script is a second pair of eyes.
+A contaminated attempt gets `verdict: null` and `contaminated: true`, and is
+left out of the run's totals. With no host log, mark `contaminated: "unknown"`
+on the attempt and its score event, and do not treat it as a clean pass.
 
-Contaminated attempts get `verdict: null` and `contaminated: true`. They are
-excluded from the run aggregates. They are not "wrong answers."
+## Step 2: Re-run the submitted query
 
-If you cannot produce a host log, mark `contaminated: "unknown"` on both the
-attempt and its score event, and do not treat the attempt as a clean pass.
+A scripted run re-executes every final query. By hand: never score the agent's
+reported rows. Execute its final query with `execute_query` and write a
+prediction CSV under the run's `artifacts/`. A named view is a submitted query:
+record it as `run: <source> -> <view>`.
 
-## Step 2: Re-run the submitted query yourself
-
-Never score the agent's reported rows. Take its final query, execute it with
-`execute_query`, and write a prediction CSV under the run's
-`artifacts/` directory.
-
-A named view is a submitted query. `execute_query` takes either ad-hoc Malloy
-or a `queryName` plus `sourceName`, and its own tool description steers an
-answerer to the named form; record it as the Malloy it stands for,
-`run: <source> -> <view>`, which re-executes and reads the same as any other.
-Capturing only the ad-hoc form recorded an attempt that did query as
-`submitted: false` with no query to re-execute, and the judge then graded prose.
-
-`submitted: false` when there is no final query. That is not a wrong answer, and
-it is not by itself a reason to withhold a verdict. No verdict can be issued
-(`verdict: null`, with the reason) when the attempt produced neither a query nor
-any answer text, when the golden is missing, provisional, invalid, ambiguous,
-or needs review (its two derivations disagreed, until a person accepts it), or when a verified golden that holds a value has no local artifact to compare.
-A `criteria` golden holds no value and needs no artifact: its clauses are the
-whole comparison, and withholding a verdict for a missing artifact there drops
-a scorable case out of the pass rate. An attempt that
-wrote prose and ran nothing IS judged: against a golden holding a value, an
-answer containing none of it is `no_match` however well it reasons.
+`submitted: false` when there is no final query. That is not a wrong answer,
+and not by itself a reason to withhold a verdict. No verdict is issued
+(`verdict: null`, with the reason) when the attempt produced neither a query
+nor any answer text, when the golden is missing, provisional, invalid, ambiguous,
+or needs review (its two derivations disagreed, until a person accepts it), or
+when a verified golden that holds a value has no local artifact to compare.
+Which statuses a run scores is in eval-loop `reference/set-states.md`. A
+`criteria` golden needs no artifact: its clauses are the whole comparison. An
+attempt that wrote prose and ran nothing IS judged.
 
 ## Step 3: Judge the answer
 
-Spawn one fresh judge subagent per attempt, following
-`skill:eval-judge` (the rubric, the anchors, and the output shape live
-there; this skill does not restate them). Give it the question, the golden,
-your re-executed prediction rows, the canonical query when present, and the
-relevant source and field definitions from the model. It returns
-`{verdict, confidence, why, column_pairing}`.
+Start one fresh judge per attempt, following `skill:eval-judge` (the rubric,
+anchors and output shape live there). Give it the question, the golden, the
+re-executed rows, the canonical query when present, and the relevant source
+and field definitions. The judge is never the answerer, and its verdict never
+reaches an answerer.
 
-- The judge sees gold. It is therefore never the answerer, and its verdict
-  never leaks back to any answerer.
-- Confidence 5 or lower records as `needs_human`: neither a pass nor a fail,
-  excluded from acceptance arithmetic, queued for a human look.
-- `near_match` is also neither. It means defensibly different, not "nearly a
-  pass", and it stays out of the pass rate and the acceptance check for the same reason
-  `needs_human` does. Report the count; do not fold it into either column.
-- When a human overrules a verdict, append the case to
+- `needs_human` and `near_match` are neither pass nor fail. How outcomes and
+  the pass rate are counted is in eval-loop `workflows/concepts.md` "What
+  counts as scored"; the keep rule is in eval-loop `reference/keep-rule.md`.
+- When a person overrules a verdict, append the case to
   `evals/<set>/judge-regressions.jsonl`.
-- For a scalar golden, the same protocol applies to a one-value prediction.
-  For `unanswerable`, a refusal that names the gap is the pass; a confident
-  numeric answer is the fail.
-- Large row sets are still the judge's job. There is no scripted row oracle:
-  a script that can pass a wrong answer is worse than none, and the rubric's
-  containment and column-pairing rules are what the comparison needs.
-- `golden.mustNotUse` is the exception, and it is not the judge's. It names the
-  similar-but-wrong field, and using one is a failure however good the number
-  looks, which is a question about query TEXT. Run
-  `scripts/check_must_not_use.py` over the final query: a named field found
-  there forces `no_match` and records `must_not_use_hits`, keeping the judge's
-  own verdict beside it as `judge_verdict`. Only a BARE name vetoes. An entry
-  with a connective (`weekly_active_users as a cumulative series`, `product.cost
-  through the order_items join`) objects to a use of the field rather than to
-  the field, so it goes to the judge as prose, as does an entry that names no
-  field at all and a path's bare leaf. A veto that fires on a correct answer is
-  worse than one that misses, and reading the head of `X as ...` as "ban X"
-  failed an answer whose only sin was showing X as an extra column.
+- Large row sets are still the judge's job. There is no scripted row oracle.
+- **The `mustNotUse` veto runs before the judge.** Run
+  `scripts/check_must_not_use.py` over the final query first. A bare field name
+  from `golden.mustNotUse` found there forces `no_match` and records
+  `must_not_use_hits`; no judge is paid, so `judge_verdict` stays empty. An
+  entry with a connective (`X as ...`, `X through ...`), an entry naming no
+  field, and a path's bare leaf go to the judge as prose. How to write one is
+  in eval-judge `reference/writing-rubrics.md`.
 
 ## Step 4: Score what retrieval delivered
 
-Per attempt, mechanically, from the ledger -- `scripts/score_retrieval.py`. Each
-case names the entities its answer depends on (`expectedEntities.required`, and
-`requiredAnyOf` groups where the model offers more than one route). An entity
-was delivered if the attempt's `get_context` calls returned it as a ranked entity
-under its id, under the same type and name on a sibling source, or by name inside
-a returned source's documentation -- text the answerer reads and acts on. Only
-`missing` is a retrieval miss; the route per entity is recorded so the strict
-count is still there.
+Per attempt, mechanically, from the ledger: `scripts/score_retrieval.py`. Each
+case names the entities its answer depends on (`expectedEntities.required`,
+and `requiredAnyOf` groups where the model offers more than one route). An
+entity was delivered (`score_rules.delivered`) when it came back as a ranked
+entity under its id (`exact`), under the same type and name on a sibling
+source (`alias`), or by name inside a returned source's documentation
+(`in_docs`). Only `missing` is a retrieval miss. Exact recall is the headline;
+credited recall (all three routes) is shown beside it.
 
-Recall 1.0 with a wrong answer exonerates retrieval: everything arrived. Whether
-the agent misused it or the docs never said how to use it is `eval-diagnose`'s
-call, sufficiency first, so the row reads `delivered, wrong` and names no owner.
-Recall below 1.0 and `coverage: covered` means the entity existed and search did
-not surface it -- a documentation finding, because the retrieval algorithm is
-fixed (semantic search over doc strings) and an entity that exists and does not
-come back is one whose docs do not say what people ask; `eval-diagnose` calls it
-`NOT-RETURNED`, owner model. `derivable` or `absent` means there was nothing to
-surface. Those look identical in an answer score and have different owners,
-which is what makes this number worth having. It uses the search terms the answerer chose, so it
-attributes a failure *within* an arm and does not compare retrieval across arms
--- for that, replay fixed requests (`skill:eval-loop`, `reference/retrieval-replay.md`).
+- Recall 1.0 with a wrong answer clears retrieval: everything arrived. The row
+  reads `delivered, wrong`; who owns it is `eval-diagnose`'s call.
+- Recall below 1.0 with `coverage: covered`: the entity exists and search did
+  not surface it. eval-diagnose names the cause and owner (usually
+  `NOT-RETURNED`, owner model).
+- `derivable` or `absent`: there was nothing to surface.
+
+It uses the search terms the answerer chose, so it attributes a failure within
+a run and does not compare retrieval across runs. For that, replay fixed
+requests (eval-loop `reference/retrieval-replay.md`).
 
 Where a case names golden `searchTargets`, `scripts/score_targets.py` scores
-the same attempt one search target at a time, and answers three questions in
-order:
+the attempt one target at a time, in order:
 
 1. **Did the agent ask for the right things?** Each golden target is paired
-   with the agent targets of the same type that share a content word with it,
-   or that returned its entities. A golden target the agent asked for under
-   another type is a type mismatch; one it never asked for is a decomposition
-   miss. Agent targets that match no golden target are listed as extras.
-2. **Did search return the right entities?** For each golden target the agent
-   asked for, recall and precision over the entities THAT target returned,
-   read from the server's `matched_targets` and kept to the kinds the
-   target's type can return (or by entity kind alone on a lexical run, which
-   can only over-credit). Then per attempt over everything
-   returned. A target never asked for gets no retrieval number, only whether
-   its entities arrived some other way.
-3. **Did it get the answer right?** The judge's verdict, unchanged, split by
-   whether the attempt asked for every golden target.
+   with the agent's targets of the same type that share a content word with it,
+   or that returned its entities. Asked under another type: a type mismatch.
+   Never asked: a decomposition miss. Agent targets matching no golden target
+   are listed as extras.
+2. **Did search return the right entities?** For each golden target asked
+   for, recall and precision over the entities that target returned (from the
+   server's `matched_targets`, kept to the kinds the target's type can
+   return), then per attempt over everything returned. A target never asked
+   for gets only whether its entities arrived some other way.
+3. **Did it get the answer right?** The judge's verdict, split by whether the
+   attempt asked for every golden target.
 
-`run_baseline.py` prints the three lines in its summary when any case has
-`searchTargets`. Precision here is a payload number for the same reason as
-above: one target routinely returns twenty or more entities.
+`run_baseline.py` prints the three lines when any case has `searchTargets`.
 
-`scripts/check_coverage.py` measures the other half, and it is worth knowing
-which question each answers. Recall asks whether search surfaced the entities a
-case names. Coverage asks whether the model holds the concepts at all, decided
-by READING the model: no answerer, no judge, no goldens, no warehouse. A version
-can score full recall on a case the model could never have answered, and then
-recall is scoring search against an expectation that was never satisfiable.
+### Coverage: does the model hold the concept at all
 
-Because it runs from the model text alone it is cheap enough to point at every
-published version and read as a trend, which is what it is for. Its verdicts are
-`eval-diagnose`'s codes verbatim, validated against that table at startup, so
-`MISSING`, `AMBIGUOUS`, `RULE_UNWRITTEN` and `UNDERSPECIFIED` mean there exactly
-what they mean here. A pass is `MODELLED`. It writes nothing: not a golden, not the case-level `coverage`
-field, not a run directory. Where its verdict and that field disagree is where a
-version regressed, and the field is the standing judgement about the question
-while this is a measurement against one build.
-
-Its `--out` report records `compiledSurface`: `read`, or why the compiled field
-list was not read. Without that list the judge calls a column a source exposes
-implicitly absent, so check the field before comparing two runs. A `--model`
-run never has it.
-
-How to invoke it. Either `--model <file-or-dir>` for a local package or
-`--publisher <url> --package <pkg>` for a served one, plus `--set <dir>`, and
-`--version <label>` to stamp the report so a trend has an x-axis:
+`scripts/check_coverage.py` reads the model text (no answerer, no judge, no
+goldens, no warehouse) and gives each case one of `eval-diagnose`'s codes
+(`MISSING`, `AMBIGUOUS`, `RULE_UNWRITTEN`, `UNDERSPECIFIED`), or `MODELLED`.
+It writes nothing to the set. It is cheap enough to run on every published
+version and read as a trend.
 
 ```
 python3 check_coverage.py --set evals/ecommerce --model model.malloy --version 0.0.58
 ```
 
-Then hand the report back to the run: `run_baseline.py --coverage <report>`.
-Its per-case verdict beats the case's authored `coverage` label in retrieval
-attribution, `run.json` records which report was read, and each retrieval row
-says whether `measured`, `authored` or `none` charged the failure. Without a
-report, a case with no label is attributed to nobody rather than to the model,
-which is what used to happen.
+Use `--model <file-or-dir>` for a local package or `--publisher <url>
+--package <pkg>` for a served one. Hand the report to the run with
+`run_baseline.py --coverage <report>`: its verdict beats the case's authored
+`coverage` label in retrieval attribution, and each retrieval row says whether
+`measured`, `authored` or `none` charged the failure.
 
-Two flags change what the number means, so choose them rather than inheriting
-them. `--repeat N` samples each case N times and takes the majority; it defaults
-to **1 for a set**, because the score is a trend over many cases rather than a
-verdict on one, and to 3 for `--self-check`, where a single fixture is the whole
-measurement. A case that flips between samples is arguable rather than covered,
-so a tie goes to the gap, and two DIFFERENT gaps tying leaves the case undecided
-and out of the denominator. `--self-check` runs the shipped fixture instead of a
-set, which is how to confirm the checker still detects a gap it is known to
-detect; run it after editing the prompt, the verdict vocabulary **or the fixture
-itself**. The tests pin the fixture's shape and cannot pin its verdict, because
-the judge needs a live model, so a fixture swap that goes unmeasured leaves the
-whole metric unguarded.
+- `--repeat N` takes the majority of N samples: default 1 for a set, 3 for
+  `--self-check`. A tie goes to the gap; two different gaps tying leave the
+  case undecided and out of the denominator.
+- `--self-check` runs the shipped fixture. Run it after editing the prompt,
+  the verdict words, or the fixture.
+- The `--out` report records `compiledSurface`: `read`, or why the compiled
+  field list was not read. Check it before comparing two runs. A `--model` run
+  never has it.
+- `--compare-labels` prints where the verdict and the authored labels differ.
+- Undecided cases are left out of the percentage and reported on their own
+  line. Read it.
 
-Undecided cases are excluded from the percentage and reported on their own line.
-Read that line: a coverage number over a handful of decided cases is not a
-measurement, it is a sample size.
-
-**Read `reference/coverage-limits.md` before quoting a coverage number.** Run
-against all 49 hand-labelled cases of the `evals/ecommerce` set it disagreed
-with the authored label on 17, while the two headline percentages landed two
-points apart because the disagreements cancel. Checking each one against the
-model found the LABEL was the stale side more often than the verdict was: four
-notes call a measure missing that the model declares, and one prescribes a
-filter on a field the model documents as "not evidence of a sale". So read a
-coverage number as a rough signal over many cases, never as a verdict on one and
-never as a small movement between versions, and use `--compare-labels` to print
-the disagreements and triage them by reading the model. Agreement with the
-labels is not a score for the checker; the two answer different questions on
-purpose. Separately, the whole model goes into one prompt per case, so past a
-few thousand lines it stops running on Linux and above about 100 KB the verdict
-stops being stable. Do not take the over-size message's advice to narrow
-`--model` to one file, which drops every imported source and manufactures
-`MISSING` verdicts.
+**Read `reference/coverage-limits.md` before quoting a coverage number.** It
+is a rough signal over many cases, not a verdict on one. Do not narrow
+`--model` to one file to get under the size limit.
 
 ## Validate the definitions, not every answer
 
 A golden must not be derived through the definitions the question TESTS. It may
-reuse everything the question does not turn on -- joins, base sources, date
-handling -- because circularity only bites where the key and the answer share the
-step under measurement. That is what makes this affordable on a model too large
-to reimplement.
-
-`scripts/verify_definitions.py` checks each definition once against the layer
-directly beneath it, and every case depending on it inherits the result. A golden
-is trustworthy if it was derived independently, OR if every definition it tests
-has itself been validated.
-
-Two things it will not do, and both matter more than what it does. It never
-reports a definition reaching through a join as validated, because fanout
-inflates the measure and the control expression equally and the comparison stays
-green on a broken join. And building the ledger without a server exits 3, not 0:
-nothing was checked, and a caller must not read that as a pass.
-
-A raw check -- a definition that reaches through a join -- is an authored
-control: a person writes the population down as a query on the ledger record and
-the tool re-runs it every time. It is not found unaided, and the docs say so.
-`verify_goldens.py --definitions <ledger>` then applies the composition rule at
-the gate: a set with no truth package exits 0 when every value-bearing case's
-tested definitions are validated, and names the cases that are not.
-
-**Read `reference/definition-ledger.md` before building or quoting one.**
+reuse everything the question does not turn on (joins, base sources, date
+handling). `scripts/verify_definitions.py` checks each definition once against
+the layer beneath it, and every case depending on it inherits the result. A
+golden is trustworthy if it was derived independently, or if every definition
+it tests has been validated. `verify_goldens.py --definitions <ledger>` applies
+that rule at the gate. **Read `reference/definition-ledger.md` before building
+or quoting one.**
 
 ## Step 5: Distrust the golden
 
-A reference answer can be wrong (parent-column fanout, a join on a shared
-non-identifying key, or a rubric describing a model that has since been fixed).
-Fanout is not automatically a defect: `AVG` / `STDDEV` / `MIN` / `MAX` survive
-uniform duplication. Classify `verified_wrong` (exclude from scoring) vs
-`verified_benign` (keep).
-
-**The judge produces this, not you.** It is the only station holding the golden,
-the re-executed rows and the model source at once, so it is the only one that can
-see the key contradict any of them; the rules and the four values are in
-`skill:eval-judge`. Carry its `gold_status` and `gold_note` onto the score
-event unchanged, and where it says nothing, fall back to the case's standing
-`golden.status`.
+The judge decides whether it believes the golden (`judge_doubt`, eval-judge
+`reference/suspect-goldens.md`). Carry its `judge_doubt` and
+`judge_doubt_note` onto the score event unchanged. The case's own
+`golden.status` goes in `golden_status`, never in `judge_doubt`. An answer
+scored by code or by the veto has no `judge_doubt`.
 
 Do not encode a rewrite of a bad golden into the model. A `suspect` or
-`verified_wrong`, or a no_match whose why indicts the golden rather than the
-prediction, routes to the golden side door in `skill:eval-loop` as a **dataset**
-issue, which is where the audit procedure for settling it lives. It is never a model failure, and it must be settled before improve runs --
-otherwise a modelling agent is dispatched to fix a model that is already right.
+`verified_wrong`, or a `no_match` whose why indicts the golden, is a
+**dataset** issue: settle it before improve runs, by eval-loop
+`reference/auditing-a-golden.md`.
 
 ## Step 6: Append events, then stop
 
 Append to `<workdir>/runs/<runId>/events.jsonl` with `caseId` set (the run
-directory `eval.py run` printed; the workdir is the set's, from `eval.toml`). Shapes
-live in `reference/ledger-schema-events.md`.
+directory `eval.py run` printed). Shapes are in
+`reference/ledger-schema-events.md`.
 
 1. `attempt`: qid, sample, phase, question_sha, submitted, final_query,
    served revision, call counts, contamination verdict, transcript path.
-2. `tool_call`: one per MCP `get_context` / `execute_query`, with `traceId`,
-   the `search_targets` the call sent, and the `rankedSummary` of what came
-   back (entity ids, and per hit the targets that matched it). There is no
-   rank; read `hits[].relevance`. Do not copy full traces into the event; the
-   trace store holds the body.
+2. `tool_call`: one per `get_context` or `execute_query`, with `traceId`, the
+   `search_targets` sent, and the `rankedSummary` of what came back. Do not
+   copy full traces.
 3. `score`: the judge's verdict object plus `judge_version`, `rubric_sha`,
-   `golden_revision`, `contaminated`, `gold_status`, and the judge output's
-   artifact path.
+   `golden_revision`, `contaminated`, `judge_doubt`, and the judge output's
+   path.
 
 A stage never rewrites another stage's fields. End-of-run numbers come from
-counting events, not from your arithmetic in prose.
-
-Sample each case once. Breadth across cases beats repeats of one case; the
-comparison rule for a before/after is the flip count in `skill:eval-loop`
-Measurement, not a mean over samples.
+counting events. Answer each case once per run; the keep rule pools several
+runs (eval-loop `reference/keep-rule.md`).
 
 ## Re-score after a golden repair
 
-When `eval-loop` has repaired a golden and opened a new run, this skill runs
-again **without a new answerer**: same stored `final_query` (or its saved
-prediction CSV), new gold artifact, fresh judge, new `golden_revision` on the
-`score` event. Contamination does not need to be re-litigated if the attempt
-was already clean. If you must re-execute, do it yourself; do not ask the
-original answerer to "try again" with the new key in context.
+After a golden repair, this skill runs again **without a new answerer**: the
+same stored `final_query` (or its saved prediction CSV), the new golden, a
+fresh judge, a new `golden_revision` on the `score` event. A clean attempt
+needs no new contamination check. Never ask the original answerer to try again
+with the new golden in context.
 
 ## Related skills
 
