@@ -301,6 +301,16 @@ class SearchRetryOptimizeTest(SearchOptimizeBase):
         self.assertNotIn("candidate not opened", self.err)
         self.assertEqual(st["confirmed"], [f"{wf}_c2", f"{wf}_c4"])
 
+    def test_the_conductor_ends_the_search_phase_with_a_finding_open_and_its_reason_is_stored(self):
+        self.edits = [("region", ["q1", "q2"], {})]
+        self.assertEqual(self.optimize(), optimize.EXIT_DONE, self.err)
+        wf = self.state()["workflow"]
+        self.assertIn("the conductor ends the search phase: nothing else", self.err)
+        # R measure's answer check of the kept edit went past the gate with the conductor's reason.
+        row = next(r for r in self.rows("opt_candidate__") if r["candidate_id"] == f"{wf}_c1")
+        self.assertEqual((row["gates"], row["why"]), ("search_open", "nothing else"))
+        self.assertEqual(self.state()["confirmed"], [f"{wf}_c1"])
+
 
 class OptimizeTest(OptimizeBase):
     def test_the_whole_flow_reaches_a_decision_unattended(self):

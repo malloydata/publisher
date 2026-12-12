@@ -1510,6 +1510,36 @@ class SearchFirstTest(Base):
         self.R("begin", "--resume", wf, "--rows", str(self.out), "--target", TARGET)
         self.assertEqual(self.phase()["phase"], "answer")
 
+    def test_the_answer_check_with_search_findings_open_asks_for_a_reason_and_stores_it(self):
+        self.baseline()
+        wf = self.state()["workflow"]
+        self.R("measure", "--search")
+        self.R("candidate", "--targets", "q0,q1,q2", "--title", "good")
+        self.served = "good"
+        self.R("measure", "--search")
+        self.assertEqual(self.phase()["phase"], "search")
+        # The answer check would end the search phase with the city's finding open: it asks why, and names it.
+        paid = len(self.answer_runs())
+        said = self.refused("measure")
+        self.assertIn(f"the answer check of the kept edits ({wf}_c1) ends the search phase, and 1 search "
+                      f"finding(s) search can test are open", said)
+        self.assertIn("not returned", said)
+        self.assertIn('try them first: R candidate aimed at one, edit, R measure --search; or, with a strong reason to go '
+                      'ahead, --why "<the reason>"', said)
+        self.assertEqual(len(self.answer_runs()), paid)
+        self.assertEqual(self.rows("opt_candidate__")[0]["gates"], "")
+        # With a reason it goes on, and the reason is stored on the row of the candidate it confirms.
+        self.assertEqual(self.R("measure", "--why", "the city is not in any table")[0], 0)
+        self.assertIn("going past a gate (the answer check of the kept edits, while search findings were open)",
+                      self.err)
+        self.assertEqual(len(self.answer_runs()), paid + 1)
+        row = self.rows("opt_candidate__")[0]
+        self.assertEqual((row["candidate_id"], row["gates"], row["why"]),
+                         (f"{wf}_c1", "search_open", "the city is not in any table"))
+        self.assertEqual(self.phase()["why"], "the city is not in any table")
+        # Run b of the same check asks nothing.
+        self.assertEqual(self.R("measure")[0], 0)
+
     def test_the_stop_rule_ends_the_search_phase_with_nothing_kept_and_no_answer_check(self):
         from boxes import search_loop
         self.baseline()

@@ -301,7 +301,10 @@ CANDIDATE_GATES = ("no_judge_check", "judge_mixed", "max_tries", "doubted_target
                    # Propose's checks a reason may go past (boxes/propose_rules.check_candidate).
                    "not_actionable", "leaked_golden", "repeated_edit",
                    # A candidate search cannot test while search findings are open (loop_rules.PHASES).
-                   "search_first")
+                   "search_first",
+                   # R measure's answer check of the kept edits while search findings are open: stored
+                   # on the row of the candidate it confirms.
+                   "search_open")
 GATE_WORDS = {"no_judge_check": "no judge check of this set version",
               "judge_mixed": f"more than {JUDGE_MIXED_MAX:.0%} of answers got mixed verdicts in the judge check",
               "max_tries": f"more than {MAX_TRIES} candidates in one workflow run",
@@ -311,6 +314,7 @@ GATE_WORDS = {"no_judge_check": "no judge check of this set version",
               "leaked_golden": "an edit that states a working question's answer",
               "repeated_edit": "an edit that repeats one already dropped",
               "search_first": "an edit search cannot test, before the search phase ended",
+              "search_open": "the answer check of the kept edits, while search findings were open",
               "max_repairs": f"more than {golden_rules.MAX_REPAIRS_PER_RUN} repairs in one workflow run",
               "repeat_repair": "a second repair of the same question in one workflow run"}
 # Reruns (concepts.md, "The keep rule"): each round reruns the asked
@@ -3674,6 +3678,8 @@ def cmd_measure(a) -> int:
                       f"answer run.", f"R measure --search; or, for an edit search cannot test, R reject it and "
                                       f"open it again with --skip-search \"<why>\"")
     p = st.get("pending")
+    if kind == "quality" and role == "candidate" and not oc and not p and confirm_due(st):
+        confirm_gate(a, st, cid)
     served_guards(a, st, p["role"] if p and not a.confirm and role != "candidate" else role)
     if kind == "latency":
         return measure_latency(a, st, role, cand, cid, extra)
@@ -3957,7 +3963,7 @@ def loop_phase(a, st: State) -> dict:
     due = set(confirm_due(st))
     waiting = [c["id"] for _, c in kept_quality(st) if c["id"] in due and c.get("selection") == "search"]
     ended = "; ".join(r.get("why") or "" for r in stored_rows(a, "candidate") if r.get("workflow_run_id") == st.wf
-                      and "search_first" in str(r.get("gates") or "").split(","))
+                      and {"search_first", "search_open"} & set(str(r.get("gates") or "").split(",")))
     if not ended and (st.get("confirm") or (st.get("pending") or {}).get("confirm")):
         ended = "the answer check of the kept edits started"
     phase, why = loop_rules.search_phase(open_loop=bool(acc), next_step=(acc or {}).get("next", ""),
@@ -3999,6 +4005,28 @@ def phase_gate(a, st: State, ph: dict) -> bool:
         return False
     past_gate(a, "search_first", said, fix)
     return True
+
+
+def confirm_gate(a, st: State, cid: str) -> None:
+    """The answer check of the kept edits, started while the search phase
+    is open, ends it with search findings open: refused, or past the
+    search_open gate with a reason, stored on the row of the candidate it
+    confirms, where loop_phase reads it back."""
+    ph = loop_phase(a, st)
+    if ph["phase"] != "search":
+        return
+    said = (f"the answer check of the kept edits ({', '.join(confirm_due(st))}) ends the search phase, and "
+            f"{len(ph['open'])} search finding(s) search can test are open "
+            f"({', '.join(f'{f.id} ({f.cause}: {f.need})' for f in ph['open'][:5])}).")
+    past_gate(a, "search_open", said, "try them first: R candidate aimed at one, edit, R measure --search")
+    path = a.out / f"{table_name('candidate', cid)}.csv"
+    with path.open(newline="") as f:
+        rows = [{k: (v if v != "" else None) for k, v in r.items() if k != "key"} for r in csv.DictReader(f)]
+    for r in rows:
+        gates = [g for g in str(r.get("gates") or "").split(",") if g] + ["search_open"]
+        r.update(gates=",".join(g for g in CANDIDATE_GATES if g in gates),
+                 why=clip("candidate", "why", "; ".join(x for x in (r.get("why"), why_given(a)) if x)))
+    write(a.out, "candidate", cid, rows)
 
 
 def search_refusal(ph: dict) -> tuple[str, str] | None:
@@ -8681,6 +8709,10 @@ def parser() -> argparse.ArgumentParser:
                    help="latency, with --confirm and the candidate's rewritten --workload: the "
                         "queries whose callers the candidate rewrote to run a stored named query or "
                         "view by name, comma-separated. Each must return the baseline's rows")
+    m.add_argument("--why", default="",
+                   help="quality: the reason to start the answer check of the kept edits while search "
+                        "findings are open, which ends the search phase; stored on the row of the candidate "
+                        "it confirms")
     m.add_argument("extra", nargs=argparse.REMAINDER, help="-- then flags passed to eval.py")
 
     c = P("check", "quality: classify flips and test validity of run a and run b")

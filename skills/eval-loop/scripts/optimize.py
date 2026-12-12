@@ -300,7 +300,8 @@ def candidates(run: Run, why_gate: list[str]) -> None:
             phase = "confirm" if ph["waiting"] else "answer"
         if phase == "confirm":
             run.say(f"the search phase ended ({ph['why'] or ended}): the answer check of the kept edits")
-            confirm(run)
+            # The record still says search: the reason the conductor ended it goes past the gate and is stored.
+            confirm(run, ended if ph["phase"] == "search" else "")
             if (run.st().get("confirm") or {}).get("decided") == "dropped":
                 restore_base(run, None, origin_tree)
             diagnose(run)
@@ -395,10 +396,10 @@ def notes(a) -> list[str]:
     return [f.read_text()[:2000] for f in sorted(d.glob("*.md"))] if d.is_dir() else []
 
 
-def confirm(run: Run) -> None:
+def confirm(run: Run, why: str = "") -> None:
     if record.confirm_due(run.st()):
         run.say("confirm check of the kept edits")
-        check(run)
+        check(run, *(["--why", why] if why else []))
         run.R("decide")
 
 
