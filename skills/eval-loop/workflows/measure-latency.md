@@ -38,8 +38,11 @@ before measuring, and say which and why:
   something else. It is not part of `<set>`: pass it with `R measure
   --workload <file>`. A hosted run cannot read it, because the history package is
   not mounted while measuring; there, use the logs.
-- **Synthesized**, when there are no logs and no written workload: the
-  model's named views and queries, each with count 1. Say it is synthetic:
+- **Written for this run**, when there are no logs and no written workload:
+  no command writes one, so write `workload.jsonl` yourself, one of the
+  model's named views or queries a line, each with count 1:
+  `{"qid": "by_category", "count": 1, "query": "run: order_items -> by_category", "modelPath": "storefront.malloy"}`.
+  Pass it with `R measure --workload <file>`. Say it is written, not logged:
   it says nothing about real traffic.
 
 Queries are replayed cold (no result cache), one at a time, 3 times each.

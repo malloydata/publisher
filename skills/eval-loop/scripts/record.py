@@ -4232,9 +4232,15 @@ def measure_latency(a, st: State, role: str, cand: int | None, cid: str, extra: 
         raise Refused("--candidate-package and --candidate-version name where a published candidate is "
                       "served, for its confirm replay.",
                       "R measure --confirm <candidate> --candidate-package <test package>")
+    workload = a.workload or a.set_dir / "workload.jsonl"
+    if not pathlib.Path(workload).is_file():
+        raise Refused(f"there is no workload at {workload}, so a latency replay has no query to time.",
+                      'write it from the logs (workload_from_logs.py, workflows/measure-latency.md "The workload"), '
+                      'or by hand, one query a line: {"qid": "by_category", "count": 1, "query": '
+                      '"run: order_items -> by_category", "modelPath": "storefront.malloy"}; then R measure '
+                      '--workload <file>')
     st["replay_n"] = int(st.get("replay_n", 0)) + 1
     label = latency_label(st.wf, st["replay_n"])
-    workload = a.workload or a.set_dir / "workload.jsonl"
     base = None
     if role == "confirm":
         mine = st.cands().get(str(cand)) if cid.startswith(st.wf + "_c") else None

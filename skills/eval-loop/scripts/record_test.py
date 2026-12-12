@@ -1898,6 +1898,19 @@ class LatencyTest(Base):
         self.assertEqual(self.R("measure", "--workload", str(wl))[0], 0)
         self.assertEqual(len(self.rows("opt_timing__")), 3)
 
+    def test_a_replay_with_no_workload_says_how_to_make_one(self):
+        # Live: R measure printed "no workload file" with no Fix line.
+        (self.set / "workload.jsonl").unlink()
+        self.R("begin", "--task", "measure-latency", "--target", TARGET)
+        msg = self.refused("measure")
+        self.assertIn(f"there is no workload at {self.set / 'workload.jsonl'}, so a latency replay has no query to "
+                      f"time.", msg)
+        self.assertIn("Fix: write it from the logs (workload_from_logs.py, workflows/measure-latency.md \"The "
+                      "workload\"), or by hand, one query a line: {\"qid\": \"by_category\", \"count\": 1, \"query\": "
+                      "\"run: order_items -> by_category\", \"modelPath\": \"storefront.malloy\"}; then R measure "
+                      "--workload <file>", msg)
+        self.assertEqual(self.fake.calls, [])
+
     def test_rewritten_goes_only_with_a_confirm_and_its_workload(self):
         self.R("begin", "--task", "measure-latency", "--target", TARGET)
         with self.assertRaises(record.Refused) as e:

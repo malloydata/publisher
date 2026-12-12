@@ -501,6 +501,21 @@ class IncompleteRecord(unittest.TestCase):
         self.assertIn("1 question(s) name a case or golden row that is not stored", str(e.exception))
         self.assertIn(f"t/q2: case_sha {sha['case', 'q2'][:12]} named by set_member s", str(e.exception))
 
+    def test_building_the_app_says_its_server_must_watch_the_package(self):
+        """Live: a rebuilt app did not show until the truth server was started with --watch-env truth."""
+        d = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, d)
+        write(d, "case", [{"qid": "q1", "revision": 1, "question": "question q1"}])
+        (d / "set").mkdir()
+        (d / "set" / "eval.toml").write_text('[truth]\nenvironment = "truth"\n')
+        (d / "app").mkdir()
+        err = io.StringIO()
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
+            history_model.main(["--csv", str(d), "--package", str(d / "app"), "--new-package", "--set", str(d / "set")])
+        self.assertIn("# the app shows this version only on a server that watches its folder: start it once with "
+                      "eval.py serve truth --set <set> --watch-env truth --reinit (reference/optimizing-locally.md); "
+                      "a server started without --watch-env keeps serving the version it published", err.getvalue())
+
 
 def search_loop_rows(d: pathlib.Path) -> tuple:
     """What the boxes write for one search check: a workload, a subject, a measurement, its scorecard

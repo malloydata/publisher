@@ -46,7 +46,7 @@ import { GLOSSARY, when, clock, day, dur, secs, secsRange, secsChange, pairWords
   servedFromWords, queryShort, timeShares, topShareLine, moreShareLine, isTile, latencyResult, resultLine, savedWords, UNCHANGED_LIVE, unchangedWords, lostWords, liveNow, slowReasons, slowReasonLine, firstSentence, DETAIL_PAGES, crumbText, backText, backFromGlossary,
   workloadCard, replaysCard, optionsCard, tablesCard, queriesCard, slowCard, questionsCard, scoreCard, failuresCard, candidatesCard,
   repairMarks, placeRepairs, TERMS, STORY, QUALITY_LOOP, LATENCY_LOOP, RING_HINT, ringShown,
-  avgText, triesOf, triesWords, firstAndLatest, qualityHeadWords, qualityTriesLine, splitLine, latencyHeadWords, slowestLine, chartTimes, timeTick, qualityPointTip, latencyPointTip, runChange, runTries, qualityScoreLine, measurementScoreLine, measuredOnce, NO_QUALITY,
+  avgText, triesOf, triesWords, firstAndLatest, qualityHeadWords, qualityTriesLine, splitLine, latencyHeadWords, slowestLine, chartTimes, timeTick, qualityPointTip, latencyPointTip, runChange, runTries, qualityScoreLine, measurementScoreLine, measuredOnce, NO_QUALITY, NO_PAIR,
   measurementTitle, voidedWords, hitUnmatched, verdictParts, verdictKey, verdictText, humanWhy, NEAR_MATCH, NEEDS_HUMAN, notRightReason, HOLDOUT_WORDS, issueWords, GAP_WORDS, neededRows, neededHeadline, readableValue, measurementTries, firstMeasurement, latestMeasurement, measurementOfTry, tryPlace, numberWord, workedOutLine, mdBlocks, mdInline, runLead, latencyKeepRule, setRules, rule, plainOf, movedBy, askedSplit, averageOfTries, changeLead, storedWords, plainReason, optionTitle, optionWords, originWords, leftLive } from './words.js'
 import { GUIDES, pickQuestion, missedField, usedAddition, pickSlowQuery, allSameRows, annotationFor, qualitySteps, latencySteps, createGuide, guideChoices, navButton } from './guide.js'
 
@@ -416,7 +416,7 @@ const notMeasured = (m) => (m.queries ? `${m.failed ?? 0} of ${m.queries} querie
 const latencyWords = (m) => (m && m.p50_ms != null ? `typical query ${secs(m.p50_ms)}, slowest 5% ${secs(m.p95_ms)}` : null)
 const NO_REPLAY = 'No replay yet. A measure-latency or improve-latency run times the workload and records one.'
 const NO_CHECK = 'No valid check yet, so there is no quality number. A run’s page says why each of its checks failed.'
-const NO_TRAFFIC = 'No queries people ran are recorded yet. A measure-latency run reads the server’s log and replays its queries.'
+const NO_TRAFFIC = 'No workload is recorded yet. A measure-latency run replays one: the queries the server’s log held, or a workload a person wrote.'
 // The questions as they are now: the ones measured, by split, and how many can be scored.
 function setCounts(qs) {
   const live = qs.filter((q) => q.state === 'selected')
@@ -587,7 +587,7 @@ function qualityTrend(body, rows, cands, edits = []) {
 function pairChart(body, cands, pairRows, replays) {
   const { list, waiting } = latencyPairs(cands, pairRows)
   const alone = unpairedReplays(replays, cands)
-  if (!list.length) put(body, state(waiting ? `${plural(waiting, 'candidate')} tried, and no replay with its tables yet. A pair appears once a candidate’s tables are built and replayed beside the published model.` : NO_REPLAY))
+  if (!list.length) put(body, state(waiting ? `${plural(waiting, 'candidate')} tried, and no replay with its tables yet. A pair appears once a candidate’s tables are built and replayed beside the published model.` : NO_PAIR))
   else {
     // A small table per candidate: the same model before and after its tables, on one server. No bars: a bar
     // scaled within its own row reads longer for a smaller number in another row.
@@ -1172,8 +1172,8 @@ function everyQueryBlock() {
   return block({
     kicker: 'Every query, before and after', span: 12, period: false, allowEmpty: true, reserve: 400, queries: () => [Q.candidates, Q.allPairs, Q.tabled, Q.timingTags],
     what: 'Each workload query’s median in the baseline replay and in the After replay, built and replayed with the newest stored tables. A query a stored table answered is faster; every other query still runs live, and is unchanged.',
-    headline: ([cands, pairs, tabled, tags]) => { const r = resultOf(leadLatency(cands), pairs, tabled, tags); return r ? `${r.stored.length} faster, from a stored table; ${r.live.length} unchanged, still live${r.lost.length ? `; ${r.lost.length} live now, from a stored table before` : ''}.` : NO_REPLAY },
-    draw: ([cands, pairs, tabled, tags], body) => { const r = resultOf(leadLatency(cands), pairs, tabled, tags); put(body, r ? resultParts(r, { openLive: true, first: Infinity }) : state(NO_REPLAY)) },
+    headline: ([cands, pairs, tabled, tags]) => { const r = resultOf(leadLatency(cands), pairs, tabled, tags); return r ? `${r.stored.length} faster, from a stored table; ${r.live.length} unchanged, still live${r.lost.length ? `; ${r.lost.length} live now, from a stored table before` : ''}.` : NO_PAIR },
+    draw: ([cands, pairs, tabled, tags], body) => { const r = resultOf(leadLatency(cands), pairs, tabled, tags); put(body, r ? resultParts(r, { openLive: true, first: Infinity }) : state(NO_PAIR)) },
   })
 }
 // What the newest stored tables left slow: one line a reason, then the queries still over a second.
@@ -1186,7 +1186,7 @@ function leftSlowBlock() {
       const c = leadLatency(cands)
       const r = resultOf(c, pairs, tabled, tags)
       const o = tablesOf(opts, c)
-      if (!r || !o) return put(body, state(NO_REPLAY))
+      if (!r || !o) return put(body, state(NO_PAIR))
       return kitQuery(Q.optionQueries(o.key)).then((rows) => {
         const reasons = slowReasons(liveNow(r), new Map(arr(rows).map((x) => [x.query_id, x.missed_because])))
         if (!reasons.length) return put(body, state('Every query is answered from a stored table.'))
@@ -1202,7 +1202,7 @@ function leftSlowBlock() {
 const latencyWorkloadPage = detailPage('latency-workload', 'The queries people ran, which every replay times, and where their time goes.', () => blocks(
       block({
         kicker: 'What it is measured on', span: 12, period: false, allowEmpty: true, reserve: 160, queries: () => [Q.latestTimings, Q.trafficSources, Q.windows],
-        what: 'The queries people ran, which each replay times: the ones the server’s log held, each with how often it ran. A replay runs each one cold, so no cached result makes it look fast.',
+        what: 'The workload each replay times: the queries the server’s log held, or a workload a person wrote, each with how often it runs. A replay runs each one cold, so no cached result makes it look fast.',
         headline: ([rows]) => workloadLine({ queries: arr(rows).length, runs: total(rows, 'times_run') }) || NO_TRAFFIC,
         draw: ([rows, src, win], body) => {
           if (!arr(rows).length) return put(body, state(NO_TRAFFIC))

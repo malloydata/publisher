@@ -652,7 +652,8 @@ def register(base: str, env: str, out: pathlib.Path) -> str | None:
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--run", action="append", required=True, type=pathlib.Path,
-                    help="run directory with events.jsonl; repeat for an A/B")
+                    help="run directory with events.jsonl; repeat for an A/B. eval.py package takes "
+                         "--label L instead, for <workdir>/runs/L")
     ap.add_argument("--set", dest="set_dir", required=True, type=pathlib.Path)
     ap.add_argument("--out", type=pathlib.Path, default=None,
                     help="default: <workdir>/packages/eval-<run>, outside the "

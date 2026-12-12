@@ -844,7 +844,9 @@ def resolve(a: argparse.Namespace) -> config.Config:
     if a.from_run:
         a.from_run = run_path(runs, a.from_run, "--from")
     elif not a.queries.is_file():
-        raise SystemExit(f"no workload file at {a.queries}")
+        raise SystemExit(f"no workload file at {a.queries}. Fix: write it from the logs (workload_from_logs.py), "
+                         f"or by hand, one query a line: {{\"qid\": ..., \"count\": 1, \"query\": \"run: ...\", "
+                         f"\"modelPath\": ...}}")
     if a.baseline:
         a.baseline = run_path(runs, a.baseline, "--baseline")
     if a.out is None:

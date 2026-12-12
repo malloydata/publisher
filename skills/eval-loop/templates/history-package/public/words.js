@@ -1671,12 +1671,14 @@ export function backFromGlossary(hash) {
 }
 
 // ---- The words on each summary card ----
+/** A latency page with no before-and-after pair: a replay of the model alone may be listed beside it, so never "no replay". */
+export const NO_PAIR = 'No change has been built and replayed yet, so there is no before and after. A replay of the model on its own is on the Replays page.'
 /** Latency › Workload: the workload, and the traffic measured against the traffic it was optimized for. */
 export function workloadCard(queries, runs, optimizedRuns) {
   if (!queries) return { numbers: [], say: 'No replay has timed a workload yet.' }
   const same = optimizedRuns == null || optimizedRuns === runs
   return { numbers: [['Queries', String(queries)], ['Runs a day', String(runs)], ...(optimizedRuns == null ? [] : [['Optimized for', `${optimizedRuns} runs a day`]])],
-    say: same ? 'The queries people ran, from the server’s logs; the tables were chosen for this same traffic.' : `The traffic measured now differs from the ${optimizedRuns} runs a day the tables were chosen for.` }
+    say: same ? 'The workload’s queries and how often each runs a day; the tables were chosen for this same traffic.' : `The traffic measured now differs from the ${optimizedRuns} runs a day the tables were chosen for.` }
 }
 /** Latency › Replays: the first replay and the latest, each with its typical query and slowest 5%: the page's own before and after. */
 export function replaysCard(first, latest) {

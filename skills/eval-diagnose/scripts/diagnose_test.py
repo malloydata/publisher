@@ -752,6 +752,18 @@ class CostCap(unittest.TestCase):
         self.assertEqual(diagnose.default_cap(3), measure_rules.calls_cap(4))
 
 
+class Help(unittest.TestCase):
+    def test_the_help_names_the_label_the_readmes_pass(self):
+        # The storefront tour's README runs `eval.py diagnose --label baseline-01`; --help named only --run.
+        import contextlib
+        import io
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), self.assertRaises(SystemExit):
+            diagnose.main(["--help"])
+        self.assertIn("eval.py diagnose takes --label L instead, for <workdir>/runs/L",
+                      " ".join(out.getvalue().split()))
+
+
 class ModelGaps(unittest.TestCase):
     """A term the judge named in `model_gap` becomes one issue for the model,
     whatever the verdict, with no agent and nothing from the golden."""

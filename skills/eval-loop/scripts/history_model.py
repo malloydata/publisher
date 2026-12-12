@@ -12,8 +12,10 @@ the model goes to <copy>/history.malloy, the template page to <copy>/public/,
 the dollar views over each target's price card to cost.malloy, truth/ gets
 its note, and the copy's
 publisher.json gets the next patch version (a published version never
-changes, so every rebuild is a new one). Leave --target out there: the one
-model reads every target, and the app shows one at a time. The app is one
+changes, so every rebuild is a new one). Leave --target out for a store that
+holds more than one target: the one model reads every target, and the app
+shows one at a time. --target keeps only that target's rows and names it on
+the page (the FeederWatch recording, one target, is built so). The app is one
 page, index.html. With --run, that page names the workflow run it was
 built after, and its Overview leads with a link to that run. It prints the
 version and the page.
@@ -3907,6 +3909,16 @@ def main(argv: list[str]) -> int:
                                new=a.new_package or bool(a.publisher and not published))
         print(f"version {version}")
         print(f"page {page}")
+        env = "<the truth environment>"
+        if a.set_dir:
+            try:
+                import config
+                env = config.load(a.set_dir).get("truth", "environment") or env
+            except (SystemExit, Exception):  # noqa: BLE001 -- the note only names the environment
+                pass
+        print(f"# the app shows this version only on a server that watches its folder: start it once with "
+              f"eval.py serve truth --set <set> --watch-env {env} --reinit (reference/optimizing-locally.md); a "
+              f"server started without --watch-env keeps serving the version it published", file=sys.stderr)
     return 0
 
 

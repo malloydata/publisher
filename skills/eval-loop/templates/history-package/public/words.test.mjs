@@ -995,10 +995,15 @@ test('the glossary goes back where it came from, else to the Overview', () => {
   assert.equal(backFromGlossary('#/glossary'), '#/')
   assert.equal(backFromGlossary(''), '#/')
 })
-test('the Latency cards say two or three numbers and one sentence', () => {
+test('the Latency cards say two or three numbers and one sentence', async () => {
+  // Beside a listed replay, a page with no before-and-after pair says that, never "no replay yet".
+  const { NO_PAIR } = await import('./words.js')
+  assert.equal(NO_PAIR, 'No change has been built and replayed yet, so there is no before and after. A replay of the model on its own is on the Replays page.')
   const w = workloadCard(32, 444, 444)
   assert.deepEqual(w.numbers, [['Queries', '32'], ['Runs a day', '444'], ['Optimized for', '444 runs a day']])
   assert.match(workloadCard(32, 500, 444).say, /differs from the 444 runs a day/)
+  // A workload may be written by hand, so the card never says it came from the server's logs.
+  assert.equal(workloadCard(10, 10).say, 'The workload’s queries and how often each runs a day; the tables were chosen for this same traffic.')
   assert.deepEqual(replaysCard({ p50_ms: 709, p95_ms: 11562 }, { p50_ms: 26, p95_ms: 2020 }).numbers, [['First replay', '709 ms typical, 11.6 s slowest 5%'], ['Latest replay', '26 ms typical, 2.02 s slowest 5%']])
   assert.deepEqual(replaysCard({ p50_ms: 709, p95_ms: 11562 }, null).numbers, [['First replay', '709 ms typical, 11.6 s slowest 5%']])
   const o = optionsCard({ option: 'fastest', p50_before_ms: 709, p50_after_ms: 103.6 }, 21, '709 ms → 26 ms')

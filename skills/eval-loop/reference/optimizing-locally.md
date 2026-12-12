@@ -57,8 +57,8 @@ against the truth package, before `verify_goldens.py --promote` can verify
 it: `skill:eval-import`, `reference/case-format.md`, "A set that arrives with
 keys".
 
-    # 4. the history app, once
-    python3 skills/eval-loop/scripts/history_model.py --target <target> \
+    # 4. the history app, once (no --target: the one model reads every target)
+    python3 skills/eval-loop/scripts/history_model.py \
       --local <work>/optimization/rows --package <work>/optimization \
       --set <set> --new-package
 

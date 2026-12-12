@@ -863,7 +863,8 @@ def both_arms(failed: list[str], passed: list[str], retrieval_only: list[str],
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--run", required=True, type=pathlib.Path)
+    ap.add_argument("--run", required=True, type=pathlib.Path,
+                    help="the run folder; eval.py diagnose takes --label L instead, for <workdir>/runs/L")
     ap.add_argument("--set", dest="set_dir", required=True, type=pathlib.Path)
     ap.add_argument("--model-dir", type=pathlib.Path, default=None,
                     help="the Malloy package under test; the agent's cwd. A "
