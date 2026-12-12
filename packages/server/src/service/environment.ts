@@ -3876,7 +3876,11 @@ export class Environment {
       packageName: string,
       versionId: string,
    ): number | null {
-      return this.appliedGenerations.get(versionInputsKey(packageName, versionId)) ?? null;
+      return (
+         this.appliedGenerations.get(
+            versionInputsKey(packageName, versionId),
+         ) ?? null
+      );
    }
 
    /** A `/status` version entry's `appliedGeneration`, when one is applied. */

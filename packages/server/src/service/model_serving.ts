@@ -130,7 +130,7 @@ import {
    resolveStructRef,
    resolveStructRefSource,
 } from "./governance/ir/prepared_query";
-import { sourceChain } from "./materialization";
+import { sourceChain } from "./materialization/text/source_map";
 import { parseSourceID } from "./source_identity";
 import {
    freshnessOf,
