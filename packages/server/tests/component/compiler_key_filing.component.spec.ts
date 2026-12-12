@@ -10,13 +10,17 @@
  * the run read the built one. Every manifest handed to Malloy is now filed
  * under the compiler key too (`underCompilerKeys`).
  *
- * - A v1 `#@ persist` database source whose address is not its compiler
- *   key: its built table is substituted at compile, and `includeSql` names
- *   it, as the run does.
+ * - A `#@ persist` database source (read as `#(materialize)`) whose
+ *   address is not its compiler key: its built table is substituted at
+ *   compile, and `includeSql` names it, as the run reads it.
  * - A twin pair, two sources of one build placed in two tables
  *   (`name=`), folded apart: one compiler key between them. Each answer
  *   reads its own table; a compile names a table of that build, never the
  *   base table.
+ *
+ * `/compile` receives the same compiler-keyed manifest as the run
+ * (compile_source.ts), so `includeSql` shows the stored table for a built
+ * persisted source.
  */
 
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";

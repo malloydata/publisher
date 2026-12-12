@@ -21,7 +21,6 @@ FROM (
 -- ==== source order_facts
 -- sourceID: order_facts@<pkg>/facts.malloy
 -- connection: duckdb
--- reads: customer_dim@<pkg>/dims.malloy
 -- sourceEntityId: f68477c5c4c6c8217554876309cf1fe3d9adc67f71f024f9e5ccfd74d6ad1bee
 -- compiler key: f68477c5c4c6c8217554876309cf1fe3d9adc67f71f024f9e5ccfd74d6ad1bee (the sourceEntityId)
 -- build SQL:
@@ -42,8 +41,7 @@ FROM (
 
 -- generated files
 
--- ==== <pkg>/dims.malloy (text 1 of 2)
-##! experimental.persistence
+-- ==== <pkg>/dims.malloy
 ##! experimental { persistence }
 import "raw.malloy"
 
@@ -53,23 +51,15 @@ source: customer_dim is customers_raw -> {
 } extend {
   primary_key: id
 }
+
+-- ==== <pkg>/dims.malloy.materialize.malloy
+##! experimental.persistence
+import { customer_dim__mat__base is customer_dim } from 'dims.malloy'
 
 #@ persist name="customer_dim"
-source: customer_dim__persist is customer_dim
-
--- ==== <pkg>/dims.malloy (text 2 of 2)
-##! experimental { persistence }
-import "raw.malloy"
-
-                              
-source: customer_dim is customers_raw -> {
-  select: id, segment, home_region
-} extend {
-  primary_key: id
-}
+source: customer_dim__mat is customer_dim__mat__base
 
 -- ==== <pkg>/facts.malloy
-##! experimental.persistence
 ##! experimental { persistence }
 import "raw.malloy"
 import "dims.malloy"
@@ -81,5 +71,9 @@ source: order_facts is orders_raw -> {
   join_one: c is customer_dim on customer_id = c.id
 }
 
+-- ==== <pkg>/facts.malloy.materialize.malloy
+##! experimental.persistence
+import { order_facts__mat__base is order_facts } from 'facts.malloy'
+
 #@ persist name="order_facts"
-source: order_facts__persist is order_facts
+source: order_facts__mat is order_facts__mat__base

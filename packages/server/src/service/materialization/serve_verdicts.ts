@@ -56,14 +56,17 @@ import { byActionability } from "./domain/source_decline";
 import { previewNativeSchema } from "./stored_column_types";
 import { reachableSourceIDs, SourceMap } from "./text/source_map";
 import { ownLevelNotes, type AnnotationsDef } from "../annotations";
-import { routeOfNote } from "../annotation_reader";
+import { materializeNotes } from "./plan/declaration";
 
-/** Whether a compiled source's own statement carries `#(materialize)`. */
+/** Whether a compiled source's own statement carries `#(materialize)` or its `#@ persist` synonym. */
 function declaresMaterialize(def: unknown): boolean {
    const annotations = (def as { annotations?: AnnotationsDef } | undefined)
       ?.annotations;
-   return ownLevelNotes(annotations).some(
-      (n) => routeOfNote(n.text) === "materialize",
+   return (
+      materializeNotes(
+         (def ?? {}) as { annotations?: unknown },
+         ownLevelNotes(annotations),
+      ).length > 0
    );
 }
 
