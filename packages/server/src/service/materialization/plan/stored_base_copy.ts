@@ -333,9 +333,11 @@ export async function passThroughCopies(
    /** Called when a path is cut short at {@link PASS_THROUGH_DEPTH}. */
    onCutOff: () => void = () => undefined,
 ): Promise<Map<string, { url: string; text: string; reaches: Set<string> }>> {
+   // Each copy with the depth it was made with: a later path with more depth
+   // to spare makes it again, as its first path may have been cut short.
    const out = new Map<
       string,
-      { url: string; text: string; reaches: Set<string> }
+      { url: string; text: string; reaches: Set<string>; left: number }
    >();
    if (through.size === 0) return out;
    // Each file's text and imports, read once; and each file that reached
@@ -375,7 +377,7 @@ export async function passThroughCopies(
       }
       const left = PASS_THROUGH_DEPTH - stack.size;
       const done = out.get(file);
-      if (done) return done.reaches;
+      if (done && done.left >= left) return done.reaches;
       if ((missed.get(file) ?? 0) >= left) return undefined;
       const src = await importsOf(file);
       if (!src) return undefined;
@@ -410,6 +412,7 @@ export async function passThroughCopies(
          url: copies.get(file) ?? copyURL(file, key),
          text,
          reaches,
+         left,
       });
       return reaches;
    };

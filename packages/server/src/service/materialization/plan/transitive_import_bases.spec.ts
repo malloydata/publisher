@@ -230,4 +230,38 @@ describe("the pass-through copies between a model and a #@ persist base's file",
       expect(Math.max(...reads.values())).toBe(1);
       expect(reads.size).toBe(layers * width + 1);
    });
+
+   it("makes a copy again when a later path reaches it with more depth to spare", async () => {
+      // `m` reaches `x` first at the end of a long chain, where `x`'s import
+      // of `y` (and so `a2`) is cut short, then directly: the direct path
+      // copies `x` again, reaching both bases.
+      const p = (f: string) => testFilePath("pkg", f);
+      const long = Array.from(
+         { length: PASS_THROUGH_DEPTH - 2 },
+         (_, i) => `l${i}.malloy`,
+      );
+      const texts = new Map<string, string>([
+         [p("m.malloy"), `import "${long[0]}"\nimport "x.malloy"\n`],
+         [p("x.malloy"), `import "a1.malloy"\nimport "y.malloy"\n`],
+         [p("y.malloy"), `import "a2.malloy"\n`],
+      ]);
+      long.forEach((f, i) =>
+         texts.set(p(f), `import "${long[i + 1] ?? "x.malloy"}"\n`),
+      );
+      const copies = new Map([
+         [p("a1.malloy"), testFileURL("pkg", "a1.copy.malloy")],
+         [p("a2.malloy"), testFileURL("pkg", "a2.copy.malloy")],
+      ]);
+      const out = await passThroughCopies(
+         copies,
+         new Set(copies.keys()),
+         p("m.malloy"),
+         "k",
+         async (url) => texts.get(fileURLToPath(url)),
+         (file, key) => pathToFileURL(`${file}.${key}.copy.malloy`).href,
+      );
+      expect([...(out.get(p("x.malloy"))?.reaches ?? [])].sort()).toEqual(
+         [...copies.values()].sort(),
+      );
+   });
 });
