@@ -4049,21 +4049,24 @@ class RetrievalSplitTest(unittest.TestCase):
         got = {r["qid"]: (r["retrieval_group"], r["recall"])
                for r in self.sql("answer_detail", "qid, retrieval_group, recall", "where run_id = 'r_a'")}
         self.assertEqual(got, {"q1": ("found_right", 1.0), "q2": ("found_wrong", 1.0), "q3": ("missed_right", 0.5),
-                               # A near match is neither, so outside the split, as the pass rate reads it.
-                               "q4": ("not_scored", 0.0), "q5": ("not_checkable", None),
+                               # A near match is neither right nor wrong; whether search delivered does not
+                               # depend on the verdict, so it is in the split, in a neither group.
+                               "q4": ("missed_neither", 0.0), "q5": ("not_checkable", None),
                                "q6": ("not_scored", 1.0), "q7": ("missed_wrong", 0.5), "q8": ("found_right", 1.0),
                                "q9": ("not_checkable", None), "q10": ("not_scored", 1.0)})
-        self.assertEqual(set(history_model.SPLIT) | {"not_checkable", "not_scored"}, {g for g, _ in got.values()})
+        self.assertLessEqual({g for g, _ in got.values()}, set(history_model.SPLIT) | {"not_checkable", "not_scored"})
 
     def test_each_try_counts_its_groups_and_only_the_model_in_use_trends(self):
         rows = {r["run_id"]: r for r in self.sql("retrieval_points", "*")}
         p = rows["r_a"]
-        # q4's near match has a verdict, so it is counted as near, not as not scored (q6 and q10 have none).
-        self.assertEqual([p[k] for k in ("found_right", "found_wrong", "missed_right", "missed_wrong", "not_checkable",
-                                         "near", "unsure", "not_scored", "checked", "found", "scored", "passed")],
-                         [2, 1, 1, 1, 2, 1, 0, 2, 5, 3, 7, 5])
-        self.assertAlmostEqual(p["mean_recall"], 4 / 5)
-        self.assertAlmostEqual(p["found_share"], 0.6)
+        # q4's near match has a verdict, so search counts it (missed, neither), and it is not "not scored" (q6 and
+        # q10 have no verdict).
+        self.assertEqual([p[k] for k in ("found_right", "found_wrong", "found_neither", "missed_right", "missed_wrong",
+                                         "missed_neither", "not_checkable", "near", "unsure", "not_scored", "checked",
+                                         "found", "scored", "passed")],
+                         [2, 1, 0, 1, 1, 1, 2, 1, 0, 2, 6, 3, 7, 5])
+        self.assertAlmostEqual(p["mean_recall"], 4 / 6)
+        self.assertAlmostEqual(p["found_share"], 0.5)
         # The DuckDB CLI writes a boolean as text in JSON.
         flags = lambda r: (r["in_use"], r["is_latest"])  # noqa: E731
         self.assertEqual(flags(p), ("true", "false"))

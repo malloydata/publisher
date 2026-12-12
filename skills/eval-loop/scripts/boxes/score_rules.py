@@ -12,6 +12,7 @@ What is here:
   tally, pass_rate      the totals and the one pass rate.
   score_line            the one line that says them, for R and the app.
   delivered             whether search delivered a field the golden needs.
+  search_group          an answer's search split group: found or missed, by outcome.
   rows_close, same_sha  whether two replays of one query gave the same rows.
   the judging numbers   votes, the confidence floors, the code scorer's limit.
   the check's limits    unscored share, doubted goldens, mixed judge verdicts.
@@ -295,6 +296,52 @@ def best_route(routes: Iterable[str]) -> str:
     """The best route among a group's members (a group of alternatives is one need)."""
     routes = list(routes)
     return next((r for r in CREDITED if r in routes), "missing")
+
+
+# The search split: each answer with a verdict, by whether search delivered
+# everything its golden needs (found) or missed something (missed), and by its
+# outcome. Whether search delivered does not depend on the verdict, so the
+# search totals count every answer in these six groups: a near match and an
+# unsure answer are in the two `neither` groups, never left out. The groups
+# have different owners: `missed_wrong` is a documentation gap the model owner
+# can fix; `found_wrong` is the answerer's construction or reading of what it
+# had; `missed_right` was right without something the golden names.
+SEARCH_SPLIT = {
+    "found_right": "search found everything, answer right",
+    "found_wrong": "search found everything, answer wrong",
+    "found_neither": "search found everything, answer neither right nor wrong",
+    "missed_right": "search missed something, answer right anyway",
+    "missed_wrong": "search missed something, answer wrong",
+    "missed_neither": "search missed something, answer neither right nor wrong",
+}
+# Not one of the six: the golden names nothing in the model, or no search was
+# recorded, so whether search found everything is unknown. Never counted as found.
+NOT_CHECKABLE = "not_checkable"
+# No verdict, or one whose golden the judge says is wrong: outside the split
+# and outside the search totals.
+NOT_SCORED = "not_scored"
+SEARCH_OUTCOME = {"pass": "right", "fail": "wrong", "neither": "neither"}
+
+
+def search_group(recall: float | None, answer_outcome: str | None) -> str:
+    """Which group one answer is in. `recall` is the share of its needs search
+    delivered (None when not checked); `answer_outcome` is pass, fail or
+    neither (`row_outcome`), None for no verdict or one that does not count."""
+    if answer_outcome not in SEARCH_OUTCOME:
+        return NOT_SCORED
+    if recall is None:
+        return NOT_CHECKABLE
+    return ("found_" if recall >= 1.0 else "missed_") + SEARCH_OUTCOME[answer_outcome]
+
+
+def search_group_sql(found: str, answer_outcome: str) -> str:
+    """`search_group` in SQL. `found` is true when search delivered every need,
+    false when it missed one and null when it was not checked; `answer_outcome`
+    is 'pass', 'fail', 'neither' or null."""
+    return (f"case when coalesce({answer_outcome}, '') not in ('pass', 'fail', 'neither') then '{NOT_SCORED}' "
+            f"when {found} is null then '{NOT_CHECKABLE}' "
+            f"else (case when {found} then 'found_' else 'missed_' end) || "
+            f"(case {answer_outcome} when 'pass' then 'right' when 'fail' then 'wrong' else 'neither' end) end")
 
 
 # Coverage values that were MEASURED and found nothing to surface: the authored

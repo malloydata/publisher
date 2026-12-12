@@ -255,6 +255,9 @@ test('what search found leads, in the words of score_retrieval.split_line', () =
     'Search returned 3 of the 3 things the answers to 2 cases needed (100%). It found every one for 2 cases; 1 of those was answered right.')
   assert.ok(searchLine({ found_right: 1, found_wrong: 0, missed_right: 0, missed_wrong: 0, not_checkable: 1, checked: 1, found: 1, entities_needed: 2, entities_found: 2 })
     .endsWith('1 question could not be checked: the right answer names nothing in the model, or a search response was not recorded.'))
+  // A near match whose search missed something is one of the other ones: search does not depend on the verdict.
+  assert.equal(searchLine({ found_right: 1, found_wrong: 0, found_neither: 0, missed_right: 0, missed_wrong: 0, missed_neither: 1, not_checkable: 0, checked: 2, found: 1, entities_needed: 3, entities_found: 2 }, 'case'),
+    'Search returned 2 of the 3 things the answers to 2 cases needed (67%). It found every one for 1 case; 1 of those was answered right. For the other 1 it missed something; 0 of those were right anyway.')
   assert.equal(searchLine({ checked: 0, not_checkable: 1 }), 'Search was not checked: for the 1 question scored, the right answer names nothing in the model or no search response was recorded.')
   assert.equal(searchLine({ checked: 0, not_checkable: 0 }), 'Search was not checked: no answer was scored.')
   assert.equal(searchLine(null), null)
@@ -263,9 +266,10 @@ test('what search found leads, in the words of score_retrieval.split_line', () =
   assert.equal(entitiesFound(1, 1), '1 of 1 thing found')
   assert.equal(entitiesFound(0, 0), null)
 })
-test('every group of the split has words, and the four are score_retrieval.SPLIT', () => {
+test('every group of the split has words, and the six are score_rules.SEARCH_SPLIT', () => {
   assert.ok(!SEARCH_GROUPS.some((g) => /luck/i.test(g.who)))
-  assert.deepEqual(SEARCH_GROUPS.map((g) => g.key), ['found_right', 'found_wrong', 'missed_right', 'missed_wrong'])
+  assert.deepEqual(SEARCH_GROUPS.map((g) => g.key), ['found_right', 'found_wrong', 'found_neither', 'missed_right', 'missed_wrong', 'missed_neither'])
+  assert.equal(SEARCH_WORDS.missed_neither, 'Neither right nor wrong, and search missed something')
   for (const g of SEARCH_GROUPS) assert.match(g.who, /\.$/, g.key)
   for (const k of ['not_checkable', 'not_scored']) assert.ok(SEARCH_WORDS[k], k)
 })
@@ -1144,7 +1148,7 @@ test('a ring shows the pointed step, else the picked one', () => {
   assert.equal(ringShown(3, undefined), 3)
   assert.match(RING_HINT, /^Point at a step, or tap it/)
 })
-// The four answer groups' colours: text at least 4.5:1 on the page and the surface, in both modes (app.css).
+// The six answer groups' colours: text at least 4.5:1 on the page and the surface, in both modes (app.css).
 test('each answer group has its own colour, readable in light and dark', async () => {
   const { readFileSync } = await import('node:fs')
   const css = readFileSync(new URL('app.css', import.meta.url), 'utf8')
@@ -1155,7 +1159,7 @@ test('each answer group has its own colour, readable in light and dark', async (
   // The terminal theme's page and surface (kit/themes.css), light then dark.
   for (const [block, grounds, on] of [[light, ['#fbfbfa', '#ffffff'], '#ffffff'], [dark, ['#0d0d0c', '#191918'], '#111110']]) {
     const colours = SEARCH_GROUPS.map((g) => block.match(new RegExp(`--grp-${g.key}: (#[0-9a-f]{6})`, 'i'))?.[1])
-    assert.equal(new Set(colours).size, 4, 'one colour per group')
+    assert.equal(new Set(colours).size, SEARCH_GROUPS.length, 'one colour per group')
     for (const c of colours) {
       for (const g of grounds) assert.ok(ratio(c, g) >= 4.5, `${c} on ${g}: ${ratio(c, g).toFixed(2)}`)
       assert.ok(ratio(c, on) >= 4.5, `a count in the bar, ${on} on ${c}: ${ratio(c, on).toFixed(2)}`)
@@ -1472,6 +1476,14 @@ test('a measurement is all its tries, and a link to it opens its first try', asy
   assert.equal(tryPlace(measurementOfTry([{ open_run_id: 'x' }], 'x')), null)
   assert.equal(measurementOfTry(rows, 'nope'), null)
   assert.deepEqual(failuresCard('1.5', '0.5', 2).numbers, [['Not right, on average', '1.5'], ['Search missed a field', '0.5']])
+})
+
+test('the answers not right whose search was checked, by whether search missed something', async () => {
+  const { searchNotRightLine } = await import('./words.js')
+  // The tour's latest measurement: one wrong whose search found everything, one near match whose search missed something.
+  const sum = { found_wrong: 1, missed_wrong: 0, found_neither: 0, missed_neither: 1 }
+  assert.equal(searchNotRightLine(sum, 2), '2 answers not right at the latest measurement, over its two tries: 1 where search missed something, 1 where it found everything.')
+  assert.equal(searchNotRightLine({ found_wrong: 1 }, 1), '1 answer not right at the latest measurement: 0 where search missed something, 1 where it found everything.')
 })
 
 test('a kept latency change leads with what got better, then what stayed the same; the keep rule is the loop’s', async () => {

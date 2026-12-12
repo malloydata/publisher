@@ -5202,9 +5202,9 @@ def main(argv: list[str] | None = None) -> int:
             for c in cases]
     rs = summarise(retr)
     funnel = cascade(retr)
-    # The retrieval split, over the pass rate's own reading of each verdict
-    # (a near match is neither), so its counts add up to the `passed` line.
-    split = split_counts((r["recall"], score_rules.row_passed(verdicts.get(r["qid"]) or {}),
+    # The search split (score_rules.search_group): every answer with a
+    # verdict, a near match and an unsure one in their own groups.
+    split = split_counts((r["recall"], score_rules.row_outcome(verdicts.get(r["qid"]) or {}),
                           r.get("n_found"), r.get("n_required"),
                           r.get("n_found_exact"))
                          for r in retr)
@@ -5364,7 +5364,7 @@ def main(argv: list[str] | None = None) -> int:
                       judgeCostCopiedFrom=copied_from if judge_carried else None,
                       judgeCostUsd=round(judge_kept, 4),
                       retrievalMode=mode, retrievalCalls=tally,
-                      # Counts only: score_retrieval.SPLIT's four groups.
+                      # Counts only: score_retrieval.SPLIT's six groups.
                       retrievalSplit=split,
                       # The models get_context reported. `judgeModel` above
                       # is the eval's own judge, so the retrieval judge is

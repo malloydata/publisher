@@ -124,7 +124,8 @@ from boxes.compare_rules import REGRESSION_TRIES as REGRESSION_ATTEMPTS  # noqa:
 from boxes.decide_rules import REASON_WORDS  # noqa: E402
 from boxes.diagnose_rules import FLIP_OWNER as FLIP_OWNER_OF  # noqa: E402
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent.parent / "eval-answer" / "scripts"))
-from score_retrieval import NOT_CHECKABLE, NOT_SCORED, SPLIT  # noqa: E402
+from boxes import score_rules  # noqa: E402
+from boxes.score_rules import NOT_CHECKABLE, NOT_SCORED, SEARCH_SPLIT as SPLIT  # noqa: E402
 from ledger import HELD_OUT_SPLITS  # noqa: E402
 import costmodel  # noqa: E402
 
@@ -944,33 +945,33 @@ ANSWER_DETAIL = """select a.* exclude (outcome), a.outcome as outcome_code, c.qu
                      from ({flip}))
                group by qid, run_id) f on f.qid = a.qid and f.run_id = a.run_id"""
 
-# Each answer's retrieval split (score_retrieval.SPLIT): whether search found
-# everything its golden needs, and whether the answer was right. `retrieval_state`
-# is what record.py stored (`complete`, `short`, `not_checkable`), with
-# `recall`, the share of the needed entities delivered (credited), and
-# `recall_exact` (the field itself only). A golden that names no entity is
-# `not_checkable`, never found. `retrieval_group` is one of the four, or `not_checkable`, or
-# `not_scored` (no outcome, or `none`: outside the split, as it is outside the
-# pass rate). `entities_needed` and `entities_found` count the same needs as
-# `recall` (a group of alternatives is one), for "k of n entities found".
-ANSWER_RETRIEVAL = """select x.*,
-      case when not coalesce({scored}, false) then '{not_scored}'
-           when retrieval_state = 'complete' and outcome = 'pass' then 'found_right'
-           when retrieval_state = 'complete' then 'found_wrong'
-           when retrieval_state = 'short' and outcome = 'pass' then 'missed_right'
-           when retrieval_state = 'short' then 'missed_wrong'
-           else '{not_checkable}' end as retrieval_group
+# Each answer's search split (score_rules.search_group): whether search found
+# everything its golden needs, and whether the answer was right, wrong or
+# neither. `retrieval_state` is what record.py stored (`complete`, `short`,
+# `not_checkable`), with `recall`, the share of the needed entities delivered
+# (credited), and `recall_exact` (the field itself only). A golden that names
+# no entity is `not_checkable`, never found. `retrieval_group` is one of the
+# six, or `not_checkable`, or `not_scored` (no verdict, or `not_counted`:
+# outside the split). `entities_needed` and `entities_found` count the same
+# needs as `recall` (a group of alternatives is one), for "k of n entities found".
+ANSWER_RETRIEVAL = """select x.*, {group} as retrieval_group
     from (select a.*, coalesce(nullif(a.retrieval, ''), '{not_checkable}') as retrieval_state,
             a.retrieval_recall as recall, a.retrieval_recall_exact as recall_exact,
             a.retrieval_needed as entities_needed, a.retrieval_found as entities_found
           from ({answer}) a) x"""
+# The stored answer outcome as search_group reads it: a near match and an
+# unsure answer are neither (score_rules.NEITHER).
+SEARCH_GROUP = score_rules.search_group_sql(
+    "case retrieval_state when 'complete' then true when 'short' then false end",
+    "case when outcome in ('pass', 'fail') then outcome when outcome in ('near', 'unsure') then 'neither' end")
 
-# The retrieval split over time: one row per try (a measurement, or every
+# The search split over time: one row per try (a measurement, or every
 # part of a try measured in parts), with each group's count, `found` (the
-# first two groups), `checked` (all four), the mean recall over the checked
+# three found groups), `checked` (all six), the mean recall over the checked
 # answers, and the pass rate over the same answers the history scores. An
-# answer in no group is a near match (`near`), one the judges were not sure
-# of (`unsure`), or one with no verdict (`not_scored`).
+# answer in no group was not checked (`not_checkable`) or has no verdict
+# (`not_scored`). `near` and `unsure` count the answers that were neither,
+# checked or not.
 # `entity_share` is the headline: entities search found out of the entities
 # the checked answers needed, pooled (`entities_found` / `entities_needed`).
 # `in_use`: a try of a model people use, over the whole set (never the draft
@@ -995,18 +996,13 @@ RETRIEVAL_POINTS = """select p.*, p.found * 1.0 / nullif(p.checked, 0) as found_
             count(*) as answers,
             count(*) filter (where a.outcome = 'pass') as passed,
             count(*) filter (where a.{scored}) as scored,
-            count(*) filter (where a.retrieval_group = 'found_right') as found_right,
-            count(*) filter (where a.retrieval_group = 'found_wrong') as found_wrong,
-            count(*) filter (where a.retrieval_group = 'missed_right') as missed_right,
-            count(*) filter (where a.retrieval_group = 'missed_wrong') as missed_wrong,
+            {group_counts},
             count(*) filter (where a.retrieval_group = '{not_checkable}') as not_checkable,
-            -- neither right nor wrong (score_rules.NEITHER): a verdict, so not `not_scored`
             count(*) filter (where a.outcome = 'near') as near,
             count(*) filter (where a.outcome = 'unsure') as unsure,
-            count(*) filter (where a.retrieval_group = '{not_scored}'
-                               and coalesce(a.outcome, 'none') not in ('near', 'unsure')) as not_scored,
+            count(*) filter (where a.retrieval_group = '{not_scored}') as not_scored,
             count(*) filter (where a.retrieval_group in ({groups})) as checked,
-            count(*) filter (where a.retrieval_group in ('found_right', 'found_wrong')) as found,
+            count(*) filter (where a.retrieval_group like 'found_%') as found,
             avg(a.recall) filter (where a.retrieval_group in ({groups})) as mean_recall,
             coalesce(sum(a.entities_needed) filter (where a.retrieval_group in ({groups})), 0) as entities_needed,
             coalesce(sum(a.entities_found) filter (where a.retrieval_group in ({groups})), 0) as entities_found
@@ -2114,9 +2110,9 @@ source: measurement_splits is {db}.sql(\"\"\"{measurement_splits}\"\"\") extend 
   }}
 }}
 
-// Did search find what each answer needed (score_retrieval.SPLIT), per try:
-// how many answers it found everything for, how many of those were right, and
-// how many it missed something for, right anyway or wrong. Counts only.
+// Did search find what each answer needed (score_rules.SEARCH_SPLIT), per try:
+// how many answers it found everything for, and how many it missed something
+// for, each by right, wrong or neither. Counts only.
 source: retrieval_points is {db}.sql(\"\"\"{retrieval_points}\"\"\") extend {{
   primary_key: point_key
   // Every try of a model people use, oldest first: retrieval over time,
@@ -2126,7 +2122,8 @@ source: retrieval_points is {db}.sql(\"\"\"{retrieval_points}\"\"\") extend {{
   view: trend is {{
     where: in_use = true or full_candidate = true
     select: point_key, target, workflow_run_id, check_n, side, run_id, run_ids, parts, started_at, label, role, candidate_id,
-      base_version, in_use, full_candidate, answers, passed, scored, found_right, found_wrong, missed_right, missed_wrong,
+      base_version, in_use, full_candidate, answers, passed, scored, found_right, found_wrong, found_neither, missed_right,
+      missed_wrong, missed_neither,
       not_checkable, near, unsure, not_scored, checked, found, mean_recall, found_share, entities_needed, entities_found,
       entity_share, pass_rate
     order_by: started_at
@@ -2135,7 +2132,8 @@ source: retrieval_points is {db}.sql(\"\"\"{retrieval_points}\"\"\") extend {{
   // Every try of one workflow run, filtered by workflow_run_id.
   view: in_run is {{
     select: point_key, target, workflow_run_id, check_n, side, run_id, run_ids, parts, started_at, label, role, candidate_id,
-      base_version, in_use, answers, passed, scored, found_right, found_wrong, missed_right, missed_wrong,
+      base_version, in_use, answers, passed, scored, found_right, found_wrong, found_neither, missed_right,
+      missed_wrong, missed_neither,
       not_checkable, near, unsure, not_scored, checked, found, mean_recall, found_share, entities_needed, entities_found,
       entity_share, pass_rate
     order_by: started_at
@@ -2145,7 +2143,8 @@ source: retrieval_points is {db}.sql(\"\"\"{retrieval_points}\"\"\") extend {{
   view: by_target is {{
     where: is_latest = true
     select: point_key, target, workflow_run_id, check_n, side, run_id, run_ids, parts, started_at, label, role, candidate_id,
-      base_version, in_use, answers, passed, scored, found_right, found_wrong, missed_right, missed_wrong,
+      base_version, in_use, answers, passed, scored, found_right, found_wrong, found_neither, missed_right,
+      missed_wrong, missed_neither,
       not_checkable, near, unsure, not_scored, checked, found, mean_recall, found_share, entities_needed, entities_found,
       entity_share, pass_rate
     order_by: target
@@ -3519,12 +3518,12 @@ def sources(batches: dict[str, list[str]], target: str | None = None) -> dict[st
          kind_label=label("'improve_' || kind", KIND_LABEL), candidate_title=CANDIDATE_TITLE,
          token_rise=str(TOKEN_RISE))
     low, high = wilson_sql("passed", "scored")
-    part("answer_retrieval", ANSWER_RETRIEVAL, "answer", not_scored=NOT_SCORED,
-         not_checkable=NOT_CHECKABLE)
+    part("answer_retrieval", ANSWER_RETRIEVAL, "answer", group=SEARCH_GROUP, not_checkable=NOT_CHECKABLE)
     part("answer_detail", ANSWER_DETAIL, "answer_retrieval case flip measurement_labelled",
          cause_label=label("f.cause", FLIP_LABEL), flip_owner=label("f.cause", FLIP_OWNER_OF))
     part("retrieval_points", RETRIEVAL_POINTS, "measurement_labelled answer_retrieval candidate_status",
          not_scored=NOT_SCORED, not_checkable=NOT_CHECKABLE, groups=", ".join(f"'{g}'" for g in SPLIT),
+         group_counts=",\n            ".join(f"count(*) filter (where a.retrieval_group = '{g}') as {g}" for g in SPLIT),
          in_use_m=in_use("m"))
     part("check_labelled", CHECK_LABELLED, "check measurement_labelled",
          test_words=words_sql("k.failed_test", TEST_LABEL))

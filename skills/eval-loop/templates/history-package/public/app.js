@@ -39,7 +39,7 @@
 import { dataApp, block as kitBlock, dataTable, pageHead, blocks, h as kitH, query as kitQuery, S, C, store } from './kit/kit.js'
 import { GLOSSARY, when, clock, day, dur, secs, secsRange, secsChange, pairWords, CALL_ROLE, passedOver, MISS_REASON, SEARCH_MODE, targetLine, listedOf, count, bytes, tokenWords, pct, of, range, outcomeText, plural, effectText, effectWithTokens, tokenChangeText, answerKey, changeLine, errorText, sourceWords,
   queryLine, parse, notScored, delta, isTrue, selectionText, recentLine, METRIC_WORDS, MIN_HEADLINE, qualityHeadline, requestSummary, runOutcome, stoppedEarly, droppedWhy, keptWhy, TRIGGER_WORDS, droppedAnswers, droppedSlower, reasonWords, resultWords,
-  groupTries, tryWords, wasCut, withoutMoney, searchHead, entitiesFound, SEARCH_GROUPS, SEARCH_WORDS, gateWords, trafficLine, qualityNow, latencyNow, markWords, PLANTED_MARK, overviewQualityLine, overviewLatencyLine, qualityPointWhat, qualityPointCounts, measuredOnQuality, missRows, tableAnnotations, builtTableWords, caveatHead, isScored, repairedLine, showInTable, leadChange, refusedShort, keptAfter, keptQualityLine, keptLatencyLine, KEPT_STATUSES, marksOn, qualityRules, latencyRules, workloadLine, cadenceWords,
+  groupTries, tryWords, wasCut, withoutMoney, searchHead, searchNotRightLine, entitiesFound, SEARCH_GROUPS, SEARCH_WORDS, gateWords, trafficLine, qualityNow, latencyNow, markWords, PLANTED_MARK, overviewQualityLine, overviewLatencyLine, qualityPointWhat, qualityPointCounts, measuredOnQuality, missRows, tableAnnotations, builtTableWords, caveatHead, isScored, repairedLine, showInTable, leadChange, refusedShort, keptAfter, keptQualityLine, keptLatencyLine, KEPT_STATUSES, marksOn, qualityRules, latencyRules, workloadLine, cadenceWords,
   bytesKnown, noBytesNote, SOME_BYTES_NOTE, bytesCell, baselineLine, refusalLines, diffFiles, editCount, editCut, shortCommit, webUrl, partRunIds, undoneTitle, plantedTitle,
   aimedAtLine, repeatedRound, latencyPairs, unpairedReplays, entityName,
   searchModeLine, lexicalWarning, auditWords, OWNER, noWorkingWords, fasterBy, timesShown, sameShown, notKeptSentence, BEFORE_LINE, recordingLine,
@@ -444,12 +444,12 @@ function qualityWords(H) {
   return NO_CHECK
 }
 // ---- What search found ----
-// Each scored answer is in one of four groups (score_retrieval.SPLIT, history_model.py RETRIEVAL_POINTS): whether
-// search returned everything its golden names, and whether it was right.
+// Each answer with a verdict is in one of six groups (score_rules.SEARCH_SPLIT, history_model.py RETRIEVAL_POINTS):
+// whether search returned everything its golden names, and whether it was right, wrong or neither.
 const ANSWERS = 'Every answer'
 const NEEDED = 'What search missed most'
 const SEARCH_KICKER = 'Why answers failed'
-const SEARCH_WHAT = 'Each answer’s key names what the question needs from the model: sources, fields and views. Search found everything means the search tool returned all of them to the agent. The four groups point at who fixes a failure. Wrong although search found everything: the agent built or read the answer wrong. Wrong and search missed something: the model’s docs did not let search find it, which the model owner can fix. A golden that names nothing in the model cannot be checked, and is never counted as found.'
+const SEARCH_WHAT = 'Each answer’s key names what the question needs from the model: sources, fields and views. Search found everything means the search tool returned all of them to the agent, whatever the verdict. The groups point at who fixes a failure. Wrong although search found everything: the agent built or read the answer wrong. Wrong and search missed something: the model’s docs did not let search find it, which the model owner can fix. A golden that names nothing in the model cannot be checked, and is never counted as found.'
 // A link's click that scrolls to a block. On the page the block is on, the link only scrolls: following it would
 // draw the page again from its top. From another page the link opens it, and the block is scrolled to once drawn.
 // A block below the fold loads only once it is in view, so it is scrolled to again until it has drawn. Gives up after
@@ -472,26 +472,19 @@ function groupBar(rows) {
   return h('div', { class: 'grp-bar', role: 'img', 'aria-label': rows.map((r) => `${r.label}: ${r.n}`).join('; ') },
     rows.filter((r) => r.n).map((r) => h('span', { class: `grp-bar__part grp--${r.key}`, style: { flexGrow: r.n }, title: `${r.label}: ${r.n}`, text: String(r.n) })))
 }
-/** One try's answers in the four groups, with who fixes each, then a way into the two that need work. */
+/** One try's answers in the six groups, with who fixes each, then a way into the ones that need work. */
 function searchFigure(p) {
+  const missedMost = () => h('a', { href: store.linkTo('quality-failures'), text: 'What search missed most', onclick: (ev) => { picked.set(NEEDED, 'all'); showBlock(NEEDED, ev) } })
   const into = { found_wrong: () => h('a', { href: store.linkTo('measurement', p.run_id), text: p.parts > 1 ? 'Open these answers (its first part)' : 'Open these answers', onclick: () => picked.set(ANSWERS, 'wrong') }),
-    missed_wrong: () => h('a', { href: store.linkTo('quality-failures'), text: 'What search missed most', onclick: (ev) => { picked.set(NEEDED, 'all'); showBlock(NEEDED, ev) } }) }
+    missed_wrong: missedMost, missed_neither: missedMost }
   const rows = SEARCH_GROUPS.map((g) => ({ ...g, n: p[g.key] ?? 0 }))
   return h('div', {}, groupBar(rows), groupLegend(),
     plainTable(rows, [{ label: 'Answers', cell: (r) => groupChip(r.key, r.label) }, { label: 'How many', cell: (r) => String(r.n), num: true }, { label: 'Who fixes it', cell: (r) => r.who },
       { label: 'Look', optional: true, cell: (r) => (r.n && into[r.key] ? into[r.key]() : '') }]),
     p.not_checkable ? h('p', { class: 'missing', text: `${plural(p.not_checkable, 'answer')} could not be checked: the golden names nothing in the model, or the search was not recorded.` }) : null,
-    neitherSaid(p) ? h('p', { class: 'missing', text: neitherSaid(p) }) : null,
     p.not_scored ? h('p', { class: 'missing', text: `${plural(p.not_scored, 'answer')} had no verdict, so ${p.not_scored === 1 ? 'it is' : 'they are'} in no group.` }) : null)
 }
 
-// A near match and an answer the judges were not sure of have a verdict: neither right nor wrong, so in no group.
-const neitherSaid = (p) => {
-  const near = Number(p.near) || 0, unsure = Number(p.unsure) || 0
-  if (!near && !unsure) return null
-  const said = [near ? plural(near, 'near match', 'near matches') : '', unsure ? `${unsure} the judges were not sure of` : ''].filter(Boolean).join(' and ')
-  return `${said}: neither right nor wrong, so ${near + unsure === 1 ? 'it is' : 'they are'} in no group.`
-}
 /** A run's first measurement of a model people use, before any change it tried; else its first. */
 const runFirstPoint = (rows) => arr(rows).filter((r) => isTrue(r.in_use))[0] || arr(rows)[0]
 const searchFrom = (p) => h('p', { class: 'asked' }, 'From ', link('measurement', p.run_id, measurementName(p.run_id)), p.parts > 1 ? `, measured in ${p.parts} parts` : '', '.')
@@ -1073,7 +1066,7 @@ const qualityFailuresPage = detailPage('quality-failures', 'Why the latest measu
         kicker: SEARCH_KICKER, span: 12, period: false, allowEmpty: true, reserve: 260, queries: () => [Q.search, Q.candidates, Q.qualityHistory],
         what: SEARCH_WHAT,
         // The same measurement as the list above: the latest of the model people use, all its tries added up.
-        headline: ([rows, cands, qh]) => { const L = latestTries(rows, cands, qh); if (!L) return NO_QUALITY; const p = L.sum; return `${plural((p.found_wrong ?? 0) + (p.missed_wrong ?? 0), 'answer')} wrong at the latest measurement${L.points.length > 1 ? `, over its ${numberWord(L.points.length)} tries` : ''}: ${p.missed_wrong ?? 0} where search missed something, ${p.found_wrong ?? 0} where it found everything.` },
+        headline: ([rows, cands, qh]) => { const L = latestTries(rows, cands, qh); return L ? searchNotRightLine(L.sum, L.points.length) : NO_QUALITY },
         draw: ([rows, cands, qh], body) => { const L = latestTries(rows, cands, qh); if (!L) return put(body, state(NO_QUALITY)); put(body, searchFrom(L.points[0]), searchFigure(L.sum)) },
       }),
       tableBlock({

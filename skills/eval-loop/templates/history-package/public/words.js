@@ -525,16 +525,19 @@ export function notScored(q, latest) {
   return { why: disagreed ? 'the two ways of deriving its answer disagreed, so no golden was trusted' : 'nobody has checked its golden (it is provisional)', todo: 'A provisional golden is scored only once a new revision of it is derived and verified. No workflow does that yet for a question already in the set: ask for it to be derived again, or retire the question with the review-set workflow (R review --retire) so runs stop listing it.' }
 }
 
-// ---- Did search find what each answer needed (score_retrieval.SPLIT) ----
+// ---- Did search find what each answer needed (score_rules.SEARCH_SPLIT) ----
 /**
- * The four groups of scored answers, in the order a person reads them, with who acts on each. The history model
- * names each answer's group (`retrieval_group`); these are its words.
+ * The six groups of answers with a verdict, in the order a person reads them, with who acts on each. Whether search
+ * found what an answer needed does not depend on its verdict, so a near match and an unsure answer have groups too.
+ * The history model names each answer's group (`retrieval_group`); these are its words.
  */
 export const SEARCH_GROUPS = [
   { key: 'found_right', label: 'Right, and search found everything it needed', who: 'Nothing to fix.' },
   { key: 'found_wrong', label: 'Wrong, though search found everything it needed', who: 'The agent had the data and built or read the answer wrong.' },
+  { key: 'found_neither', label: 'Neither right nor wrong, and search found everything it needed', who: 'A person reads the answer beside the golden: the judges called it close, or were not sure.' },
   { key: 'missed_right', label: 'Right, though search missed something', who: 'The agent found the data another way, or the golden names more than the answer needs.' },
   { key: 'missed_wrong', label: 'Wrong, and search missed something', who: 'The model’s docs did not let search find what the question needs. The model owner can fix this.' },
+  { key: 'missed_neither', label: 'Neither right nor wrong, and search missed something', who: 'The model’s docs may not have let search find what the question needs; a person reads the answer beside the golden.' },
 ]
 export const SEARCH_WORDS = { ...Object.fromEntries(SEARCH_GROUPS.map((g) => [g.key, g.label])), not_checkable: 'Not checked: the golden names nothing in the model', not_scored: 'Not scored' }
 /** "k of n entities found", for one answer or pooled over many. Null when nothing was needed. */
@@ -562,11 +565,17 @@ export function searchHead(p, noun = 'question') {
   // A pooled count: the things each checked answer's right answer needs, added over the answers (audit N-27).
   return `Search returned ${p.entities_found} of the ${p.entities_needed} things the answers to ${n(p.checked)} needed (${pct(p.entities_found / p.entities_needed)}).`
 }
-/** The rest of searchLine: the four groups as a breakdown, and what could not be checked. Empty when nothing. */
+/** The answers not right whose search was checked, by whether search missed something: the search split's wrong and neither groups. */
+export function searchNotRightLine(p, tries = 1) {
+  const missed = (Number(p.missed_wrong) || 0) + (Number(p.missed_neither) || 0)
+  const found = (Number(p.found_wrong) || 0) + (Number(p.found_neither) || 0)
+  return `${plural(missed + found, 'answer')} not right at the latest measurement${tries > 1 ? `, over its ${numberWord(tries)} tries` : ''}: ${missed} where search missed something, ${found} where it found everything.`
+}
+/** The rest of searchLine: the six groups as a breakdown, and what could not be checked. Empty when nothing. */
 export function searchRest(p, noun = 'question') {
   const n = (k) => plural(k, noun)
   const unknown = p.not_checkable || 0
-  const missed = p.missed_right + p.missed_wrong
+  const missed = p.checked - p.found
   let line = ''
   if (p.checked) {
     line += ` It found every one for ${n(p.found)}; ${p.found_right} of those ${were(p.found_right)} answered right.`

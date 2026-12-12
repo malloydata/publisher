@@ -203,8 +203,10 @@ answer. So "The result" opens with what search found, before the pass rate,
 in the sentence the run prints on its `search found` line (and stores in
 `run.json` as `retrievalSplit`, from `score_retrieval.split_line`): "Search
 found everything the answer needed for 41 of 50 cases. Of those, 37 were
-answered right." Copy it; do not reword it. It splits the scored answers
-four ways, and each group has its own owner:
+answered right." Copy it; do not reword it. It splits the answers with a
+verdict six ways (`score_rules.search_group`), and each group has its own
+owner. Whether search found what an answer needed does not depend on its
+verdict, so a near match and an unsure answer are in the search totals too:
 
 | Search found everything the golden names? | Answer | What it means |
 |---|---|---|
@@ -212,6 +214,8 @@ four ways, and each group has its own owner:
 | yes | wrong | the answerer's construction or reading: the last part of the work |
 | no | right anyway | luck, or the golden names more than the answer needs |
 | no | wrong | a retrieval or model documentation gap, the part the model owner can fix |
+| yes | neither right nor wrong | a person reads the answer beside the golden |
+| no | neither right nor wrong | maybe a documentation gap; a person reads the answer beside the golden |
 
 A case whose golden names no entity is "not checkable" and is counted apart,
 never as found. Name the counts and the groups; never print a golden's value,

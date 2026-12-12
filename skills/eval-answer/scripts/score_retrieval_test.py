@@ -904,57 +904,57 @@ class TargetKinds(unittest.TestCase):
 
 
 class Split(unittest.TestCase):
-    """The retrieval split: four groups of scored answers, the rest apart."""
+    """The search split: six groups of answers with a verdict, the rest apart
+    (score_rules.search_group)."""
 
     def test_each_answer_lands_in_one_group(self):
-        code = score_retrieval.split_code
-        self.assertEqual(code(1.0, True), "found_right")
-        self.assertEqual(code(1.0, False), "found_wrong")
-        self.assertEqual(code(0.5, True), "missed_right")
-        self.assertEqual(code(0.0, False), "missed_wrong")
-        # A golden that names nothing is never counted as found.
-        self.assertEqual(code(None, True), "not_checkable")
-        self.assertEqual(code(None, False), "not_checkable")
-        # No verdict is outside the split, whatever search did.
-        self.assertEqual(code(1.0, None), "not_scored")
+        self.assertEqual(score_retrieval.split_code(1.0, "neither"), "found_neither")
+        self.assertEqual(score_retrieval.split_code(0.5, "fail"), "missed_wrong")
+        self.assertEqual(score_retrieval.split_code(1.0, None), "not_scored")
 
     def test_counts_add_up_and_recall_is_over_the_checked_answers(self):
-        c = score_retrieval.split_counts([(1.0, True), (1.0, True), (1.0, False), (0.5, True),
-                                          (0.0, False), (None, True), (1.0, None)])
-        self.assertEqual((c["found_right"], c["found_wrong"], c["missed_right"], c["missed_wrong"]),
-                         (2, 1, 1, 1))
-        self.assertEqual((c["checked"], c["found"], c["not_checkable"], c["not_scored"]), (5, 3, 1, 1))
-        self.assertEqual(c["mean_recall"], 0.7)  # (1 + 1 + 1 + 0.5 + 0) / 5
-        self.assertIsNone(score_retrieval.split_counts([(None, True)])["mean_recall"])
+        c = score_retrieval.split_counts([(1.0, "pass"), (1.0, "pass"), (1.0, "fail"), (0.5, "pass"),
+                                          (0.0, "fail"), (0.5, "neither"), (None, "pass"), (1.0, None)])
+        self.assertEqual([c[k] for k in score_retrieval.SPLIT], [2, 1, 0, 1, 1, 1])
+        # A near match or an unsure answer is checked like any other: search does not depend on the verdict.
+        self.assertEqual((c["checked"], c["found"], c["not_checkable"], c["not_scored"]), (6, 3, 1, 1))
+        self.assertEqual(c["mean_recall"], 0.6667)  # (1 + 1 + 1 + 0.5 + 0 + 0.5) / 6
+        self.assertIsNone(score_retrieval.split_counts([(None, "pass")])["mean_recall"])
 
     def test_the_line_says_what_search_found_first(self):
         # The same example as the history app's words.test.mjs: the two must say the same sentence.
-        rows = ([(1.0, True, 5, 5)] * 37 + [(1.0, False, 5, 5)] * 4
-                + [(0.4, True, 2, 5)] * 2 + [(0.2, False, 1, 5)] + [(0.0, False, 0, 5)] * 6)
+        rows = ([(1.0, "pass", 5, 5)] * 37 + [(1.0, "fail", 5, 5)] * 4
+                + [(0.4, "pass", 2, 5)] * 2 + [(0.2, "fail", 1, 5)] + [(0.0, "fail", 0, 5)] * 6)
         c = score_retrieval.split_counts(rows)
         self.assertEqual((c["entities_found"], c["entities_needed"]), (210, 250))
         self.assertEqual(score_retrieval.split_line(c),
                          "Search found 84% of the entities the answers needed (210 of 250, over 50 questions). "
                          "It found every one for 41 questions; 37 of those were answered right. "
                          "For the other 9 it missed something; 2 of those were right anyway.")
-        everything = score_retrieval.split_counts([(1.0, True, 1, 1), (1.0, False, 2, 2)])
+        everything = score_retrieval.split_counts([(1.0, "pass", 1, 1), (1.0, "fail", 2, 2)])
         self.assertEqual(score_retrieval.split_line(everything, "case"),
                          "Search found 100% of the entities the answers needed (3 of 3, over 2 cases). "
                          "It found every one for 2 cases; 1 of those was answered right.")
+        # A near match whose search missed something is one of the other ones, and is not right.
+        near = score_retrieval.split_counts([(1.0, "pass", 1, 1), (0.5, "neither", 1, 2)])
+        self.assertEqual(score_retrieval.split_line(near, "case"),
+                         "Search found 67% of the entities the answers needed (2 of 3, over 2 cases). "
+                         "It found every one for 1 case; 1 of those was answered right. "
+                         "For the other 1 it missed something; 0 of those were right anyway.")
 
     def test_a_split_without_counts_says_the_mean(self):
-        c = score_retrieval.split_counts([(1.0, True), (0.5, False)])
+        c = score_retrieval.split_counts([(1.0, "pass"), (0.5, "fail")])
         self.assertNotIn("entities_needed", c)
         self.assertTrue(score_retrieval.split_line(c, "case").startswith(
             "Search found 75% of the entities each answer needed, on average over 2 cases."))
         # One answer without counts makes the pool unknown, never a partial sum.
-        self.assertNotIn("entities_needed", score_retrieval.split_counts([(1.0, True, 1, 1), (0.5, False)]))
+        self.assertNotIn("entities_needed", score_retrieval.split_counts([(1.0, "pass", 1, 1), (0.5, "fail")]))
 
     def test_unchecked_answers_are_said_apart(self):
-        c = score_retrieval.split_counts([(1.0, True), (None, False)])
+        c = score_retrieval.split_counts([(1.0, "pass"), (None, "fail")])
         self.assertTrue(score_retrieval.split_line(c).endswith(
             "1 question could not be checked: the golden names no entity, or a search response was not recorded."))
-        self.assertEqual(score_retrieval.split_line(score_retrieval.split_counts([(None, True)])),
+        self.assertEqual(score_retrieval.split_line(score_retrieval.split_counts([(None, "pass")])),
                          "Search was not checked: for the 1 question scored, the golden names no entity "
                          "or no search response was recorded.")
         self.assertEqual(score_retrieval.split_line(score_retrieval.split_counts([])),

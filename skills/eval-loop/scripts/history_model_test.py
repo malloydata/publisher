@@ -150,6 +150,26 @@ class RetrievalPoints(unittest.TestCase):
         for view, cols in selects:
             self.assertIn("run_ids", [c.strip() for c in cols.split(",")], view)
 
+    def test_search_counts_every_answer_with_a_verdict(self):
+        """Whether search delivered does not depend on the verdict: a near match
+        and an unsure answer are in the search totals, in groups of their own."""
+        if not shutil.which("duckdb"):
+            self.skipTest("no DuckDB CLI")
+        d = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, d)
+        write(d, "measurement", [{"run_id": "r", "workflow_run_id": "w1", "kind": "quality", "role": "",
+                                  "started_at": "2026-12-01T00:00:00"}])
+        rows = (("q1", "pass", "complete", 2, 2), ("q2", "fail", "short", 2, 1), ("q3", "near", "short", 3, 2),
+                ("q4", "unsure", "complete", 1, 1), ("q5", "near", "not_checkable", None, None),
+                ("q6", "none", "complete", 2, 2), ("q7", "not_counted", "short", 2, 0))
+        write(d, "answer", [{"run_id": "r", "qid": q, "attempt": 0, "outcome": o, "retrieval": s,
+                             "retrieval_needed": n, "retrieval_found": f} for q, o, s, n, f in rows])
+        out = run_sql(d, "retrieval_points", "select found_right, found_wrong, found_neither, missed_right, missed_wrong,"
+                      " missed_neither, checked, found, not_checkable, not_scored, entities_found, entities_needed from {x}")
+        self.assertEqual(out, "1,0,1,0,1,1,4,2,1,2,6,8")
+        out = run_sql(d, "answer_retrieval", "select string_agg(retrieval_group, ' ' order by qid) from {x}")
+        self.assertEqual(out, "found_right missed_wrong missed_neither found_neither not_checkable not_scored not_scored")
+
 
 class ModelInUse(unittest.TestCase):
     """audit N-6 and N-8: after a kept change, the latest measurement of the

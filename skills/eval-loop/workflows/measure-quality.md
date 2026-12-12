@@ -55,7 +55,9 @@ found, before any pass rate: run `retrieval_points -> in_run` with
 and say it as the app does: "Search found everything the answer needed for
 `found` of `checked` questions. Of those, `found_right` were answered
 right." Then how many of the rest were wrong (`missed_wrong`, a gap the
-model owner can fix) and how many could not be checked (`not_checkable`).
+model owner can fix) or neither right nor wrong (`missed_neither`), and how
+many could not be checked (`not_checkable`). A near match and an unsure
+answer count in the search totals like any other.
 These are counts only. Then the
 recently-asked headline of this check (its row of `recently_asked ->
 by_check`, run when you rebuild the app; `concepts.md`, "Recently asked"),

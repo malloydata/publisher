@@ -1868,8 +1868,8 @@ class RunSummary(unittest.TestCase):
                         self.index_of(lines, "DEEP DIVE"))
 
     def test_what_search_found_comes_before_the_pass_rate(self):
-        split = rb.split_counts([(1.0, True, 2, 2)] * 30 + [(1.0, False, 2, 2)] * 6
-                                + [(0.5, True, 1, 2)] * 6 + [(0.0, False, 0, 2)] * 7)
+        split = rb.split_counts([(1.0, "pass", 2, 2)] * 30 + [(1.0, "fail", 2, 2)] * 6
+                                + [(0.5, "pass", 1, 2)] * 6 + [(0.0, "fail", 0, 2)] * 7)
         lines = self.lines(split=split)
         found = lines[self.index_of(lines, "Search found")]
         self.assertIn("Search found 80% of the entities the answers needed (78 of 98, over 49 cases). "

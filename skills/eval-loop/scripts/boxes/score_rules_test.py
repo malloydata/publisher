@@ -168,6 +168,35 @@ class Delivered(unittest.TestCase):
         self.assertEqual(R.miss_cause(None, {"measure"}, {"measure"}), "coverage_unknown")
 
 
+class SearchSplit(unittest.TestCase):
+    """Whether search delivered does not depend on the verdict: every answer
+    with one is in the search totals, a near match and an unsure one too."""
+
+    def test_each_answer_lands_in_one_group(self):
+        g = R.search_group
+        self.assertEqual([g(1.0, "pass"), g(1.0, "fail"), g(1.0, "neither")],
+                         ["found_right", "found_wrong", "found_neither"])
+        self.assertEqual([g(0.5, "pass"), g(0.0, "fail"), g(0.5, "neither")],
+                         ["missed_right", "missed_wrong", "missed_neither"])
+        # A golden that names nothing, or no search recorded: not checked, whatever the verdict.
+        self.assertEqual([g(None, "pass"), g(None, "neither")], ["not_checkable", "not_checkable"])
+        # No verdict, or one that does not count: outside the split.
+        self.assertEqual(g(1.0, None), "not_scored")
+        self.assertEqual(list(R.SEARCH_SPLIT), ["found_right", "found_wrong", "found_neither",
+                                                "missed_right", "missed_wrong", "missed_neither"])
+
+    def test_the_sql_says_the_same(self):
+        if not shutil.which("duckdb"):
+            self.skipTest("no DuckDB CLI")
+        import subprocess
+        cases = [(f, o) for f in ("true", "false", "null") for o in ("'pass'", "'fail'", "'neither'", "null")]
+        sql = " union all ".join(f"select {i} as i, {R.search_group_sql(f, o)} as g" for i, (f, o) in enumerate(cases))
+        out = subprocess.run(["duckdb", "-csv", "-noheader", "-c", f"select g from ({sql}) order by i"],
+                             capture_output=True, text=True, check=True).stdout.split()
+        recall = {"true": 1.0, "false": 0.5, "null": None}
+        self.assertEqual(out, [R.search_group(recall[f], None if o == "null" else o.strip("'")) for f, o in cases])
+
+
 class SameRows(unittest.TestCase):
     def test_floats_within_the_tolerance_in_any_order(self):
         self.assertTrue(R.rows_close([{"a": 1.0}, {"a": 2.0}], [{"a": 2.0 * (1 + 1e-10)}, {"a": 1.0}]))
