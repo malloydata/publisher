@@ -1462,8 +1462,28 @@ LOG_SAMPLES = """select ls.*, coalesce(c.questions, 0) as stored_questions_asked
     left join (select sample_id, count(distinct qid) as questions, sum(asks)::bigint as asks
                from ({case_ask}) group by sample_id) c using (sample_id)"""
 
+# Each question a quality decision read, in the columns the decision_question
+# table had: the decision's reading of it (its role, how it moved in the
+# score, the earlier kept edit it undoes), stored on the decision row as
+# JSON, and its tries on each side from the Comparison the decision names.
+# A try that did not pass is in `*_failed`; one that failed is in `*_fails`.
+DECISION_QUESTION_FROM_VALUES = """select q.candidate_id || '|' || q."round" || '|' || q.qid as "key",
+      q.candidate_id, q.workflow_run_id, q.target, q."round", q.qid, nullif(i.split, '') as split,
+      q.role, (i.base_tries - i.base_passes)::integer as base_failed, i.base_tries::integer as base_attempts,
+      (i.candidate_tries - i.candidate_passes)::integer as candidate_failed,
+      i.candidate_tries::integer as candidate_attempts, q.moved, q.flip, q.flip_title,
+      i.base_fails::integer as base_fails, i.candidate_fails::integer as candidate_fails
+    from (select k.candidate_id, k.workflow_run_id, k.target, k."round", k.comparison_id,
+                 json_extract_string(u.q, '$.qid') as qid, nullif(json_extract_string(u.q, '$.role'), '') as role,
+                 nullif(json_extract_string(u.q, '$.moved'), '') as moved,
+                 nullif(json_extract_string(u.q, '$.flip'), '') as flip,
+                 nullif(json_extract_string(u.q, '$.flip_title'), '') as flip_title
+          from ({decision}) k, (select unnest(json_extract(k.questions_json, '$[*]')) as q) u
+          where nullif(k.questions_json, '') is not null) q
+    left join ({comparison_item}) i on i.comparison_id = q.comparison_id and i.qid = q.qid"""
+
 # For each candidate and question: the keep rule's evidence as its latest
-# round stored it (record.py's decision_question), never worked out again
+# round stored it (DECISION_QUESTION_FROM_VALUES), never worked out again
 # here: failures out of attempts on the base and on the candidate, and the
 # question's role, and what it did in the score (`moved`: gained, lost or
 # same) and the earlier kept edit it undoes (`flip`). `decision_statistic`
@@ -3733,6 +3753,7 @@ def sources(batches: dict[str, list[str]], target: str | None = None) -> dict[st
     part("model_edits", MODEL_EDITS, "model_edit candidate_stored candidate")
     part("built_tables", BUILT_TABLES, "build timing")
     part("candidate_runs_all", CANDIDATE_RUNS_ALL, "candidate_run measurement")
+    part("decision_question", DECISION_QUESTION_FROM_VALUES, "decision comparison_item")
     part("candidate_evidence", CANDIDATE_EVIDENCE, "decision_question decision candidate_run answer case",
          stable_tries=REGRESSION_ATTEMPTS)
     part("workflow_named", WORKFLOW_NAMED, "workflow steps", task_label=label("task", TASK_LABEL))

@@ -54,6 +54,23 @@ QIDS = [f"q{i}" for i in range(10)]
 FORBIDDEN = {"submitted", "golden", "answer_key", "diagnosis", "transcript", "what_changed", "fix", "note"}
 
 
+def fake_comparison(questions: list[dict]) -> dict:
+    """The pooled Comparison accept writes into its result, made from the
+    tries its `questions` name on each side."""
+    import dataclasses
+    from boxes import values
+    items = [{"qid": q["qid"], "base_status": None, "candidate_status": None, "base_score": None,
+              "candidate_score": None, "moved": q.get("moved") or "same", "split": q.get("split"), "tags": [],
+              "base_tries": q["baseAttempts"], "base_passes": q["baseAttempts"] - q["baseFailures"],
+              "base_measured": 1, "base_doubted": False, "candidate_tries": q["candidateAttempts"],
+              "candidate_passes": q["candidateAttempts"] - q["candidateFailures"], "candidate_measured": 1,
+              "candidate_doubted": False, "base_fails": q.get("baseFails", q["baseFailures"]),
+              "candidate_fails": q.get("candidateFails", q["candidateFailures"])} for q in questions]
+    return dataclasses.asdict(values.Comparison(
+        instrument="answer", workload_version="", search_mode="", base_scorecard_id="", candidate_scorecard_id="",
+        base_subject_id="", candidate_subject_id="", items=items, base_totals={}, candidate_totals={}))
+
+
 class FakeEval:
     """Stands in for every command record.py runs. `verdicts[label]` says what
     a quality run answers; `accept_rc` what accept exits with."""
@@ -191,6 +208,16 @@ class FakeEval:
             if flag("--result"):
                 res = pathlib.Path(flag("--result"))
                 res.parent.mkdir(parents=True, exist_ok=True)
+                questions = self.accept_questions or [
+                    {"qid": "q1", "split": "dev", "role": "target", "moved": "gained",
+                     "baseFailures": 2, "baseAttempts": 2,
+                     "candidateFailures": 0, "candidateAttempts": 2,
+                     "baseFails": 2, "candidateFails": 0},
+                    {"qid": "q3", "split": "dev", "role": "regression", "moved": "lost",
+                     "baseFailures": 0, "baseAttempts": 2,
+                     "candidateFailures": 2, "candidateAttempts": 2,
+                     # one of the two a near match: neither
+                     "baseFails": 0, "candidateFails": 1}]
                 res.write_text(json.dumps({"rerun": self.accept_rerun if self.accept_rc == 4 else {},
                                            "rules": self.accept_rules,
                                            **fake_result(self.accept_rc, self.accept_rules),
@@ -201,16 +228,8 @@ class FakeEval:
                                            "regressions": ["q3 (2 of 2 candidate attempts failed)"],
                                            "explain": self.accept_explain,
                                            "ruleVersion": self.rule_version or accept_py.KEEP_RULE_VERSION,
-                                           "questions": self.accept_questions or [
-                                               {"qid": "q1", "split": "dev", "role": "target", "moved": "gained",
-                                                "baseFailures": 2, "baseAttempts": 2,
-                                                "candidateFailures": 0, "candidateAttempts": 2,
-                                                "baseFails": 2, "candidateFails": 0},
-                                               {"qid": "q3", "split": "dev", "role": "regression", "moved": "lost",
-                                                "baseFailures": 0, "baseAttempts": 2,
-                                                "candidateFailures": 2, "candidateAttempts": 2,
-                                                # one of the two a near match: neither
-                                                "baseFails": 0, "candidateFails": 1}]}))
+                                           "questions": questions,
+                                           "comparison": fake_comparison(questions)}))
             return self.accept_rc, self.accept_out
         if words[:2] == ["SCRIPT", "sample_logs.py"]:
             d = pathlib.Path(flag("--out"))
@@ -317,6 +336,13 @@ class Base(unittest.TestCase):
 
     def state(self):
         return json.loads((self.out / "state.json").read_text())
+
+    def questions(self):
+        """Each question R decide's stored decisions read (record.decision_questions),
+        every value as text, as the CSV rows of the old table read."""
+        import argparse
+        a = argparse.Namespace(out=self.out, set_dir=self.set, env_file=None)
+        return [{k: "" if v is None else str(v) for k, v in q.items()} for q in record.decision_questions(a)]
 
     def rows(self, prefix):
         out = []
@@ -4009,7 +4035,7 @@ class NamesTest(unittest.TestCase):
         names += [record.table_name("candidate_event", f"{cid}_{record.EVENT_CODE[e]}") for e in record.EVENTS]
         names += [record.table_name(t, f"{wf}_k99") for t in ("case", "golden", "case_ask", "review")]
         names += [record.table_name(t, f"{wf}_s99_r0a1b") for t in ("set_version", "set_member", "case", "golden")]
-        names += [record.table_name(t, f"{cid}_d9_r0a1b") for t in ("decision", "decision_question")]
+        names += [record.table_name(t, f"{cid}_d9_r0a1b") for t in ("decision", "comparison", "comparison_item")]
         names += [record.table_name("candidate_target", cid), record.table_name("answer_override", f"{wf}_ov99_r0a1b")]
         names += [record.table_name("model_edit", cid), record.table_name("model_edit", "x" * 40)]
         names.append(record.table_name("set_audit", wf))
@@ -4084,12 +4110,18 @@ def two_target_rows(d: pathlib.Path) -> None:
             w("check", f"k_{role}", [{**base, "check_n": n, "role": role, "candidate_id": cid if role == "candidate" else "",
                                       "verdict": "VALID", "cases": 2, "compared": 2, "flips": 0,
                                       "passed_a": 2 if side_ok else 0, "passed_b": 2 if side_ok else 0, "at": later}])
-        w("decision_question", "dq", [{**base, "candidate_id": cid, "round": 1, "qid": q, "split": "test",
-                                       "role": "target" if q == "q1" else "held", "base_failed": 2 if ok else 0,
-                                       "base_attempts": 2, "candidate_failed": 0 if ok else 2, "candidate_attempts": 2}
-                                      for q in ("q1", "q2")])
+        # The questions the decision read: its Comparison and its reading of each.
+        import convert_record
+        cmp_id, reading, made = convert_record.decision_values([
+            {**base, "candidate_id": cid, "round": 1, "qid": q, "split": "test",
+             "role": "target" if q == "q1" else "held", "base_failed": 2 if ok else 0,
+             "base_attempts": 2, "candidate_failed": 0 if ok else 2, "candidate_attempts": 2}
+            for q in ("q1", "q2")])
+        for table, rows in made.items():
+            w(table, "dq", rows)
         w("decision", "d", [{**base, "candidate_id": cid, "round": 1, "at": later, "rule": "pass_rate_rises",
-                             "result": "kept" if ok else "dropped"}])
+                             "result": "kept" if ok else "dropped", "comparison_id": cmp_id,
+                             "questions_json": reading}])
         lat = f"{wf}_latency"
         w("measurement", "m_lat", [{**base, "run_id": lat, "kind": "latency", "role": "", "started_at": later}])
         w("timing", "t", [{**base, "run_id": lat, "query_id": "x1", "source_name": "src",
@@ -4727,10 +4759,10 @@ class DecisionTest(Base):
         self.assertEqual((ds[1]["statistic"], ds[1]["rule"], ds[1]["failed_rules"]),
                          ("0.25", "dev_pass_rate_rises", ""))
         self.assertEqual((ds[1]["gained"], ds[1]["lost"], ds[1]["net"], ds[1]["regressions"]), ("1", "1", "0", "q3"))
-        roles = {(q["round"], q["qid"]): q["role"] for q in self.rows("opt_decision_question__")}
+        roles = {(q["round"], q["qid"]): q["role"] for q in self.questions()}
         self.assertEqual(roles[("1", "q3")], "regression")
         # Every try that did not pass, and the fails alone: a near match is in the first only.
-        q3 = next(q for q in self.rows("opt_decision_question__") if (q["round"], q["qid"]) == ("1", "q3"))
+        q3 = next(q for q in self.questions() if (q["round"], q["qid"]) == ("1", "q3"))
         self.assertEqual((q3["candidate_failed"], q3["candidate_fails"], q3["base_fails"]), ("2", "1", "0"))
         if not shutil.which("duckdb"):
             return
@@ -4817,7 +4849,7 @@ class JudgementTest(Base):
         self.R("decide", "--explain", "c1 answered q1 by a doc this edit replaced; restored in the same edit.")
         ds = [d for d in self.rows("opt_decision__") if d["candidate_id"] == f"{wf}_c2"]
         self.assertEqual(ds[0]["explain_triggers"], "flip")
-        flips = {q["qid"]: q["flip"] for q in self.rows("opt_decision_question__") if q["candidate_id"] == f"{wf}_c2"}
+        flips = {q["qid"]: q["flip"] for q in self.questions() if q["candidate_id"] == f"{wf}_c2"}
         self.assertEqual(flips, {"q1": f"{wf}_c1", "q2": ""})
 
 
@@ -6692,7 +6724,7 @@ class SetIntegrityTest(Base):
              "baseAttempts": 2, "candidateFailures": 2, "candidateAttempts": 2}]
         self.R("decide", "--explain", "c1 answered q1 by a doc this edit replaced; restored in the same edit.")
         wf = self.state()["workflow"]
-        got = {q["qid"]: (q["flip"], q["flip_title"]) for q in self.rows("opt_decision_question__")
+        got = {q["qid"]: (q["flip"], q["flip_title"]) for q in self.questions()
                if q["candidate_id"] == f"{wf}_c2"}
         self.assertEqual(got, {"q1": (f"{wf}_c1", "Send species totals to the species code"), "q2": ("", "")})
 

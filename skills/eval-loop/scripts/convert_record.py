@@ -224,6 +224,10 @@ def convert_row(table: str, r: dict, ctx: dict) -> dict:
             r["result"] = DECISION_RESULT[res]
         elif res == "kept":
             r.setdefault("reason", "")
+        # Its questions are a Comparison and its reading of each (decision_values).
+        made = ctx.get("decided", {}).get((r.get("candidate_id"), str(r.get("round"))))
+        if made and not r.get("questions_json"):
+            r["comparison_id"], r["questions_json"] = made
     elif table == "candidate_event":
         ev = r.get("event") or ""
         if ev in EVENT:
@@ -474,6 +478,46 @@ def replay_values(run_id: str, timings: list[dict], calls: list[dict], m: dict) 
         "_measurement_id": [{"id": ms_.id}]}
 
 
+def decision_values(rows: list[dict]) -> tuple[str, str, dict[str, list[dict]]]:
+    """One R decision's decision_question rows as what holds them now: a
+    pooled Comparison whose items are the questions' tries on each side, and
+    the decision's reading of each question (role, moved, flip) as JSON.
+    Returns (the comparison's id, that JSON, the rows to write)."""
+    from boxes import compare_rules, values
+
+    def n(x: Any) -> int:
+        return int(float(x)) if x not in (None, "") else 0
+    items, reading = [], []
+    for r in rows:
+        r = convert_row("decision_question", dict(r), {})
+        bt, ct = n(r.get("base_attempts")), n(r.get("candidate_attempts"))
+        bp, cp = bt - n(r.get("base_failed")), ct - n(r.get("candidate_failed"))
+        bf, cf = n(r.get("base_fails")), n(r.get("candidate_fails"))
+        way = ("set_aside" if r.get("role") == "set_aside" else
+               ("same" if not bt and not ct else "undecided") if not bt or not ct else
+               compare_rules.moved((bp, bf, bt), (cp, cf, ct)) or "same")
+        items.append({"qid": r["qid"], "base_status": None, "candidate_status": None,
+                      "base_score": bp / bt if bt else None, "candidate_score": cp / ct if ct else None,
+                      "moved": way, "split": r.get("split") or None, "tags": [],
+                      "base_tries": bt, "base_passes": bp, "base_measured": None, "base_doubted": None,
+                      "candidate_tries": ct, "candidate_passes": cp, "candidate_measured": None,
+                      "candidate_doubted": None, "base_fails": bf, "candidate_fails": cf})
+        reading.append({"qid": r["qid"], "role": r.get("role") or "other", "moved": r.get("moved") or "",
+                        "flip": r.get("flip") or "", "flip_title": r.get("flip_title") or None})
+    c = values.Comparison(instrument="answer", workload_version="", search_mode="", base_scorecard_id="",
+                          candidate_scorecard_id="", base_subject_id="", candidate_subject_id="", items=items,
+                          base_totals={"converted": True}, candidate_totals={"converted": True})
+    base = {"workflow_run_id": rows[0].get("workflow_run_id") or "", "target": rows[0].get("target") or ""}
+    count = {w: sum(1 for i in items if i["moved"] == w) for w in ("gained", "lost", "same", "undecided", "set_aside")}
+    j = json.dumps
+    return c.id, j(reading), {
+        "comparison": [{**base, "comparison_id": c.id, "instrument": "answer", **count,
+                        "base_totals_json": j(c.base_totals), "candidate_totals_json": j(c.candidate_totals)}],
+        "comparison_item": [{**base, "comparison_id": c.id, "seq": k,
+                             **{x: j(v) if isinstance(v, list) else v for x, v in i.items()}}
+                            for k, i in enumerate(items, 1)]}
+
+
 def sibling(f: pathlib.Path, table: str) -> pathlib.Path:
     """Where `table`'s file of the same batch goes: beside a flat batch file,
     or in its own folder of local storage, under the same name."""
@@ -492,8 +536,9 @@ def read_csv(f: pathlib.Path) -> tuple[list[str], list[dict]]:
 
 # Tables the record no longer has: an answer run's answers and needs are its
 # Measurement and Scorecard now (answer_values), a replay's timings and calls
-# its Measurement (replay_values).
-DROPPED = ("answer", "retrieval_need", "timing", "timing_call")
+# its Measurement (replay_values), and the questions a decision read its
+# Comparison and its own reading of each (decision_values).
+DROPPED = ("answer", "retrieval_need", "timing", "timing_call", "decision_question")
 
 
 def dropped_table(f: pathlib.Path) -> str | None:
@@ -532,8 +577,12 @@ def convert_rows(folder: pathlib.Path, runs: pathlib.Path | None, dry: bool) -> 
     # becomes a Measurement and a Scorecard (answer_values), written beside it.
     answer_files: dict[str, list] = {}
     replay_files: dict[str, list] = {}
+    decided_files: dict[tuple[str, str], list] = {}
     for f, (t, _, rows) in gone.items():
         for r in rows:
+            if t == "decision_question":
+                decided_files.setdefault((r.get("candidate_id") or "", str(r.get("round"))), []).append((f, r))
+                continue
             (replay_files if t in ("timing", "timing_call") else answer_files).setdefault(
                 r.get("run_id") or "", []).append((f, t, r))
     framed = {r.get("run_id") for f, (t, _, rows) in data.items() if t == "measurement" for r in rows
@@ -565,6 +614,14 @@ def convert_rows(folder: pathlib.Path, runs: pathlib.Path | None, dry: bool) -> 
         home = next(f for f, t, _ in got if t == "timing")
         for t, rows in made.items():
             new_files.setdefault(sibling(home, t), (t, []))[1].extend(rows)
+    # The decisions recorded before their questions were values: each
+    # becomes a Comparison and the decision's reading of each question.
+    ctx["decided"] = {}
+    for k, got in decided_files.items():
+        cid, reading, made = decision_values([r for _, r in got])
+        ctx["decided"][k] = (cid, reading)
+        for t, rows in made.items():
+            new_files.setdefault(sibling(got[0][0], t), (t, []))[1].extend(rows)
     changed: dict[str, int] = {}
     shas: dict[str, str] = {}
     # Cases and goldens first: their new hashes are what the other tables name.

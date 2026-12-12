@@ -93,6 +93,37 @@ class Convert(unittest.TestCase):
                     if c != "key" and v != n[c]:
                         self.assertEqual(float(v), float(n[c]), (t, c))
 
+    def test_a_decision_s_questions_become_its_comparison_and_read_back_the_same(self):
+        """The old decision_question rows are gone; each decision names a
+        Comparison and holds its reading of each question, and the history
+        model's decision_question view gives the old rows back. An old row
+        with no fails reads its failed tries as fails, as the old app did."""
+        import subprocess
+        import history_model
+        self.assertFalse((self.rows / "decision_question").exists())
+        ds = {r["round"]: r for r in rows(self.rows, "decision")}
+        self.assertTrue(all(d["comparison_id"].startswith("cp-") for d in ds.values()))
+        self.assertEqual({c["comparison_id"] for c in rows(self.rows, "comparison")},
+                         {d["comparison_id"] for d in ds.values()})
+        self.assertEqual(sorted((i["qid"], i["moved"]) for i in rows(self.rows, "comparison_item")
+                                if i["comparison_id"] == ds["1"]["comparison_id"]),
+                         [("q-mallard", "gained"), ("q-sparrow", "lost")])
+        if not shutil.which("duckdb"):
+            self.skipTest("no DuckDB CLI")
+        with (FIXTURE / "rows" / "decision_question" / "1000000000000001__fixture.csv").open(newline="") as fh:
+            old = list(csv.DictReader(fh))
+        src = history_model.sources({t: [history_model.local_part(self.rows / t)] if (self.rows / t).is_dir() else []
+                                     for t in record.SCHEMA}, None)
+        r = subprocess.run(["duckdb", "-csv", "-nullvalue", "", "-c", f"select * from ({src['decision_question']}) x"],
+                           capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr[:500])
+        now = {x["key"]: x for x in csv.DictReader(io.StringIO(r.stdout))}
+        self.assertEqual(sorted(now), sorted(o["key"] for o in old))
+        for o in old:
+            for side in ("base", "candidate"):
+                o[f"{side}_fails"] = o[f"{side}_fails"] or o[f"{side}_failed"]
+            self.assertEqual(o, now[o["key"]])
+
     def test_a_golden_s_new_hash_is_followed_by_the_rows_that_name_it(self):
         (g,) = rows(self.rows, "golden")
         (m,) = rows(self.rows, "set_member")

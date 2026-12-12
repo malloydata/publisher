@@ -662,24 +662,13 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         # aimed items, as JSON.
         ("decision_id", "varchar", V), ("comparison_id", "varchar", V),
         ("instrument", "varchar", (*BOX_INSTRUMENTS, "")), ("rule_json", "varchar", V),
-        ("conditions_json", "varchar", V), ("aims_json", "varchar", V)]),
-    # Each question that decision read: its role (DECISION_ROLES), its
-    # failures of attempts on the base and on the candidate, what it did in
-    # the score (DECISION_MOVES), and, when it undoes an earlier kept edit,
-    # that edit's candidate id (`flip`).
-    "decision_question": (("candidate_id", "round", "qid"), [
-        ("candidate_id", "varchar", V), ("workflow_run_id", "varchar", V), ("target", "varchar", V),
-        ("round", "integer", V), ("qid", "varchar", V), ("split", "varchar", ("dev", "holdout", "test", "")),
-        ("role", "varchar", DECISION_ROLES), ("base_failed", "integer", V), ("base_attempts", "integer", V),
-        ("candidate_failed", "integer", V), ("candidate_attempts", "integer", V),
-        ("moved", "varchar", DECISION_MOVES), ("flip", "varchar", V),
-        # The title of the earlier candidate `flip` names, as it was stored
-        # (candidate.title); empty when there is no flip or no stored title.
-        ("flip_title", "varchar", V),
-        # The tries that failed on each side. base_failed and candidate_failed
-        # count every try that did not pass; a near match or judges not sure
-        # is in those and in neither of these.
-        ("base_fails", "integer", V), ("candidate_fails", "integer", V)]),
+        ("conditions_json", "varchar", V), ("aims_json", "varchar", V),
+        # R decide's reading of each question of the Comparison it decided on
+        # (`comparison_id`), as JSON: its role (DECISION_ROLES), what it did in
+        # the score (DECISION_MOVES), and, when it undoes an earlier kept edit,
+        # that edit's candidate id and title (`flip`, `flip_title`). The
+        # question's tries on each side are the Comparison's items.
+        ("questions_json", "varchar", V)]),
     # What a change did to the model's files: a candidate's edit (`edit_id`
     # is its candidate id), or a change the run did not make, such as a flaw
     # planted for a demo (`kind` planted, with the run's caveat). The commit
@@ -5074,7 +5063,7 @@ def decided_at(a, c: dict) -> datetime.datetime | None:
 
 def repaired_since(a, c: dict, at: datetime.datetime) -> list[str]:
     """The questions candidate c's decision read whose golden was repaired after it."""
-    read = {q.get("qid") for q in stored_rows(a, "decision_question") if q.get("candidate_id") == c["id"]}
+    read = {q.get("qid") for q in decision_questions(a) if q.get("candidate_id") == c["id"]}
     read |= set(c.get("targets") or [])
     return sorted({g["qid"] for g in stored_rows(a, "golden")
                    if g.get("status") == "repaired" and g.get("qid") in read
@@ -5858,7 +5847,7 @@ def flip_questions(a, st: State, c: dict, r: dict) -> dict[str, str]:
             return int(float(x))
         except (TypeError, ValueError):
             return 0
-    for q in stored_rows(a, "decision_question"):
+    for q in decision_questions(a):
         if (q.get("candidate_id"), str(q.get("round"))) not in kept:
             continue
         bf, ba, cf, ca = (num(q.get(k)) for k in ("base_failed", "base_attempts", "candidate_failed",
@@ -5894,11 +5883,15 @@ def siblings(a, st: State, c: dict) -> None:
 def write_decision(a, st: State, cid: str, round_: int, result: pathlib.Path, d: dict,
                    explain: dict | None = None, flips: dict | None = None, explanation: str = "") -> None:
     """The keep rule's result for one round (`d`, decide_rules.decide_quality
-    over accept.py's --result): a `decision` row and a `decision_question`
-    row per question it read."""
+    over accept.py's --result): the Comparison accept decided on, and a
+    `decision` row naming it, with its reading of each question."""
+    from boxes import store as box_store, values
     r = read_result(result)
     if d.get("result") not in DECISION_RESULTS:
         return
+    compared = r.get("comparison")
+    comparison_id = box_store.Store(a.out, st.get("target") or "", quiet=False, workflow_run_id=st.wf) \
+        .write_comparison(values.Comparison(**compared)) if compared else ""
     ev = r.get("evidence") or {}
     sc = r.get("score") or {}
     explain = explain if explain is not None else (r.get("explain") or {})
@@ -5915,16 +5908,39 @@ def write_decision(a, st: State, cid: str, round_: int, result: pathlib.Path, d:
         "net": sc.get("net"),
         "regressions": ",".join(x.split(" (")[0] for x in r.get("regressions") or []),
         "explain_triggers": ",".join(k for k in EXPLAIN_TRIGGERS if k in explain),
-        "explanation": clip("decision", "explanation", explanation)}])
-    write(a.out, "decision_question", batch, [{
-        **base_row(st), "candidate_id": cid, "round": round_, "qid": q["qid"], "split": q.get("split") or "",
-        "role": q.get("role") if q.get("role") in DECISION_ROLES else "other",
-        "base_failed": q.get("baseFailures"), "base_attempts": q.get("baseAttempts"),
-        "candidate_failed": q.get("candidateFailures"), "candidate_attempts": q.get("candidateAttempts"),
-        "moved": q.get("moved") if q.get("moved") in DECISION_MOVES else "",
-        "flip": flip_cid(flips.get(q["qid"])), "flip_title": titles.get(flip_cid(flips.get(q["qid"]))) or None,
-        "base_fails": q.get("baseFails"), "candidate_fails": q.get("candidateFails")}
-        for q in r.get("questions") or [] if q.get("qid")])
+        "explanation": clip("decision", "explanation", explanation), "comparison_id": comparison_id,
+        "questions_json": json.dumps([{
+            "qid": q["qid"], "role": q.get("role") if q.get("role") in DECISION_ROLES else "other",
+            "moved": q.get("moved") if q.get("moved") in DECISION_MOVES else "",
+            "flip": flip_cid(flips.get(q["qid"])),
+            "flip_title": titles.get(flip_cid(flips.get(q["qid"]))) or None}
+            for q in r.get("questions") or [] if q.get("qid")])}])
+
+
+def decision_questions(a) -> list[dict]:
+    """Each question a stored decision read, in the old decision_question
+    row's words: the decision's reading of it (role, moved, flip) and its
+    tries on each side from the Comparison's item. `base_failed` and
+    `candidate_failed` count every try that did not pass."""
+    items = {(i.get("comparison_id"), i.get("qid")): i for i in stored_rows(a, "comparison_item")}
+
+    def num(x) -> int | None:
+        try:
+            return int(float(x))
+        except (TypeError, ValueError):
+            return None
+    out = []
+    for d in stored_rows(a, "decision"):
+        for q in json.loads(d.get("questions_json") or "[]"):
+            i = items.get((d.get("comparison_id"), q["qid"])) or {}
+            bt, bp, ct, cp = (num(i.get(k)) for k in ("base_tries", "base_passes", "candidate_tries",
+                                                       "candidate_passes"))
+            out.append({**q, "candidate_id": d.get("candidate_id"), "round": d.get("round"),
+                        "target": d.get("target"), "split": i.get("split") or "",
+                        "base_attempts": bt, "base_failed": None if bt is None else bt - (bp or 0),
+                        "candidate_attempts": ct, "candidate_failed": None if ct is None else ct - (cp or 0),
+                        "base_fails": num(i.get("base_fails")), "candidate_fails": num(i.get("candidate_fails"))})
+    return out
 
 
 def flip_cid(words: str | None) -> str:

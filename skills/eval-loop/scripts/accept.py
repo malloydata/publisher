@@ -51,6 +51,7 @@ from __future__ import annotations
 import sys as _sys; _sys.dont_write_bytecode = True  # a host may mount this package read-only
 
 import argparse
+import dataclasses
 import datetime
 import json
 import pathlib
@@ -267,7 +268,8 @@ def check(cfg: config.Config, baseline: pathlib.Path | list[pathlib.Path], candi
     r.update({"baseline": bases[0].name, "baselines": [b.name for b in bases],
               "candidates": [c_.name for c_ in candidates], "aa": aa.name if aa else None,
               "unstable": unstable(B), "replay": replay.name if replay else None})
-    return {k_: r[k_] for k_ in RESULT_KEYS}
+    # The Comparison it decided on, whole: R decide stores it as the record's value.
+    return {**{k_: r[k_] for k_ in RESULT_KEYS}, "comparison": dataclasses.asdict(c)}
 
 
 def subject(what: str, width: int = 72) -> str:
