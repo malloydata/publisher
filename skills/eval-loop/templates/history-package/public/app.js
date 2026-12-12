@@ -757,7 +757,7 @@ const searchOnLine = (r) => isTrue(r.is_base) || ['waiting', 'answer_checked'].i
 const searchWhat = (r) => (isTrue(r.is_base) ? 'The model before any change' : candidateName(r.candidate_id))
 const SEARCH_RESULT = { base: 'The base', dropped: 'Dropped, for free', waiting: 'Passed; waiting for its answer check', answer_checked: 'Passed; then its answer check', undecided: 'Undecided' }
 const SEARCH_TONE = { base: 'quiet', dropped: 'bad', waiting: 'watch', answer_checked: 'good', undecided: 'watch' }
-const searchResult = (r) => tone(r.state === 'waiting' && isTrue(r.bar_reached) ? 'Passed; the bar is reached, so its answer check is next' : SEARCH_RESULT[r.state] || r.state, SEARCH_TONE[r.state] || 'quiet')
+const searchResult = (r) => tone(r.state === 'waiting' && isTrue(r.bar_reached) ? 'Passed; the bar is reached: the gain is worth an answer check' : SEARCH_RESULT[r.state] || r.state, SEARCH_TONE[r.state] || 'quiet')
 const avoidedOf = (runs) => arr(runs).reduce((n, r) => n + Number(r.dropped_free || 0), 0)
 /**
  * "Questions search found" over time, under "Answers right": each search check a point. The base and each change kept

@@ -337,8 +337,9 @@ def _loop_numbers() -> dict[str, Any]:
 
 
 def _search_rules() -> dict[str, Any]:
-    """The search check's rules the app shows: the bar its gain must reach before an answer check is paid
-    for, its limits, which statuses count as found, and each status in words."""
+    """The search check's rules the app shows: the bar, a gain big enough to be worth an answer check (the
+    search phase goes on while a search finding is open), its limits, which statuses count as found, and
+    each status in words."""
     from boxes import loop_rules, score_rules, search_loop  # here: loop_rules imports this module
     return {"bar": {k: loop_rules.SEARCH[k] for k in ("gain_points", "gain_items")},
             "max_candidates": loop_rules.SEARCH["max_candidates"],

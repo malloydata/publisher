@@ -2444,10 +2444,10 @@ export const searchStatusLabel = (s) => searchRules().statuses[s]?.label ?? Stri
 export const searchStatusWords = (s) => searchRules().statuses[s]?.words ?? ''
 /** Whether a status counts as found. */
 export const searchFound = (s) => searchRules().found.includes(s)
-/** When the loop pays for an answer check, from the bar. */
+/** What the bar says, from its numbers: a gain worth an answer check. It does not end the search phase. */
 export function searchBarLine() {
   const b = searchRules().bar
-  return `An answer check is paid for once search finds at least ${b.gain_points} points more of the working questions, and at least ${plural(b.gain_items, 'more question')}, with none it found before lost.`
+  return `The gain is worth an answer check once search finds at least ${b.gain_points} points more of the working questions, and at least ${plural(b.gain_items, 'more question')}, with none it found before lost. Search edits go on while a search finding is open.`
 }
 /** How far the loop goes at the search check, from its limits. */
 export function searchLimitLine() {
@@ -2488,7 +2488,7 @@ export function searchCard(latest, avoided) {
 export function searchBarState(r) {
   if (r?.loop_base_found == null) return null
   const now = `Search now finds ${r.working_found} of ${r.working_items} working questions, against ${r.loop_base_found} of ${r.loop_base_items} at the base`
-  if (isTrueish(r.bar_reached)) return `${now}, with none lost. That ${r.state === 'answer_checked' ? 'reached the bar, so the answer check came next' : 'reaches the bar, so the answer check is next'}.`
+  if (isTrueish(r.bar_reached)) return `${now}, with none lost. That ${r.state === 'answer_checked' ? 'reached the bar: the gain was worth an answer check' : 'reaches the bar: the gain is worth an answer check. Search edits go on while a search finding is open'}.`
   return `${now}${Number(r.loop_lost) ? `, with ${plural(Number(r.loop_lost), 'question')} lost` : ''}. That has not reached the bar yet. ${searchBarLine()}`
 }
 const isTrueish = (v) => v === true || v === 'true'

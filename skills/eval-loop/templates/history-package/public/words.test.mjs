@@ -1672,10 +1672,10 @@ test('the search check is said from rules.json and the stored rows, and a record
 test('a change kept at search says whether it reached the bar, from the stored rows', async () => {
   const { searchBarState, runLead } = await import('./words.js')
   const row = { working_found: 10, working_items: 10, loop_base_found: 7, loop_base_items: 10, loop_lost: 0, bar_reached: true }
-  assert.equal(searchBarState(row), 'Search now finds 10 of 10 working questions, against 7 of 10 at the base, with none lost. That reaches the bar, so the answer check is next.')
-  assert.match(searchBarState({ ...row, working_found: 8, bar_reached: false }), /has not reached the bar yet\. An answer check is paid for once/)
+  assert.equal(searchBarState(row), 'Search now finds 10 of 10 working questions, against 7 of 10 at the base, with none lost. That reaches the bar: the gain is worth an answer check. Search edits go on while a search finding is open.')
+  assert.match(searchBarState({ ...row, working_found: 8, bar_reached: false }), /has not reached the bar yet\. The gain is worth an answer check once/)
   assert.match(searchBarState({ ...row, loop_lost: 1, bar_reached: false }), /with 1 question lost\./)
-  assert.match(searchBarState({ ...row, state: 'answer_checked' }), /That reached the bar, so the answer check came next\.$/)
+  assert.match(searchBarState({ ...row, state: 'answer_checked' }), /That reached the bar: the gain was worth an answer check\.$/)
   assert.equal(searchBarState({}), null)
   assert.match(runLead([{ candidate_id: 'c1', title: 'Change 2', status: 'waiting', kind: 'quality' }]), /kept none\. Change 2 passed the search check and waits for its answer check\.$/)
 })
