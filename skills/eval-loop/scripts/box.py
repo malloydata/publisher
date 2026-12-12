@@ -25,7 +25,7 @@ The latency instruments (reference/boxes.md, "The replay and the simulation"):
   python3 box.py pin       --queries <workload.jsonl> --record <dir> --publisher <url>
                            --environment <env> --package <pkg> [--model-path <file>]
   python3 box.py measure   --instrument replay --record <dir> --workload <id> --subject <id>
-                           [--repeats 3] [--cold]
+                           [--repeats N] [--cold]
   python3 box.py score     --record <dir> --measurement <id> --keys-from <base measurement id>
   python3 box.py candidate --record <dir> --subject <base-subject-id> --options <options.json>
                            --option <name> [--aim <qid> ...]
@@ -436,8 +436,11 @@ def main(argv: list[str] | None = None) -> int:
     x.add_argument("--instrument", choices=sorted(instruments.measuring()), required=True)
     x.add_argument("--workload", required=True)
     x.add_argument("--subject", required=True)
-    x.add_argument("--timeout", type=int, default=120)
-    x.add_argument("--repeats", type=int, default=3, help="replay: timed calls per query after a warm-up")
+    x.add_argument("--timeout", type=int, default=None,
+                   help="seconds per call (default: Measure's, boxes/measure_rules.py: SEARCH_TIMEOUT_S for "
+                        "the search check, QUERY_TIMEOUT_S for the replay)")
+    x.add_argument("--repeats", type=int, default=None,
+                   help="replay: timed calls per query after a warm-up (default: [performance] repeats)")
     x.add_argument("--cold", action="store_true", help="replay: keep the warehouse's result cache out")
     x.add_argument("--run", type=pathlib.Path, default=None,
                    help="answer instrument: the finished run folder to read")

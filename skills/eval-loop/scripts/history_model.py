@@ -647,12 +647,6 @@ MEASUREMENT_LABELLED = """select m.* replace (coalesce(nullif(m.selection, ''), 
     left join (select distinct run_id as confirm_run_id from ({candidate_run}) where role = 'confirm') cf
       on cf.confirm_run_id = m.run_id and m.role = 'candidate'"""
 
-# A replay that measured something: not aborted, and fewer than half of its
-# queries failed. One where most failed is no number for a run, nor is one
-# that was voided.
-USABLE_REPLAY = ("m.kind = 'latency' and coalesce(m.status, '') <> 'aborted' and t.p50_ms is not null"
-                 " and coalesce(t.failed, 0) * 2 < coalesce(t.queries, 0) and not m.voided")
-
 # A measurement of a package other than its target (a candidate published as
 # a test package beside the untouched one), in words; null otherwise.
 TEST_PACKAGE_WORDS = """(case when nullif(m.package, '') is not null and m.package <> m.target
@@ -843,6 +837,13 @@ def complete(col: str) -> str:
     trend: its answers are a part of the set. A row written before the status
     was stored reads as complete, as run_index reads it."""
     return f"coalesce(nullif({col}, ''), 'complete') = 'complete'"
+
+
+# A replay that measured something: its stored status is complete (Measure's
+# measure_rules.run_status decides it, too many failed queries included), it
+# has a typical time, and it was not voided.
+USABLE_REPLAY = (f"m.kind = 'latency' and {complete('m.status')} and t.p50_ms is not null"
+                 " and not m.voided")
 
 
 # A candidate's statuses that mean it was kept: its change is in the model

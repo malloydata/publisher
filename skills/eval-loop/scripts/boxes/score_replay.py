@@ -263,7 +263,9 @@ def score(m: values.Measurement, k: values.Key, workload: values.Workload,
 # ------------------------------------------------------------ the instrument
 def measure_cli(a: Any, w: values.Workload, s: values.Subject) -> values.Measurement:
     from boxes import measure_replay
-    return measure_replay.measure(w.items, s, w.id, repeats=a.repeats, cold=a.cold, timeout=a.timeout)
+    # No --timeout or --repeats: Measure's own (measure_rules QUERY_TIMEOUT_S, repeats).
+    return measure_replay.measure(w.items, s, w.id, repeats=a.repeats, cold=a.cold,
+                                  timeout=a.timeout or measure_replay.QUERY_TIMEOUT_S)
 
 
 def workload_now(a: Any, st: Any, w: values.Workload) -> tuple[values.Workload, str]:

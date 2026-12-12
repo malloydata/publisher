@@ -186,10 +186,11 @@ def score(m: values.Measurement, k: values.Key, workload: values.Workload,
 
 # ------------------------------------------------------------ the instrument
 def measure_cli(a: Any, w: values.Workload, s: values.Subject) -> values.Measurement:
-    from boxes import measure_search
+    from boxes import measure_rules, measure_search
     import run_baseline as rb  # noqa: E402
-    send = lambda args: rb.mcp_call(s.mcp_url, "get_context", args, timeout=a.timeout)  # noqa: E731
-    return measure_search.measure(w.items, s, w.id, send, settings={"timeout": a.timeout})
+    timeout = a.timeout or measure_rules.SEARCH_TIMEOUT_S
+    send = lambda args: rb.mcp_call(s.mcp_url, "get_context", args, timeout=timeout)  # noqa: E731
+    return measure_search.measure(w.items, s, w.id, send, settings={"timeout": timeout})
 
 
 def workload_now(a: Any, st: Any, w: values.Workload) -> tuple[values.Workload, str]:
