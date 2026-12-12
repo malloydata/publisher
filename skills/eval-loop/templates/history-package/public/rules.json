@@ -9,7 +9,8 @@
   "no_judge_check": "no judge check of this set version",
   "not_actionable": "a target in no open finding owned by the model or a package skill",
   "repeat_repair": "a second repair of the same question in one workflow run",
-  "repeated_edit": "an edit that repeats one already dropped"
+  "repeated_edit": "an edit that repeats one already dropped",
+  "search_first": "an edit search cannot test, before the search phase ended"
  },
  "kept_words": {
   "latency": "a stored table answered the queries it was aimed at, every answer held, and no query got slower than the band"

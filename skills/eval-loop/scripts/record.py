@@ -51,7 +51,8 @@ into <out> and prints one JSON line per CSV, to load into storage.
                     verdicts, past 3 candidates, a flagged target) opens with
                     --why, stored on the candidate row. --skip-search says
                     why a quality edit cannot be tested by the search check
-                    (a search never asked, an answer built wrong)
+                    (a search never asked, an answer built wrong); while the
+                    search phase is open it needs --why too
   R decide [--no-auto]
                     quality: the keep rule, by eval.py accept: kept, dropped
                     or undecided (with a reason; more_runs asks for reruns).
@@ -298,7 +299,9 @@ from boxes.loop_rules import MAX_CANDIDATES as MAX_TRIES  # noqa: E402
 # the repair note of the golden it writes. Each is advice, not an honesty guard.
 CANDIDATE_GATES = ("no_judge_check", "judge_mixed", "max_tries", "doubted_target", "mixed_target",
                    # Propose's checks a reason may go past (boxes/propose_rules.check_candidate).
-                   "not_actionable", "leaked_golden", "repeated_edit")
+                   "not_actionable", "leaked_golden", "repeated_edit",
+                   # A candidate search cannot test while search findings are untried (loop_rules.PHASES).
+                   "search_first")
 GATE_WORDS = {"no_judge_check": "no judge check of this set version",
               "judge_mixed": f"more than {JUDGE_MIXED_MAX:.0%} of answers got mixed verdicts in the judge check",
               "max_tries": f"more than {MAX_TRIES} candidates in one workflow run",
@@ -307,6 +310,7 @@ GATE_WORDS = {"no_judge_check": "no judge check of this set version",
               "not_actionable": "a target in no open finding owned by the model or a package skill",
               "leaked_golden": "an edit that states a working question's answer",
               "repeated_edit": "an edit that repeats one already dropped",
+              "search_first": "an edit search cannot test, before the search phase ended",
               "max_repairs": f"more than {golden_rules.MAX_REPAIRS_PER_RUN} repairs in one workflow run",
               "repeat_repair": "a second repair of the same question in one workflow run"}
 # Reruns (concepts.md, "The keep rule"): each round reruns the asked
@@ -1652,7 +1656,10 @@ def show_report(a, st: State) -> dict:
         c["search"] = (st.cands()[k].get("search") or {}).get("result") or (
             "skipped" if st.cands()[k].get("skip_search") else None)
     rep["search"] = search_show(a, st, splits)
-    rep["waiting_for"] = waiting_for(st)
+    ph = loop_phase(a, st)
+    rep["phase"] = {"phase": ph["phase"], "why": ph["why"], "next": phase_next(ph),
+                    "untried": [f.id for f in ph["untried"]], "waiting": ph["waiting"]}
+    rep["waiting_for"] = waiting_for(st, ph["phase"])
     return rep
 
 
@@ -1676,7 +1683,7 @@ def search_show(a, st: State, splits: dict[str, str]) -> list[str]:
     return out
 
 
-def waiting_for(st: State) -> list[str]:
+def waiting_for(st: State, phase: str = "") -> list[str]:
     """What the keep rule needs next, in words."""
     p = st.get("pending")
     if p:
@@ -1690,7 +1697,7 @@ def waiting_for(st: State) -> list[str]:
             return [f"{c['id']}: rerun {nxt[1]} of {rerun_count(c['plan'], nxt[0])} on the "
                     f"{'candidate' if nxt[0] == 'candidate' else 'base'}, "
                     f"round {c['plan']['round']} (R decide runs them itself when it can serve each model)"]
-        if (st.get("search") or {}).get("base") and not c.get("skip_search") and not c.get("search"):
+        if phase == "search" and not c.get("skip_search") and not c.get("search"):
             return [f"{c['id']}: its search check, free (R measure --search)"]
         if not c.get("check"):
             return [f"{c['id']}: its check (R measure, R measure, R check)"]
@@ -1740,6 +1747,9 @@ def cmd_show(a) -> int:
                    + (f"; can be decided again ({'; '.join(c['reopen'])}): R candidate --reopen {c['id']}"
                       if c["reopen"] else ""))
     out += rep["search"]
+    ph = rep["phase"]
+    if ph["phase"]:
+        out.append(f"phase: {ph['phase']}" + (f" ({ph['why']})" if ph["why"] else "") + f"; next: {ph['next']}")
     out += [f"waiting for: {w}" for w in rep["waiting_for"]]
     print("\n".join(out))
     return 0
@@ -3654,8 +3664,8 @@ def cmd_measure(a) -> int:
                       "R measure --confirm <candidate> --workload <rewritten workload> --rewritten <qids>")
     role, cand, cid = role_for(st, kind, a.confirm)
     oc = st.open_candidate() if kind == "quality" else None
-    if oc and role == "candidate" and (st.get("search") or {}).get("base") and not oc[1].get("skip_search") \
-            and not oc[1].get("search"):
+    if oc and role == "candidate" and not oc[1].get("skip_search") and not oc[1].get("search") \
+            and loop_phase(a, st)["phase"] == "search":
         raise Refused(f"{cid} has had no search check, and this run checks search first: free, before any "
                       f"answer run.", f"R measure --search; or, for an edit search cannot test, R reject it and "
                                       f"open it again with --skip-search \"<why>\"")
@@ -3911,19 +3921,90 @@ def search_account(a, st: State) -> dict | None:
     return search_loop.account(base, steps, cards, search_loop.working(store.workload(base.workload_id)))
 
 
-def search_refusal(a, st: State) -> tuple[str, str] | None:
+def untried_search_findings(a, st: State, acc: dict) -> list:
+    """The findings of the search loop's current Scorecard that search can
+    test (diagnose_rules.search_testable) and that name a working question no
+    candidate the loop tried was aimed at."""
+    from boxes import diagnose_rules, store as box_store
+    store = box_store.Store(a.out, st["target"], workflow_run_id=st.wf)
+    splits = case_splits(a.set_dir)
+    aimed = {q for s in acc["steps"] for q in s["aims"]}
+    out = []
+    for f in store.findings(acc["current_scorecard_id"]):
+        work = {i["qid"] for i in f.items if splits.get(i["qid"], "") in WORKING_SPLITS}
+        if diagnose_rules.search_testable(f.cause) and work and not work & aimed:
+            out.append(f)
+    return out
+
+
+def loop_phase(a, st: State) -> dict:
+    """The phase of an improve-quality run with a search check
+    (loop_rules.search_phase), from the record: the search loop's stored
+    decisions and findings, the confirm check, and a candidate that went past
+    the search_first gate. Never stored: R begin --resume rebuilds what it
+    reads. phase "" when the run has no search check."""
+    from boxes import loop_rules
+    sr = st.get("search") or {}
+    if not sr.get("base") and not st.get("search_n"):
+        return {"phase": "", "why": "", "untried": [], "waiting": [], "account": None}
+    acc = search_account(a, st) if sr.get("base") else None
+    untried = untried_search_findings(a, st, acc) if acc else []
+    due = set(confirm_due(st))
+    waiting = [c["id"] for _, c in kept_quality(st) if c["id"] in due and c.get("selection") == "search"]
+    ended = "; ".join(r.get("why") or "" for r in stored_rows(a, "candidate") if r.get("workflow_run_id") == st.wf
+                      and "search_first" in str(r.get("gates") or "").split(","))
+    if not ended and (st.get("confirm") or (st.get("pending") or {}).get("confirm")):
+        ended = "the answer check of the kept edits started"
+    phase, why = loop_rules.search_phase(open_loop=bool(acc), next_step=(acc or {}).get("next", ""),
+                                         next_why=(acc or {}).get("why", ""), untried=len(untried), ended=ended,
+                                         waiting=len(waiting))
+    return {"phase": phase, "why": why, "untried": untried, "waiting": waiting, "account": acc}
+
+
+def phase_next(ph: dict) -> str:
+    """What the conductor does next in this phase, in words."""
+    if ph["phase"] == "search":
+        return (f"{len(ph['untried'])} search finding(s) search can test are untried "
+                f"({', '.join(f.id for f in ph['untried'])}): R candidate aimed at one, edit, R measure --search")
+    if ph["phase"] == "confirm":
+        return (f"the answer check of the edits kept at search ({', '.join(ph['waiting'])}): R measure, R measure, "
+                f"R check, R decide")
+    if ph["phase"] == "answer":
+        return ("the answer phase: diagnose the base check's runs, then edits that need an answer run (a missing "
+                "definition, a convention, the agent's skills): R candidate, edit, R measure, R measure, R check, "
+                "R decide")
+    return ""
+
+
+def phase_gate(a, st: State, ph: dict) -> bool:
+    """A candidate search cannot test, opened while the search phase is
+    open or its kept edits wait for their answer check: refused, or past the
+    search_first gate with a reason, which is stored on its row and ends the
+    search phase."""
+    if ph["phase"] == "search":
+        said = (f"the search phase is open: {len(ph['untried'])} search finding(s) search can test are untried "
+                f"({', '.join(f'{f.id} ({f.cause}: {f.need})' for f in ph['untried'][:5])}).")
+        fix = "try them first: R candidate aimed at one, without --skip-search, edit, R measure --search"
+        if ph["waiting"]:
+            fix += "; or end the search phase with the answer check of the kept edits (R measure, R measure, R check, R decide)"
+    elif ph["phase"] == "confirm":
+        said = f"the edits kept at search ({', '.join(ph['waiting'])}) wait for their answer check ({ph['why']})."
+        fix = "their answer check first: R measure, R measure, R check, R decide"
+    else:
+        return False
+    past_gate(a, "search_first", said, fix)
+    return True
+
+
+def search_refusal(ph: dict) -> tuple[str, str] | None:
     """Why a new candidate for the search check is refused now: the search
-    loop says go to the answer check, or stop. (said, fix), or None."""
-    acc = search_account(a, st)
-    if acc is None or acc["next"] == "go_on":
+    phase ended and its kept edits wait for their answer check. (said, fix),
+    or None. In the answer phase a candidate is an answer candidate."""
+    if ph["phase"] != "confirm":
         return None
-    if acc["next"] == "answer_check":
-        return (f"the search loop reached its bar: {acc['why']}.",
-                "the answer check of the kept edits: R measure, R measure, R check, R decide")
-    return (f"the search loop stopped: {acc['why']}.",
-            ("the answer check of the kept edits (R measure, R measure, R check, R decide), or R end"
-             if acc["kept"] else "R end, and report what is still missed")
-            + "; or a candidate search cannot test, with --skip-search \"<why>\"")
+    said = {"answer_check": "the search loop reached its bar", "stop": "the search loop stopped"}.get(
+        ph["account"]["next"], "the search phase ended")
+    return (f"{said}: {ph['why']}.", "the answer check of the kept edits: R measure, R measure, R check, R decide")
 
 
 def measure_search(a, st: State) -> int:
@@ -3959,6 +4040,11 @@ def measure_search(a, st: State) -> int:
     if not oc and sr.get("base"):
         raise Refused(f"the base's search check is measured (scorecard {sr['base']}).",
                       "R candidate, edit, then R measure --search on the edit")
+    ph = loop_phase(a, st)
+    if ph["phase"] == "answer":
+        raise Refused(f"the search phase of this run ended ({ph['why']}), and one search phase is run.",
+                      ("this candidate's answer check: R measure, R measure, R check, R decide" if oc
+                       else phase_next(ph)))
     served_guards(a, st, "candidate" if oc else "baseline")
     wait_for_index(a, st)
     try:
@@ -4018,8 +4104,9 @@ def measure_search(a, st: State) -> int:
         st["search"] = {"base": sc.id, "workload": w.id, "subject": s.id, "runs": runs, "from": where,
                         "decisions": []}
         st.save()
-        print("# Next: choose an edit from the search findings (not returned, low rank, a sibling source); R "
-              "candidate, edit, R measure --search", file=sys.stderr)
+        ph = loop_phase(a, st)
+        print(f"# phase: {ph['phase']}" + (f" ({ph['why']})" if ph["why"] else "") + f". Next: {phase_next(ph)}",
+              file=sys.stderr)
         return 0
     acc0 = search_account(a, st)
     current = store.scorecard(acc0["current_scorecard_id"])
@@ -4053,14 +4140,10 @@ def measure_search(a, st: State) -> int:
     print(f"# {cid}: {d.result} at the search check ({moved}): {d.reason}", file=sys.stderr)
     for line in search_loop.account_lines(acc):
         print(f"# {line}", file=sys.stderr)
-    nxt = {"answer_check": "the answer check of the kept edits: R measure, R measure, R check, R decide",
-           "go_on": ("undo the edit, then " if d.result != "kept" else "")
-           + "the next edit from the search findings: R candidate, edit, R measure --search",
-           "stop": ("undo the edit; " if d.result != "kept" else "")
-           + ("the answer check of the kept edits (R measure, R measure, R check, R decide)" if acc["kept"]
-              else "R end, and report what is still missed")}[acc["next"]]
-    print(f"# Next: {nxt}" + ("" if d.result == "kept" else ". No answer run was started for it."),
-          file=sys.stderr)
+    ph = loop_phase(a, st)
+    print(f"# phase: {ph['phase']}" + (f" ({ph['why']})" if ph["why"] else "") + ". Next: "
+          + ("undo the edit, then " if d.result != "kept" else "") + phase_next(ph)
+          + ("" if d.result == "kept" else ". No answer run was started for it."), file=sys.stderr)
     return 0
 
 
@@ -5281,8 +5364,11 @@ def cmd_candidate(a) -> int:
     skip = (getattr(a, "skip_search", "") or "").strip()
     if skip and kind != "quality":
         raise Refused("--skip-search is for a quality candidate.", "drop --skip-search")
-    if kind == "quality" and not skip:
-        held = search_refusal(a, st)
+    if kind == "quality":
+        ph = loop_phase(a, st)
+        if skip and phase_gate(a, st, ph):
+            gates.append("search_first")
+        held = None if skip else search_refusal(ph)
         if held:
             raise Refused(*held)
     # The limit counts the candidates that cost answer runs: one decided at
@@ -5315,7 +5401,8 @@ def cmd_candidate(a) -> int:
         gates += checked
     if kind == "quality" and (st.get("confirm") or (st.get("pending") or {}).get("confirm")):
         cf = st.get("confirm") or st.get("pending") or {}
-        print(f"# the confirm check of the kept edits (check {cf.get('check') or cf.get('n')}) has started. A new "
+        # A decided confirm check is over: nothing to say.
+        cf.get("decided") or print(f"# the confirm check of the kept edits (check {cf.get('check') or cf.get('n')}) has started. A new "
               f"candidate changes what it confirms, so it runs again, on every question, after this candidate "
               f"is decided" + (": the half-measured confirm check is abandoned." if not st.get("confirm") else "."),
               file=sys.stderr)
@@ -6394,8 +6481,10 @@ def decide_confirm(a, st: State, cf: dict) -> int:
         else:
             st["base_candidate"] = next((c["id"] for _, c in reversed(kept_quality(st))), "")
         st["search"] = None
-        print(f"# Next: {'' if cf['decided'] == 'kept' else 'put the base back and reload it; '}R measure "
-              f"--search, to take the searches again from the base check's runs", file=sys.stderr)
+        ck = st["checks"][str(st["baseline_check"])]
+        print(f"# Next: {'' if cf['decided'] == 'kept' else 'put the base back and reload it; '}the answer phase: "
+              f"diagnose again (R exec -- EVAL diagnose --set <set> --run {ck['a'][0]} --compare-run {ck['b'][0]} "
+              f"--both-arms), then edits that need an answer run, each with its own answer check", file=sys.stderr)
     st.save()
     return 0
 

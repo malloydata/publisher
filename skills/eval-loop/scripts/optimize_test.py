@@ -176,20 +176,28 @@ class OptimizeBase(record_test.Base):
 
 
 class SearchFirstOptimizeTest(OptimizeBase):
-    """Unattended, search first: the base's search check after diagnose; an
-    edit dropped by search is undone with no answer run; one kept goes on to
-    the answer check of the kept edits once search improved by the bar."""
-    TOTAL, REGION = "measure:s:total", "dimension:s:region"
+    """Unattended, in the run's three phases: the base's search check after
+    diagnose; edits search can test first, an edit dropped by search undone
+    with no answer run; the answer check of the kept ones once search
+    improved by the bar, then diagnose again; then the edits that need an
+    answer run, the one the conductor marked as not testable by search
+    among them."""
+    TOTAL, REGION, CITY = "measure:s:total", "dimension:s:region", "dimension:s:city"
 
     def setUp(self):
         super().setUp()
-        from boxes import fixtures, pin, values
+        from boxes import pin, values
         import run_baseline
+        need = {"q1": [self.REGION], "q2": [self.REGION, self.CITY]}
         (self.set / "cases.jsonl").write_text("".join(json.dumps({
             "qid": q, "question": f"question {q}?", "split": "dev", "golden": GOLD,
-            "expectedEntities": {"required": [self.REGION if q in ("q1", "q2") else self.TOTAL]}}) + "\n"
-            for q in QIDS))
-        self.fake.edit_verdicts = {}
+            "expectedEntities": {"required": need.get(q, [self.TOTAL])}}) + "\n" for q in QIDS))
+        # The answerer asks for each field it needs: what search misses, search can test.
+        self.fake.searches = lambda q: [{"target_type": "measure", "search_text": f"total {q}"}] + [
+            {"target_type": "dimension", "search_text": f"{e.rsplit(':', 1)[1]} {q}"} for e in need.get(q, [])]
+        # The base fails q1 and q2; the edits fix q1 only, so q2 is left for the answer phase.
+        self.fake.base_verdicts = {"q2": "no_match"}
+        self.fake.edit_verdicts = {"q2": "no_match"}
         self.saved = [(record, "served_guards", record.served_guards), (record, "wait_for_index", record.wait_for_index),
                       (pin, "server_of", pin.server_of), (pin, "subject", pin.subject), (pin, "fields", pin.fields),
                       (run_baseline, "mcp_call", run_baseline.mcp_call)]
@@ -202,10 +210,12 @@ class SearchFirstOptimizeTest(OptimizeBase):
             mcp_url="http://m/mcp", publisher="http://p", search_mode="lexical", gate="")
         pin.fields = lambda server: (None, None)
         found = {"baseline": [self.TOTAL], "bad": []}
-        run_baseline.mcp_call = lambda url, tool, args, timeout=None: fixtures.response(
-            *found.get(self.fake.serving, [self.TOTAL, self.REGION]),
-            text=args["search_targets"][0]["search_text"])
-        self.edits = [("bad", ["q1"]), ("good", ["q1", "q2"])]
+        run_baseline.mcp_call = lambda url, tool, args, timeout=None: record_test.search_response(
+            found.get(self.fake.serving, [self.TOTAL, self.REGION, self.CITY]), args)
+        # (model served, targets, extra reply fields), one per conductor call that edits. The bad edit tries the
+        # region's finding; the city's is still untried, so the search phase goes on.
+        self.edits = [("held", ["q2"], {"search": False, "why_no_search": "the agent never asked"}),
+                      ("bad", ["q1"], {}), ("good", ["q1", "q2"], {}), ("candidate", ["q2"], {})]
         self.answer_runs_at: list[int] = []
 
     def tearDown(self):
@@ -220,27 +230,40 @@ class SearchFirstOptimizeTest(OptimizeBase):
         self.agent_calls.append(req)
         self.answer_runs_at.append(sum(1 for c in self.fake.calls if c[:2] == ["EVAL", "run"]))
         if self.edits:
-            self.fake.serving, targets = self.edits.pop(0)
-            resp = {"action": "edit", "targets": targets, "title": self.fake.serving, "what": "w", "cost_usd": 0.1}
+            self.fake.serving, targets, extra = self.edits.pop(0)
+            resp = {"action": "edit", "targets": targets, "title": self.fake.serving, "what": "w", "cost_usd": 0.1,
+                    **extra}
         else:
             resp = {"action": "stop", "why": "nothing else", "cost_usd": 0.1}
         pathlib.Path(words[words.index("--transcript") + 1]).write_text("")
         pathlib.Path(words[words.index("--response") + 1]).write_text(json.dumps(resp))
         return 0
 
-    def test_an_edit_dropped_by_search_costs_nothing_and_the_bar_starts_the_answer_check(self):
+    def test_search_edits_first_then_one_answer_check_then_the_edits_that_need_an_answer_run(self):
         self.assertEqual(self.optimize(), optimize.EXIT_DONE, self.err)
         st = self.state()
         wf = st["workflow"]
-        c1, c2 = st["candidates"]["1"], st["candidates"]["2"]
+        calls = [r for r in self.agent_calls if r.get("task") == "candidate"]
+        self.assertEqual([r["phase"] for r in calls][:4], ["search", "search", "search", "answer"])
+        # The edit search cannot test was held, not opened, and offered again in the answer phase.
+        self.assertIn("held for the answer phase, as search cannot test it: held", self.err)
+        self.assertEqual(calls[3]["held"], [{"targets": ["q2"], "title": "held", "what": "w",
+                                             "why_no_search": "the agent never asked"}])
+        c1, c2, c3 = (st["candidates"][n] for n in ("1", "2", "3"))
         self.assertEqual((c1["last"], c1["search"]["result"]), ("dropped", "dropped"))
         self.assertEqual(c2["search"]["result"], "kept")
-        # No answer run between the first edit and the second: it was dropped for free.
-        self.assertEqual(self.answer_runs_at[0], self.answer_runs_at[1])
-        self.assertIn("the answer check of the kept edits", self.err)
-        self.assertEqual((st["confirm"]["decided"], st["confirmed"]), ("kept", [f"{wf}_c2"]))
-        # The searches were taken again from the answer check's runs.
-        self.assertTrue(st["search"]["runs"][0].startswith(f"q-{wf}-2a"))
+        # No answer run until the bar: the held edit and the dropped one cost nothing.
+        self.assertEqual(len(set(self.answer_runs_at[:3])), 1)
+        self.assertIn("the search phase ended (search finds every working item; the gain reached the bar", self.err)
+        self.assertIn("confirm check 2: the kept edits together hold the keep rule", self.err)
+        self.assertEqual((c2["last"], st["confirmed"]), ("kept", [f"{wf}_c2"]))
+        # Diagnose ran again, on the answer check's runs, before the answer phase.
+        diagnosed = [w[w.index("--run") + 1] for w in self.fake.calls if w[:2] == ["EVAL", "diagnose"]]
+        self.assertEqual([pathlib.Path(r).name for r in diagnosed], [f"q-{wf}-1a", f"q-{wf}-2a-k"])
+        # The answer phase's candidate had no search check, and the search loop was not started again.
+        self.assertNotIn("search", c3)
+        self.assertIsNone(st["search"])
+        self.assertEqual(st["search_n"], 1)
 
 
 class OptimizeTest(OptimizeBase):

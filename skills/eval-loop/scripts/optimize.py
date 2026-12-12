@@ -11,13 +11,14 @@ can run:
 2. the baseline check (R measure answers voided answers again itself), the
    repair of every golden the judge doubted, and the judge check;
 3. diagnose;
-4. the free search check of the base (`R measure --search`), then each
-   candidate: the conductor agent chooses and writes the edit; an edit aimed
-   at a search finding is checked by search first, for free, and only the
-   kept ones go on, together, to the answer check once search improved by
-   the bar; any other edit R measures and `R decide` decides, running the reruns it needs and
-   repairing doubted goldens itself; a candidate rejected on a golden repaired
-   since is reopened and decided again;
+4. the free search check of the base (`R measure --search`), then the
+   candidates in three phases: edits search can test, each checked by search
+   for free; one answer check of the ones kept there, and diagnose again;
+   then edits that need an answer run, which R measures and `R decide`
+   decides, running the reruns it needs and repairing doubted goldens itself.
+   The conductor agent chooses and writes each edit; one it marks as not
+   testable by search is held for the answer phase. A candidate rejected on
+   a golden repaired since is reopened and decided again;
 5. the confirm check when one is due, `R end` and `R push`;
 6. `R publish-recording`, when a history package is named.
 
@@ -250,12 +251,9 @@ def search_base(run: Run) -> bool:
     return True
 
 
-def after_search(run: Run, cid: str, base_tree: str | None, origin_tree: str | None) -> tuple[bool, str | None]:
-    """An edit's free search check, and what follows it: a dropped or
-    undecided edit is undone (no answer run), and the answer check of the
-    kept edits runs once the search loop says so; when it drops them, the
-    model goes back to `origin_tree`, the base before them. Returns whether
-    the loop goes on by search, and the base's tree now."""
+def after_search(run: Run, cid: str, base_tree: str | None) -> None:
+    """An edit's free search check: a dropped or undecided edit is undone, and
+    no answer run starts for it."""
     refused = run.try_R("measure", "--search")
     st = run.st()
     c = next(x for x in st.cands().values() if x["id"] == cid)
@@ -263,61 +261,91 @@ def after_search(run: Run, cid: str, base_tree: str | None, origin_tree: str | N
         run.say(f"{cid}: the search check was refused ({refused.splitlines()[0][:200]})")
         run.R("reject", "--reason", "other", "--note", refused[:500])
         restore_base(run, cid, base_tree)
-        return True, origin_tree
+        return
     result = (c.get("search") or {}).get("result")
     run.say(f"{cid}: {result} at the search check, for free")
     if result != "kept":
         restore_base(run, cid, base_tree)
-    acc = record.search_account(run.ns, st) or {}
-    if acc.get("next") == "answer_check" or (acc.get("next") == "stop" and acc.get("kept")):
-        run.say(f"the search loop says {acc['why']}: the answer check of the kept edits")
-        confirm(run)
-        if (run.st().get("confirm") or {}).get("decided") == "dropped":
-            restore_base(run, None, origin_tree)
-        return search_base(run), record.snapshot_tree(run.ns)
-    return acc.get("next") != "stop", origin_tree
 
 
-def candidates(run: Run, why_gate: list[str], searching: bool = False) -> None:
-    """Each candidate: the conductor's edit, then its free search check when
-    `searching` and the edit aims at a search finding, else its answer
-    check. `tried` counts the candidates that cost answer runs; the search
-    loop bounds the rest (loop_rules.SEARCH), and so does `calls`."""
+def diagnose(run: Run) -> None:
+    """Diagnose the two runs of the base's check: the findings the conductor chooses from."""
+    st = run.st()
+    ck = st["checks"][str(st["baseline_check"])]
+    # The runs by path: a bare name is looked up in eval.toml's workdir,
+    # which is not this run's when --workdir names another.
+    run.R("exec", "--", "EVAL", "diagnose", "--set", str(run.a.set_dir), "--run", str(record.run_dir(run.ns, ck["a"][0])),
+          "--compare-run", str(record.run_dir(run.ns, ck["b"][0])), "--both-arms")
+
+
+def candidates(run: Run, why_gate: list[str]) -> None:
+    """Each candidate, in the run's phases (loop_rules.PHASES, read from the
+    record by record.loop_phase): while the search phase is open the
+    conductor is asked for edits search can test, each checked by search for
+    free, and an edit it marks as not testable by search is held for the
+    answer phase; then the answer check of the edits kept there, and diagnose
+    again; then edits that need an answer run, the held ones offered first.
+    `tried` counts the candidates that cost answer runs; the search loop
+    bounds the rest (loop_rules.SEARCH), and so does `calls`."""
     a = run.a
     tried = calls = 0
-    origin_tree = record.snapshot_tree(run.ns) if searching else None
+    held: list[dict] = []
+    ended = ""  # the conductor's reason to end the search phase with findings untried
+    origin_tree = record.snapshot_tree(run.ns)
     while tried < a.max_candidates and calls < a.max_candidates + 2 * loop_rules.SEARCH["max_candidates"]:
         st = run.st()
+        ph = record.loop_phase(run.ns, st)
+        phase = ph["phase"]
+        if phase == "search" and ended:
+            phase = "confirm" if ph["waiting"] else "answer"
+        if phase == "confirm":
+            run.say(f"the search phase ended ({ph['why'] or ended}): the answer check of the kept edits")
+            confirm(run)
+            if (run.st().get("confirm") or {}).get("decided") == "dropped":
+                restore_base(run, None, origin_tree)
+            diagnose(run)
+            continue
         rep = record.show_report(run.ns, st)
         if not any(o != "pass" for by in rep["working"].values() for outs in by.values() for o in outs):
             run.say("every working question passed: nothing left to fix")
             return
-        if rep.get("clusters") and "nothing_left" in loop_rules.stops(
+        if phase != "search" and rep.get("clusters") and "nothing_left" in loop_rules.stops(
                 tried=tried, findings=[{"owner": i.get("owner")} for i in rep["clusters"] if i.get("working")]):
             run.say(f"stop: {loop_rules.STOP_WORDS['nothing_left']}")
             return
-        if not searching:
+        if phase != "search":
             run.afford(set_size(a), 2, f"candidate {tried + 1}'s check")
         base_tree = record.snapshot_tree(run.ns)
         calls += 1
         got = run.conductor("candidate", {"show": rep, "notes": notes(a), "repo": str(record.model_repo(run.ns) or ""),
+                                          "phase": phase or "answer", "held": [] if phase == "search" else held,
                                           "procedure": "workflows/improve-quality.md, step 2"}, f"c{calls}")
         if got.get("action") != "edit" or not got.get("targets"):
+            if phase == "search":
+                ended = str(got.get("why") or "the conductor judged the search findings left not worth trying")
+                run.say(f"the conductor ends the search phase: {ended}")
+                continue
             run.say(f"the conductor stopped: {got.get('why') or 'no edit to try'}")
             return
-        by_search = searching and got.get("search", True) is not False
+        if phase == "search" and got.get("search", True) is False:
+            held.append({k: got.get(k) for k in ("targets", "title", "what", "why_no_search")})
+            restore_base(run, None, base_tree)
+            run.say(f"held for the answer phase, as search cannot test it: {got.get('title') or 'edit'}")
+            continue
         argv = ["--targets", ",".join(got["targets"]), "--title", str(got.get("title") or "edit"),
-                "--what", str(got.get("what") or ""), *(["--base-tree", base_tree] if base_tree else []), *why_gate,
-                *([] if by_search or not searching else
-                  ["--skip-search", str(got.get("why_no_search") or "the conductor aimed it at no search finding")])]
+                "--what", str(got.get("what") or ""), *(["--base-tree", base_tree] if base_tree else []), *why_gate]
+        if phase == "answer" and ph["phase"] == "search":
+            # The record still says search: the reason the conductor ended it goes past the gate and is stored.
+            argv += ["--skip-search", str(got.get("why_no_search") or "the answer phase"),
+                     *([] if "--why" in why_gate else ["--why", ended])]
         refused = run.try_R("candidate", *argv)
         if refused:
             run.say(f"candidate not opened: {refused.splitlines()[0][:200]}")
             restore_base(run, None, base_tree)
             continue
         cid = run.st().open_candidate()[1]["id"]
-        if by_search:
-            searching, origin_tree = after_search(run, cid, base_tree, origin_tree)
+        if phase == "search":
+            after_search(run, cid, base_tree)
             continue
         tried += 1
         try:
@@ -420,13 +448,9 @@ def optimize(a) -> int:
         ck = check(run)
         repair_doubted(run, ck["a"] + ck["b"], "the judge doubted its golden in the baseline check")
         why_gate = judge_check(run)
-        st = run.st()
-        ck = st["checks"][str(st["baseline_check"])]
-        # The runs by path: a bare name is looked up in eval.toml's workdir,
-        # which is not this run's when --workdir names another.
-        run.R("exec", "--", "EVAL", "diagnose", "--set", str(a.set_dir), "--run", str(record.run_dir(run.ns, ck["a"][0])),
-              "--compare-run", str(record.run_dir(run.ns, ck["b"][0])), "--both-arms")
-        candidates(run, why_gate, search_base(run))
+        diagnose(run)
+        search_base(run)
+        candidates(run, why_gate)
         confirm(run)
     except Stop as stop:
         code, reason, status = stop.code, stop.reason, "stopped"
@@ -501,9 +525,11 @@ PROMPTS = {
         "working question's verdicts, the failure clusters, and every candidate so far with its notes. "
         "{rules} Reply with this JSON object, last, and not eval-improve's report: "
         '{{"action": "edit", "targets": [...], "title": "...", "what": "..."}}, or '
-        '{{"action": "stop", "why": "..."}} when nothing is worth trying. An edit is checked by search first, '
-        'for free, while `R show` lists search findings; add "search": false and "why_no_search": "..." only '
-        'for an edit aimed at no search finding (a search the agent never asked, an answer built wrong).'),
+        '{{"action": "stop", "why": "..."}} when nothing is worth trying. The request names the run\'s phase. '
+        'In the search phase, edit only for a search finding search can test (`R show`\'s phase line names them); '
+        'mark an edit it cannot test with "search": false and "why_no_search": "...", and it is held for the '
+        'answer phase; "stop" there ends the search phase. In the answer phase, the edits that need an answer '
+        'run: the request\'s `held` edits first.'),
     ("conductor", "explain"): (
         "The keep rule asks for your judgement on candidate {candidate} of an eval-loop run. Decide as "
         "{skill}/reference/keep-rule.md, section \"When it asks for your judgement\", says. The keep rule's "
