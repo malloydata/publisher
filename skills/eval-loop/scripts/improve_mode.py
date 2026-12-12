@@ -420,8 +420,9 @@ def one_edit(R: Any, repo: pathlib.Path, issue: dict[str, Any], k: int,
     # edit, the rule, and the triggers. Nobody is here to write the reason a
     # trigger asks for, so a trigger leaves the edit undecided, never kept.
     d = decide_rules.decide_quality(
-        r, checks=[(f"run {lab}", "VALID" if run_status(cfg, lab) == "complete" else run_status(cfg, lab))
-                   for lab in [*base, *cand]],
+        r, checks=[*((f"run {lab}", "VALID" if run_status(cfg, lab) == "complete" else run_status(cfg, lab))
+                     for lab in [*base, *cand]),
+                   *((f"the {side} runs", validity(cfg, labs)) for side, labs in (("base", base), ("candidate", cand)))],
         key_read=key_read(cfg.set_dir, cluster / "improver.jsonl"),
         flips=keep_answer.flips(*earlier_kept(cfg.workdir(), name), r.get("questions") or []),
         explanation=None)
@@ -441,6 +442,15 @@ def one_edit(R: Any, repo: pathlib.Path, issue: dict[str, Any], k: int,
     return keep_or_drop(R, repo, out, d["result"] == "kept",
                         accept.commit_message(r, what) if d["result"] == "kept" else "",
                         why, True, before)
+
+
+def validity(cfg: Any, labels: list[str]) -> str:
+    """R check's tests on these runs of one model (record.runs_check), as a
+    check verdict: VALID, or INVALID with the tests it fails. The flip test is
+    left to R check: it needs flip triage, which asks an agent."""
+    import record
+    failed = record.runs_check(cfg.set_dir, [cfg.workdir() / "runs" / lab for lab in labels])
+    return "VALID" if not failed else f"INVALID ({', '.join(failed)})"
 
 
 def run_status(cfg: Any, lab: str) -> str | None:

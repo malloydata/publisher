@@ -188,7 +188,7 @@ csv.field_size_limit(sys.maxsize)
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE.parent.parent / "eval-answer" / "scripts"))
-from boxes import diagnose_rules, propose_rules  # noqa: E402
+from boxes import diagnose_rules, propose_rules, score_rules  # noqa: E402
 from boxes import decide_rules  # noqa: E402  (the keep rules, their numbers and words)
 EVAL_PY = HERE / "eval.py"
 
@@ -296,7 +296,7 @@ RECOVERABLE_TESTS = ("unscored", "run_failed", "voided")
 # Validity of a check (concepts.md): the one place these numbers live. A
 # check is INVALID only for the harness's faults; the flip share is reported
 # with its range and never gated, because flips are often the model's gaps.
-from boxes.score_rules import JUDGE_MIXED_MAX, MAX_DOUBTED, MAX_UNSCORED_SHARE  # noqa: E402
+from boxes.score_rules import JUDGE_MIXED_MAX, MAX_DOUBTED  # noqa: E402
 # Candidates in one workflow run before R candidate asks for --why: a loop
 # limit, the loop's (boxes/loop_rules.py).
 from boxes.loop_rules import MAX_CANDIDATES as MAX_TRIES  # noqa: E402
@@ -4628,10 +4628,9 @@ def cmd_check(a) -> int:
     if a.skip_triage:
         verdict, failed = "unverified", ["triage_skipped"]
     else:
-        failed = [t for t, bad in (
-            ("unscored", unscored > MAX_UNSCORED_SHARE * max(cases - len(no_golden), 1)),
-            ("doubted_goldens", len(doubted) > MAX_DOUBTED),
-            ("run_failed", run_failed > 0), ("voided", bool(voided))) if bad]
+        failed = score_rules.check_failures(items=cases - len(no_golden), unscored=unscored,
+                                            doubted=len(doubted), voided=len(voided),
+                                            run_failed_flips=run_failed)
         verdict = "INVALID" if failed else "VALID"
         if verdict == "VALID" and unclassified:
             verdict, failed = "unverified", ["unclassified_flips"]
@@ -4907,6 +4906,27 @@ def abandon_check(a, st: State, p: dict | None) -> int:
     print(f"# check {p['n']}: abandoned, stored as INVALID (abandoned). Next: R measure starts check "
           f"{int(st.get('check_n', 0)) + 1}", file=sys.stderr)
     return 0
+
+
+def runs_check(set_dir: pathlib.Path, runs: list[pathlib.Path]) -> list[str]:
+    """R check's tests (score_rules.check_failures) on runs of one model read
+    from their folders, for the path with no R state (improve mode). The flip
+    test is not run: flip triage asks an agent, so it is left to R check.
+    Each run's share of unscored answers is its own: the runs may answer
+    different questions."""
+    sums = [{**quality_summary(r, set_dir), "label": r.name} for r in runs]
+    keyless = set(unscorable_in_set(set_dir))
+    worst = max(sums, key=lambda x: (sum(v is None for q, v in x["verdicts"].items()
+                                         if q not in keyless and q not in x["no_golden"])
+                                     / max(len(set(x["verdicts"]) - keyless - set(x["no_golden"])), 1)),
+                default=None)
+    if worst is None:
+        return []
+    asked = set(worst["verdicts"]) - keyless - set(worst["no_golden"])
+    doubted, _ = split_doubts(sums)
+    return score_rules.check_failures(
+        items=len(asked), unscored=sum(worst["verdicts"][q] is None for q in asked), doubted=len(doubted),
+        voided=sum(len(voided_attempts(r)[0]) for r in runs))
 
 
 def split_doubts(runs: list[dict]) -> tuple[list[str], dict[str, list[str]]]:

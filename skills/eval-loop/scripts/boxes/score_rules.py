@@ -203,6 +203,19 @@ MAX_DOUBTED = 2
 JUDGE_MIXED_MAX = 0.10
 
 
+def check_failures(*, items: int, unscored: int, doubted: int, voided: int,
+                   run_failed_flips: int = 0) -> list[str]:
+    """The tests a measurement of one model fails (R check's INVALID), in
+    record.py CHECK_TESTS order; empty when it is valid. `items` are the
+    questions with a key it answered, `unscored` those with no verdict,
+    `doubted` the keys the judge doubted that no run matched, `voided` the
+    answers with no verdict for a harness reason, and `run_failed_flips` the
+    flips flip triage traced to a failed run (0 where triage did not run)."""
+    return [t for t, bad in (("unscored", unscored > MAX_UNSCORED_SHARE * max(items, 1)),
+                             ("doubted_goldens", doubted > MAX_DOUBTED),
+                             ("run_failed", run_failed_flips > 0), ("voided", voided > 0)) if bad]
+
+
 def mixed(outcomes: Iterable[str | None]) -> bool:
     """Did the judge's votes on one answer land on different outcomes (pass,
     fail or neither)? A match against a near match is mixed: one is a pass,

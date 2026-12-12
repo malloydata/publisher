@@ -176,5 +176,18 @@ class OneHome(unittest.TestCase):
                     self.assertNotIn(n, text)
 
 
+class CheckFailures(unittest.TestCase):
+    """R check's tests, one function for R check and improve mode."""
+
+    def test_each_test_at_its_boundary(self):
+        ok = dict(items=40, unscored=2, doubted=2, voided=0, run_failed_flips=0)
+        self.assertEqual(R.check_failures(**ok), [])
+        self.assertEqual(R.check_failures(**{**ok, "unscored": 3}), ["unscored"])  # 3 > 5% of 40
+        self.assertEqual(R.check_failures(**{**ok, "doubted": 3}), ["doubted_goldens"])
+        self.assertEqual(R.check_failures(**{**ok, "voided": 1, "run_failed_flips": 1}), ["run_failed", "voided"])
+        # No item with a key: one unscored answer is already over the share.
+        self.assertEqual(R.check_failures(items=0, unscored=1, doubted=0, voided=0), ["unscored"])
+
+
 if __name__ == "__main__":
     unittest.main()
