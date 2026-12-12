@@ -1,5 +1,5 @@
 ---
-"@malloy-publisher/server": patch
+"@malloy-publisher/server": minor
 ---
 
 One undescribable extract no longer fails its file; extract refusals warn; extracts in the materialization summary
@@ -8,7 +8,7 @@ One undescribable extract no longer fails its file; extract refusals warn; extra
 
 **[fix] An extract refused at load is a package warning.** Each extract whose plan entry carries a `refusal` (a `GEOGRAPHY` column, `extract-type-unmapped`; an origin that cannot describe what its query reads, when the query cannot compile against it, which is now planned refused rather than left out of the plan; an upstream the plan refused) is listed in the package's `warnings`, which a publish, its dry run and a reload answer with: code `extract-refused`, severity `warn`, `model` its file, `subject` its query, `reason` the refusal's code in snake_case, and a message naming the code and the refusal's message, with the column and its type.
 
-**[fix] A malformed `#(column)` note on an extract query's output fails the load**, as the same note on a dimension always did, with the `#(column)` check's code (`column-invalid`, `column-unknown-key`, `column-unparseable`) and wording. Before, `#(column) compare="bogus"` there was silently ignored.
+**[breaking] A malformed `#(column)` note on an extract query's output fails the load**, as the same note on a dimension always did, with the `#(column)` check's code (`column-invalid`, `column-unknown-key`, `column-unparseable`) and wording. Before, `#(column) compare="bogus"` there was silently ignored, so a package carrying one loaded on 0.24.x and fails on 0.25.0: write `compare="exact"`, or remove the note.
 
 **[fix] Extracts are in the materialization summary.** A dry run, a reload and `GET …/packages/{packageName}/status` list each `#(extract)` as a `MaterializationItem` of `kind` `extract` and `tier` `extract` (new enum values), and a package whose only stored sources are extracts no longer answers a null summary and no build plan on its dry run. The dry run's `serveVerdicts` judge each extract its load did not refuse (`tier` and `origin` `extract`).
 
