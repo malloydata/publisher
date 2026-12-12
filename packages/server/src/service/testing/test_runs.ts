@@ -511,7 +511,7 @@ interface GatedPackage {
  * query) answers to every gate its model has, so it is withheld whenever
  * any of them would be.
  */
-function gateReader(
+export function gateReader(
    pkg: GatedPackage,
 ): (r: TestResult) => ResultGate | undefined {
    return (r) => {

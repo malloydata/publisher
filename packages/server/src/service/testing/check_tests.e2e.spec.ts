@@ -140,6 +140,30 @@ describe("publisher --check --check-tests (e2e)", () => {
       expect(run.stderr).toContain("xfailed=1");
    }, 120000);
 
+   it("refuses a serving model that imports a test file", async () => {
+      const root = fs.mkdtempSync(
+         path.join(os.tmpdir(), "publisher-check-tests-e2e-"),
+      );
+      temps.push(root);
+      const copy = path.join(root, "tested-shop");
+      fs.cpSync(EXAMPLE, copy, { recursive: true });
+      fs.writeFileSync(
+         path.join(copy, "models/leaks.malloy"),
+         'import "../orders.test.malloy"\n',
+      );
+      const configPath = path.join(copy, "ci/publisher.config.json");
+      const config = JSON.parse(fs.readFileSync(configPath, "utf8"));
+      config.environments[0].packages[0].location = copy;
+      fs.writeFileSync(configPath, JSON.stringify(config, null, 2));
+
+      const run = await checkTests(configPath);
+      expect(run.exitCode).toBe(1);
+      expect(run.stdout).toContain(
+         "models/leaks.malloy imports orders.test.malloy, a test file",
+      );
+      expect(run.stdout).toContain("(test-import-invalid)");
+   }, 120000);
+
    it("plants bugs and reports which ones the tests miss (mutation testing)", async () => {
       const run = await checkTests(
          "../../examples/tested-shop/ci/publisher.config.json",

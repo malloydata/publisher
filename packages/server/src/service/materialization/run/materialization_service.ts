@@ -2298,11 +2298,19 @@ export class MaterializationService {
       const bound = run.orchestrated
          ? await this.committer.boundManifestEntries(target.pkg)
          : undefined;
+      // Then what the package serves now, however the host bound it (a
+      // manifest it posted, with no location to read again).
+      const serving = servedEntries(target.pkg);
       const entries = { ...built.entries };
       const kept: string[] = [];
       for (const failure of refused) {
-         const previous =
-            bound?.[failure.sourceEntityId] ?? prior[failure.sourceEntityId];
+         // A host's own manifest first; this worker's history first otherwise.
+         const previous = run.orchestrated
+            ? (bound?.[failure.sourceEntityId] ??
+              serving[failure.sourceEntityId] ??
+              prior[failure.sourceEntityId])
+            : (prior[failure.sourceEntityId] ??
+              serving[failure.sourceEntityId]);
          if (!previous || isLegacyFailedEntry(previous)) continue;
          entries[failure.sourceEntityId] = previous;
          // Carried, as the run's other kept tables are: the commit keeps its
@@ -3085,6 +3093,35 @@ function authorNameOfBuildSource(name: string): string | undefined {
  * Dropping refused extracts here would refuse it, as a run of every source
  * does.
  */
+/**
+ * The entries a package serves now, from its binding: each bound database
+ * table as a manifest entry (its name as the binding holds it, quoted for
+ * its dialect, which a manifest entry may carry), and each bound extract
+ * generation as it was bound. The last place a refused source's previous table is found, for a
+ * host's run on a worker that neither built it nor can read the manifest
+ * again.
+ */
+function servedEntries(pkg: RunTarget["pkg"]): Record<string, ManifestEntry> {
+   const tables = pkg.boundTables?.();
+   if (!tables) return {};
+   const served: Record<string, ManifestEntry> = {};
+   for (const [eid, e] of Object.entries(tables.boundDatabaseEntries() ?? {})) {
+      served[eid] = {
+         sourceEntityId: eid,
+         physicalTableName: e.tableName,
+         connectionName: e.connectionName,
+         ...(e.builtAt ? { builtAt: e.builtAt } : {}),
+         ...(e.ledger ? { ledger: e.ledger } : {}),
+         ...(e.dataAsOf ? { dataAsOf: e.dataAsOf } : {}),
+         ...(e.testGateSkipped ? { testGateSkipped: true } : {}),
+      };
+   }
+   for (const entry of tables.boundExtractEntries()) {
+      served[entry.sourceEntityId] ??= entry;
+   }
+   return served;
+}
+
 function untouchedEntries(
    prior: Readonly<Record<string, ManifestEntry>>,
    carried: Readonly<Record<string, ManifestEntry>>,

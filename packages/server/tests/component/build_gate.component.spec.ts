@@ -344,7 +344,8 @@ describe("the build gate on an incremental #(materialize) source (component)", (
       ]);
    }, 120_000);
 
-   it("carries the previous entry into a host's run the gate refuses", async () => {
+   /** A package of two full sources, one gated, built by a host's instructions. */
+   async function hostRuns() {
       // A full source with a table check, built by a host's instructions.
       fs.writeFileSync(
          path.join(envPath, PKG, "m.malloy"),
@@ -387,6 +388,11 @@ source: uev_n is ev -> { aggregate: n is count() }
                ],
             } as never)
             .then((created) => settled(created.id));
+      return { planned, instruct };
+   }
+
+   it("carries the previous entry into a host's run the gate refuses", async () => {
+      const { planned, instruct } = await hostRuns();
       const first = await instruct("uev_t1");
       expect(first.status).toBe("MANIFEST_FILE_READY");
       await sql(
@@ -410,5 +416,98 @@ source: uev_n is ev -> { aggregate: n is count() }
          physicalTableName: "uev_t1",
       });
       expect(entries[planned.sourceEntityId].error).toBeUndefined();
+   }, 120_000);
+
+   it("carries the entry the package serves into a host's run on a worker with no history of it", async () => {
+      const { planned, instruct } = await hostRuns();
+      const first = await instruct("uev_t1");
+      expect(first.status).toBe("MANIFEST_FILE_READY");
+      // The host binds its manifest by posting it, so there is no location
+      // to read again, and this worker keeps no record of the run.
+      await env.loadRunManifest({
+         packageName: PKG,
+         database: {
+            [planned.sourceEntityId]: {
+               tableName: "uev_t1",
+               connectionName: "duckdb",
+            },
+         },
+         extracts: {},
+         commit: async () => {},
+      });
+      await repo.deleteMaterialization(first.id);
+      await sql(
+         `INSERT INTO ev VALUES (2, date_trunc('second', LOCALTIMESTAMP - INTERVAL 1 HOUR)::TIMESTAMP, 5.0)`,
+      );
+      const refused = await instruct("uev_t2");
+      expect(failuresOf(refused)).toEqual([
+         expect.objectContaining({ code: "tests_failed" }),
+      ]);
+      const entries = (
+         refused.manifest as {
+            entries?: Record<
+               string,
+               { physicalTableName?: string; error?: string }
+            >;
+         }
+      ).entries!;
+      // The table the package serves, as its binding names it (written as
+      // SQL, which a manifest entry may be).
+      const kept = entries[planned.sourceEntityId];
+      expect(kept.error).toBeUndefined();
+      expect(kept.physicalTableName?.replace(/"/g, "")).toBe("uev_t1");
+   }, 120_000);
+
+   it("reads the gate again after a publisher.json override, with no model reload", async () => {
+      const pkg = await env.getPackage(parsePackageName(PKG), false);
+      const names = () =>
+         [...pkg.buildTestGates().values()]
+            .flat()
+            .map((t) => t.name)
+            .sort();
+      expect(names()).toEqual(["events.not_null", "events.unique"]);
+      // An override that lowers a test to warn takes it out of the gate.
+      fs.writeFileSync(
+         path.join(envPath, PKG, "publisher.json"),
+         JSON.stringify({
+            name: PKG,
+            description: "fixture",
+            tests: { overrides: { "events.unique": { severity: "warn" } } },
+         }),
+      );
+      expect(names()).toEqual(["events.not_null"]);
+   });
+
+   it("marks a table built past the gate when any source on its address is gated", async () => {
+      // Two sources of one SQL share an address and a table: the first is
+      // gated, the second is not, and the table carries the gate of both.
+      fs.writeFileSync(
+         path.join(envPath, PKG, "m.malloy"),
+         `##! experimental.persistence
+source: ev is duckdb.table('ev')
+
+#(test) unique=["id"]
+#(materialize)
+source: sa is ev -> { select: id, amt }
+
+#(materialize)
+source: sb is ev -> { select: id, amt }
+`,
+      );
+      const pkg = await env.getPackage(parsePackageName(PKG), true);
+      const addresses = new Set(
+         Object.values(pkg.getBuildPlan()!.sources).map(
+            (s) => s.sourceEntityId,
+         ),
+      );
+      expect(addresses.size).toBe(1);
+      const skipped = await build({ skipTestGate: true });
+      expect(skipped.status).toBe("MANIFEST_FILE_READY");
+      const entry = (
+         skipped.manifest as {
+            entries?: Record<string, { testGateSkipped?: boolean }>;
+         }
+      ).entries?.[[...addresses][0]];
+      expect(entry?.testGateSkipped).toBe(true);
    }, 120_000);
 });
