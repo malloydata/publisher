@@ -53,6 +53,7 @@ import {
 import { processStorageDestinationsOrThrow } from "./service/connection_config";
 import type { EnvironmentAdmin } from "./service/environment_ports";
 import { parseEnvironmentName } from "./service/identity";
+import { requestContractLocation } from "./service/inputs/contract_location";
 
 const LEGACY_API_PREFIX = "/api/v0";
 
@@ -376,7 +377,11 @@ export function registerLegacyRoutes(
             req.params.projectName,
             req.body,
          );
-         return _package?.getPackageMetadata();
+         // As the /environments route: a publish also answers what the
+         // version reads and the contract it captured (docs/inputs.md, §2).
+         return _package
+            ? { ..._package.getPackageMetadata(), ..._package.inputsAnswer() }
+            : undefined;
       }),
    );
 
@@ -384,12 +389,26 @@ export function registerLegacyRoutes(
       `${LEGACY_API_PREFIX}/projects/:projectName/packages/:packageName`,
       apiRoute(async (req) => {
          const reload = booleanParam(req, "reload");
-         return packageController.getPackage(
-            req.params.projectName,
-            req.params.packageName,
-            reload,
-            versionRefOf(req),
+         // As the /environments route: a reload's input-contract requests
+         // (docs/inputs.md, §2), passed only when asked for.
+         const strict = booleanParam(req, "strict");
+         const contractLocation = requestContractLocation(
+            req.query.contractLocation,
          );
+         return strict || contractLocation
+            ? packageController.getPackage(
+                 req.params.projectName,
+                 req.params.packageName,
+                 reload,
+                 versionRefOf(req),
+                 { strict, contractLocation },
+              )
+            : packageController.getPackage(
+                 req.params.projectName,
+                 req.params.packageName,
+                 reload,
+                 versionRefOf(req),
+              );
       }),
    );
 

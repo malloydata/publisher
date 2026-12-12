@@ -855,7 +855,6 @@ export class VersionService<P = unknown> {
       options: PublishOptions<P>,
    ): Promise<PublishResult<P>> {
       const { packageName, versionId } = existing;
-      const store = this.requireStore();
       const host = this.requireHost();
       if (existing.contentHash !== staged.contentHash) {
          throw new PackageVersionError(
@@ -872,14 +871,43 @@ export class VersionService<P = unknown> {
       // A placement of a version already published may name where its host
       // keeps its contract, read at its next load (docs/inputs.md, §2):
       // checked and recorded before anything else, so a location that is
-      // refused changes nothing.
-      if (options.contractLocation) {
-         await host.recordContractLocation?.(
+      // refused changes nothing, and put back when the placement fails.
+      const restoreContractLocation = options.contractLocation
+         ? await host.recordContractLocation?.(
+              packageName,
+              existing,
+              options.contractLocation,
+           )
+         : undefined;
+      try {
+         return await this.placeExistingLocked(
             packageName,
+            versionId,
+            staged,
             existing,
-            options.contractLocation,
+            options,
          );
+      } catch (error) {
+         await restoreContractLocation?.().catch((restoreError) =>
+            logger.error(
+               "Could not restore a version's contract location after its placement failed",
+               { packageName, versionId, error: restoreError },
+            ),
+         );
+         throw error;
       }
+   }
+
+   /** The rest of a placement of a version already published, after its contract location. */
+   private async placeExistingLocked(
+      packageName: string,
+      versionId: string,
+      staged: StagedVersion,
+      existing: Version,
+      options: PublishOptions<P>,
+   ): Promise<PublishResult<P>> {
+      const host = this.requireHost();
+      const store = this.requireStore();
       await this.withFilesLock(packageName, existing.dirName, async () => {
          if (!(await store.isPlaced(packageName, existing.dirName))) {
             await store.place(staged);
@@ -1476,15 +1504,15 @@ export class VersionService<P = unknown> {
                  contractLocation,
               )
             : undefined;
-      await this.registry.setVersionManifestPath(
-         this.environmentId,
-         packageName,
-         versionId,
-         manifestLocation,
-      );
       const resident = this.cache.peek(packageName, versionId);
       let loaded = resident;
       try {
+         await this.registry.setVersionManifestPath(
+            this.environmentId,
+            packageName,
+            versionId,
+            manifestLocation,
+         );
          // Not loaded: load it (through memory admission, like any load).
          // A load already running read the row before this write and binds
          // the previous manifest, so it is brought up to the row after.

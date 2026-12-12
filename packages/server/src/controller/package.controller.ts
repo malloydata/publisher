@@ -293,22 +293,32 @@ export class PackageController {
             "`strict` and `contractLocation` apply only to a published version.",
          );
       }
-      if (inputs.contractLocation) {
-         await environment.recordVersionContractLocation(
-            packageName,
-            version,
-            inputs.contractLocation,
-         );
-      }
+      const restoreLocation = inputs.contractLocation
+         ? await environment.recordVersionContractLocation(
+              packageName,
+              version,
+              inputs.contractLocation,
+           )
+         : undefined;
       if (!inputs.strict) return {};
       // The version resolved above, not `latest` again: a promotion between
-      // the two reads would capture another version under this one's id.
-      const served = await environment.getPackage(
-         parsePackageName(packageName),
-         false,
-         { versionId: VersionRef.parse(version.versionId) },
-      );
-      return environment.captureVersionContract(packageName, version, served);
+      // the two reads would capture another version under this one's id. A
+      // capture that fails leaves the version's location as it was.
+      try {
+         return await environment.captureVersionContract(packageName, version);
+      } catch (error) {
+         await restoreLocation?.().catch((restoreError) =>
+            logger.error(
+               "Could not restore a version's contract location after its capture load failed",
+               {
+                  packageName,
+                  versionId: version.versionId,
+                  error: restoreError,
+               },
+            ),
+         );
+         throw error;
+      }
    }
 
    /**

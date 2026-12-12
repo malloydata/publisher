@@ -93,7 +93,8 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
-   opened.splice(0);
+   // Each environment's package connections close before their files go.
+   for (const env of opened.splice(0)) await env.closeAllConnections();
    await disposeTempStorage({ db, root });
 });
 
@@ -315,47 +316,57 @@ describe("a version's input contract, behind a host", () => {
 
       const row = (await repo.getVersion(ENV_ID, PKG, "1.0.0"))!;
       expect(row.hostOwned).toBe(true);
-      const answer = await env.captureVersionContract(PKG, row, served);
+      const answer = await env.captureVersionContract(PKG, row);
       expect(answer.contract?.contractsMalloy).toContain("answer :: number");
       expect(answer.inferredContracts?.length).toBe(1);
       // The host keeps it, not this server.
       expect(await store.getVersionContract(ENV_ID, PKG, "1.0.0")).toBeNull();
       // A lost answer is recoverable: it runs again.
       expect(
-         (await env.captureVersionContract(PKG, row, served)).contract,
+         (await env.captureVersionContract(PKG, row)).contract,
       ).toBeDefined();
       // Two at once: the package's lock runs them one after the other.
       const both = await Promise.all([
-         env.captureVersionContract(PKG, row, served),
-         env.captureVersionContract(PKG, row, served),
+         env.captureVersionContract(PKG, row),
+         env.captureVersionContract(PKG, row),
       ]);
       expect(both.every((a) => a.contract !== undefined)).toBe(true);
       // Once the host names where it keeps it, a capture load is refused.
       const hosted = path.join(envPath, "kept.json");
       fs.writeFileSync(hosted, JSON.stringify(answer.contract));
       await env.recordVersionContractLocation(PKG, row, hosted);
-      await expect(
-         env.captureVersionContract(PKG, row, served),
-      ).rejects.toBeInstanceOf(BadRequestError);
+      await expect(env.captureVersionContract(PKG, row)).rejects.toBeInstanceOf(
+         BadRequestError,
+      );
    });
 
    it("stores a standalone version's capture once, and refuses a second, even two at once", async () => {
+      // A version published before contracts: no stored contract, and not
+      // loaded on this server yet.
       await publish(await newEnvironment(), source("1.0.0"));
       await store.deleteVersionContract(ENV_ID, PKG, "1.0.0");
       const env = await newEnvironment();
-      // Loaded with no stored contract, it captures one at its load.
-      const served = await version(env, "1.0.0");
-      await store.deleteVersionContract(ENV_ID, PKG, "1.0.0");
       const row = (await repo.getVersion(ENV_ID, PKG, "1.0.0"))!;
       const outcomes = await Promise.allSettled([
-         env.captureVersionContract(PKG, row, served),
-         env.captureVersionContract(PKG, row, served),
+         env.captureVersionContract(PKG, row),
+         env.captureVersionContract(PKG, row),
       ]);
-      // The served version captured at its load, so both are refused here;
-      // what matters is that no two captures both store one.
-      expect(
-         outcomes.filter((o) => o.status === "fulfilled").length,
-      ).toBeLessThanOrEqual(1);
+      const fulfilled = outcomes.filter((o) => o.status === "fulfilled");
+      const rejected = outcomes.filter((o) => o.status === "rejected");
+      expect(fulfilled.length).toBe(1);
+      expect(rejected.length).toBe(1);
+      expect((rejected[0] as PromiseRejectedResult).reason).toBeInstanceOf(
+         BadRequestError,
+      );
+      // The one capture answered is the stored baseline.
+      const answer = (
+         fulfilled[0] as PromiseFulfilledResult<
+            Awaited<ReturnType<Environment["captureVersionContract"]>>
+         >
+      ).value;
+      expect(answer.contract).toBeDefined();
+      const row2 = await store.getVersionContract(ENV_ID, PKG, "1.0.0");
+      expect(JSON.parse(row2!.contract!)).toEqual(answer.contract!.schema);
    });
 });
 
