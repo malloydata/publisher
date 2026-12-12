@@ -1,0 +1,44 @@
+"""Measure is handed no key, and sends none."""
+import json
+import pathlib
+import tempfile
+import unittest
+
+import boxes  # noqa: F401
+from boxes import fixtures, measure_search, pin
+
+
+def keys_in(x) -> list[str]:
+    if isinstance(x, dict):
+        return [k for k in x if k in ("expectedEntities", "coverage")] + [y for v in x.values() for y in keys_in(v)]
+    if isinstance(x, list):
+        return [y for v in x for y in keys_in(v)]
+    return []
+
+
+class NoKeys(unittest.TestCase):
+    def test_the_workload_items_and_every_request_sent_carry_no_key(self):
+        with tempfile.TemporaryDirectory() as t:
+            w = pin.workload(fixtures.write_set(pathlib.Path(t)))
+            self.assertTrue(keys_in(fixtures.CASES))  # the set itself has keys
+            self.assertEqual(keys_in(w.items), [])
+            fixtures.SENT.clear()
+            m = measure_search.measure(w.items, fixtures.SUBJECT, w.id, fixtures.send)
+            self.assertEqual(len(fixtures.SENT), 4)
+            self.assertEqual(keys_in(fixtures.SENT), [])
+            self.assertEqual(keys_in(json.loads(json.dumps(m.items))), [])
+            self.assertEqual([i["error"] for i in m.items], [None, None, None, "OSError: connection refused"])
+            self.assertFalse(m.finished)
+
+    def test_an_item_carrying_a_key_is_refused(self):
+        item = {**fixtures.CASES[0]}
+        with self.assertRaises(ValueError) as e:
+            measure_search.measure([item], fixtures.SUBJECT, "wl-1", fixtures.send)
+        self.assertEqual(str(e.exception),
+                         "Refused: Measure was handed a key. Item found carries expectedEntities, coverage, "
+                         "searchTargets[1].expectedEntities. Fix: build the items with pin.workload, which "
+                         "keeps only workload fields.")
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -54,7 +54,6 @@ import hashlib
 import json
 import pathlib
 import sys
-import time
 import urllib.error
 from typing import Any
 
@@ -69,12 +68,12 @@ import rules  # noqa: E402
 import slices  # noqa: E402
 import run_baseline as rb  # noqa: E402
 from import_cases import search_target_findings  # noqa: E402
-from mcp_payload import (doc_tokens, entity_hits, entity_ids,  # noqa: E402
-                         search_targets, search_terms, target_shapes)
+# The request, the call and its event are the Measure box's (boxes/measure_search.py),
+# lifted from here; the names stay importable from this module.
+from boxes.measure_search import PHASE, ask, call_event, cards_of, request_for  # noqa: E402,F401
 from score_retrieval import groups, score_case  # noqa: E402
 import target_outcomes  # noqa: E402
 
-PHASE = "replay"
 LABEL_KEYS = ("required", "requiredAnyOf", "acceptable")
 
 
@@ -182,67 +181,7 @@ def labels_of(case: dict[str, Any]) -> dict[str, Any]:
     return {"required": required, "requiredAnyOf": any_of, "acceptable": acceptable}
 
 
-def request_for(case: dict[str, Any], scope: dict[str, str]) -> dict[str, Any]:
-    """The get_context arguments for one case. The question goes along as
-    `user_prompt`, which the server records and does not match on."""
-    sent = []
-    for t in case["searchTargets"]:
-        target = {"target_type": t["target_type"]}
-        if t.get("search_text"):
-            target["search_text"] = t["search_text"]
-        sent.append(target)
-    # A case's own scope replaces the set's: a set built from real requests
-    # spans packages, model files and pinned sources.
-    args: dict[str, Any] = {"search_targets": sent}
-    # `"scopes": []` on a case is a call that names no scope at all: the host
-    # searches everything the caller can read. It is sent with no `scopes` field.
-    if case.get("scopes") != []:
-        args["scopes"] = list(case.get("scopes") or [case.get("scope") or scope])
-    if isinstance(case.get("question"), str) and case["question"].strip():
-        args["user_prompt"] = case["question"]
-    # Values a host needs to read a source's rows: a model that scopes its data
-    # by a given returns no stored values without it.
-    for key in ("givens", "filter_params"):
-        if case.get(key):
-            args[key] = case[key]
-    return args
-
-
 # --------------------------------------------------------------------------- scoring
-
-def call_event(qid: str, args: dict[str, Any], payload: Any, error: str | None) -> dict[str, Any]:
-    """The `tool_call` ledger event for one replayed request, shaped as an answer run writes it."""
-    ranked = None
-    if error is None:
-        ids = entity_ids(payload or {})
-        ranked = {"entityIds": ids, "hits": entity_hits(payload or {}), "resultCount": len(ids),
-                  "docTokens": doc_tokens(payload or {}), "cards": cards_of(payload or {})}
-    mode = payload.get("retrieval") if isinstance(payload, dict) else None
-    warnings = payload.get("warnings") if isinstance(payload, dict) else None
-    extra: dict[str, Any] = {}
-    if isinstance(warnings, list):
-        extra["warnings"] = [str(w) for w in warnings]
-    if args.get("givens"):
-        extra["givens"] = args["givens"]
-    if isinstance(payload, dict) and isinstance(payload.get("returned"), int) and isinstance(payload.get("total_available"), int):
-        extra["paging"] = {"returned": payload["returned"], "total_available": payload["total_available"]}
-    return ledger.event("tool_call", qid=qid, sample=None, phase=PHASE, tool="get_context",
-                        targets=search_terms(args), target_shapes=target_shapes(args),
-                        search_targets=search_targets(args),
-                        scopes=args.get("scopes") or [], retrieval_mode=mode, rankedSummary=ranked,
-                        error=error, **extra)
-
-
-def cards_of(payload: Any) -> list[list[Any]]:
-    """Each source card of the response as [source, package, model path], in order. Kept because the entity
-    ids are deduplicated: the same source returned on two cards shows only here."""
-    out = []
-    for node in (payload.get("sources") if isinstance(payload, dict) else None) or []:
-        rid = ((node.get("source_info") or {}).get("resource_id") or {}) if isinstance(node, dict) else {}
-        if rid.get("source"):
-            out.append([rid["source"], rid.get("package"), rid.get("model_path")])
-    return out
-
 
 def response_checks(event: dict[str, Any], targets: list[dict[str, Any]]) -> dict[str, Any]:
     """Promises that hold for every response, whatever the labels say. Each
@@ -623,28 +562,18 @@ def replay(a: argparse.Namespace, cfg: config.Config) -> int:
             raise SystemExit(f"retrieval is not ready: {gate}")
     print(f"retrieval gate: {gate}", flush=True)
 
+    def send(args: dict[str, Any]) -> Any:
+        if a.get_context_url:
+            return rest_call(a.get_context_url, args, a.timeout, a.mcp_headers)
+        return rb.mcp_call(a.mcp_url, "get_context", args, timeout=a.timeout, headers=a.mcp_headers)
+
     events, rows = [], []
     for i, case in enumerate(cases, 1):
         args = request_for(case, scope)
-        payload, error = None, None
-        t0 = time.time()
-        try:
-            if a.get_context_url:
-                payload = rest_call(a.get_context_url, args, a.timeout, a.mcp_headers)
-            else:
-                payload = rb.mcp_call(a.mcp_url, "get_context", args, timeout=a.timeout,
-                                      headers=a.mcp_headers)
-            state = payload.get("retrieval") if isinstance(payload, dict) else None
-            if state in ("indexing", "error"):
-                # No ranking happened, so there is nothing to score; a zero here would read as a miss.
-                error = f"retrieval {state} mid-run ({payload.get('retrieval_reason') or 'no reason given'})"
-        except (OSError, ValueError, urllib.error.URLError) as e:
-            error = f"{type(e).__name__}: {str(e)[:300]}"
-        latency = round(time.time() - t0, 3)
+        payload, error, latency = ask(args, send)
         ev = call_event(case["qid"], args, payload, error)
         events.append(ev)
         row = score(case, ev)
-        # Timed around the request alone, so it is the server's latency as a caller sees it.
         row["latency_s"] = latency
         rows.append(row)
         if i % 10 == 0 or i == len(cases):
