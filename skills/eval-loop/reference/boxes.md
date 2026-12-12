@@ -104,10 +104,63 @@ python3 box.py pin       --set <set> --record <dir> --check <workload id>
 ## What is built, and what is still the old code
 
 Built: the values, the record, Pin, the search check's Measure and Score,
-Compare, Decide and `box.py`. Propose is a stub that records a diff a person
-made. Diagnose is not built.
+the replay's Measure and Score, the simulation's Score, Compare, Decide and
+`box.py`. Propose is a stub that records a diff a person made. Diagnose is
+not built.
 
 Still the old code: the answer run (`run_baseline.py`), its judge and its keep
-rule (`accept.py`), the latency replay and simulation, and every `R` and
-`eval.py` command. They do not use the boxes, and the boxes do not change
-what they print.
+rule (`accept.py`), and every `R` and `eval.py` command. `query_replay.py`
+imports its timing and its answer check from the replay's boxes, and
+`simulate.py` is called by the simulation's Score; both print what they
+printed before.
+
+## The replay and the simulation, the latency instruments
+
+The query set is a `workload.jsonl`. `box.py pin --queries` reads it with the
+replay's own reader (`query_replay.workload`) into a Workload whose version is
+the file's hash (`workloadSha`), and pins a Subject with no search mode: a
+replay does not search (`boxes/pin_replay.py`).
+
+**The replay, the full instrument.** Measure (`boxes/measure_replay.py`) times
+each query: a warm-up, then `--repeats` timed calls, and counts each source
+it read. The timing is `query_replay.py`'s own: it was moved into this
+module, and that script now imports it. Each item keeps the replay's row
+whole: times, the median, a hash of the rows, the first 500 rows, and what
+answered it.
+
+The Key for a query is the rows it returned on the base model, and its
+source is the base replay's own Measurement (`score --keys-from <base
+measurement>`). Score (`boxes/score_replay.py`) checks each answer against
+its key row with the replay's own comparison (`answer`, moved out of
+`query_replay.compare`, which now calls it). Statuses, best first: `same`,
+`unstable`, `data_moved`, `unverifiable`, `changed`, `failed`, `missing`, and
+`undecided` when there is no key (the base query failed, or the text is not
+the key's). A verdict's score is minus its median time in ms, for a query
+whose answer held and whose time is its own. The total `weighted_ms` is the
+replay's own (`query_replay.summarize`).
+
+The keep rule is `decide.replay_rule(band, min_delta_ms)`, today's
+`confirm_outcome`: read in order, the first condition that fails decides.
+Nothing compared refuses; a changed, failed, missing or unverifiable answer
+refuses; moved data makes it undecided; a query slower by more than the band
+and the floor refuses. A comparison with no key read is undecided. The band
+and floor come from `decide --latency-band` and `--min-delta-ms`.
+
+**The simulation, the quick instrument.** It builds nothing and runs no query,
+so it has no Measure of its own: Score (`boxes/score_simulation.py`) reads the
+base replay's Measurement and asks `simulate.score` what a Candidate's stored
+tables would do. A Candidate is a simulate option (`candidate --options
+<options.json> --option <name>`), its tables kept as JSON in `diff`. With no
+candidate, the same forecast with no table is the baseline. Statuses:
+`stored`, `live`, `fails`, and `undecided` for a query the base replay did not
+time. The score is minus the predicted time. The keep rule
+(`decide.SIMULATION_RULE`): the aimed queries would be stored, and the builds
+and cost fit the set's `[performance]` budget.
+
+```
+python3 box.py pin       --queries <workload.jsonl> --record <dir> --publisher <url> --environment <env> --package <pkg>
+python3 box.py measure   --instrument replay --record <dir> --workload <id> --subject <id>
+python3 box.py score     --record <dir> --measurement <base> --keys-from <base>
+python3 box.py score     --record <dir> --measurement <after> --keys-from <base>
+python3 box.py score     --instrument simulation --record <dir> --measurement <base> [--candidate <id>]
+```
