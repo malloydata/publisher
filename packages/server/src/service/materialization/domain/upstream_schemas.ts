@@ -353,6 +353,8 @@ export type UpstreamSchemaReader = (args: {
    keepLastOnFailure?: boolean;
    /** False: read without recording (`readUpstreamSchemas`). */
    recordReading?: boolean;
+   /** Readings to keep as the tables' last ones, read for nothing (`readUpstreamSchemas`). */
+   remember?: Readonly<Record<string, UpstreamSchemaReading>>;
    /** Filled with each table whose read failed, by `upstreamTableKey`. */
    failures?: Map<string, { transient: boolean; detail?: string }>;
 }) => Promise<Record<string, UpstreamSchemaReading>>;

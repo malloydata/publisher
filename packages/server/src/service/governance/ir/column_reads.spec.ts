@@ -225,6 +225,41 @@ source: o is lake.table('orders') extend {
       ).toEqual({ "lake orders": "all" });
    });
 
+   it("reads the joined columns a raw SQL expression names", async () => {
+      expect(
+         await readsOf(
+            `##! experimental.sql_functions
+source: c is lake.table('customers')
+source: o is lake.table('orders') extend {
+   join_one: cc is c on cid = cc.id
+   where: sql_boolean("\${cc.spare} > 0")
+}`,
+            new Set(),
+         ),
+      ).toEqual({ "lake customers": ["id", "spare"], "lake orders": "all" });
+   });
+
+   it("resolves a dimension chain past the depth limit once", async () => {
+      const dims = Array.from({ length: 100 }, (_, i) =>
+         i === 0
+            ? "dimension: d0 is amount"
+            : i === 1
+              ? "dimension: d1 is amount + 1"
+              : `dimension: d${i} is d${i - 1} + d${i - 2}`,
+      ).join("\n   ");
+      const started = performance.now();
+      expect(
+         await readsOf(
+            `source: o is lake.table('orders') extend {
+   ${dims}
+   where: d99 > 0
+}`,
+            new Set(),
+         ),
+      ).toEqual({ "lake orders": "all" });
+      expect(performance.now() - started).toBeLessThan(5_000);
+   });
+
    it("keys a virtual() handle by its handle, with its declared fields", async () => {
       const urlReader = new InMemoryURLReader(
          new Map([

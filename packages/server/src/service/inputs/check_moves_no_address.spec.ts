@@ -33,11 +33,14 @@ let dir: string;
 let lake: DuckDBConnection;
 const loaded: Package[] = [];
 
-async function load(inputs?: PackageLoadInputs): Promise<Package> {
+async function load(
+   inputs?: PackageLoadInputs,
+   packageDir: string = dir,
+): Promise<Package> {
    const pkg = await Package.create(
       "env",
       "shop",
-      dir,
+      packageDir,
       environmentConfig(),
       false,
       { versionId: "1.0.0", ...(inputs ? { inputs } : {}) },
@@ -57,8 +60,12 @@ function environmentConfig(): MalloyConfig {
    return config;
 }
 
-function addresses(pkg: Package): unknown {
-   return JSON.stringify(pkg.getBuildPlan());
+/** The build plan's stored sources: what an address is derived from. */
+function addresses(pkg: Package): string {
+   const sources = pkg.getBuildPlan()?.sources ?? {};
+   // A concrete stored source, or the comparison would hold vacuously.
+   expect(Object.values(sources).map((s) => s.name)).toEqual(["summary"]);
+   return JSON.stringify(sources);
 }
 
 beforeAll(async () => {
@@ -70,6 +77,7 @@ beforeAll(async () => {
    );
    lake = new DuckDBConnection("lake", path.join(dir, "lake.duckdb"));
    await lake.runSQL("CREATE TABLE t AS SELECT 1::INTEGER AS k");
+   await lake.runSQL("CREATE TABLE u AS SELECT 1::INTEGER AS k");
 });
 
 afterAll(async () => {
@@ -84,9 +92,46 @@ describe("the binding check's reads", () => {
       const contract = first.getInputContract()!;
       await lake.runSQL("ALTER TABLE t ALTER k TYPE BIGINT");
       // A load with the stored contract runs the check (a fresh read)...
-      await load({ contract });
+      const second = await load({ contract });
+      expect(
+         second.getInputFindings().map((f) => [f.code, f.detail?.tableColumns]),
+      ).toEqual([["load-type-field-widened", ["k"]]]);
+      expect(addresses(second)).toEqual(addresses(first));
       // ...and the next one still plans from the reading it had.
       const third = await load({ contract });
       expect(addresses(third)).toEqual(addresses(first));
+   });
+
+   it("a capture that no plan reads leaves the table's last reading unset", async () => {
+      // A version with no stored source captures its contract, reading u's
+      // native types for this job only...
+      const plain = path.join(dir, "plain");
+      writePackageFiles(
+         plain,
+         { "m.malloy": "source: s is lake.table('u')\n" },
+         { manifest: { name: "shop" } },
+      );
+      const captured = await load(undefined, plain);
+      expect(captured.getInputContract()?.inputs[0]?.columns).toMatchObject([
+         { name: "k", nativeType: "INTEGER" },
+      ]);
+      await lake.runSQL("ALTER TABLE u ALTER k TYPE BIGINT");
+      // ...so a later plan over u reads its catalog, not that capture.
+      const stored = path.join(dir, "stored");
+      writePackageFiles(
+         stored,
+         {
+            "m.malloy": `##! experimental.persistence
+#(materialize)
+source: s2 is lake.table('u') -> { group_by: k }
+`,
+         },
+         { manifest: { name: "shop" } },
+      );
+      const planned = await load(undefined, stored);
+      const source = Object.values(planned.getBuildPlan()?.sources ?? {})[0];
+      expect(source?.upstreamSchemas).toMatchObject([
+         { table: "u", columns: [{ name: "k", nativeType: "BIGINT" }] },
+      ]);
    });
 });

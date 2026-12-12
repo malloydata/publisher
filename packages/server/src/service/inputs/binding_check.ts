@@ -31,6 +31,7 @@ import type {
 // The leaf modules, not the barrel: the barrel imports this module's callers.
 import { spelledType } from "../materialization/domain/column_contract";
 import { losslessWidening } from "../materialization/domain/lossless_widening";
+import { redactSecrets } from "../../redaction";
 import { byColumnName, contractColumnOf, nativeTypeOf } from "./contract";
 
 /**
@@ -75,11 +76,19 @@ function normalizeNative(t: string): string {
 
 /**
  * A decimal's precision and scale, for the declared-number precision check;
- * Snowflake spells its decimals `NUMBER(p,s)`.
+ * Snowflake spells its decimals `NUMBER(p,s)`. BigQuery's bare `NUMERIC`
+ * (38 digits) and `BIGNUMERIC` (76), and `BIGNUMERIC(p,s)`, are read too; a
+ * bare `DECIMAL` or `NUMERIC` elsewhere (Postgres's, unconstrained) reads as
+ * wide as well.
  */
 function decimalOf(t: string): { p: number; s: number } | undefined {
-   const m = /^(?:DECIMAL|NUMERIC|NUMBER)\((\d+),(\d+)\)$/.exec(t);
-   return m ? { p: Number(m[1]), s: Number(m[2]) } : undefined;
+   if (t === "BIGNUMERIC" || t === "BIGDECIMAL") return { p: 76, s: 38 };
+   if (t === "NUMERIC" || t === "DECIMAL") return { p: 38, s: 9 };
+   const m =
+      /^(?:DECIMAL|NUMERIC|NUMBER|BIGNUMERIC|BIGDECIMAL)\((\d+)(?:,(\d+))?\)$/.exec(
+         t,
+      );
+   return m ? { p: Number(m[1]), s: Number(m[2] ?? 0) } : undefined;
 }
 
 /**
@@ -252,7 +261,8 @@ export function checkInferred(
    if (live.schema === undefined) {
       const code = unreadCode(live.error ?? "");
       return drafts(input, sources, code, "error", {
-         why: `${wording(code, sources[0] ?? "").why} The read failed: ${live.error ?? "no schema"}`,
+         // The driver's text, with any credential or storage URL in it redacted.
+         why: `${wording(code, sources[0] ?? "").why} The read failed: ${redactSecrets(live.error ?? "no schema")}`,
       });
    }
    const liveColumns: ContractColumn[] = [];
@@ -266,6 +276,15 @@ export function checkInferred(
       if (column) liveColumns.push(column);
    }
    const contractNames = new Set(input.columns.map((c) => c.name));
+   const liveNames = new Set(liveColumns.map((c) => c.name));
+   // Contract columns that have no exact live match, by folded name: a fold
+   // is taken only when one of them folds to that name.
+   const unmatchedFolds = new Map<string, number>();
+   for (const c of input.columns) {
+      if (liveNames.has(c.name)) continue;
+      const k = c.name.toLowerCase();
+      unmatchedFolds.set(k, (unmatchedFolds.get(k) ?? 0) + 1);
+   }
    const missing: string[] = [];
    const mismatched: string[] = [];
    const widened: string[] = [];
@@ -274,11 +293,13 @@ export function checkInferred(
       // column's, never a case-folded stand-in for this one.
       const got =
          liveColumns.find((c) => c.name === want.name) ??
-         byColumnName(
-            liveColumns.filter((c) => !contractNames.has(c.name)),
-            want.name,
-            (c) => c.name,
-         );
+         ((unmatchedFolds.get(want.name.toLowerCase()) ?? 0) === 1
+            ? byColumnName(
+                 liveColumns.filter((c) => !contractNames.has(c.name)),
+                 want.name,
+                 (c) => c.name,
+              )
+            : undefined);
       if (!got) {
          missing.push(want.name);
          continue;

@@ -142,8 +142,6 @@ export class ColumnReads {
     * the ones before it would otherwise resolve each again on every branch.
     */
    private readonly resolved = new WeakMap<object, Set<string>>();
-   /** Resolutions cut at {@link MAX_DEPTH}: one that was is not remembered. */
-   private depthCuts = 0;
    private readonly walkedQueries = new WeakSet<object>();
    private readonly surfaced = new WeakSet<object>();
 
@@ -341,19 +339,19 @@ export class ColumnReads {
       if (depth > MAX_DEPTH) {
          // A chain past the limit is kept conservatively: its relation is
          // read whole rather than its columns dropped.
-         this.depthCuts++;
          this.widen(struct, sourceName, 0);
          return;
       }
+      // Remembered even when a branch was cut at the depth limit: a cut
+      // widens its relation, so what it noted covers the whole resolution.
       const key = JSON.stringify([sourceName, path]);
       let done = this.resolved.get(struct);
       if (done?.has(key)) return;
-      const cutsBefore = this.depthCuts;
       this.resolveOnce(struct, path, contents, sourceName, depth);
-      if (this.depthCuts === cutsBefore) {
-         if (!done) this.resolved.set(struct, (done = new Set()));
-         done.add(key);
-      }
+      // After the resolution, so the cycle guard still sees a field that
+      // reaches itself.
+      if (!done) this.resolved.set(struct, (done = new Set()));
+      done.add(key);
    }
 
    /** {@link resolve}, not remembered. */
@@ -404,7 +402,16 @@ export class ColumnReads {
                return;
             }
             if (holdsRawSqlExpression(field.e)) {
+               // Raw SQL may read any column of its relation; what it names
+               // through a join is read too.
                this.widen(at, sourceName, depth + 1);
+               this.resolveJoinedUsage(
+                  at,
+                  field.refSummary,
+                  contents,
+                  sourceName,
+                  depth,
+               );
                return;
             }
             const guard = JSON.stringify([sourceName, path.slice(0, i + 1)]);
@@ -430,6 +437,24 @@ export class ColumnReads {
       }
       // The path ends on a join: reading a join itself reads its key.
       this.noteKey(at, contents, sourceName, depth + 1);
+   }
+
+   /**
+    * The paths a raw SQL expression's usage names through a join, resolved:
+    * the expression's own relation is widened by the caller, and a joined
+    * column it names (`${cc.spare}`) is read as well.
+    */
+   private resolveJoinedUsage(
+      struct: Obj,
+      summary: unknown,
+      contents: Record<string, unknown>,
+      sourceName: string,
+      depth: number,
+   ): void {
+      for (const p of usagePaths(summary)) {
+         if (p.length > 1)
+            this.resolve(struct, p, contents, sourceName, depth + 1);
+      }
    }
 
    private noteKey(
@@ -480,6 +505,13 @@ export class ColumnReads {
          : []) {
          if (holdsRawSqlExpression(filter.e)) {
             this.widen(struct, sourceName, depth + 1);
+            this.resolveJoinedUsage(
+               struct,
+               filter.refSummary,
+               contents,
+               sourceName,
+               depth,
+            );
             continue;
          }
          for (const p of usagePaths(filter.refSummary)) {

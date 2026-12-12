@@ -293,6 +293,30 @@ describe("the binding check's rules", () => {
       ).toEqual([]);
    });
 
+   it("warns a declared number over BigQuery's NUMERIC and BIGNUMERIC, not a narrow decimal", () => {
+      const input = {
+         connectionName: "bq",
+         handle: "amounts",
+         kind: "virtual" as const,
+         origin: "declared" as const,
+         columns: [{ name: "amt", type: "number" }],
+      };
+      const live = (native: string) => ({
+         schema: {
+            fields: [{ name: "amt", type: "number", numberType: "float" }],
+         },
+         nativeTypes: new Map([["amt", native]]),
+      });
+      for (const wide of ["NUMERIC", "BIGNUMERIC", "BIGNUMERIC(50, 10)"]) {
+         expect(
+            checkDeclaredPrecision(input, live(wide), ["s"]).map((f) => f.code),
+         ).toEqual(["load-type-field-precision"]);
+      }
+      for (const narrow of ["NUMERIC(10, 2)", "BIGNUMERIC(12, 2)"]) {
+         expect(checkDeclaredPrecision(input, live(narrow), ["s"])).toEqual([]);
+      }
+   });
+
    it("sees a change inside an array of records", () => {
       // An array of records keeps its members on the array's own `fields`.
       const records = (childType: string) => ({
@@ -422,6 +446,27 @@ describe("case-variant column names", () => {
             "s",
          ]).map((f) => f.code),
       ).toEqual(["load-type-field-missing"]);
+   });
+
+   it("never folds two contract columns onto one live column", () => {
+      const field = (name: string) => ({ name, type: "string" });
+      const input = {
+         connectionName: "lake",
+         handle: "t",
+         kind: "table" as const,
+         origin: "inferred" as const,
+         columns: [
+            { name: "Id", type: "string" },
+            { name: "id", type: "string" },
+         ],
+         schema: { fields: [field("Id"), field("id")] },
+      };
+      // Only `ID` is left: neither `Id` nor `id` may take it.
+      expect(
+         checkInferred(input, { schema: { fields: [field("ID")] } }, ["s"]).map(
+            (f) => [f.code, f.detail?.tableColumns],
+         ),
+      ).toEqual([["load-type-field-missing", ["Id", "id"]]]);
    });
 });
 

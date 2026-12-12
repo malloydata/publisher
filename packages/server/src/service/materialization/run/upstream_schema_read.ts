@@ -91,11 +91,19 @@ export async function readUpstreamSchemas(args: {
     */
    keepLastOnFailure?: boolean;
    /**
-    * False reads without recording: a reading neither answers a later read
-    * nor is kept as the table's last one, so a diagnostic read (the binding
-    * check's) never moves what a later plan reads. Default true.
+    * False reads without recording: a table's last reading still answers,
+    * but a reading this call makes is not kept as the table's last one, so
+    * a read a plan does not consume (the binding check's, a capture's)
+    * never moves what a later plan reads. Default true.
     */
    recordReading?: boolean;
+   /**
+    * Readings an earlier unrecorded call made, by `upstreamTableKey`, to keep
+    * now as those tables' last readings, read again for nothing: a plan that
+    * consumes a capture's reading records it as its own read would have: a
+    * table that has a last reading keeps it, unless `refresh`.
+    */
+   remember?: Readonly<Record<string, UpstreamSchemaReading>>;
    /**
     * Filled with each table whose read failed, by key: whether the
     * failure was a transient database error, and the driver's message
@@ -141,7 +149,21 @@ export async function readUpstreamSchemas(args: {
       const last = readingsOf(connections.get(table.connectionName)!).get(
          cached,
       );
-      if (last && !args.refresh && args.recordReading !== false) {
+      const remembered = args.remember?.[key];
+      if (remembered) {
+         // As the read it stands for would: kept when the table has no last
+         // reading, or under a refresh, which replaces it.
+         const keep = (!last || args.refresh) && "columns" in remembered;
+         if (keep) {
+            readingsOf(connections.get(table.connectionName)!).set(
+               cached,
+               remembered,
+            );
+         }
+         out[key] = keep ? remembered : (last ?? remembered);
+         continue;
+      }
+      if (last && !args.refresh) {
          out[key] = last;
          continue;
       }

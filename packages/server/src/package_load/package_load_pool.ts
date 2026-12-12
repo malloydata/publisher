@@ -188,6 +188,12 @@ interface JobContext {
     * table's last reading (`UpstreamSchemasRequest.current` omits them).
     */
    upstreamStale?: Set<string>;
+   /**
+    * Keys of {@link upstreamReadings} a capture read without recording
+    * (`UpstreamSchemasRequest.current`): a plan that consumes one records it
+    * then, as its own read would have, and none is recorded otherwise.
+    */
+   unrecordedReadings?: Set<string>;
    jobId: string;
    pw: PoolWorker;
    connections: LookupConnection<InfoConnection>;
@@ -1521,6 +1527,33 @@ export class PackageLoadPool {
             string,
             { transient: boolean; detail?: string }
          >();
+         const connection = async (name: string) =>
+            (await ctx.connections.lookupConnection(
+               name,
+            )) as unknown as Connection;
+         // A plan's ask for a table a capture read unrecorded: the reading
+         // becomes the table's last one now, read for nothing.
+         if (!msg.fresh && !msg.current && ctx.unrecordedReadings?.size) {
+            const consumed = msg.tables.filter((t) =>
+               ctx.unrecordedReadings!.has(upstreamTableKey(t)),
+            );
+            if (consumed.length > 0) {
+               await read({
+                  tables: consumed,
+                  connection,
+                  refresh: ctx.refreshRequestedAt !== undefined,
+                  remember: Object.fromEntries(
+                     consumed.map((t) => [
+                        upstreamTableKey(t),
+                        known.get(upstreamTableKey(t))!,
+                     ]),
+                  ),
+               });
+               for (const t of consumed) {
+                  ctx.unrecordedReadings!.delete(upstreamTableKey(t));
+               }
+            }
+         }
          const fresh =
             unread.length === 0
                ? {}
@@ -1530,10 +1563,7 @@ export class PackageLoadPool {
                     // The job's own connections, on this thread: real ones,
                     // which run SQL (the lookup's type is the compile's
                     // narrower view).
-                    connection: async (name) =>
-                       (await ctx.connections.lookupConnection(
-                          name,
-                       )) as unknown as Connection,
+                    connection,
                     refresh:
                        msg.fresh === true ||
                        ctx.refreshRequestedAt !== undefined,
@@ -1542,9 +1572,13 @@ export class PackageLoadPool {
                     ...(msg.fresh
                        ? { keepLastOnFailure: false, recordReading: false }
                        : {}),
+                    // A capture's reads are kept for this job only, until a
+                    // plan consumes them.
+                    ...(msg.current ? { recordReading: false } : {}),
                  });
          for (const [key, reading] of Object.entries(fresh)) {
             known.set(key, reading);
+            if (msg.current) (ctx.unrecordedReadings ??= new Set()).add(key);
             // A failed read answered from the table's last reading.
             if (!msg.fresh && failures.has(key) && "columns" in reading) {
                (ctx.upstreamStale ??= new Set()).add(key);
