@@ -84,6 +84,28 @@ class Report(unittest.TestCase):
         self.assertEqual(r["still_missed"], QIDS[5:])
 
 
+class Phase(unittest.TestCase):
+    """The run's order: search edits, one answer check of the ones kept, then the edits that need an answer run."""
+
+    def phase(self, **kw):
+        from boxes import loop_rules
+        args = dict(open_loop=True, next_step="go_on", next_why="", untried=2, ended="", waiting=0)
+        return loop_rules.search_phase(**{**args, **kw})
+
+    def test_the_search_phase_is_open_while_search_findings_are_untried_and_the_loop_goes_on(self):
+        self.assertEqual(self.phase(), ("search", ""))
+
+    def test_it_ends_at_the_bar_the_stop_rule_no_finding_left_or_the_conductors_reason(self):
+        self.assertEqual(self.phase(next_step="answer_check", next_why="bar", waiting=1), ("confirm", "bar"))
+        self.assertEqual(self.phase(next_step="stop", next_why="3 dropped in a row"), ("answer", "3 dropped in a row"))
+        self.assertEqual(self.phase(untried=0, waiting=1),
+                         ("confirm", "no search finding search can test is left untried"))
+        self.assertEqual(self.phase(ended="not worth it"), ("answer", "not worth it"))
+
+    def test_after_the_answer_check_of_the_kept_edits_the_answer_phase_follows(self):
+        self.assertEqual(self.phase(open_loop=False, untried=5)[0], "answer")
+
+
 class GainSql(unittest.TestCase):
     def test_the_history_models_sql_reaches_the_bar_exactly_when_the_loop_does(self):
         """The history app marks a search check that reached the bar from SQL; it must agree with the loop."""

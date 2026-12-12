@@ -73,6 +73,12 @@ class Codes(unittest.TestCase):
         for owner in dr.NEVER_ASKED_OWNER.values():
             self.assertIn(owner, dr.OWNERS_BY_KIND["quality"])
 
+    def test_search_can_test_a_field_asked_for_and_not_found_well_and_nothing_else(self):
+        from boxes import diagnose_search
+        self.assertLessEqual(set(dr.SEARCH_TESTABLE_CAUSES), set(diagnose_search.CAUSES))
+        self.assertEqual({c for c in diagnose_search.CAUSES if not dr.search_testable(c)},
+                         {"never asked", "a not-found target returned something"})
+
 
 class Groups(unittest.TestCase):
     D = [{"qid": "a", "owner": "model", "primary_code": "MISSING"},

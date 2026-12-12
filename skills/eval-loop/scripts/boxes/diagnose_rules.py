@@ -78,6 +78,21 @@ def never_asked_owner(searches_from: str | None) -> str:
     return NEVER_ASKED_OWNER.get(searches_from or "set", "dataset")
 
 
+# The search check's causes an edit can be checked against by search
+# (boxes/diagnose_search.CAUSES): the field was asked for and did not come
+# back, came back ranked low, came back only under a sibling source, or only
+# in a description. The others need an answer run: "never asked" (the agent
+# or the set sent no such search) and "a not-found target returned
+# something" (the model lacks the field, so the edit defines it).
+SEARCH_TESTABLE_CAUSES = ("not returned", "first hit not needed", "only under a sibling source",
+                          "only named in a description")
+
+
+def search_testable(cause: str | None) -> bool:
+    """Whether a search finding's cause is one an edit can be checked against by the free search check."""
+    return cause in SEARCH_TESTABLE_CAUSES
+
+
 def answer_owner(cause: str | None) -> str:
     """The owner of what Score says happened to a case; "" when no rule names one."""
     return ANSWER_OWNER.get(cause or "", "")

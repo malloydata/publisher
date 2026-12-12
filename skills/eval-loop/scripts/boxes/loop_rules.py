@@ -62,6 +62,34 @@ def search_gain_sql(before_found: str, before_items: str, after_found: str, afte
             f"and coalesce({lost}, 0) = 0)")
 
 
+# The order of an improve-quality run with a search check (the owner's
+# decision): edits search can test first, each checked by search for free;
+# then one answer check of the edits kept there; then the edits that need an
+# answer run, each with its own. "" when the run has no search check.
+PHASES = ("search", "confirm", "answer")
+PHASE_WORDS = {"search": "the search phase: edits search can test, each checked by search for free",
+               "confirm": "the answer check of the edits kept at search",
+               "answer": "the answer phase: edits that need an answer run, each with its own answer check"}
+
+
+def search_phase(*, open_loop: bool, next_step: str, next_why: str, untried: int, ended: str,
+                 waiting: int) -> tuple[str, str]:
+    """(phase, why the search phase ended; "" while it is open).
+
+      open_loop  the search loop still stands on its base: no answer check of its kept edits was decided
+      next_step  the loop's next (boxes/search_loop.account): go_on, stop or answer_check; next_why its words
+      untried    search findings search can test that no candidate tried was aimed at
+      ended      why the conductor ended the search phase itself ("" when it did not)
+      waiting    candidates kept at search that wait for their answer check
+    """
+    if not open_loop:
+        return "answer", "the answer check of the edits kept at search was decided"
+    if next_step == "go_on" and untried and not ended:
+        return "search", ""
+    why = next_why if next_step != "go_on" else (ended or "no search finding search can test is left untried")
+    return ("confirm" if waiting else "answer"), why
+
+
 STOP_WORDS = {"candidates": "the most candidates it may try were tried",
               "dropped": "too many candidates were dropped in a row",
               "cost": "the money spent reached its cap",

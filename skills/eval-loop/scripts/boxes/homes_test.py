@@ -37,7 +37,7 @@ HOMES = {
     "diagnose_rules": ["OWNERS", "OWNER_WORDS", "OWNERS_BY_KIND", "REVIEW_OWNERS", "REPORTED_ONLY", "ANSWER_OWNER",
                        "answer_owner", "NEVER_ASKED_OWNER", "never_asked_owner", "COMPONENTS", "STORED_CODES", "owner_for",
                        "finding_key", "FLIP_CLASSES", "FLIP_OWNER", "FLIP_DIMENSIONS", "flip_owner", "flip_class",
-                       "table_miss", "TABLE_MISS_ORDER"],
+                       "table_miss", "TABLE_MISS_ORDER", "SEARCH_TESTABLE_CAUSES", "search_testable"],
     "propose_rules": ["ACTIONABLE_OWNERS", "NO_EDIT_CODES", "WORKING_SPLITS", "is_open", "open_findings",
                       "golden_keys", "sealed_leaks", "HELD_OUT_LEAK", "golden_reads", "not_working", "check_candidate"],
     "compare_rules": ["STABLE_BASE_TRIES", "REGRESSION_FAILS", "REGRESSION_TRIES", "stable_pass",
@@ -48,7 +48,8 @@ HOMES = {
                      "KEPT_WORDS", "decide_quality", "latency_keep", "app_rules", "move_sql", "band_of",
                      "min_delta_of"],
     "loop_rules": ["MAX_CANDIDATES", "ROUTINE_MAX_EDITS", "ROUTINE_MAX_DROPPED_IN_A_ROW", "dropped_in_a_row",
-                   "open_owned", "search_gain_reached", "search_gain_sql"],
+                   "open_owned", "search_gain_reached", "search_gain_sql", "PHASES", "PHASE_WORDS",
+                   "search_phase"],
 }
 
 # A function that keeps a home's name and calls the home, in a shape its own
