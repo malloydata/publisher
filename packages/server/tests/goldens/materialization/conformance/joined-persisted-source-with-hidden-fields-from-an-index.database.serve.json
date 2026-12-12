@@ -18,12 +18,12 @@
     "warnings": [
       {
         "code": "deprecated-persist-keys",
-        "message": "#@ persist source \"customer_dim\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written. This will fail the load in a future release; write `#(materialize) name=\"customer_dim\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "message": "#@ persist source \"customer_dim\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. This will fail the load in a future release; write `#(materialize) name=\"customer_dim\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
         "subject": "customer_dim"
       },
       {
         "code": "deprecated-persist-keys",
-        "message": "#@ persist source \"order_facts\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written. This will fail the load in a future release; write `#(materialize) name=\"order_facts\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "message": "#@ persist source \"order_facts\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. This will fail the load in a future release; write `#(materialize) name=\"order_facts\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
         "subject": "order_facts"
       }
     ]
@@ -77,7 +77,7 @@
         "considered": [
           {
             "kind": "materialized",
-            "origin": "persist",
+            "origin": "materialize",
             "outcome": "used",
             "sourceName": "order_facts",
             "tableId": "f68477c5c4c6c8217554876309cf1fe3d9adc67f71f024f9e5ccfd74d6ad1bee"
@@ -100,7 +100,7 @@
           "kind": "materialized",
           "measuredOn": "table",
           "mode": "local",
-          "origin": "persist",
+          "origin": "materialize",
           "tableId": "f68477c5c4c6c8217554876309cf1fe3d9adc67f71f024f9e5ccfd74d6ad1bee",
           "tableSql": "sha256:0ade487ae01200e5",
           "tier": "database",
@@ -156,7 +156,7 @@
         "considered": [
           {
             "kind": "materialized",
-            "origin": "persist",
+            "origin": "materialize",
             "outcome": "used",
             "sourceName": "customer_dim",
             "tableId": "d14b4a5efb2857d27e71fe2eaae8c5206671492506854fc37a6bfa2c53f2528e"
@@ -178,7 +178,7 @@
           "kind": "materialized",
           "measuredOn": "table",
           "mode": "local",
-          "origin": "persist",
+          "origin": "materialize",
           "tableId": "d14b4a5efb2857d27e71fe2eaae8c5206671492506854fc37a6bfa2c53f2528e",
           "tableSql": "sha256:6fef02adabb80b29",
           "tier": "database",

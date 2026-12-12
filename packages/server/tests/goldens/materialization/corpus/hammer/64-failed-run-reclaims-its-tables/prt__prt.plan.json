@@ -4,20 +4,20 @@
       {
         "code": "deprecated-persist-keys",
         "key": "name",
-        "message": "#@ persist source \"a\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written. This will fail the load in a future release",
+        "message": "#@ persist source \"a\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. This will fail the load in a future release",
         "model": "prt.malloy",
         "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"prt_a\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "rewrite": "write `#(materialize) name=\"prt_a\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
         "route": "@",
         "subject": "a"
       },
       {
         "code": "deprecated-persist-keys",
         "key": "name",
-        "message": "#@ persist source \"b\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written. This will fail the load in a future release",
+        "message": "#@ persist source \"b\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. This will fail the load in a future release",
         "model": "prt.malloy",
         "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"prt_b\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "rewrite": "write `#(materialize) name=\"prt_b\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
         "route": "@",
         "subject": "b"
       }
@@ -38,10 +38,85 @@
       }
     ],
     "kinds": {
-      "a@<hammer>/prt/prt.malloy": "persist",
-      "b@<hammer>/prt/prt.malloy": "persist"
+      "a@<hammer>/prt/prt.malloy": "materialize",
+      "b@<hammer>/prt/prt.malloy": "materialize"
     },
-    "materializePlans": {},
+    "materializePlans": {
+      "a@<hammer>/prt/prt.malloy": {
+        "buildSourceName": "a__mat",
+        "columns": [
+          {
+            "column": "k",
+            "computed": false,
+            "dimension": "k"
+          },
+          {
+            "column": "total",
+            "computed": false,
+            "dimension": "total"
+          }
+        ],
+        "persist": {
+          "name": "prt_a"
+        },
+        "persistSynonym": true,
+        "sourceID": "a@<hammer>/prt/prt.malloy",
+        "sourceName": "a",
+        "storedColumns": [
+          {
+            "name": "k",
+            "type": "VARCHAR"
+          },
+          {
+            "name": "total",
+            "type": "DOUBLE"
+          }
+        ],
+        "zoneFreeRows": true
+      },
+      "b@<hammer>/prt/prt.malloy": {
+        "buildSourceName": "b__mat",
+        "buildsOver": {
+          "declaration": {
+            "range": {
+              "end": {
+                "character": 1,
+                "line": 8
+              },
+              "start": {
+                "character": 8,
+                "line": 5
+              }
+            },
+            "url": "<hammer>/prt/prt.malloy"
+          },
+          "mode": {},
+          "path": [],
+          "sourceID": "a@<hammer>/prt/prt.malloy",
+          "sourceName": "a"
+        },
+        "columns": [
+          {
+            "column": "grand",
+            "computed": false,
+            "dimension": "grand"
+          }
+        ],
+        "persist": {
+          "name": "prt_b"
+        },
+        "persistSynonym": true,
+        "sourceID": "b@<hammer>/prt/prt.malloy",
+        "sourceName": "b",
+        "storedColumns": [
+          {
+            "name": "grand",
+            "type": "DOUBLE"
+          }
+        ],
+        "zoneFreeRows": true
+      }
+    },
     "rollupPlans": {},
     "sourceGateOutcomes": {
       "a@<hammer>/prt/prt.malloy": {
@@ -102,7 +177,7 @@
         "freshness": null,
         "modelPath": "prt.malloy",
         "name": "a",
-        "origin": "persist",
+        "origin": "materialize",
         "preaggregate": null,
         "queryMetadata": null,
         "reads": [
@@ -131,7 +206,7 @@
         "freshness": null,
         "modelPath": "prt.malloy",
         "name": "b",
-        "origin": "persist",
+        "origin": "materialize",
         "preaggregate": null,
         "queryMetadata": null,
         "reads": [

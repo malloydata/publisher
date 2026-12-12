@@ -27,7 +27,6 @@ ORDER BY 3 desc NULLS LAST
 -- generated files
 
 -- ==== <pkg>/m.malloy
-##! experimental.persistence
 ##! experimental { persistence }
 import "raw.malloy"
 
@@ -51,5 +50,9 @@ source: summary_kept is summary extend {
   measure: grand is total.sum()
 }
 
+-- ==== <pkg>/m.malloy.materialize.malloy
+##! experimental.persistence
+import { summary__mat__base is summary } from 'm.malloy'
+
 #@ persist name="summary"
-source: summary__persist is summary
+source: summary__mat is summary__mat__base
