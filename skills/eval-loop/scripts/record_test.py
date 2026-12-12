@@ -4557,6 +4557,17 @@ class OutcomeTest(Base):
         self.assertEqual(one(f"select passed, scored from ({src['measurement_splits']}) where split = 'all'"), f"{n - 3}|{n - 2}")
         self.assertEqual(one(f"select sum(answers_scored) from ({src['question_status']})"), str(n - 2))
 
+    def test_the_check_says_what_it_left_out_of_the_rate(self):
+        # "8 of 10" alone does not say the other two were near matches.
+        self.R("begin", "--task", "measure-quality", "--target", TARGET)
+        self.fake.verdicts = {}
+        self.fake.default = {**{q: "match" for q in QIDS}, "q1": "near_match", "q2": "needs_human"}
+        self.R("measure"), self.R("measure"), self.R("check")
+        n = len(QIDS)
+        line = next(x for x in self.err.splitlines() if x.startswith("# run a "))
+        self.assertIn(f"all {n - 2} of {n - 2}", line)
+        self.assertIn("left out of the rate: 1 near match, 1 unsure", line)
+
 
 class DecisionTest(Base):
     """R decide stores what the keep rule decided, each round, and the app's

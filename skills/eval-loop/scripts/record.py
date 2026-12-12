@@ -5029,11 +5029,17 @@ def side_splits(side: list[dict]) -> dict[str, dict[str, int]]:
 
 
 def ranges_line(side: list[dict]) -> str:
-    """'all 6 of 7, 49% to 97%; dev ...': one side's pass rates and ranges."""
+    """'all 6 of 7, 49% to 97%; dev ...': one side's pass rates and ranges,
+    then how many near matches and unsure verdicts the rate left out."""
     parts = []
     for k, c in sorted(side_splits(side).items(), key=lambda kv: (kv[0] != "all", kv[0])):
         w = wilson(c["passed"], c["scored"])
         parts.append(f"{k} {c['passed']} of {c['scored']}" + (f", {w[0]:.0%} to {w[1]:.0%}" if w else ""))
+    # A near match and an unsure verdict are in neither number, so name them.
+    outcomes = [answer_outcome(v) for r in side for v in (r.get("verdicts") or {}).values()]
+    near, unsure = outcomes.count("near"), outcomes.count("unsure")
+    if near or unsure:
+        parts.append(f"left out of the rate: {near} near match{'es' if near != 1 else ''}, {unsure} unsure")
     return "; ".join(parts)
 
 
