@@ -142,13 +142,14 @@ const MAX_CARRIES_HOPS = 64;
 function nearestClassificationLevel(
    annotations: AnnotationsDef | undefined,
 ): string[] | undefined {
-   let node: AnnotationsDef | undefined = annotations;
-   // Bounded: an `inherits` chain is finite, but a malformed IR must not hang.
-   for (let hops = 0; node && hops < MAX_CARRIES_HOPS; hops++) {
+   // No depth cap: a cap would silently drop a class declared past it. A
+   // cycle in a malformed IR stops at the first level seen twice.
+   const seen = new Set<AnnotationsDef>();
+   for (let node = annotations; node && !seen.has(node); node = node.inherits) {
+      seen.add(node);
       const texts = ownTexts(node);
       if (texts.some((t) => governanceRouteOf(t) === "classification"))
          return texts;
-      node = node.inherits;
    }
    return undefined;
 }

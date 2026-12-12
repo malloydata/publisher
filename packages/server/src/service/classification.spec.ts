@@ -35,6 +35,7 @@ import {
    readCarries,
    readClassification,
    readCompiledSourceClassifications,
+   readDeclaredClassification,
    readSourceClassifications,
 } from "./classification";
 import { classificationLeaks } from "./classification_report";
@@ -191,6 +192,21 @@ source: regions is people -> {
          dropped: ["phi.quasi_identifier"],
       });
       expect(output?.malformed).toBeUndefined();
+   });
+
+   it("reads a class declared at any depth of an inherits chain, and stops on a cycle", () => {
+      // 100 levels: past the old 64-hop cap, which read no class at all.
+      let chain: AnnotationsDef = {
+         notes: [{ text: '#(classification) "geo"\n' }],
+      } as AnnotationsDef;
+      for (let i = 0; i < 100; i++)
+         chain = { inherits: chain } as AnnotationsDef;
+      expect(readDeclaredClassification(chain).values).toEqual(["geo"]);
+      const loop = { inherits: undefined } as AnnotationsDef;
+      (loop as { inherits?: AnnotationsDef }).inherits = {
+         inherits: loop,
+      } as AnnotationsDef;
+      expect(readDeclaredClassification(loop).values).toEqual([]);
    });
 
    it("infers through a copy, a function, an intermediate, and an aggregate", () => {
