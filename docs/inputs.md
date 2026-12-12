@@ -145,7 +145,10 @@ return the contracts as `inferredContracts` (handle, columns, types, kinds), nev
   placement, bind and reload. A worker reads the contract from there in place of inferring one, so
   every replica checks against the same capture. On main a placement reads its content only from
   `location`, into the worker's own root, and nothing is written back, so a contract captured on
-  one worker reaches no other replica.
+  one worker reaches no other replica. The placement body carries no bindings yet, so a new
+  replica compiles every environment-bound handle against the runtime default until the binding
+  push (I13) reaches it; I16 ([Appendix D](#appendix-d-publisher-work-and-malloy-asks)) adds the
+  version's environment-binding targets beside `contractLocation`.
 - **Standalone,** with no host, Publisher keeps the contract in its own `publisher.db`, per version.
 
 **A contract changes only on republish, and per draft checkpoint.** Refreshing a contract is a
@@ -260,7 +263,9 @@ or refused.
   ([below](#refusal-is-a-flag-a-rebind-is-treated-like-a-republish)), which the host coordinates.
   Later writes come from a replica's reported refusal or heal, and from an admin's
   environment-binding write. The host records a replica's report before it converges anyone, and
-  never reverts a refusal or heal newer than the record.
+  never reverts a refusal or heal newer than the record. With I16, a new replica's first compile
+  resolves its environment-bound handles through the targets its placement carries, so it never
+  compiles one against the runtime default while it waits for the push.
 - **Standalone,** with no host, Publisher keeps the record itself, per version.
 
 ### Refusal is a flag; a rebind is treated like a republish
@@ -612,7 +617,10 @@ inside a join; a re-path on the same connection through a join works. Malloy doe
 answered path, so Publisher validates it before answering ([§9](#9-decided-and-open), item 22).
 Authoring paths (`compile_model`, a
 newly written `table()`) keep fetching live. For a literal `conn.virtual()` handle, the output is
-still the `virtualMap` Malloy compiles with, built from the binding record for each compile.
+still the `virtualMap` Malloy compiles with, built from the binding record for each compile. On a
+new replica's first compile, before any record has reached it, the map comes from the resolution
+order itself: the package's own providers from its text, the environment targets its placement
+carries (I16), and the runtime default for the rest.
 
 **Column reads.** Malloy's `expandedFieldUsage` gives the columns a version reads. It is transitive,
 and covers views, named queries, builds and the `on` and `where` of joins, but it is internal: it
@@ -827,7 +835,8 @@ contract-backed connection and the refused flag must also reach:
 The contract must reach every replica of its version. Behind a host, every placement, bind and
 reload carries it (`contractLocation`), and the worker reads it in place of inference
 ([§2](#2-contracts)); standalone, it is read from `publisher.db`. Binding and flag changes reach
-every replica through the per-version push (I13), with no reload.
+every replica through the per-version push (I13), with no reload. A new replica's first compile
+takes its environment-binding targets from the placement body (I16), beside `contractLocation`.
 
 The paths that still read live are listed in [§4](#4-the-binding-check).
 
@@ -849,9 +858,9 @@ type and the connection's own name case, so only the last two limits apply to it
 
 ## Appendix D: Publisher work and Malloy asks
 
-**Publisher work,** in dependency order, numbered I1 to I15 (I for inputs, so they are not
+**Publisher work,** in dependency order, numbered I1 to I16 (I for inputs, so they are not
 confused with the dbt roadmap's phases P0 to P5). Probed on Publisher main and Malloy 0.0.442. Sizes are
-relative only: S is the smallest, L the largest; they are not time estimates. I10 to I15 are not
+relative only: S is the smallest, L the largest; they are not time estimates. I10 to I16 are not
 sized yet.
 
 | # | What changes | Depends on | Size |
@@ -871,6 +880,7 @@ sized yet.
 | I13 | **A per-version push of bindings and flags.** It applies refuse, heal and a binding-target change without a reload; a target change then starts the recompile ([§3](#3-resolution-and-binding)), which the host coordinates. The host uses it to converge every replica on the binding record and to apply environment bindings; without it a refusal costs a reload, which defeats the pin-time flag | I7 | not sized |
 | I14 | **The contract from the host:** the strict load returns the contract in both forms, `contracts.malloy` and the machine form; accept it on placement, bind and reload (`contractLocation`) and read it in place of inference; a pre-contract version captured once, by the host's capture load (a reload with `strict=true`, allowed only for a version with no contract); standalone, the contract kept in `publisher.db`. Publisher never writes the package format | I3, I4 | not sized |
 | I15 | **A dialect-rebind probe:** compile and run a source bound through the contract-backed connection to a fixture of another dialect (Snowflake to DuckDB, say), and record what holds, what fails to compile and what answers differently | I4 | not sized |
+| I16 | **Environment-binding targets on the placement.** Requested by the host; not built. The placement body carries the version's environment-binding targets, one per `{connection, handle}` → target path, for every handle whose resolution-order step 3 matched an environment binding, taken from the environment configuration, whatever the record's current reason (a refused handle's record may name the refusal provider as its target, so the target cannot be read back from the record): a handle since refused or `healed` keeps its environment target, and its refused flag still arrives by I13. They travel as a field beside `contractLocation` (`environmentBindings`, name pending: Kyle), on every placement, bind and reload. The placement carries the targets current when it is sent; a binding-target change the host pushes after the placement (I13) supersedes them, as the host never reverts a write newer than the record ([§3](#the-binding-record)): a compile started under a superseded target never becomes active, and the replica serves the pushed target once its recompile lands, which the host coordinates as it coordinates a reload ([§3](#refusal-is-a-flag-a-rebind-is-treated-like-a-republish)). A new replica's first compile resolves those handles through them ([§3](#the-resolution-order), step 3), answering each `conn.table()` handle through the contract-backed connection with the target's path, and building a literal `conn.virtual()` handle's `virtualMap` entry from its target before that compile ([§8](#8-how-publisher-builds-it)); an environment binding on a `virtual()` handle waits on [Malloy ask 5](#appendix-d-publisher-work-and-malloy-asks), so until then I16 serves the `table()` handles only. Without I16, a placement carries `contractLocation` (I14, itself proposed) and no bindings, so a new replica compiles those handles against the runtime default until the binding push (I13) arrives, and can report a refusal that is spurious: it checked the default path, not the bound target. Until I16 lands, the host ignores refusal reports from a replica it has not yet sent the binding record to | I13, I14 | not sized |
 
 Publisher's API spec gains the finding schema, `inferredContracts`, `inputs`, the `…/checks` modes,
 `…/inputs` and `SOURCE_REFUSED`, with the finding `id` test vector.
