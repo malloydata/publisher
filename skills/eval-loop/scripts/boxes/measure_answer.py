@@ -113,10 +113,10 @@ def measure_run(run_dir: pathlib.Path, items: list[dict[str, Any]], subject: val
             out.append({"qid": qid, "request": request, "event": None, "latency_s": None,
                         "error": "no saved transcript"})
             continue
-        # Only the qid and the question: what the answerer was given.
+        # Only the qid and the question: what the answerer was given. With
+        # `rebuild` set, run_answerer reads the saved transcript, as a run does.
         case = {"qid": qid, "question": it.get("question")}
-        events, elapsed = capture_answerer(case, a, d)
-        att = derive_attempt(events, case, a, art, elapsed)
+        att = run_answerer(case, a, art)
         if att.get("wall_seconds") is None:
             att["wall_seconds"] = seconds.get(qid)
         att["rows"] = predicted_rows(case, att, art)
