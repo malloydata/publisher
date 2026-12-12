@@ -50,13 +50,12 @@ problem. Every `required` entity is a group of one.
 
 WHAT COUNTS AS DELIVERED
 
-An entity reached the answerer if it was returned as a ranked entity under its
-exact id (`exact`); as a ranked entity of the same type and name under a sibling
-source (`alias` -- the set names one source and the model has several); or by
-name inside a returned source's own documentation (`in_docs`), which is text the
-answerer reads and acts on. Only `missing` is a retrieval miss. `delivery` on the
-row records the route per entity, so the strict count (ranked only) is still
-recoverable.
+Score's one rule, `score_rules.delivered` (eval-loop scripts/boxes/): an entity
+reached the answerer under its exact id (`exact`); under a sibling source with
+the same kind and name (`alias`); or by name in a returned source's own
+documentation (`in_docs`). Only `missing` is a retrieval miss. `recall_exact`
+counts `exact` only and is the headline; `recall` credits all three and is
+shown beside it. `delivery` on the row records the route per entity.
 
 `--events` is the run ledger. Read here: `tool_call` (for
 `rankedSummary.entityIds`), `attempt` (for `submitted`), and `score` (for
@@ -87,8 +86,12 @@ import sys as _sys; _sys.dont_write_bytecode = True  # a host may mount this pac
 
 import argparse
 import json
+import pathlib
 import sys
 from typing import Any
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent.parent / "eval-loop" / "scripts"))
+from boxes import score_rules  # noqa: E402
 
 # eval-diagnose's taxonomy. Kept as literals so a rename there fails loudly here
 # rather than silently mislabelling every issue this script emits. The third
@@ -125,14 +128,9 @@ MODEL = ("get_context/model", "model", "model coverage")
 # document; its own label because the fix is refusal behaviour, not query-writing.
 REFUSAL = ("construction", "agent-skill", "refusal behaviour")
 UNATTRIBUTED = ("", "", "")
-# Coverage values that were MEASURED and found nothing to surface. Only these
-# may send a retrieval miss to the model: the authored labels `derivable` and
-# `absent`, and check_coverage.py's four gap verdicts, which are eval-diagnose's
-# codes. The four must match `check_coverage.FAIL_VERDICTS`; the test pins that,
-# because this file stays stdlib-only and does not import it.
-MEASURED_GAPS = ("derivable", "absent",
-                 "MISSING", "AMBIGUOUS", "RULE_UNWRITTEN", "UNDERSPECIFIED")
-# check_coverage.py's "a correct answer is expressible": the measured `covered`.
+# Coverage values that were MEASURED and found nothing to surface, and the
+# measured `covered`: score_rules' (score_rules.miss_cause reads them).
+MEASURED_GAPS = score_rules.MEASURED_GAPS
 MEASURED_OK = "MODELLED"
 # A failure that is retrieval's or the model's, and nothing measured which. Its
 # own bucket, because the alternative was worse: with no authored `coverage`
@@ -153,9 +151,6 @@ UNMEASURED = ("get_context", "unknown", "coverage not measured")
 # the point. Nothing here knows whose fix this is.
 NO_ENTITIES = ("undecided", "unknown", "retrieval not measured")
 
-PASSING = {"match", "near_match"}
-# Verdicts the acceptance check counts as neither a pass nor a failure.
-UNSCORED = (None, "", "needs_human")
 
 
 def read_jsonl(path: str) -> list[dict[str, Any]]:
@@ -311,27 +306,9 @@ def unmeasured_calls(events: list[dict[str, Any]], key: tuple) -> int:
                and not e.get("error"))
 
 
-def split_entity(eid: str) -> tuple[str, str, str]:
-    parts = (eid or "").split(":")
-    if len(parts) >= 3:
-        return parts[0], parts[1], ":".join(parts[2:])
-    if len(parts) == 2:
-        return parts[0], "", parts[1]
-    return "", "", eid or ""
-
-
-def delivery(eid: str, returned: set[str], doc_tokens: set[str]) -> str:
-    """How one required entity reached the answerer: exact, alias, in_docs, missing."""
-    if eid in returned:
-        return "exact"
-    kind, _, name = split_entity(eid)
-    for r in returned:
-        rk, _, rn = split_entity(r)
-        if rk == kind and rn == name:
-            return "alias"
-    if name and name in doc_tokens:
-        return "in_docs"
-    return "missing"
+# Score's rules: the parts of an entity id, and whether search delivered one.
+split_entity = score_rules.split_id
+delivery = score_rules.delivered
 
 
 def groups(exp: dict[str, Any]) -> list[list[str]]:
@@ -412,19 +389,21 @@ def attribute(recall: float | None, coverage: str, passed: bool | None,
     # answer that was right WITHOUT the entity was right by another route --
     # most often the agent rebuilding the model's own measure inline, which is
     # correct only while the measure is trivial.
-    if coverage in ("covered", MEASURED_OK):
+    # Why, by score_rules.miss_cause: the rule search_rows' `miss_reason` reads too.
+    cause = score_rules.miss_cause(coverage, missing_kinds or set(), asked_kinds or set())
+    if cause == "never_asked":
         unasked = sorted((missing_kinds or set()) - (asked_kinds or set()))
-        if unasked:
-            return (*NEVER_ASKED,
-                    f"the entity exists and no search asked for a "
-                    f"{'/'.join(unasked)} at all, so nothing of that kind could "
-                    f"come back (eval-diagnose NEVER-ASKED)")
+        return (*NEVER_ASKED,
+                f"no search asked for a "
+                f"{'/'.join(unasked)} at all, so nothing of that kind could "
+                f"come back (eval-diagnose NEVER-ASKED)")
+    if cause == "not_returned":
         return (*NOT_RETURNED,
                 "the entity exists, a search of the right kind was issued, and it "
                 "did not come back. The docs may not say what this question asks, "
                 "or the search wording may be off; eval-diagnose separates "
                 "NOT-RETURNED from QUESTION-VOCAB. Assumes a semantic run")
-    if coverage in MEASURED_GAPS:
+    if cause == "no_coverage":
         return (*MODEL,
                 f"nothing to return: coverage is {coverage}, so the entity does not exist")
     return (*UNMEASURED,
@@ -483,18 +462,19 @@ def score_case(case: dict[str, Any], events: list[dict[str, Any]],
     route = {e: delivery(e, got_set, tokens) for e in sorted(required)}
     delivered = {e for e, r in route.items() if r != "missing"}
 
-    # needs_human is neither a pass nor a failure, exactly like a null verdict:
-    # the acceptance check excludes both, so counting one as failed would put it in an
-    # attribution bucket it has not earned.
-    passed = None if verdict in UNSCORED else verdict in PASSING
+    # score_rules.passed: a near match and "judges not sure" are neither, like
+    # a null verdict, so neither lands in an attribution bucket it has not earned.
+    passed = score_rules.passed(verdict)
 
+    exact = {e for e, r in route.items() if r == "exact"}
     if coverage == "absent" or not req_groups:
-        recall = precision = None
+        recall = precision = recall_exact = None
         missing: list[str] = []
         noise: list[str] = []
     else:
         satisfied = [g for g in req_groups if any(e in delivered for e in g)]
         recall = len(satisfied) / len(req_groups)
+        recall_exact = sum(1 for g in req_groups if any(e in exact for e in g)) / len(req_groups)
         precision = (len(got_set & acceptable) / len(got_set)) if got_set else None
         # A missing group is written as its members joined by " | ", so a
         # two-route group reads as one unmet need rather than two.
@@ -518,6 +498,8 @@ def score_case(case: dict[str, Any], events: list[dict[str, Any]],
         precision = None
         if recall < 1.0:
             recall, missing, noise = None, [], []
+        if recall_exact < 1.0:
+            recall_exact = None
     unmeasured = unmeasured and recall is None
     missing_kinds = {split_entity(e)[0] for g in req_groups
                      if not any(e in delivered for e in g) for e in g}
@@ -531,13 +513,16 @@ def score_case(case: dict[str, Any], events: list[dict[str, Any]],
         "coverage_source": coverage_source,
         "verdict": verdict,
         "failed": passed is False,
+        # Credited (exact, alias, in_docs) and exact: exact is the headline.
         "recall": recall,
+        "recall_exact": recall_exact,
         "precision": precision,
         "retrieval_unmeasured": unmeasured,
         "n_required": len(req_groups),
         # The needs search delivered, counted as `recall` counts them; None
         # wherever recall is.
         "n_found": None if recall is None else len(req_groups) - len(missing),
+        "n_found_exact": None if recall_exact is None else round(recall_exact * len(req_groups)),
         "n_returned": len(got_set),
         # Precision reads everything outside `acceptable` as noise, so a set
         # that never authored one scores every legitimate extra as a miss. The
@@ -628,11 +613,11 @@ def cascade(rows: list[dict[str, Any]]) -> dict[str, int]:
          "recall_scored": 0, "recall_short": 0}
     for r in rows:
         cov = r["coverage"]
-        passed = not r["failed"] and r["verdict"] not in UNSCORED
+        passed = score_rules.passed(r["verdict"]) is True
         if cov in MEASURED_GAPS:
             c["not covered"] += 1
             c["passed_not_covered"] += passed
-        elif cov not in ("covered", MEASURED_OK):
+        elif cov not in score_rules.COVERED:
             c["unmeasured"] += 1
             c["passed_unmeasured"] += passed
         elif r.get("retrieval_unmeasured"):
@@ -644,7 +629,7 @@ def cascade(rows: list[dict[str, Any]]) -> dict[str, int]:
         elif r["recall"] < 1.0:
             c["not retrieved"] += 1
             c["passed_not_retrieved"] += passed
-        elif r["verdict"] in UNSCORED:
+        elif score_rules.passed(r["verdict"]) is None:
             c["not scored"] += 1
         elif r["failed"]:
             c["delivered, wrong"] += 1
@@ -696,11 +681,14 @@ def split_counts(rows) -> dict[str, Any]:
     checked answers, the share of the needed entities search delivered. A
     row may carry two more items, the needs search found and the needs the
     key names (score_case's n_found, n_required); then `entities_found` and
-    `entities_needed` pool them over the checked answers, the headline share."""
+    `entities_needed` pool them over the checked answers. A fifth item, the
+    needs found under their exact id (n_found_exact), pools as
+    `entities_found_exact`: the headline share, with the credited one beside it."""
     out: dict[str, Any] = {k: 0 for k in (*SPLIT, NOT_CHECKABLE, NOT_SCORED)}
     recalls = []
-    found = needed = 0
+    found = needed = found_exact = 0
     counted = True
+    exact_counted = True
     for row in rows:
         recall, passed = row[0], row[1]
         code = split_code(recall, passed)
@@ -710,6 +698,10 @@ def split_counts(rows) -> dict[str, Any]:
             if len(row) >= 4 and row[3]:
                 found += row[2] or 0
                 needed += row[3]
+                if len(row) >= 5 and row[4] is not None:
+                    found_exact += row[4]
+                else:
+                    exact_counted = False
             else:
                 counted = False
     out["checked"] = sum(out[k] for k in SPLIT)
@@ -717,6 +709,8 @@ def split_counts(rows) -> dict[str, Any]:
     out["mean_recall"] = round(sum(recalls) / len(recalls), 4) if recalls else None
     if counted and needed:
         out["entities_found"], out["entities_needed"] = found, needed
+        if exact_counted:
+            out["entities_found_exact"] = found_exact
     return out
 
 
@@ -739,7 +733,14 @@ def split_line(c: dict[str, Any], noun: str = "question") -> str:
             f"for the {n(unknown)} scored, the key names no entity or no search response was recorded."
             if unknown else "no answer was scored."))
     missed = c["missed_right"] + c["missed_wrong"]
-    if c.get("entities_needed"):
+    if c.get("entities_needed") and c.get("entities_found_exact") is not None:
+        # Exact first, the headline; credited (a sibling source, or a name in
+        # a description) beside it (score_rules.delivered).
+        line = (f"Search found {pct(c['entities_found_exact'] / c['entities_needed'])} of the entities the "
+                f"answers needed under their exact names ({c['entities_found_exact']} of "
+                f"{c['entities_needed']}, over {n(c['checked'])}); {pct(c['entities_found'] / c['entities_needed'])} "
+                f"counting a sibling source or a name in a description.")
+    elif c.get("entities_needed"):
         line = (f"Search found {pct(c['entities_found'] / c['entities_needed'])} of the entities the "
                 f"answers needed ({c['entities_found']} of {c['entities_needed']}, over {n(c['checked'])}).")
     elif c.get("mean_recall") is not None:

@@ -229,14 +229,6 @@ def response_checks(event: dict[str, Any], targets: list[dict[str, Any]]) -> dic
     return out
 
 
-def recall_exact(labels: dict[str, Any], route: dict[str, str]) -> float | None:
-    """Share of needs with a member returned under its exact id; None when the case names no need."""
-    needs = groups(labels)
-    if not needs:
-        return None
-    return sum(1 for g in needs if any(route.get(e) == "exact" for e in g)) / len(needs)
-
-
 def score(case: dict[str, Any], event: dict[str, Any]) -> dict[str, Any]:
     """One case's row. An errored request has no score: it is counted, never averaged."""
     qid = case["qid"]
@@ -250,7 +242,9 @@ def score(case: dict[str, Any], event: dict[str, Any]) -> dict[str, Any]:
     keep = ("recall", "precision", "n_required", "n_returned", "delivery", "missing", "noise")
     out = {**base, "error": None, **{k: row[k] for k in keep}}
     out["scope"] = case.get("scopes") or case.get("scope")
-    out["recall_exact"] = None if row["recall"] is None else recall_exact(labels, row["delivery"])
+    # The headline: exact recall, by Score's one rule (score_retrieval.score_case
+    # reads score_rules.delivered); the credited `recall` is beside it.
+    out["recall_exact"] = row["recall_exact"]
     out["returned"] = event["rankedSummary"]["entityIds"]
     # Per target: what each search returned against that target's own key.
     # Every target is sent as written, so each one is asked; a target with no
@@ -291,6 +285,7 @@ def pooled(rows: list[dict[str, Any]]) -> dict[str, Any]:
         "recall": mean([r["recall"] for r in scored]),
         "precision": mean([r["precision"] for r in scored]),
         "complete": sum(1 for r in scored if r["recall_exact"] == 1.0),
+        "target_recall_exact": mean([t.get("recall_exact") for r in scored for t in r.get("targets") or []]),
         "target_recall": mean([t["recall"] for r in scored for t in r.get("targets") or []]),
         "empty_responses": sum(1 for r in scored if r["n_returned"] == 0),
         "mean_returned": mean([r["n_returned"] for r in scored]),
@@ -437,7 +432,8 @@ def print_report(rows: list[dict[str, Any]], s: dict[str, Any], mode: str) -> No
           f"precision {fmt(s['precision'])}   complete {s['complete']}/{s['scored']}   "
           f"returned/case {fmt(s['mean_returned'])}   empty {s['empty_responses']}")
     def target_line(pt: dict[str, Any]) -> str:
-        return (f"recall {fmt(pt['recall'])} of {pt['required_answers']} required answers "
+        return (f"recall {fmt(pt.get('recall_exact'))} exact, {fmt(pt['recall'])} credited, "
+                f"of {pt['required_answers']} required answers "
                 f"(anywhere in the response {fmt(pt['recall_anywhere'])})   "
                 f"precision {fmt(pt['precision'])} of {pt['returned']} returned   "
                 f"best pick {fmt(pt['best_pick'])} of {pt['best_pick_targets']}   "
