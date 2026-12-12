@@ -235,6 +235,9 @@ import {
 import {
    containerOfTableName,
    missingContainerReason,
+   readContainersOf,
+   readLocationsOf,
+   spanningLocationsReason,
    type TargetContainer,
    targetContainerKey,
    type TargetContainerReadings,
@@ -802,6 +805,9 @@ async function collectGeneratedMaterialize(
    for (const [key, compile] of generated.checkCompilers) {
       args.keyCheckCompilers?.set(key, compile);
    }
+   // The compiled sources an extension's full-refresh warning compares its
+   // watermark on, an imported parent's through the registry.
+   const authorMap = SourceMap.of(authorDef);
    for (const plan of generated.plans) {
       if (plan.pairFullRefresh) {
          addAnnotationFinding(
@@ -815,7 +821,12 @@ async function collectGeneratedMaterialize(
          args.modelPath,
       );
       if (inlineLive) addAnnotationFinding(parts, inlineLive);
-      const reseeds = extensionFullRefreshFinding(plan, args.modelPath);
+      const reseeds = extensionFullRefreshFinding(plan, args.modelPath, {
+         own: authorMap.node(plan.sourceID)?.def,
+         parent: plan.buildsOver
+            ? authorMap.node(plan.buildsOver.sourceID)?.def
+            : undefined,
+      });
       if (reseeds) addAnnotationFinding(parts, reseeds);
       const keeps = extensionKeepsMovedRowsFinding(plan, args.modelPath);
       if (keeps) addAnnotationFinding(parts, keeps);
@@ -2819,7 +2830,9 @@ export function finishBuildPlan(
       upstreamSchemas?: UpstreamSchemaReadings;
       /**
        * Whether each database table's container exists
-       * ({@link missingContainers}); absent, none is checked.
+       * ({@link missingContainers}), and the location of each dataset a
+       * BigQuery build reads ({@link spanningLocations}); absent, none is
+       * checked.
        */
       targetContainers?: TargetContainerReadings;
       connections: Map<string, MalloyConnection>;
@@ -2899,8 +2912,10 @@ export function finishBuildPlan(
       (p) => extractReaderStored(p, ctx.extractReaderStored ?? []),
       upstreamUnread,
       (p) => missingContainers(p, ctx.targetContainers),
+      (p) => spanningLocations(p, ctx.targetContainers),
       ...(ctx.keepIncrementalUnbuildable ? [] : [incrementalUnbuildable]),
       unusableUpstreams,
+      sameBuildStoredApart,
       // Every table and edge before any refusal dropped one, so a
       // downstream of a source refused above still names it.
       (p) => overMissingUpstreams(p, full),
@@ -2963,6 +2978,58 @@ function unusableUpstreams(
             sourceID,
             UPSTREAM_TABLE_UNUSABLE_REASON,
             why,
+         ),
+      );
+   }
+   return { findings, dropped };
+}
+
+/**
+ * Refuse, as `upstream_table_unusable`, each persisted view or query, or
+ * rollup, planned over the stored tables of two upstreams built by the same
+ * SQL but placed at two addresses (`name=` gives each its own table). Malloy
+ * reads a table by its build's key alone, which they share, so its build
+ * would read one of them in both places, the other's possibly of another
+ * age. Two at one address are one table, read once, and build.
+ */
+function sameBuildStoredApart(
+   compiled: Omit<FinishedBuildPlan, "connections">,
+): Refusals {
+   const findings: PackageAnnotationFinding[] = [];
+   const dropped = new Set<string>();
+   for (const [sourceID, table] of Object.entries(compiled.tables)) {
+      if (table.kind !== "view" && table.kind !== "rollup") continue;
+      const upstreamIDs = table.overStoredBase?.upstreamSourceIDs ?? [];
+      const byKey = new Map<string, { address: string; name: string }[]>();
+      for (const id of upstreamIDs) {
+         const upstream = compiled.tables[id];
+         if (!upstream) continue;
+         try {
+            const key = compilerBuildId(upstream.source, upstream.target);
+            const placed = byKey.get(key) ?? [];
+            placed.push({
+               address: planAddressOf(compiled, id),
+               name: upstream.source.name,
+            });
+            byKey.set(key, placed);
+         } catch {
+            // Unaddressable: refused on its own path.
+         }
+      }
+      const apart = [...byKey.values()].find(
+         (placed) => new Set(placed.map((p) => p.address)).size > 1,
+      );
+      if (!apart) continue;
+      dropped.add(sourceID);
+      findings.push(
+         notBuiltFinding(
+            compiled,
+            sourceID,
+            UPSTREAM_TABLE_UNUSABLE_REASON,
+            `it reads ${apart.map((p) => `'${p.name}'`).join(", ")}, ` +
+               "built by the same SQL but stored as separate tables, and a " +
+               "build reads a table by its SQL alone, so it cannot read each " +
+               `one's own table; ${NEVER_RECOMPUTED}`,
          ),
       );
    }
@@ -3180,8 +3247,8 @@ export async function finishPackagePlan(
       readUpstreamSchemas?: UpstreamSchemaReader;
       /**
        * Read whether the containers the plan's database tables are placed in
-       * exist, each once. Absent, none is read and none is refused for it: a
-       * spec's.
+       * exist, and the datasets its BigQuery builds read, each once. Absent,
+       * none is read and none is refused for it: a spec's.
        */
       readTargetContainers?: TargetContainerPlanReader;
    },
@@ -3255,8 +3322,18 @@ function targetContainerOf(source: PersistSource): TargetContainer | undefined {
 }
 
 /**
- * Every container the plan's database tables are placed in, distinct, in a
- * stable order: what a plan reads once per connection and container.
+ * The datasets a BigQuery build of `source` reads on its connection, whose
+ * locations {@link spanningLocations} compares. None on any other dialect,
+ * or when its reads are unknown (an `.sql()` source).
+ */
+function readContainersOfSource(source: PersistSource): TargetContainer[] {
+   return readContainersOf(source, upstreamTablesOf(source) ?? []);
+}
+
+/**
+ * Every container the plan's database tables are placed in, and every
+ * dataset a BigQuery build reads, distinct, in a stable order: what a plan
+ * reads once per connection and container.
  */
 function planTargetContainers(
    tables: Readonly<Record<string, { source: PersistSource }>>,
@@ -3265,6 +3342,9 @@ function planTargetContainers(
    for (const { source } of Object.values(tables)) {
       const target = targetContainerOf(source);
       if (target) out.set(targetContainerKey(target), target);
+      for (const read of readContainersOfSource(source)) {
+         out.set(targetContainerKey(read), read);
+      }
    }
    return [...out.entries()]
       .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
@@ -3779,6 +3859,45 @@ function missingContainers(
       );
    }
    return { findings, dropped, missingContainers: missing };
+}
+
+/**
+ * The compiled plan less every BigQuery build whose reads span two or more
+ * dataset locations, each refused alone as `cross_connection_location` under
+ * its mechanism's `*-not-built` warning naming the locations and advising an
+ * extract of each side into one database. No one BigQuery query reads across
+ * locations, so its build would fail at the warehouse. Publisher never moves
+ * a source on its own: the author declares the extract. A dataset whose
+ * location was not read (a failed read, not found, none named) refuses
+ * nothing: an unknown location is not a mismatch. Nor does a source that
+ * shares its table with another, whose collision is judged first.
+ */
+function spanningLocations(
+   compiled: Omit<FinishedBuildPlan, "connections">,
+   readings: TargetContainerReadings | undefined,
+): Refusals {
+   if (!readings) return NO_REFUSALS;
+   const shared = sharedTables(compiled);
+   const findings: PackageAnnotationFinding[] = [];
+   const dropped = new Set<string>();
+   for (const [sourceID, { source }] of Object.entries(compiled.tables)) {
+      if (shared.has(sourceID)) continue;
+      const locations = readLocationsOf(
+         readContainersOfSource(source),
+         readings,
+      );
+      if (locations.length < 2) continue;
+      dropped.add(sourceID);
+      findings.push(
+         notBuiltFinding(
+            compiled,
+            sourceID,
+            "cross_connection_location",
+            spanningLocationsReason(locations),
+         ),
+      );
+   }
+   return { findings, dropped };
 }
 
 /**

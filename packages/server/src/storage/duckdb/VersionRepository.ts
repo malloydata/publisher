@@ -348,6 +348,12 @@ export class VersionRepository {
             packageName,
             versionId,
          ]);
+         // Its input contract (migration 0022) goes in the same commit.
+         await tx.run(`DELETE FROM version_contracts WHERE ${KEY}`, [
+            environmentId,
+            packageName,
+            versionId,
+         ]);
          // `allowed` is asked last, after the version's row is gone and with
          // no statement between it and the package's: a publish that started
          // meanwhile keeps the package.
@@ -420,6 +426,8 @@ export class VersionRepository {
          const byPackage = "WHERE environment_id = ? AND package_name = ?";
          const key = [pkg.environment_id, pkg.name];
          await tx.run(`DELETE FROM incremental_ledger ${byPackage}`, key);
+         // Its versions' input contracts (migration 0022) go in the same commit.
+         await tx.run(`DELETE FROM version_contracts ${byPackage}`, key);
          await tx.run(
             `DELETE FROM materializations ${byPackage} AND NOT (${OWED_RECLAIM_RUN}) AND NOT (${RUNNING_VERSION_RUN})`,
             key,
@@ -595,6 +603,10 @@ async function deletePackageRows(
    packageName: string,
 ): Promise<void> {
    const byPackage = "WHERE environment_id = ? AND package_name = ?";
+   await tx.run(`DELETE FROM version_contracts ${byPackage}`, [
+      environmentId,
+      packageName,
+   ]);
    await tx.run(`DELETE FROM incremental_ledger ${byPackage}`, [
       environmentId,
       packageName,
