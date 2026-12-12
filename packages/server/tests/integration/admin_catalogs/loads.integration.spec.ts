@@ -3403,9 +3403,9 @@ describe.skipIf(!SUPERUSER)("loads", () => {
             for (const text of [keysPass, vPass, wPass, insert]) {
                expect(text).not.toMatch(/Delim Join/i);
             }
-            // A group pass anti joins the changes, hashing their keys, so a key several groups change lands once.
+            // A group pass anti joins the changes, hashing their keys, so a key several groups change lands once. DuckDB 2.0 plans it as a hash MARK join and a filter.
             for (const text of [vPass, wPass]) {
-               expect(text).toMatch(/Join Type:\s+(RIGHT_)?ANTI/);
+               expect(text).toMatch(/Join Type:\s+((RIGHT_)?ANTI|MARK)/);
             }
             expect(keysPass).not.toMatch(/\b[vw]\b/);
             expect(vPass).toMatch(/\bv\b/);
