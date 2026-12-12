@@ -22,15 +22,16 @@ class ToCase(unittest.TestCase):
         self.assertEqual(case["golden"]["status"], "provisional")
         self.assertEqual(case["weight"], 2)
 
-    def test_number_is_read_as_scalar(self):
+    def test_a_kind_that_is_not_scalar_or_rows_is_not_a_key(self):
         g = {"kind": "number", "value": {"n": 8}, "canonicalQuery": "run: t -> {}"}
         case, outcome = derive_keys.to_case(C, {"golden": g}, "logs")
-        self.assertEqual((outcome, case["golden"]["kind"]), ("key", "scalar"))
+        self.assertEqual(outcome, "failed")
+        self.assertNotIn("golden", case)
 
     def test_a_bare_scalar_value_is_not_a_key(self):
         # verify_goldens cannot check a value that names no column, so it
         # would stay provisional forever and score nothing.
-        g = {"kind": "number", "value": 113, "canonicalQuery": "run: t -> {}"}
+        g = {"kind": "scalar", "value": 113, "canonicalQuery": "run: t -> {}"}
         case, outcome = derive_keys.to_case(C, {"golden": g}, "logs")
         self.assertEqual(outcome, "failed")
         self.assertNotIn("golden", case)
@@ -65,10 +66,67 @@ class ToCase(unittest.TestCase):
         self.assertIn('{{"wins": 91}}', derive_keys.PROMPT)
 
     def test_a_new_case_is_selected_and_split_by_its_qid(self):
-        case, _ = derive_keys.to_case(C, None, "logs")
+        from boxes import collect_rules
+        case, _ = derive_keys.to_case(C, None, "logs", set_size=150)
         self.assertEqual(case["state"], "selected")
-        self.assertEqual(case["split"], derive_keys.split_of(case["qid"]))
-        self.assertEqual(derive_keys.split_of("log-x"), derive_keys.split_of("log-x"))
+        self.assertEqual(case["qid"], collect_rules.question_id(C["question"]))
+        self.assertEqual(case["split"], collect_rules.split_for(case["qid"], 150))
+        self.assertEqual((case["tags"], case["family"]), (["from_logs"], case["qid"]))
+        # Under 100 questions with one group, it stays one group.
+        self.assertEqual(derive_keys.to_case(C, None, "logs", set_size=40)[0]["split"], "dev")
+
+
+class GrownSet(unittest.TestCase):
+    """A set that sample-logs grows passes its own audit. Before the split rule
+    had one home, derive_keys split new cases 60/20/20 whatever the set's
+    size, so a small set grew a test group under 100 (a gap), its working
+    share fell outside every band (a gap), and its new cases had no patterns
+    or family (gaps)."""
+
+    def grow(self, have: list[dict], questions: list[str]) -> list[dict]:
+        import tempfile
+        from unittest import mock
+        tmp = pathlib.Path(tempfile.mkdtemp())
+        (tmp / "cases.jsonl").write_text("".join(json.dumps(c) + "\n" for c in have))
+        (tmp / "candidates.jsonl").write_text("".join(json.dumps({"question": q, "asks": 1}) + "\n"
+                                                      for q in questions))
+        def reply(prompt, **_):
+            q = prompt.split("Question: ", 1)[1].split("\n", 1)[0]
+            key = {"golden": {"kind": "scalar", "value": {"n": 1}, "canonicalQuery": f"run: t -> {{ where: q = '{q}' }}",
+                              "verification": {"verifyQuery": "run: t -> m"}},
+                   "expectedEntities": {"required": ["measure:t:n"]}}
+            return type("R", (), {"text": json.dumps(key), "cost_usd": 0.1})()
+        with mock.patch.object(derive_keys.agent_harness, "spawn_agent", reply), \
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            rc = derive_keys.main(["--candidates", str(tmp / "candidates.jsonl"), "--set", str(tmp),
+                                   "--source", "logs", "--target-dir", str(tmp), "--parallel", "1"])
+        self.assertEqual(rc, 0)
+        new = [json.loads(l) for l in (tmp / "new_cases.jsonl").read_text().splitlines() if l.strip()]
+        return have + new
+
+    def test_a_small_one_group_set_grown_from_logs_passes_its_audit(self):
+        import set_audit
+        have = [{"qid": f"d{i}", "question": f"How many birds were counted in season {2000 + i}?",
+                 "split": "dev", "patterns": ["count", "season"], "family": f"f{i}",
+                 "golden": {"canonicalQuery": f"run: t -> c{i}"}, "expectedEntities": {"required": ["m:t:c"]}}
+                for i in range(12)]
+        asked = [f"which feeder had the most {b} sightings" for b in
+                 ("cardinal", "blue jay", "chickadee", "finch", "sparrow", "junco", "robin", "wren",
+                  "nuthatch", "titmouse", "woodpecker", "dove", "starling", "grackle", "towhee", "siskin",
+                  "redpoll", "bunting", "crow", "hawk")]
+        grown = self.grow(have, asked)
+        self.assertEqual(len(grown), 32)
+        cases = [{**c, "key_query": (c.get("golden") or {}).get("canonicalQuery"), "value_key": False}
+                 for c in grown]
+        r = set_audit.audit(cases)
+        self.assertTrue(r["ok"], r["gaps"])
+        self.assertEqual(r["counts"], {"dev": 32, "holdout": 0, "test": 0})
+
+    def test_the_same_question_does_not_enter_twice(self):
+        have = [{"qid": "log-0123456789", "question": "Which feeder had the most cardinal sightings",
+                 "split": "dev"}]
+        grown = self.grow(have, ["which feeder had the most  cardinal sightings"])
+        self.assertEqual(len(grown), 1)
 
 
 class TruthMode(unittest.TestCase):

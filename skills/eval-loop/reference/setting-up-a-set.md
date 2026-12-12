@@ -16,7 +16,7 @@ ready when it prints `ready: nothing blocks a run`.
 Nothing here needs production. Two starting points, and where each goes:
 
 - **Questions only** ("these 20 questions, nothing launched"). Import them with
-  no golden (step 2). A run already says something: the routine reports how
+  no key (step 2). A run already says something: the routine reports how
   many the agent answered with a query that ran. To score them, derive each key
   from the raw tables, twice by different routes (`skill:eval-import`,
   "Deriving a key yourself"), then step 6 promotes them.
@@ -53,10 +53,10 @@ package it may sit. It holds:
 | File | What it is | Written by |
 |---|---|---|
 | `set.json` | the set's name, the package and model under test, the truth package | you |
-| `cases.jsonl` | one case per question: text, split, golden | `skill:eval-import` |
+| `cases.jsonl` | one case per question: text, split, key | `skill:eval-import` |
 | `as-received/` | the questions exactly as they arrived | you, untouched |
 | `eval.toml` | where each step finds its servers | you |
-| `gold/<qid>.json` | a golden's second derivation | you, when you derive one |
+| `gold/<qid>.json` | a key's second derivation | you, when you derive one |
 
 `set.json`, at minimum (`reference/ledger-schema.md` in `skill:eval-answer`
 has every field):
@@ -79,8 +79,9 @@ python3 skills/eval-import/scripts/import_cases.py --set <set> --stamp
 
 Tag each case with `patterns` and a `family`. Under about 100 questions, put
 every case in one working group (`split: dev`), or split off a holdout of
-about a third to show that edits carry over; from about 100, split by
-family into working and holdout, about 70/30 (`reference/sizing-a-set.md`,
+about 30%, at least 20 questions, to show that edits carry over; from about
+100, split by family into working and holdout, about 70/30
+(`reference/sizing-a-set.md`,
 which also says how to grow the set). Then
 `python3 skills/eval-loop/scripts/set_audit.py --set <set>` names any gap in
 the split; `R begin` refuses a quality run until each is fixed or a reason is
@@ -88,12 +89,12 @@ given.
 
 It refuses what later steps would fail on, with the fix: no `split`, a value
 claiming `verified` on arrival, a `scalar` value that is a bare number rather
-than `{"<column>": <value>}`. A set of bare questions is valid. It runs and
-measures coverage, and cannot score accuracy until keys exist.
+than `{"<column>": <value>}`. A set of bare questions is valid, and a run
+answers none of them until keys exist: each is counted as not scorable.
 
 ## 3. Build the truth package, if any case holds a value
 
-A golden holding a value is re-derived before every run from a truth package:
+A key holding a value is re-derived before every run from a truth package:
 the raw tables your model reads, with no modelling, served on a second server
 the answerer cannot reach. Scaffold it OUTSIDE the model package, because
 Publisher serves every `.malloy` under a package directory:
@@ -137,7 +138,7 @@ It also says what it could not carry:
   package or above it) says the connection is Snowflake. A parse written
   any other way is not seen.
 
-A set of criteria goldens or bare questions needs no truth package; `check`
+A set of criteria keys or bare questions needs no truth package; `check`
 notes its absence and moves on.
 
 On a hosted target, the truth model goes into the environment's history
@@ -232,13 +233,13 @@ eval.py serve truth --set <set>            # with a truth package
 eval.py verify --set <set>                 # free: re-derives every golden
 ```
 
-`verify` exits 0 when every golden re-derives, 1 when one drifted, and 3 when it
+`verify` exits 0 when every key re-derives, 1 when one drifted, and 3 when it
 could not check (no truth package, or no truth server). Read 3 as "not run",
 never as a pass.
 
 ## 6. Turn provisional keys into scorable ones
 
-An imported value is `provisional`, and a provisional golden takes no verdict.
+An imported value is `provisional`, and a provisional key takes no verdict.
 `--promote` marks one `verified` only when it re-derived cleanly through the
 truth package AND a second, differently shaped derivation agrees with it.
 
@@ -262,10 +263,10 @@ it did before.
 eval.py verify --set <set> --promote
 ```
 
-It prints why it left each golden alone. `check` shows the scorable count.
+It prints why it left each key alone. `check` shows the scorable count.
 Where a person has checked a value by hand instead of deriving it a second way,
 `--promote --attest "<who checked, when, how>"` promotes it and writes that text
-on the golden, so a reader sees a person stood behind it rather than a query.
+on the key, so a reader sees a person stood behind it rather than a query.
 
 ## 7. The first run
 
@@ -312,7 +313,7 @@ case. A warehouse over a proxy costs several times more per case.
 ## Reuse a set before you author one
 
 Two sessions fourteen minutes apart built the
-same 29-case answer key from scratch, because the first had committed
+same 29-case key from scratch, because the first had committed
 nothing before it was deleted and the second had no way to know it existed.
 Roughly a working day was spent twice, and three specific things were
 rediscovered at cost: the MCP login flow, the retrieval gate's 401, and a

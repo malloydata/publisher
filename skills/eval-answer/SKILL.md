@@ -77,6 +77,9 @@ it is not by itself a reason to withhold a verdict. No verdict can be issued
 (`verdict: null`, with the reason) when the attempt produced neither a query nor
 any answer text, when the golden is missing, provisional, invalid, ambiguous,
 or needs review (its two derivations disagreed, until a person accepts it), or when a verified golden that holds a value has no local artifact to compare.
+A key with no status reads as provisional. Which statuses a run scores
+(`verified` and `repaired`) is one rule, `scorable` in `skill:eval-loop`
+`scripts/boxes/key_rules.py`.
 A `criteria` golden holds no value and needs no artifact: its clauses are the
 whole comparison, and withholding a verdict for a missing artifact there drops
 a scorable case out of the pass rate. An attempt that

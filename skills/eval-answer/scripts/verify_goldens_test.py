@@ -426,7 +426,7 @@ class QuestionDrift(unittest.TestCase):
             asked="the reach frequency distribution")])
         self.assertEqual(len(got), 1)
         self.assertIn("questionSha", got[0])
-        self.assertIn("new qid", got[0])
+        self.assertIn("R repair --question", got[0])
 
     def test_a_non_string_stamp_is_a_finding_not_a_crash(self):
         # `len(stamp)` on a number raised TypeError, and the top-level handler
@@ -727,6 +727,13 @@ class TheCompositionRuleAtTheGate(unittest.TestCase):
         self.write_ledger(**{"measure:s:m": "agrees"})
         r = verify(self.tmp, None, "samples", quiet=True, definitions=self.led,
                    promote=True)
+        # A verification note alone is no derivation: the two must have run.
+        self.assertEqual(r["promoted"], [])
+        (self.tmp / "gold").mkdir()
+        (self.tmp / "gold" / "q1.json").write_text(json.dumps(
+            {"truthRows": [{"v": 1}], "verifyRows": [{"v": 1.0}]}))
+        r = verify(self.tmp, None, "samples", quiet=True, definitions=self.led,
+                   promote=True)
         self.assertEqual(r["promoted"], ["q1"])
         g = json.loads((self.tmp / "cases.jsonl").read_text())["golden"]
         self.assertEqual(g["status"], "verified")
@@ -765,17 +772,40 @@ class Promotion(unittest.TestCase):
     def write(self, case):
         (self.tmp / "cases.jsonl").write_text(json.dumps(case) + "\n")
 
+    def second_route(self):
+        """try_query for the verifyQuery: the same rows, unless a test
+        patched it already with its own."""
+        if isinstance(verify_goldens.try_query, unittest.mock.Mock):
+            return contextlib.nullcontext()
+        return unittest.mock.patch.object(verify_goldens, "try_query",
+                                          return_value=([{"x": 42}], None))
+
     def run_promote(self, case, value_status="ok"):
         self.write(case)
         with unittest.mock.patch.object(
                 verify_goldens, "check_value",
-                return_value=(value_status, "", [{"x": 42}])):
+                return_value=(value_status, "", [{"x": 42}])), self.second_route():
             r = verify(self.tmp, "http://truth", "samples", promote=True,
                        quiet=True)
         stored = json.loads((self.tmp / "cases.jsonl").read_text())
         return r, stored
 
-    SECOND = {"verification": {"primaryAxis": "day", "variesAxis": "region"}}
+    # A second derivation that is run: its verifyQuery returns the same rows.
+    SECOND = {"verification": {"primaryAxis": "day", "variesAxis": "region",
+                               "verifyQuery": "run: t -> other_route"}}
+
+    def write_record(self, truth, second):
+        (self.tmp / "gold").mkdir(exist_ok=True)
+        (self.tmp / "gold" / "q1.json").write_text(json.dumps(
+            {"truthRows": truth, "verifyRows": second}))
+
+    def test_a_verification_note_with_no_query_and_no_rows_does_not_promote(self):
+        # It names the axes of a second route nobody ran. It used to count.
+        r, stored = self.run_promote(self.case(
+            verification={"primaryAxis": "day", "variesAxis": "region"}))
+        self.assertEqual(r["promoted"], [])
+        self.assertEqual(stored["golden"]["status"], "provisional")
+        self.assertIn("no second derivation", r["promotionNotes"][0])
 
     def test_a_re_derived_golden_with_a_second_derivation_promotes(self):
         r, stored = self.run_promote(self.case(**self.SECOND))
@@ -848,6 +878,8 @@ class Promotion(unittest.TestCase):
                       promotion_blocker(
                           {"qid": "q1", "golden": {"status": "provisional",
                                                    "kind": "criteria"}}, s))
+        self.assertIn("no second derivation", promotion_blocker(self.case(**self.SECOND), s))
+        self.write_record([{"x": 42}], [{"x": 42}])
         self.assertIsNone(promotion_blocker(self.case(**self.SECOND), s))
 
 
@@ -891,7 +923,7 @@ class Promotion(unittest.TestCase):
             truth, truth, [{"month": 1, "sales": 1005.0}, {"month": 2, "sales": 2002.5}])
         self.assertEqual(r["promoted"], [])
         self.assertEqual(stored["golden"]["status"], "provisional")
-        self.assertIn("does not return the golden's value column(s) net_sales",
+        self.assertIn("does not return the key's value column(s) net_sales",
                       r["promotionNotes"][0])
         gold = json.loads((self.tmp / "gold" / "q1.json").read_text())
         self.assertFalse(gold["agreement"]["agree"])
@@ -920,7 +952,11 @@ class RowsAgree(unittest.TestCase):
         self.assertIn("rev", note)
 
     def test_no_shared_column_and_a_row_count_mismatch_do_not_agree(self):
-        self.assertFalse(verify_goldens.rows_agree([{"a": 1}], [{"b": 1}])[0])
+        # With no name shared, columns pair by position only when the rows are
+        # the same width and no value column is required by name.
+        self.assertFalse(verify_goldens.rows_agree([{"a": 1}], [{"b": 1, "c": 2}])[0])
+        self.assertFalse(verify_goldens.rows_agree([{"a": 1}], [{"b": 1}], required=["a"])[0])
+        self.assertTrue(verify_goldens.rows_agree([{"a": 1}], [{"b": 1}])[0])
         self.assertFalse(verify_goldens.rows_agree([{"a": 1}], [{"a": 1}, {"a": 2}])[0])
 
 
@@ -995,7 +1031,7 @@ class Attestation(Promotion):
         self.write(case)
         with unittest.mock.patch.object(
                 verify_goldens, "check_value",
-                return_value=(value_status, "", [{"x": 42}])):
+                return_value=(value_status, "", [{"x": 42}])), self.second_route():
             r = verify(self.tmp, "http://truth", "samples", promote=True,
                        quiet=True, attest=text)
         return r, json.loads((self.tmp / "cases.jsonl").read_text())
@@ -1278,6 +1314,24 @@ class NumericRendering(unittest.TestCase):
         # Out of scope on purpose: it parses as no single number, so it stays
         # an exact compare rather than being guessed at.
         self.assertFalse(close_enough("C: 75.70", "C: 75.7", None))
+
+    def test_a_half_percent_key_does_not_match_one_point_six(self):
+        # The 0.011 absolute floor this replaced matched them.
+        self.assertFalse(close_enough(0.005, 0.016, None))
+        self.assertFalse(close_enough("0.005", 0.016, None))
+
+    def test_a_key_matches_to_half_its_last_stated_place(self):
+        # The floor's one real case: a key written to fewer places than the
+        # query returns.
+        self.assertTrue(close_enough(75.7, 75.74, None))
+        self.assertFalse(close_enough(75.7, 75.76, None))
+        self.assertTrue(close_enough("12.34", 12.3449, None))
+        self.assertFalse(close_enough(12.35, 12.36, None))
+        self.assertTrue(close_enough(12.3, 12.31, 1))    # `round` states the places
+
+    def test_an_integer_key_is_exact_up_to_the_relative_tolerance(self):
+        self.assertFalse(close_enough(91, 91.4, None))
+        self.assertTrue(close_enough(1830000, 1830000.5, None))   # within 1e-6 of the larger
 
 class VerifyQuotedFigures(unittest.TestCase):
     """Query the numbers a prose answer key quotes, and keep the query.

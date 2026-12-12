@@ -21,7 +21,10 @@ question is. After that, a mismatch means somebody edited a question, which is
 the one edit an eval set must never absorb silently -- narrowing a question to
 match what an answerer keeps doing deletes the case's whole purpose and reads
 as a pass. `--stamp` refuses to overwrite an existing stamp for the same
-reason. A question that genuinely has to change gets a new `qid`.
+reason. A question changes only when it is wrong (it names something the data
+does not hold, or says something false): `R repair --question` rewords it,
+keeps its `qid`, re-stamps the seal and records the old one. A question is
+never reworded to settle an ambiguity.
 
 WHAT IT REFUSES
 
@@ -48,14 +51,16 @@ import pathlib
 import sys
 from typing import Any
 
-# `verified_wrong` is a key a person has established is wrong. Three files
-# accepted it (ledger-schema.md, golden-side-door.md, run_baseline.py reads it
-# off the case to return `golden_verified_wrong`) and this one rejected it, so
-# a mature set carrying an adjudicated key failed validation.
-STATUSES = ("verified", "provisional", "invalid", "ambiguous", "verified_wrong")
-# `test` is the split no decision is made on: never diagnosed, never an
-# acceptance rule, only reported. A set does not need one.
-SPLITS = ("dev", "holdout", "test")
+# The key statuses and the groups are Key's and Collect's rules (eval-loop's
+# boxes/key_rules.py and boxes/collect_rules.py). This file once kept its own
+# list of statuses, which lacked the two storage writes (`needs_review`,
+# `repaired`), so `R sample-logs keys` stopped on any set pulled from storage
+# that held a reviewed or repaired key.
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2] / "eval-loop" / "scripts"))
+from boxes import key_rules  # noqa: E402
+from boxes.collect_rules import GROUPS as SPLITS  # noqa: E402
+
+STATUSES = key_rules.STATUSES
 
 
 def sha256_text(text: str) -> str:
@@ -273,14 +278,16 @@ def check_case(case: dict[str, Any], where: str) -> tuple[list[str], list[str]]:
         findings.append(
             f"{where} {qid}: the question does not match its `questionSha`. "
             "Either the question was edited after import, which is never "
-            "allowed, or the stamp is wrong. Fix: restore the question, or "
-            "give the new wording a new qid")
+            "allowed, or the stamp is wrong. Fix: restore the question; a "
+            "question that is wrong is reworded only by R repair --question, "
+            "which keeps its qid and re-stamps the seal")
 
     findings += search_target_findings(case, where, qid)
 
     golden = case.get("golden")
     if golden is None:
-        review.append(f"{qid}: no golden. It measures coverage, not accuracy")
+        review.append(f"{qid}: no key. A run does not answer it until it has a verified one; "
+                      "derive one (SKILL.md, Deriving a key yourself), or leave it to count what was asked")
         return findings, review
     if not isinstance(golden, dict):
         findings.append(f"{where} {qid}: `golden` is not an object")
@@ -401,24 +408,26 @@ def summarize(cases: list[dict[str, Any]], lines: int) -> list[str]:
     actually score is usually much smaller, so it goes on the first line.
     """
     scorable = with_query = value_only = to_derive = no_golden = 0
-    verified_values = invalid = ambiguous = wrong = unrecognised = 0
+    verified_values = invalid = ambiguous = wrong = unrecognised = review = 0
     for case in cases:
         golden = case.get("golden")
         if not isinstance(golden, dict):
             no_golden += 1
             continue
         status = golden.get("status")
-        if status == "verified":
+        if status in STATUSES and key_rules.scorable(status):
             scorable += 1
-            if holds_value(golden):
+            if status == "verified" and holds_value(golden):
                 verified_values += 1
+        elif status == "needs_review":
+            review += 1
         elif status == "invalid":
             invalid += 1
         elif status == "ambiguous":
             ambiguous += 1
         elif status == "verified_wrong":
             wrong += 1
-        elif status != "provisional":
+        elif status not in ("provisional", None):
             # check_case reports the status as a finding; the tally still has
             # to account for the case, or the lines below stop summing to the
             # headline and a reader cannot tell a miscount from a bad status.
@@ -446,6 +455,8 @@ def summarize(cases: list[dict[str, Any]], lines: int) -> list[str]:
            f"  {provisional} provisional ({with_query} with their query, "
            f"{value_only} a number alone, {to_derive} nothing to compare yet)",
            f"  {no_golden} no golden (question only)"]
+    if review:
+        out.append(f"  {review} waiting for a person's review (needs_review)")
     if settled:
         out.append(f"  {settled} settled unscorable ({invalid} invalid, "
                    f"{ambiguous} ambiguous, {wrong} verified wrong)")

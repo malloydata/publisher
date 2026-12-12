@@ -216,7 +216,7 @@ class FakeEval:
                 return self.rc_for["derive_keys"], ""
             import derive_keys
             d = pathlib.Path(flag("--candidates")).parent
-            q1, q2, q3 = (derive_keys.qid_of(q) for q in ("how many?", "how many in 2030?", "which is best?"))
+            q1, q2, q3 = (derive_keys.question_id(q) for q in ("how many?", "how many in 2030?", "which is best?"))
             (d / "new_cases.jsonl").write_text("".join(json.dumps(c) + "\n" for c in (
                 {"qid": q1, "question": "how many?", "split": "dev", "state": "selected",
                  "golden": {"kind": "scalar", "value": {"n": 7}, "status": "provisional",
@@ -1571,6 +1571,32 @@ class StepsTest(Base):
         self.assertNotIn("--mcp-url", derive[-1])  # no eval.toml: derive_keys keeps its default
         self.assertNotIn("--truth-url", derive[-1])
 
+    def test_sample_logs_keys_go_on_when_the_set_holds_a_reviewed_or_repaired_key(self):
+        """The importer's check runs for real here. It once knew only the file
+        statuses, so a set pulled from storage holding a needs_review or
+        repaired key stopped `sample-logs keys` with exit 1."""
+        import subprocess
+        fake = self.fake
+
+        def call(words, env_file, capture=False):
+            if len(words) > 1 and str(words[1]).endswith("import_cases.py"):
+                r = subprocess.run([str(w) for w in words], capture_output=True, text=True)
+                self.import_out = r.stdout + r.stderr
+                return r.returncode, r.stdout
+            return fake(words, env_file, capture)
+        record.call = call
+        rows = [{"qid": q, "question": f"How many in {i}?", "split": "dev"} for i, q in enumerate(QIDS)]
+        rows[0]["golden"] = {"kind": "scalar", "value": {"n": 1}, "status": "needs_review"}
+        rows[1]["golden"] = {"kind": "scalar", "value": {"n": 2}, "status": "repaired"}
+        (self.set / "cases.jsonl").write_text("".join(json.dumps(c) + "\n" for c in rows))
+        (self.set / "set.json").write_text(json.dumps({"name": "s", "datasetVersion": "1"}))
+        self.R("begin", "--task", "sample-logs", "--target", TARGET)
+        logs, q = self.tmp / "logs", self.tmp / "q.json"
+        q.write_text("[]")
+        self.R("sample-logs", "pick", "--rows", str(q), "--logs", str(logs), "--until", "2026-12-01")
+        rc, _ = self.R("sample-logs", "keys", "--logs", str(logs))
+        self.assertEqual(rc, 0, self.import_out)
+
     def test_new_keys_are_stored_verified_only_when_promoted(self):
         """A key both derivations agreed on is stored verified; any other
         needs review. The new cases, their goldens and their asks are stored."""
@@ -1580,13 +1606,15 @@ class StepsTest(Base):
         rows.write_text("[]")
         self.R("sample-logs", "pick", "--rows", str(rows), "--logs", str(logs), "--until", "2026-12-01")
         self.R("sample-logs", "keys", "--logs", str(logs))
-        q1, q2, q3 = (derive_keys.qid_of(q) for q in ("how many?", "how many in 2030?", "which is best?"))
+        q1, q2, q3 = (derive_keys.question_id(q) for q in ("how many?", "how many in 2030?", "which is best?"))
         cases = {r["qid"]: r for r in self.rows("opt_case__")}
         self.assertEqual(set(cases), {q1, q2, q3})  # never the duplicate of q1 already in the set
         self.assertEqual({r["state"] for r in cases.values()}, {"selected"})
         goldens = {r["qid"]: r for r in self.rows("opt_golden__")}
         self.assertEqual({q: g["status"] for q, g in goldens.items()}, {q1: "needs_review", q2: "verified"})
         self.assertEqual(json.loads(goldens[q1]["value_json"]), {"n": 7})
+        # Why it needs a review is stored with it: no truth model checked it.
+        self.assertEqual(json.loads(goldens[q1]["golden_json"])["needsReviewBecause"], "unchecked")
         asks = {r["qid"]: r for r in self.rows("opt_case_ask__")}
         self.assertEqual(set(asks), {q1, q2, q3})
         self.assertEqual(asks[q1]["sample_id"], self.state()["sample_id"])
@@ -2988,9 +3016,12 @@ class RepairTest(Base):
         self.assertIn("differ from the new key's", self.refused(*self.repair(
             "a", new, {**mine, "independent": {"saw": ["question", "tables"], "rows": [{"count": 3}]}})))
         self.assertEqual(self.cases()["a"]["goldenRevision"], 1)   # not applied
-        # Column names aside, and 2 is 2.0: the same rows.
+        # The key's value column must carry its name in both (key_rules.rows_agree).
+        self.assertIn("does not return the key's value column(s) n", self.refused(*self.repair(
+            "a", new, {**mine, "independent": {"saw": ["question", "tables"], "rows": [{"count": 2.0}]}})))
+        # 2 is 2.0: the same rows.
         self.assertEqual(self.R(*self.repair(
-            "a", new, {**mine, "independent": {"saw": ["question", "tables"], "rows": [{"count": 2.0}]}}))[0], 0)
+            "a", new, {**mine, "independent": {"saw": ["question", "tables"], "rows": [{"n": 2.0}]}}))[0], 0)
         self.assertEqual(self.cases()["a"]["golden"]["repair"]["changed"], "key")
 
     def test_a_changed_rubric_names_its_reading_and_still_fails_the_other_wrong_answers(self):
@@ -3045,6 +3076,7 @@ class RepairTest(Base):
         (g,) = self.rows("opt_golden__")
         self.assertEqual((g["revision"], g["status"]), ("2", "needs_review"))
         self.assertTrue(self.cases()["a"]["golden"]["repair"]["held"])
+        self.assertEqual(json.loads(g["golden_json"])["needsReviewBecause"], "held")
         self.assertIn("already held", self.refused("repair", "--qid", "a", "--hold", "--reason", self.REASON))
         # A hold is not a repair: two more questions can still be repaired.
         g2 = {"kind": "scalar", "value": {"n": 1}, "rubric": "new"}
@@ -5566,7 +5598,7 @@ class SetAuditBeginTest(Base):
     def cases(self, rows):
         (self.set / "cases.jsonl").write_text("".join(json.dumps(c) + "\n" for c in rows))
 
-    def tagged(self, n_dev=7, n_hold=3):
+    def tagged(self, n_dev=49, n_hold=21):
         return ([{"qid": f"d{i}", "split": "dev", "family": f"f{i}", "patterns": ["count"]} for i in range(n_dev)]
                 + [{"qid": f"h{i}", "split": "holdout", "family": f"g{i}", "patterns": ["count"]} for i in range(n_hold)])
 
@@ -5605,7 +5637,7 @@ class SetAuditBeginTest(Base):
         self.assertEqual(rc, 0)
         [row] = self.audit_rows()
         self.assertEqual((row["ok"], row["dev"], row["holdout"], row["test"], row["skip_reason"]),
-                         ("true", "7", "3", "0", ""))
+                         ("true", "49", "21", "0", ""))
         self.assertIn("can't support a reliability claim", row["label"])
 
     def test_a_one_group_set_passes_and_says_so(self):
@@ -5618,6 +5650,31 @@ class SetAuditBeginTest(Base):
         self.assertEqual((row["ok"], row["dev"], row["holdout"]), ("true", "10", "0"))
         self.assertTrue(row["label"].startswith("10 questions, one group."))
         self.assertEqual(json.loads(row["checks_json"])["parity"], "not_run")
+
+    def test_a_run_that_grows_the_set_goes_ahead_on_gaps_growing_closes(self):
+        # 120 questions in one group: a `groups` gap that new questions close.
+        self.cases([{"qid": f"q{i}", "split": "dev", "patterns": ["count"], "question": f"How many in {i}?"}
+                    for i in range(120)])
+        self.assertIn("new questions are split into working and holdout",
+                      self.refused("begin", "--task", "measure-quality", "--target", TARGET))
+        rc, _ = self.R("begin", "--task", "sample-logs", "--target", TARGET)
+        self.assertEqual(rc, 0)
+        self.assertIn("# set audit: this run grows the set, so it goes ahead with 1 gap(s) that more "
+                      "questions close (groups, coverage, pairs, traffic)", self.err)
+        [row] = self.audit_rows()
+        self.assertEqual(row["ok"], "false")
+
+    def test_a_run_that_grows_the_set_is_still_refused_for_a_duplicate(self):
+        self.cases([{"qid": f"q{i}", "split": "dev", "patterns": ["count"], "question": "How many in 2020?"}
+                    for i in range(2)])
+        self.assertIn("ask nearly the same question", self.refused("begin", "--task", "sample-logs",
+                                                                    "--target", TARGET))
+
+    def test_an_unreadable_cases_file_refuses_the_run(self):
+        (self.set / "cases.jsonl").write_text('{"qid": "d1", "split": "dev"}\n[]\n')
+        msg = self.refused("begin", "--task", "measure-quality", "--target", TARGET)
+        self.assertIn("the set audit cannot read", msg)
+        self.assertIn("line 2 is not a case", msg)
 
     def test_a_latency_run_is_not_audited(self):
         self.cases([{"qid": "d1", "split": "dev"}])

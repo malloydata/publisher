@@ -46,7 +46,6 @@ from __future__ import annotations
 import sys as _sys; _sys.dont_write_bytecode = True  # a host may mount this package read-only
 
 import argparse
-import hashlib
 import json
 import pathlib
 import sys
@@ -59,19 +58,13 @@ sys.path.insert(0, str(HERE))
 import config  # noqa: E402
 import ledger  # noqa: E402
 from optimization_package import install_for, read, read_actual  # noqa: E402
-from workload_from_logs import per_day, stamp, window_days, workload  # noqa: E402
+from workload_from_logs import from_records, per_day, window_days, workload  # noqa: E402
 import attempts  # noqa: E402
+# One question id and one group rule for every way a question enters a set
+# (boxes/collect_rules.py).
+from boxes.collect_rules import normal, question_id as qid_for, split_for  # noqa: E402
 
 MAX_CHAIN = 3
-
-
-def normal(q: str) -> str:
-    return " ".join((q or "").lower().split())
-
-
-def qid_for(q: str, prior: list[str] | None = None) -> str:
-    key = "\n".join([normal(x) for x in prior or []] + [normal(q)])
-    return "prod-" + hashlib.sha256(key.encode()).hexdigest()[:10]
 
 
 Key = tuple[str, dict[str, Any], pathlib.Path, dict[str, Any]]
@@ -198,9 +191,11 @@ def choose(found: dict[str, dict[str, Any]], keys: dict[str, Key], n: int,
 
 
 def case(g: dict[str, Any], label: str, keys: dict[str, Key],
-         set_dir: pathlib.Path | None = None) -> dict[str, Any]:
-    """The case, keyed from judging. Its derivation record (gold/<qid>.json,
-    what --refresh re-runs) is copied under the new qid."""
+         set_dir: pathlib.Path | None = None, set_size: int = 0) -> dict[str, Any]:
+    """The case, keyed from judging. Its group is collect_rules.split_for for
+    a new set of `set_size` questions: one working group under 100. Its
+    derivation record (gold/<qid>.json, what --refresh re-runs) is copied
+    under the new qid."""
     prior = g.get("prior") or []
     tags = ["production", g["role"]]
     if g["role"] == "failure":
@@ -210,11 +205,12 @@ def case(g: dict[str, Any], label: str, keys: dict[str, Key],
     if prior:
         tags.append("follow-up")
     c: dict[str, Any] = {
-        "qid": qid_for(g["question"], prior), "question": g["question"], "split": "dev",
+        "qid": qid_for(g["question"], prior), "question": g["question"],
         "tags": tags, "source": f"production:{label}",
         "sourceFields": {"asked": len(g["turns"]), "judgedWrong": g["wrong"],
                          "judgedRight": g["right"], "lastAsked": g["last"],
                          "turns": sorted(g["turns"])[:5]}}
+    c["split"] = split_for(c["qid"], set_size)
     if prior:
         c["context"] = {"priorQuestions": prior}
     judging, golden, gold, _ = keys[g["key"]]
@@ -289,7 +285,7 @@ def main(argv: list[str] | None = None) -> int:
     keys, _ = judged_keys(cfg.workdir())
     chosen, left = choose(groups(turns, judgments, keys, sources), keys, a.questions, a.min_controls)
     out = write_version(cfg, a.label, [])
-    new = [case(g, a.label, keys, out) for g in chosen]
+    new = [case(g, a.label, keys, out, len(chosen)) for g in chosen]
     (out / "cases.jsonl").write_text("".join(json.dumps(c) + "\n" for c in new))
     nf = sum(1 for c in new if "failure" in c["tags"])
     print(f"set version {a.label}: {len(new)} cases ({nf} failures across "
@@ -298,23 +294,25 @@ def main(argv: list[str] | None = None) -> int:
     if left:
         print("  left out: " + ", ".join(f"{n} {why}" for why, n in sorted(left.items())))
 
-    rows = [{"query": q["query_text"], "modelPath": q["model_path"], "package": q["package"],
-             "at": stamp(q.get("at"))}
-            for q in queries
-            if q.get("package") == package and q.get("status") in ("ok", "200", "")]
-    items = [{"query": r["query"], "modelPath": r["modelPath"], "count": 1, "at": r["at"]} for r in rows]
+    # The same rule as workload_from_logs.py: a refused or failed query is left
+    # out and counted, and the window counts every row's time, a left-out
+    # one's included.
+    items = list(from_records(({"query": q.get("query_text"), "modelPath": q.get("model_path"),
+                                "package": q.get("package"), "status": q.get("status"), "at": q.get("at")}
+                               for q in queries), package))
     lines, skipped = workload(items)
+    ran = sum(1 for it in items if "skip" not in it)
     # simulate reads a count as runs a day, so the window's runs are divided
     # by its days; with no time on any row the window is unknown.
     days = window_days(items)
     wl = out / "workloads" / f"{a.label}.jsonl"
     if lines and days is None:
-        print(f"workload: not written: none of the {len(rows)} queries carries a time, so runs a "
+        print(f"workload: not written: none of the {len(items)} queries carries a time, so runs a "
               f"day is unknown")
     else:
         wl.parent.mkdir(parents=True, exist_ok=True)
         wl.write_text("".join(json.dumps(w) + "\n" for w in per_day(lines, days or 1.0)))
-        print(f"workload: {len(lines)} distinct queries from {len(rows)} that succeeded, as runs a day "
+        print(f"workload: {len(lines)} distinct queries from {ran} that succeeded, as runs a day "
               f"over {days or 0:g} days -> {wl}" + (f"; left out {skipped}" if skipped else ""))
     print(f"next: python3 eval.py run --set {out} --label <run>")
     print(out)

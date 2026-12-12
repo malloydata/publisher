@@ -1,19 +1,19 @@
 <!-- How to audit a key you doubt, before you change it. Read it when you are about to repair more than one golden, or a key someone else authored. The repair steps themselves are in golden-side-door.md. -->
 
-# Auditing an answer key
+# Auditing a key
 
 `golden-side-door.md` says what to do once you know a key is wrong. This says
 how to know. Read it before a sweep, and before touching a set you did not
 author.
 
-A golden can be wrong, and not rarely. On one 69-case set an audit changed **10
+A key can be wrong, and not rarely. On one 69-case set an audit changed **10
 keys**. Of the five a human then read one by one, **four were wrong for a
 different reason than the auditor recorded**. The changes were mostly
 defensible; the recorded causes were not. The audit itself needed auditing.
 
 One claim carries the whole procedure:
 
-> **You cannot audit a golden from the golden's text. Open the artifacts and
+> **You cannot audit a key from the key's text. Open the artifacts and
 > re-run the data.**
 
 ## Never change the question

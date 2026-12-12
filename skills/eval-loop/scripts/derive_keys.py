@@ -32,16 +32,21 @@ question already written. A question the data cannot answer, confirmed by two
 different queries, becomes a case whose key is a refusal (`kind:
 unanswerable`): naming the gap passes, a figure fails. A question with two
 defensible readings, or an unconfirmed "cannot answer", still becomes a case
-with no key: a bare question still measures whether the model can answer at all.
+with no key. A run does not answer it until it has a verified key (it is
+counted as not scorable); it is kept so the set holds what people asked, and
+a person can key it.
 
-Each case gets a split by a hash of its qid (itself a hash of the question), so the same question always
-lands in the same split: 60% dev, 20% holdout, 20% test.
+Each case's id is collect_rules.question_id (the one question id), and its
+group is collect_rules.split_for: by a hash of the id against the bands of
+the set's tier, counted with the new questions. A set under 100 questions
+with one group stays one group, so a grown set passes its own audit. A case
+keeps its group once given. Each is tagged `from_logs`, which tells the set
+audit it has no patterns and that its id is its family.
 """
 from __future__ import annotations
 
 import argparse
 import concurrent.futures as futures
-import hashlib
 import json
 import os
 import pathlib
@@ -56,6 +61,7 @@ sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE.parent.parent / "eval-answer" / "scripts"))
 
 import agent_harness  # noqa: E402
+from boxes.collect_rules import GROUPS, LOG_TAG, question_id, split_for  # noqa: E402
 
 TOOLS = ("mcp__publisher__get_context", "mcp__publisher__execute_query",
          "mcp__publisher__compile_model", "Read", "Grep", "Glob")
@@ -106,25 +112,15 @@ return the same rows, so:
 - `value` is exactly what `canonicalQuery` returns. For `scalar`, one row:
   an object mapping its column name to the value, `{{"wins": 91}}`, never a
   bare number. For `rows`, the list of row objects as returned.
-- `verifyQuery` returns the SAME column names (alias them to match) and the
-  same rows, in the same order, and nothing else: no extra columns, no
-  extra rows.
+- `verifyQuery` returns the SAME column names for the answer's columns
+  (alias them to match) and the same rows; a script pairs columns by name and
+  reads the rows in any order. Return nothing else: no extra rows.
 - Return only what the question asks for: for "who has the most X", one row
   with the name and the figure, not a top ten. If the answer ties at the
   cut-off, or the two routes cannot agree on one set of rows, answer
   `two_readings` instead of a key.
 
 Never write a value you did not get from a query you ran."""
-
-
-def split_of(qid: str) -> str:
-    """A new case's split, by a hash of its qid: chosen once, never moved."""
-    h = int(hashlib.sha256(qid.encode()).hexdigest()[:8], 16) % 10
-    return "dev" if h < 6 else "holdout" if h < 8 else "test"
-
-
-def qid_of(question: str) -> str:
-    return "log-" + hashlib.sha256(question.strip().lower().encode()).hexdigest()[:10]
 
 
 def refusal_golden(got: dict[str, Any]) -> dict[str, Any] | None:
@@ -146,17 +142,22 @@ def refusal_golden(got: dict[str, Any]) -> dict[str, Any] | None:
             "evidence": [{"query": str(e["query"]), "result": str(e.get("result", ""))} for e in ev[:2]]}
 
 
-def to_case(c: dict[str, Any], got: dict[str, Any] | None, source: str) -> tuple[dict[str, Any], str]:
-    qid = qid_of(c["question"])
+def to_case(c: dict[str, Any], got: dict[str, Any] | None, source: str,
+            set_size: int = 0, groups: tuple[str, ...] = ()) -> tuple[dict[str, Any], str]:
+    """The case for one picked question. `set_size` is the set's size with
+    every new question counted, `groups` the groups it already uses: both
+    choose the case's group (collect_rules.split_for)."""
+    qid = question_id(c["question"])
     case: dict[str, Any] = {"qid": qid, "question": c["question"], "state": "selected",
-                            "split": split_of(qid), "source": source,
-                            "tags": ["from_logs"], "weight": c.get("asks", 1)}
+                            "split": split_for(qid, set_size, groups), "source": source,
+                            "tags": [LOG_TAG], "family": qid, "weight": c.get("asks", 1)}
     if not got:
         return case, "failed"
     if isinstance(got.get("golden"), dict):
         g = dict(got["golden"])
-        if g.get("kind") == "number":  # an older prompt's word for scalar
-            g["kind"] = "scalar"
+        if g.get("kind") not in ("scalar", "rows"):
+            case["sourceNote"] = f"The key deriver gave kind {g.get('kind')!r}, not scalar or rows"
+            return case, "failed"
         if g.get("kind") == "scalar" and not isinstance(g.get("value"), dict):
             # A bare number names no column, so no re-run can check it.
             case["sourceNote"] = "The key deriver gave a scalar with no column name"
@@ -270,10 +271,16 @@ def main(argv: list[str]) -> int:
 
     out = a.candidates.parent / "new_cases.jsonl"
     done = {json.loads(l)["qid"] for l in out.read_text().splitlines() if l.strip()} if out.is_file() else set()
-    in_set = {json.loads(l).get("qid") for l in (a.set_dir / "cases.jsonl").read_text().splitlines()
-              if l.strip()} if (a.set_dir / "cases.jsonl").is_file() else set()
+    have = [json.loads(l) for l in (a.set_dir / "cases.jsonl").read_text().splitlines()
+            if l.strip()] if (a.set_dir / "cases.jsonl").is_file() else []
+    # A question already in the set is matched by its id and by the id of its
+    # text, so the same question cannot enter twice under two ids.
+    in_set = {c.get("qid") for c in have} | {question_id(c.get("question") or "") for c in have}
     todo = [c for c in (json.loads(l) for l in a.candidates.read_text().splitlines() if l.strip())
-            if qid_of(c["question"]) not in done | in_set]
+            if question_id(c["question"]) not in done | in_set]
+    measured = [c for c in have if (c.get("state") or "selected") == "selected"]
+    set_size = len(measured) + len(done) + len(todo)
+    groups = tuple(g for g in GROUPS if any(c.get("split") == g for c in measured))
     deadline = time.monotonic() + a.minutes * 60
     truth = bool(a.truth_url)
     if truth:
@@ -314,7 +321,7 @@ def main(argv: list[str]) -> int:
             mcp_url=None if truth else a.mcp_url,
             tools=truth_tools() if truth else TOOLS, cwd=cwd, turns=30,
             timeout=max(60, int(deadline - time.monotonic()) + 120))
-        case, outcome = to_case(c, agent_harness.last_json_object(r.text or ""), a.source)
+        case, outcome = to_case(c, agent_harness.last_json_object(r.text or ""), a.source, set_size, groups)
         # What deriving it cost, kept with the case as provenance.
         cost = getattr(r, "cost_usd", None)
         case["deriveCostUsd"] = round(cost, 4) if isinstance(cost, (int, float)) else None

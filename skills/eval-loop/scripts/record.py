@@ -2199,10 +2199,16 @@ def run_set_audit(a) -> dict | None:
     rule stores an --explain. Also reads which search mode the model server
     is set up for, and warns when it differs from the previous run's."""
     import set_audit
+    from boxes.collect_rules import GAPS_GROWING_FIXES
+    growing = a.task == "sample-logs"
+    if growing and not (a.set_dir / "cases.jsonl").is_file():
+        return None  # a set grown from nothing: there is nothing to audit yet
     try:
         cases = set_audit.read_cases(a.set_dir)
-    except OSError:
-        return None
+    except (OSError, ValueError) as e:
+        # Never skipped: a run on a set the audit cannot read is a run nobody checked.
+        raise Refused(f"the set audit cannot read {a.set_dir / 'cases.jsonl'}: {e}.",
+                      "fix the file (check_set.py names each bad line), then R begin again")
     rows_dir = local_rows_dir(a)
     target = a.target or set_target(a.set_dir)
     r = set_audit.audit(cases, stored_baseline(rows_dir, target) if rows_dir else None,
@@ -2214,8 +2220,13 @@ def run_set_audit(a) -> dict | None:
         print(f"# search mode: the model server is set up for {mode} search; the previous run searched "
               f"{previous}. Scores from the two are not comparable.", file=sys.stderr)
     skip = (getattr(a, "skip_set_audit", "") or "").strip()
-    if not r["ok"] and not skip:
-        raise Refused("the set audit found gaps:\n" + "\n".join(f"  {g['what']}. Fix: {g['fix']}" for g in r["gaps"]),
+    # A run that grows the set is not refused for the gaps more questions close.
+    stop = [g for g in r["gaps"] if not (growing and g["check"] in GAPS_GROWING_FIXES)]
+    if growing and len(stop) < len(r["gaps"]):
+        print(f"# set audit: this run grows the set, so it goes ahead with {len(r['gaps']) - len(stop)} gap(s) "
+              f"that more questions close ({', '.join(GAPS_GROWING_FIXES)})", file=sys.stderr)
+    if stop and not skip:
+        raise Refused("the set audit found gaps:\n" + "\n".join(f"  {g['what']}. Fix: {g['fix']}" for g in stop),
                       f"fix each gap ({set_audit.GUIDE}), or run anyway with "
                       f"R begin ... --skip-set-audit \"<why this run goes ahead>\"")
     return {"questions": r["questions"], **r["counts"], "tier": r["tier"], "ok": r["ok"],
@@ -5788,20 +5799,29 @@ def r_verb(a, verb: str, *argv: str) -> int:
                  *(w for t in (getattr(a, "transcript", None) or []) for w in ("--transcript", t)), *argv])
 
 
-AUTO_REPAIR_WHY = ("the run repairs a doubted key on its own when three derivations agree; a person approves "
-                   "each repair in the pull request")
-
-
 def auto_repair(a, st: State, qid: str, why: str) -> str:
     """Start the repair agent for one doubted key and store what it
-    settled: `repaired` only when three derivations agree (the truth model,
-    an agent that saw only the question and the raw tables, and a direct
-    query), else `held` for a person. Returns repaired, held or nothing."""
+    settled: `repaired` only when key_rules.REPAIR_DERIVATIONS_AUTOMATIC
+    derivations agree (the truth model, an agent that saw only the question
+    and the raw tables, and a direct query), else `held` for a person.
+    Returns repaired, held or nothing.
+
+    It counts against the run's repair limits like any repair, and never goes
+    past them: only a person or the conductor does, with a reason. A doubted
+    key past the per-run limit is held for a person without starting the
+    agent."""
+    from boxes.key_rules import MAX_REPAIRS_PER_RUN, REPAIR_DERIVATIONS_AUTOMATIC
     if qid in (st.get("repaired") or []) or qid in (st.get("held") or []):
         print(f"# {qid}: already repaired or held in this run; not repaired again", file=sys.stderr)
         return "nothing"
+    done = st.get("repaired") or []
+    if max(len(done), int(st.get("repair_n", 0))) >= MAX_REPAIRS_PER_RUN:
+        r_verb(a, "repair", "--qid", qid, "--hold", "--reason",
+               f"The judge doubted the key of {qid} ({why}). This run already repaired {len(done)} keys, its "
+               f"limit, so a person decides this one.")
+        return "held"
     resp = agent_call(a, st, "repair", {"qid": qid, "why": why, "procedure": "reference/repair-agent.md",
-                                        "derivations": 3}, qid)
+                                        "derivations": REPAIR_DERIVATIONS_AUTOMATIC}, qid)
     if resp is None:
         return "nothing"
     d = a.out / AGENT_DIR
@@ -5812,7 +5832,8 @@ def auto_repair(a, st: State, qid: str, why: str) -> str:
     if outcome == "repaired" and isinstance(resp.get("golden"), dict):
         rec = resp.get("record") or {}
         rows = [rec.get("truthRows"), (rec.get("independent") or {}).get("rows"), (rec.get("direct") or {}).get("rows")]
-        if any(r is None for r in rows) or not (rows_agree(rows[0], rows[1]) and rows_agree(rows[0], rows[2])):
+        cols = repair_value_columns(resp["golden"], rows[0])
+        if any(r is None for r in rows) or not all(rows_agree(rows[0], r, cols) for r in rows[1:]):
             outcome = "hold"
             reason += " Held: the three derivations did not all agree."
         else:
@@ -5827,7 +5848,7 @@ def auto_repair(a, st: State, qid: str, why: str) -> str:
                     print(f"# {qid}: the repair agent named no needs, so they are kept as they were; "
                           f"check them before the pull request", file=sys.stderr)
                 r_verb(a, "repair", "--qid", qid, "--golden", str(g), "--record", str(rf), "--reason", reason,
-                       "--derivations", "3", "--why", AUTO_REPAIR_WHY,
+                       "--derivations", str(REPAIR_DERIVATIONS_AUTOMATIC),
                        *(["--needs", needs if isinstance(needs, str) else ", ".join(needs)] if needs
                          else ["--needs-unchanged"]),
                        *(["--reading", resp["reading"], "--still-wrong", resp.get("still_wrong") or "none"]
@@ -6301,8 +6322,10 @@ def cmd_sample_logs(a) -> int:
     if a.action == "pick":
         if not a.rows:
             raise Refused("pick needs --rows.", "R sample-logs pick --rows <logs>/questions.json")
+        from boxes.collect_rules import WINDOW_DAYS
         until = a.until or datetime.date.today().isoformat()
-        since = a.since or (datetime.date.fromisoformat(until[:10]) - datetime.timedelta(days=7)).isoformat()
+        since = a.since or (datetime.date.fromisoformat(until[:10])
+                            - datetime.timedelta(days=WINDOW_DAYS)).isoformat()
         rc, _, _ = command_step(a, st, ["SCRIPT", "sample_logs.py", "--rows", str(a.rows), "--set",
                                         str(a.set_dir), "--target", st["target"], "--since", since,
                                         "--until", until, "--n", str(a.n), "--out", str(a.logs)]
@@ -6420,6 +6443,19 @@ def golden_status_to_store(case: dict) -> str | None:
     return "verified" if g.get("status") == "verified" else "needs_review"
 
 
+def needs_review_because(set_dir: pathlib.Path, qid: str) -> str:
+    """Why a new key needs a review (key_rules.NEEDS_REVIEW_BECAUSE):
+    `disagreed` when its derivation record shows the two derivations
+    disagreeing, else `unchecked` (no truth model checked it)."""
+    import ledger
+    f = ledger.gold_record(set_dir, qid)
+    try:
+        agree = (json.loads(f.read_text()).get("agreement") or {}).get("agree") if f.is_file() else None
+    except (OSError, ValueError):
+        agree = None
+    return "disagreed" if agree is False else "unchecked"
+
+
 def store_new_cases(a, st: State, qids: list[str]) -> None:
     """case, golden and case_ask rows for the cases this sample added. The
     goldens go to storage, never to the screen."""
@@ -6428,17 +6464,16 @@ def store_new_cases(a, st: State, qids: list[str]) -> None:
         return
     cases = {c["qid"]: c for c in set_store.read_cases(a.set_dir)}
     statuses = {q: s for q in qids if q in cases for s in (golden_status_to_store(cases[q]),) if s}
+    because = {q: needs_review_because(a.set_dir, q) for q, s in statuses.items() if s == "needs_review"}
     rows = set_store.rows_from_set(a.set_dir, st["target"], st.wf, now(), only=qids, statuses=statuses,
-                                   meta=False)
+                                   meta=False, because=because)
     n = int(st.get("set_rows_n", 0)) + 1
     st["set_rows_n"] = n
     st.save()
     write(a.out, "case", f"{st.wf}_k{n}{resumed_tag(st)}", rows["case"])
     write(a.out, "golden", f"{st.wf}_k{n}{resumed_tag(st)}", rows["golden"])
-    asks = {}
-    for c in set_store.read_jsonl(a.logs / "candidates.jsonl"):
-        import derive_keys
-        asks[derive_keys.qid_of(c["question"])] = c
+    from boxes.collect_rules import question_id
+    asks = {question_id(c["question"]): c for c in set_store.read_jsonl(a.logs / "candidates.jsonl")}
     write(a.out, "case_ask", f"{st.wf}_k{n}{resumed_tag(st)}", [{
         **base_row(st), "qid": q, "sample_id": st.get("sample_id") or "", "asks": asks[q].get("asks"),
         "users": asks[q].get("users"), "first_seen": asks[q].get("first_seen"),
@@ -6611,7 +6646,8 @@ def cmd_review(a) -> int:
     wrong += [f"{q} is not a retired question of {a.set_dir}" for q in select if q not in held]
     for q in accept + reject:
         status = ((measured.get(q) or {}).get("golden") or {}).get("status")
-        if q in measured and status not in ("needs_review", "repaired", "invalid"):
+        # A review settles a key that waits for one, or one a review rejected.
+        if q in measured and status not in (*set_store.REVIEWABLE, "invalid"):
             wrong.append(f"{q} is not waiting for a review (its golden is {status or 'missing'})")
     if wrong:
         raise Refused("; ".join(wrong) + ".", "pull the set again (pull_set.py) and name questions it lists; "
@@ -7054,9 +7090,8 @@ def past_gate(a, gate: str, said: str, fix: str) -> None:
           file=sys.stderr)
 
 
-# The most keys `R repair` changes in one workflow run. A run that needs more
-# has a set problem for a person, not something to clear while measuring.
-MAX_REPAIRS = 2
+# The repair limits and derivation counts are Key's rules (boxes/key_rules.py).
+from boxes.key_rules import MAX_REPAIRS_PER_QUESTION, MAX_REPAIRS_PER_RUN as MAX_REPAIRS  # noqa: E402
 
 
 def cmd_repair(a) -> int:
@@ -7130,7 +7165,7 @@ def cmd_repair(a) -> int:
     done = list(st.get("repaired") or [])
     counts = not (a.hold or a.retire)
     gates: list[str] = []
-    if counts and a.qid in done:
+    if counts and done.count(a.qid) >= MAX_REPAIRS_PER_QUESTION:
         past_gate(a, "repeat_repair", f"{a.qid} was already repaired in this workflow run.",
                   "a second repair is usually a person's call: R review --reject, then repair in a new run")
         gates.append("repeat_repair")
@@ -7163,14 +7198,18 @@ def cmd_repair(a) -> int:
                           "agent that saw only the question and the raw tables.",
                           "start that agent (reference/repair-agent.md, step 4), write the record, then "
                           "--record FILE")
-        need = int(getattr(a, "derivations", 2) or 2)
+        from boxes.key_rules import REPAIR_DERIVATIONS_MANUAL
+        need = int(getattr(a, "derivations", None) or REPAIR_DERIVATIONS_MANUAL)
+        cols = repair_value_columns(new, record["truthRows"])
         if need >= 3 and not ("rows" in ((record or {}).get("direct") or {})
-                              and rows_agree(record["truthRows"], record["direct"]["rows"])):
+                              and rows_agree(record["truthRows"], record["direct"]["rows"], cols)):
             raise Refused("this repair needs a third derivation (record.direct.rows, a direct query of the "
                           "raw data) that agrees with the other two.", "hold it: R repair --hold, with all three")
-        if not rows_agree(record["truthRows"], indep["rows"]):
-            raise Refused("the independent derivation's rows differ from the new key's, so the key is not "
-                          "changed.", "hold it for the end-of-run report: R repair --hold, with both "
+        if not rows_agree(record["truthRows"], indep["rows"], cols):
+            from boxes.key_rules import rows_disagreement
+            raise Refused(f"the independent derivation's rows differ from the new key's "
+                          f"({rows_disagreement(record['truthRows'], indep['rows'], cols)}), so the key is not "
+                          f"changed.", "hold it for the end-of-run report: R repair --hold, with both "
                           "derivations in --reason")
     rubric_moved = bool(a.golden) and new.get("rubric") != g0.get("rubric")
     if rubric_moved and not (a.reading or "").strip():
@@ -7219,9 +7258,10 @@ def cmd_repair(a) -> int:
         was = (stored_revision(stored_goldens, target, a.qid, old.get("goldenSha"))
                or int(old.get("goldenRevision") or 1))
         rev = next_revision(stored_goldens, target, a.qid, was)
-        golden = {k: v for k, v in new.items() if k not in ("status", "repair")}
+        golden = {k: v for k, v in new.items() if k not in ("status", "repair", "needsReviewBecause")}
         golden.update(status="needs_review" if a.hold else "repaired",
-                      repair={**note, "fromRevision": was, **({"held": True} if a.hold else {})})
+                      repair={**note, "fromRevision": was, **({"held": True} if a.hold else {})},
+                      **({"needsReviewBecause": "held"} if a.hold else {}))
         case.update(golden=golden, goldenRevision=rev)
         rec = record
         if rec is None:
@@ -7324,26 +7364,15 @@ def repair_needs(a, old: dict, changed: str) -> dict | None:
     return {**exp, **({"required": singles} if singles else {}), **({"requiredAnyOf": anyof} if anyof else {})}
 
 
-def rows_agree(x: list, y: list) -> bool:
-    """Whether two derivations returned the same rows: the same multiset of
-    rows, each read as its values, column names and order aside, a number
-    to 6 significant figures."""
-    def cell(v):
-        if isinstance(v, bool) or v is None:
-            return str(v)
-        if isinstance(v, (int, float)):
-            return f"{float(v):.6g}"
-        try:
-            return f"{float(str(v)):.6g}"
-        except ValueError:
-            return str(v).strip()
+# Whether two derivations returned the same rows: Key's one row comparison.
+from boxes.key_rules import rows_agree, value_columns  # noqa: E402
 
-    def norm(rows):
-        if not isinstance(rows, list):
-            return None
-        return sorted(tuple(sorted(cell(v) for v in (r.values() if isinstance(r, dict) else r))) for r in rows)
-    a_, b_ = norm(x), norm(y)
-    return a_ is not None and a_ == b_
+
+def repair_value_columns(golden: dict, truth_rows) -> list[str]:
+    """The columns of a repaired key every derivation must name the same: the
+    key's value columns (key_rules.value_columns)."""
+    rows = truth_rows if isinstance(truth_rows, list) and all(isinstance(r, dict) for r in truth_rows) else []
+    return value_columns((golden or {}).get("value"), rows)
 
 
 def still_fails(a, path: pathlib.Path, cases: list[dict], case: dict) -> None:
@@ -8191,7 +8220,8 @@ def parser() -> argparse.ArgumentParser:
     sl = P("sample-logs", "pick questions from the logs, or derive their goldens")
     sl.add_argument("action", choices=("pick", "keys"))
     sl.add_argument("--rows", type=pathlib.Path)
-    sl.add_argument("--n", type=int, default=20)
+    from boxes.collect_rules import SAMPLE_SIZE
+    sl.add_argument("--n", type=int, default=SAMPLE_SIZE)
     sl.add_argument("--since", default=None)
     sl.add_argument("--until", default=None)
     sl.add_argument("--logs", type=pathlib.Path, default=None,
@@ -8262,8 +8292,10 @@ def parser() -> argparse.ArgumentParser:
     rp.add_argument("--why", default="",
                     help="the reason to go past a limit R repair would otherwise refuse (more than 2 repairs in "
                          "a workflow run, or a second repair of one question); stored in the repair note")
-    rp.add_argument("--derivations", type=int, default=2,
-                    help="how many derivations must agree for a changed value (3 for an automatic repair)")
+    rp.add_argument("--derivations", type=int, default=None,
+                    help="how many derivations must agree for a changed value (default "
+                         "key_rules.REPAIR_DERIVATIONS_MANUAL; an automatic repair passes "
+                         "REPAIR_DERIVATIONS_AUTOMATIC)")
     rp.add_argument("--reading", default=None,
                     help="a changed rubric: the labelled reading it now accepts")
     rp.add_argument("--needs", default=None,

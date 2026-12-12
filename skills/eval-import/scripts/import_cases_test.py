@@ -164,7 +164,23 @@ class WhatAnImportedKeyMayClaim(unittest.TestCase):
 class WhatIsReportedNotFailed(unittest.TestCase):
     def test_a_question_with_no_golden_is_a_case(self):
         self.assertEqual(findings(case()), [])
-        self.assertTrue(any("no golden" in r for r in review(case())))
+        self.assertTrue(any("no key. A run does not answer it until it has a verified one" in r
+                            for r in review(case())))
+
+    def test_every_key_status_is_known_storage_included(self):
+        # needs_review and repaired are what storage writes; a set pulled from
+        # it holds them, and `R sample-logs keys` runs this check on that set.
+        for st in ("verified", "provisional", "needs_review", "repaired", "invalid", "ambiguous",
+                   "verified_wrong"):
+            c = case(golden={"status": st, "kind": "criteria", "rubric": "names X"})
+            self.assertEqual(findings(c), [], st)
+        self.assertEqual(len(findings(case(golden={"status": "made_up", "kind": "criteria", "rubric": "x"}))), 1)
+
+    def test_a_repaired_key_counts_as_scorable(self):
+        out = ic.summarize([case(golden={"status": "repaired", "kind": "criteria", "rubric": "x"}),
+                                      case(golden={"status": "needs_review", "kind": "criteria", "rubric": "x"})], 2)
+        self.assertEqual(out[1], "  1 scorable now")
+        self.assertIn("  1 waiting for a person's review (needs_review)", out)
 
     def test_expected_entities_are_left_alone(self):
         # Whether a required id exists is a question about the model, which

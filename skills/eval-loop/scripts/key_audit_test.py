@@ -167,6 +167,29 @@ class AuditTest(unittest.TestCase):
         self.assertEqual([h["tool_use_id"] for h in self.hits()],
                          [f"toolu_{i}" for i in (1, 2, 3, 4, 5, 8, 9, 12)])
 
+    def test_a_recursive_search_that_does_not_name_the_sealed_folder_is_a_read(self):
+        # It once went uncaught: the search reads every held-out key in passing.
+        up = str(self.set.parent)
+        self.write([
+            tool_use(1, "Bash", {"command": f"grep -rn denim {self.set}"}),
+            dict(tool_use(2, "Bash", {"command": "rg denim"}), cwd=str(self.set)),
+            tool_use(3, "Grep", {"pattern": "denim", "path": up}),
+            tool_use(4, "Bash", {"command": f"grep -R --color=never -e denim {up} | head"}),
+            tool_use(5, "Bash", {"command": f"find {self.set} -name '*.json' -exec cat {{}} +"}),
+            # Not reads: narrowed to files no key is in, the sealed folder
+            # excluded, not recursive, or another folder.
+            tool_use(6, "Bash", {"command": f"grep -rn --include=*.py denim {up}"}),
+            tool_use(7, "Bash", {"command": f"rg -g '*.md' denim {self.set}"}),
+            tool_use(8, "Grep", {"pattern": "denim", "path": up, "glob": "*.malloy"}),
+            tool_use(9, "Bash", {"command": f"grep -rn --exclude-dir=held-out denim {self.set}"}),
+            tool_use(10, "Bash", {"command": f"grep -n denim {self.set}/cases.jsonl"}),
+            tool_use(11, "Bash", {"command": "rg denim /repo/skills"}),
+            tool_use(12, "Bash", {"command": f"find {self.set} -name '*.json'"}),
+        ])
+        hits = self.hits()
+        self.assertEqual([h["tool_use_id"] for h in hits], [f"toolu_{i}" for i in (1, 2, 3, 4, 5)])
+        self.assertEqual(hits[0]["what"], ["a recursive search over the sealed held-out keys (held-out/)"])
+
     def test_show_values_counts_even_from_the_harness(self):
         self.write([tool_use(1, "Bash", {"command": "python3 verify_goldens.py --show-values"})])
         self.assertEqual([h["what"] for h in self.hits()], [["--show-values"]])

@@ -6,11 +6,11 @@
 
 Each move from one state to another has one writer. Every change is a new
 row with a higher revision, never an edit, and you never number one by
-hand. Every writer of a new case or golden row (`R set-rows`, `R repair`,
+hand. Every writer of a new `case` or `golden` row (`R set-rows`, `R repair`,
 `R review`, and each run storing the set it measured) numbers it from
 storage: one above every stored revision of that question, and above the
-set file's own number (`next_revision` in `record.py`). A case or golden
-the same as its latest stored row is not written again, and a changed one
+set file's own number (`next_revision` in `record.py`). A `case` or `golden`
+row the same as its latest stored row is not written again, and a changed one
 (a status edited by hand keeps its `goldenRevision`) is stored as the next
 revision. `R` reads the rows in `<out>` and, with local storage, in the
 store. With a loader command it cannot read the host's storage back, so
@@ -42,26 +42,42 @@ A question (`case.state`):
   rewords it when it is wrong (never because it reads two ways), with
   `R repair --decide`, which records that the agent chose.
 
-A golden (`golden.status`):
+A question's group (`case.split`): working (`dev`), holdout or test, given
+once when the question enters the set (`scripts/boxes/collect_rules.py`,
+`split_for`). It may move one way only: from holdout or test to working, as
+a new case revision, for example when a held-out key was read. Never back,
+and never between holdout and test: a key the loop has read cannot be held
+out again. Storage reads each question's group by that rule and ignores any
+other move.
 
-- `verified`: scored. `R sample-logs keys` stores a golden as verified only
+A key (`golden.status`), one of the statuses in `scripts/boxes/key_rules.py`
+(`STATUSES`); a run scores the ones `key_rules.scorable` names, `verified`
+and `repaired`. A key with no status reads as `provisional`.
+
+- `verified`: scored. `R sample-logs keys` stores a key as verified only
   when its two derivations returned the same rows on the truth model, or it
   is a refusal that two different queries confirmed.
-- `needs_review`: not scored. Every other golden `R sample-logs keys` stores,
+- `needs_review`: not scored. Every other key `R sample-logs keys` stores,
   and the repair agent's `R repair --hold`: a question it could not settle,
-  which ends the workflow run "Incomplete: needs a person".
+  which ends the workflow run "Incomplete: needs a person". The key records
+  why, as `needsReviewBecause`: `disagreed` (its two derivations disagreed),
+  `unchecked` (no truth model checked it) or `held` (the repair agent held
+  it).
   A person leaves this state with `R review`: `--accept` makes it read as
   verified, `--reject` as `invalid`, which is not scored. A later review of
   the same revision wins, so a rejection can be reversed.
-- `provisional`: not scored. Only a set stored with `R set-rows` carries it,
-  for a golden nobody has checked.
+- `provisional`: not scored. A key nobody has checked: an imported or
+  derived one before `verify_goldens.py --promote`, or one stored with
+  `R set-rows` as it was.
+- `invalid`, `ambiguous`, `verified_wrong`: not scored. A person settles
+  these through the golden side door (`golden-side-door.md`).
 - `repaired`: scored, and waiting for a person. The repair agent stores it
   with `R repair` during a workflow run (`repair-agent.md`), as the
-  golden's next revision, when it repairs the key or the rubric, or rewords the
+  key's next revision, when it repairs the key or the rubric, or rewords the
   question (a new case revision too). `R review --accept` makes it read as verified,
   `--reject` as `invalid`. Until then every number that counts it is also
   reported without it.
 
-A provisional or invalid golden becomes scored only by a new revision of the
-golden. No verb writes one for a question already in the set yet: say so
-when a person asks for a golden to be derived again.
+A provisional or invalid key becomes scored only by a new revision of the
+key. No verb writes one for a question already in the set yet: say so
+when a person asks for a key to be derived again.

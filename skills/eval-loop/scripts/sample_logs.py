@@ -35,13 +35,15 @@ What this script does with them, in order:
    (many clients send only search terms) is `no_text`: counted, so the share
    the logs cannot show is known, and left out. Text that is a label
    ("demo-007 legacy-replay: ...") is `label`. A request to do
-   something ("build a dashboard", "let's migrate this") is `instruction`.
+   something ("build a dashboard", "let's migrate this") is `instruction`;
+   a verb that reads data ("find the top 5 species") still asks a question.
    Questions about what data exists ("what data do I have?") are
    `discovery`. Questions that only make
    sense after an earlier message ("and for 2024?", "same but by month") are
    `follow_up`: the logs hold no earlier message for most clients, so they
    cannot be asked alone. Both are counted and left out.
-2. **Groups near-duplicates.** Two texts are one question when, after
+2. **Groups near-duplicates** (collect_rules.near_duplicate, the rule the
+   set audit's duplicates check uses too). Two texts are one question when, after
    dropping punctuation, plural endings and words like "what" and "the",
    they are the same with spaces removed ("northwind" = "north wind"), or share at
    least 80% of their words. A paraphrase with different words ("how are
@@ -74,77 +76,15 @@ import hashlib
 import json
 import pathlib
 import random
-import re
 import sys
 
 sys.dont_write_bytecode = True  # a package draft refuses binary files such as __pycache__
 
-# Text that is a label, not a question: "demo-007 legacy-replay: ...".
-# Test traffic is not marked in the logs, so this catches only what labels
-# itself; ranking by people (sample) keeps the rest from dominating.
-LABEL = re.compile(r"^[a-z]+-\d+\b[^?]*:", re.I)
-# Asks the agent to do something rather than asks the data a question.
-INSTRUCTION = re.compile(
-    r"^(create|build|make|lets|let's|expand|convert|migrate|turn|run|query|use|check|verify|"
-    r"investigate|explore|find|can you|could you|please|add|fix|update|write|test)\b", re.I)
-# Asks what exists, not what the data says.
-DISCOVERY = re.compile(
-    r"^(what|whats|what's|where|which)\b(?!.*\d)[^?]{0,40}\b(packages?|data|datasets?|sources?|models?|this|here)\b"
-    r"|^what can (i|we)\b|\bdo (any|i|we)\b.*\b(have|access)\b|^(hi|hey|hello|help)\b", re.I)
-FOLLOW_UP = re.compile(
-    r"^(and|also|now|then|what about|how about|same|ok|okay|but)\b|^(it|that|those|these|this|them)\b"
-    r"|\b(the same|as before|previous|above|that one|instead)\b", re.I)
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from logs_rows import rows_of  # noqa: E402
-
-VALUES = re.compile(r"\d[\d,.\-/]*")
-WORD = re.compile(r"[a-z0-9]+")
-# Dropped before comparing wordings: they change how a question is phrased,
-# not what it asks.
-STOP = frozenset("a an the of in on at for by to and or what which who whose how many much is are was were "
-                 "do does did each every per with from me show tell give list there our we my i".split())
-
-
-def words(q: str) -> list[str]:
-    out = []
-    for w in WORD.findall(q.lower()):
-        if w in STOP:
-            continue
-        if len(w) > 3 and w.endswith("s") and not w.endswith("ss"):
-            w = w[:-1]
-        out.append(w)
-    return out
-
-
-def values(q: str) -> frozenset[str]:
-    return frozenset(v.strip(".,-/") for v in VALUES.findall(q))
-
-
-def same_question(a: str, b: str) -> bool:
-    if values(a) != values(b):
-        return False
-    wa, wb = words(a), words(b)
-    if "".join(wa) == "".join(wb):
-        return True
-    sa, sb = set(wa), set(wb)
-    return bool(sa and sb) and len(sa & sb) / len(sa | sb) >= 0.8
-
-
-def kind_of(q: str) -> str:
-    q = q.strip()
-    if not q:
-        return "no_text"
-    if LABEL.search(q):
-        return "label"
-    if INSTRUCTION.search(q):
-        return "instruction"
-    if DISCOVERY.search(q):
-        return "discovery"
-    if FOLLOW_UP.search(q):
-        return "follow_up"
-    if len(words(q)) < 2:
-        return "too_short"
-    return "question"
+# What counts as a question, which wordings are one question, and the sample
+# size are Collect's rules (boxes/collect_rules.py).
+from boxes.collect_rules import SAMPLE_SIZE, kind_of, near_duplicate  # noqa: E402,F401
 
 
 def group(rows: list[dict]) -> list[dict]:
@@ -153,7 +93,7 @@ def group(rows: list[dict]) -> list[dict]:
     groups: list[dict] = []
     for r in sorted(rows, key=lambda r: (-int(r.get("users") or 0), -int(r.get("asks") or 0), r["question"])):
         for g in groups:
-            if same_question(g["question"], r["question"]):
+            if near_duplicate(g["question"], r["question"]):
                 g["asks"] += int(r.get("asks") or 0)
                 g["users"] = max(g["users"], int(r.get("users") or 0))
                 g["wordings"].append(r["question"])
@@ -199,7 +139,7 @@ def drop_own(r: dict, exclude_identity: bool = False) -> dict:
 
 def matched(g: dict, set_questions: list[tuple[str, str]]) -> str | None:
     """The qid of the first stored question this group asks, or None."""
-    return next((qid for qid, q in set_questions if same_question(g["question"], q)), None)
+    return next((qid for qid, q in set_questions if near_duplicate(g["question"], q)), None)
 
 
 def run(rows: list[dict], set_questions: list[tuple[str, str]], n: int, seed: str,
@@ -247,7 +187,7 @@ def main(argv: list[str]) -> int:
     ap.add_argument("--target", required=True)
     ap.add_argument("--since", required=True)
     ap.add_argument("--until", required=True)
-    ap.add_argument("--n", type=int, default=20)
+    ap.add_argument("--n", type=int, default=SAMPLE_SIZE)
     ap.add_argument("--out", type=pathlib.Path, default=None,
                     help="where the pick is written; default <workdir>/logs of the set's eval.toml")
     ap.add_argument("--allow-no-identity", action="store_true",

@@ -43,7 +43,13 @@ Each is a strong hit:
   `events.jsonl` (the judge's prompts and reasons), the stored `golden`
   table, the stored answer rows, the `answer_text` and `judge_reason`
   columns, and the history package's `goldens` and `key_history` sources;
-- `--show-values`.
+- `--show-values`;
+- a recursive search whose folder holds the sealed folder without naming it:
+  `grep -r` (or `-R`), `rg`, `ag` and `ack`, `find ... -exec`, and the Grep
+  tool, run on the set folder or any folder above it (`recursive_reads`). A
+  search narrowed to files no key is in (`--include=*.py`, `rg -g '*.md'`,
+  the Grep tool's `glob` or `type`), or that excludes the sealed folder, is
+  not a read.
 
 A harness command (`R`, the `scripts/R` wrapper, `record.py`, `eval.py`) is
 not counted: it reads keys by design and prints only statuses. A shell line
@@ -52,9 +58,8 @@ commands among them are exempt, so `R status && cat held-out/cases.jsonl`
 is a read. `cd held-out` names the sealed folder as a bare word and counts. The report
 never prints a key: it names the file, the line and the tool call.
 
-What it cannot catch: a command that reads the sealed folder without naming
-it (a recursive search of the whole set folder), or a script that reads a
-key and prints something derived from it. On a laptop the conductor and the
+What it cannot catch: a script that reads a key and prints something
+derived from it, or a copy of the sealed folder made under another name. On a laptop the conductor and the
 scripts run as one user, so the seal is a separate folder and this check,
 not a file permission. A hosted transcript is mirrored only up to 50 MiB,
 so run this on the machine the agent ran on.
@@ -218,6 +223,125 @@ def names_the_set(inp: str, set_cases: tuple[pathlib.Path, ...], cwd: str | None
                 return True
         except OSError:
             continue
+    return False
+
+
+# A recursive search: the commands, the flags that make grep recursive, and the
+# flags whose next word is a value, not a place.
+RECURSIVE_ALWAYS = {"rg", "ag", "ack"}
+GREP_CMDS = {"grep", "egrep", "fgrep"}
+VALUE_FLAGS = {"-e", "-f", "-A", "-B", "-C", "-m", "-M", "-d", "-D", "-j", "-g", "-t", "-T", "--include",
+               "--exclude", "--exclude-dir", "--glob", "--type", "--type-not", "--max-depth", "--color",
+               "--regexp", "--file", "--max-count", "--context", "--before-context", "--after-context"}
+# A file a key is kept in, to test a search's file filter against.
+KEY_FILE_NAMES = ("cases.jsonl", "q-1.json")
+
+
+def _narrowed(globs: list[str], types: list[str], excluded: list[str]) -> bool:
+    """Whether a search's filters leave out every file a key is kept in, or
+    the sealed folder itself."""
+    import fnmatch
+    if any(x.strip("/").split("/")[-1] == ledger.SEALED for x in excluded):
+        return True
+    keep = [g for g in globs if not g.startswith("!")]
+    if keep and not any(fnmatch.fnmatch(n, g.split("/")[-1]) for g in keep for n in KEY_FILE_NAMES):
+        return True
+    return bool(types) and not any(t in ("json", "jsonl") for t in types)
+
+
+def _covers(root: str, cwd: str | None, sealed: pathlib.Path) -> bool:
+    """Whether a search rooted at `root` reaches the sealed folder. A relative
+    root with no working directory recorded counts: it cannot be ruled out."""
+    path = pathlib.Path(os.path.expanduser(root))
+    if not path.is_absolute():
+        if not cwd:
+            return True
+        path = pathlib.Path(cwd) / path
+    try:
+        path = path.resolve()
+    except OSError:
+        return False
+    return path == sealed or path in sealed.parents
+
+
+def recursive_reads(b: dict, cwd: str | None, sealed: pathlib.Path) -> bool:
+    """Whether a tool call searches, recursively, a folder that holds the
+    sealed folder: the Grep tool, or a shell `grep -r`, `rg`, `ag`, `ack` or
+    `find ... -exec`, rooted at the set or above it. It reads every held-out
+    key without naming the folder."""
+    import shlex
+    i = b.get("input") if isinstance(b.get("input"), dict) else {}
+    if b.get("name") == "Grep":
+        if _narrowed([str(i["glob"])] if i.get("glob") else [], [str(i["type"])] if i.get("type") else [], []):
+            return False
+        return _covers(str(i.get("path") or "."), cwd, sealed)
+    if b.get("name") != "Bash":
+        return False
+    for part in shell_parts(str(i.get("command") or "")):
+        if harness_command(part):
+            continue
+        try:
+            words = shlex.split(part, comments=True)
+        except ValueError:
+            words = part.split()
+        while words and (_ASSIGN.match(words[0]) or words[0] == "env"):
+            words = words[1:]
+        if not words:
+            continue
+        cmd = pathlib.PurePath(words[0]).name
+        if cmd == "find":
+            if not any(w in ("-exec", "-execdir") for w in words):
+                continue
+            roots = []
+            for w in words[1:]:
+                if w.startswith(("-", "(", "!")):
+                    break
+                roots.append(w)
+            if any(_covers(r, cwd, sealed) for r in roots or ["."]):
+                return True
+            continue
+        if cmd not in GREP_CMDS | RECURSIVE_ALWAYS:
+            continue
+        rest, plain, globs, types, excluded = words[1:], [], [], [], []
+        recursive, pattern_given = cmd in RECURSIVE_ALWAYS, False
+        k = 0
+        while k < len(rest):
+            w = rest[k]
+            name, _, inline = w.partition("=")
+            if w.startswith("--"):
+                if name in ("--recursive", "--dereference-recursive"):
+                    recursive = True
+                value = inline if inline else (rest[k + 1] if name in VALUE_FLAGS and k + 1 < len(rest) else "")
+                if name in VALUE_FLAGS and not inline:
+                    k += 1
+                if name in ("--include", "--glob"):
+                    globs.append(value)
+                elif name in ("--type",):
+                    types.append(value)
+                elif name in ("--exclude-dir",):
+                    excluded.append(value)
+                elif name in ("--regexp", "--file"):
+                    pattern_given = True
+            elif w.startswith("-") and len(w) > 1:
+                if cmd in GREP_CMDS and any(ch in "rR" for ch in w[1:]):
+                    recursive = True
+                flag = "-" + w[-1]
+                if flag in VALUE_FLAGS:
+                    value = rest[k + 1] if k + 1 < len(rest) else ""
+                    k += 1
+                    if flag == "-g":
+                        globs.append(value)
+                    elif flag == "-t":
+                        types.append(value)
+                    elif flag in ("-e", "-f"):
+                        pattern_given = True
+            else:
+                plain.append(w)
+            k += 1
+        roots = plain if pattern_given else plain[1:]
+        if recursive and not _narrowed(globs, types, excluded) and any(_covers(r, cwd, sealed)
+                                                                      for r in roots or ["."]):
+            return True
     return False
 
 
@@ -471,6 +595,7 @@ def audit(set_dir: pathlib.Path, files: list[pathlib.Path], since=None, until=No
         conductor = set(files)
     given = (set_dir / "cases.jsonl").absolute()
     set_cases = (given, given.resolve()) if unsealed(set_dir) else ()
+    sealed = (set_dir / ledger.SEALED).resolve()
     hits: list[dict] = []
     points = {f: decision_point(f) for f in files} if before_decision else {}
     timed = [(t, f, d) for f, (_, t, d) in points.items() if t]
@@ -516,6 +641,8 @@ def audit(set_dir: pathlib.Path, files: list[pathlib.Path], since=None, until=No
                             named.append(f"the sealed held-out keys ({ledger.SEALED}/)")
                         if set_cases and names_the_set(part, set_cases, e.get("cwd")):
                             named.append("the set's cases.jsonl, which still holds held-out keys")
+                    if recursive_reads(b, e.get("cwd"), sealed):
+                        named.append(f"a recursive search over the sealed held-out keys ({ledger.SEALED}/)")
                     if named:
                         hits.append({"strength": "strong", "check": "inputs", "qid": None,
                                      "what": sorted(set(named)), "agent": agent_of(f, conductor), "file": str(f),
