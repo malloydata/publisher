@@ -189,7 +189,7 @@ test('what a run was asked is one line: the workflow, the target and its limits'
   assert.equal(requestSummary({ target: 't', title: 'Measure latency', request: 'Time the workload.' }), 'Measure latency on t. It named no limit.')
   assert.equal(requestSummary({ target: 't', request: '' }), null)
 })
-test('what a run found is one plain sentence', () => {
+test('what a run found is one plain sentence', async () => {
   const kinds = (...ks) => ks.map(([kind, status, reason_label]) => ({ kind, kind_label: kind.replace('_', ' '), status, status_label: status, reason_label }))
   assert.equal(runOutcome({ kinds: kinds(['improve_quality', 'done']), checks_total: 2, measurements_taken: 4, baseline_low: 18, baseline_high: 19, baseline_out_of: 20, baseline_valid: 1,
     candidates: [{ candidate_id: 'c1', kind: 'quality', status: 'dropped' }] }), 'Nothing kept: before its change: 18.5 of 20 right on average (two tries: 18 and 19); one change tried, not kept.')
@@ -205,6 +205,15 @@ test('what a run found is one plain sentence', () => {
     'Nothing kept: before its change: 19 of 20 right; no change was tried. Then it was cut off: improve quality never recorded an end.')
   assert.equal(stoppedEarly(lost), true)
   assert.equal(runOutcome({ kinds: kinds(['measure_quality', 'stopped', 'the logs could not be read']), candidates: [] }), 'Stopped early: the logs could not be read.')
+  // A quick measurement (one try, so its check is unverified) is no number over time. Live FeederWatch run: the page
+  // said "Measure quality. ." with nothing between.
+  const quick = { kinds: kinds(['measure_quality', 'done']), checks_total: 1, checks_unverified: 1, measurements_taken: 1, candidates: [] }
+  assert.equal(runOutcome(quick), 'Its only check is unverified (one try, or part of the set), so it gives no number over time.')
+  const { measuredOnce } = await import('./words.js')
+  const ms = [{ kind: 'quality', check_n: 1, passed: 11, decided: 12, near: 0, unsure: 0, questions: 12 }]
+  assert.equal(measuredOnce(ms), 'one measurement, not a check of two tries, so no number over time: 11 right of 12 asked; 11 of 12 decided (92%); neither: 0 near match, 0 unsure')
+  assert.equal(runOutcome(quick, { quality: measuredOnce(ms) }), 'One measurement, not a check of two tries, so no number over time: 11 right of 12 asked; 11 of 12 decided (92%); neither: 0 near match, 0 unsure.')
+  assert.equal(measuredOnce([{ kind: 'latency' }]), null)
   assert.equal(stoppedEarly({ kinds: kinds(['report', 'done']), workflows_done: 1, candidates: [] }), false)   // it rebuilt the app
   assert.equal(stoppedEarly({ kinds: kinds(['improve_quality', 'lost']), checks_total: 1, candidates: [] }), false)   // it measured first
 })
@@ -1006,11 +1015,15 @@ test('the Latency cards say two or three numbers and one sentence', () => {
   assert.deepEqual(slowCard(r, slowReasons(r.live, new Map([['b', 'NOT_MERGEABLE: avg']]))).numbers, [['Still live', '2'], ['Over 1 s', '1']])
   for (const c of [workloadCard(0), replaysCard(null, null), optionsCard(null), tablesCard([]), queriesCard(null), slowCard(null)]) assert.deepEqual(c.numbers, [])
 })
-test('the Quality cards say two numbers and one sentence', () => {
+test('the Quality cards say two numbers and one sentence', async () => {
   assert.deepEqual(questionsCard(40, 38).numbers, [['Questions', '40'], ['Can be scored', '38']])
   assert.deepEqual(scoreCard(3, '37 of 40').numbers, [['Measurements', '3'], ['Latest', '37 of 40']])
   assert.deepEqual(failuresCard(2, 1).numbers, [['Not right', '2'], ['Search missed a field', '1']])
   assert.deepEqual(candidatesCard(4, 1).numbers, [['Tried', '4'], ['Kept', '1']])
+  // A quick measurement is listed beside these words, so they say "no full measurement", never "none yet".
+  assert.equal(scoreCard(0).say, 'No full measurement yet: a quick one (one try) is not a point over time.')
+  const { NO_QUALITY } = await import('./words.js')
+  assert.equal(NO_QUALITY, 'No full measurement yet. A point over time is a valid check of two tries over every question; a quick measurement (one try) is listed, but is not one. A measure-quality run records a check.')
   for (const c of [questionsCard(0), scoreCard(0), failuresCard(null), candidatesCard(0)]) { assert.deepEqual(c.numbers, []); assert.match(c.say, /\.$/) }
 })
 

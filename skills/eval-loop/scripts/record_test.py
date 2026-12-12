@@ -600,6 +600,11 @@ class ImproveQualityTest(Base):
         (ck,) = self.rows("opt_check__")
         self.assertEqual((ck["verdict"], ck["failed_test"]), ("unverified", "quick"))
         self.assertNotIn("baseline_check", self.state())
+        # R check after it says what R show says: check 1 is stored unverified, with nothing left to check.
+        msg = self.refused("check")
+        self.assertIn("check 1 was a quick measurement (one run), so it is already stored as unverified (quick); "
+                      "there is no run b to compare it with.", msg)
+        self.assertIn("Fix: for a verified check, R measure (without --quick) twice, then R check", msg)
 
     def test_skip_triage_is_unverified(self):
         self.R("begin", "--task", "measure-quality", "--target", TARGET)

@@ -650,6 +650,16 @@ export const recordedNothing = (w) => !w.checks_total && !w.measurements_taken &
 /** A run that ended without doing anything: it recorded nothing, is not running, and no workflow of it ended done. */
 export const stoppedEarly = (w) => recordedNothing(w) && !w.steps_running && !(w.workflows_done > 0 && !list(w.kinds).some((k) => ['stopped', 'lost'].includes(k.status)))
 /**
+ * A run's latest quality measurement in Score's one line, for a run with no check of two tries (a quick one): "one
+ * measurement, not a check of two tries, so no number over time: 11 right of 12 asked; ...". `ms` are its measurement
+ * rows (history.malloy measurements -> in_run). Null when it measured no answer.
+ */
+export function measuredOnce(ms) {
+  const m = list(ms).filter((x) => x.kind === 'quality' && x.passed != null).at(-1)
+  if (!m) return null
+  return `one measurement, not a check of two tries, so no number over time: ${scoreLine({ right: m.passed, asked: m.questions, decided: m.decided, near: m.near, unsure: m.unsure })}`
+}
+/**
  * What a run found, in one plain sentence: "Answers right 77.5 → 83.5 of 88; one change kept.", "No change: none of
  * the 6 options scored was predicted to make a query faster.", "Stopped early: no end was recorded."
  * `change` gives the run's own start → end when the history has it (runChange): { quality, latency }; it replaces the
@@ -673,6 +683,7 @@ export function runOutcome(w, change = {}) {
   else if (improved('improve_quality') && base) out.push(`before its change: ${base}${w.baseline_valid ? '' : ' (not a valid check)'}`)
   else if (q) out.push(q)
   else if (w.checks_invalid) out.push('its check was not valid, so it gave no quality number')
+  else if (w.checks_unverified) out.push(`its ${w.checks_total > 1 ? 'checks are' : 'only check is'} unverified (one try, or part of the set), so it gives no number over time`)
   if (change.latency) out.push(change.latency)
   else if (w.latency_p50_ms != null) out.push(`typical query ${secs(w.latency_p50_ms)}, slowest 5% ${secs(w.latency_p95_ms)}`)
   out.push(...candidateCounts(cands))
@@ -1715,9 +1726,11 @@ export function questionsCard(live, scorable) {
 }
 /** Quality › Score over time: measurements and the newest score. */
 export function scoreCard(points, newest) {
-  if (!points) return { numbers: [], say: 'Not measured yet.' }
+  if (!points) return { numbers: [], say: 'No full measurement yet: a quick one (one try) is not a point over time.' }
   return { numbers: [['Measurements', String(points)], ['Latest', newest || 'not scored']], say: 'Each measurement and each change, in time order, with the number to quote.' }
 }
+/** When the quality history has no point: a quick measurement may still be listed beside it, so this never says "none". */
+export const NO_QUALITY = 'No full measurement yet. A point over time is a valid check of two tries over every question; a quick measurement (one try) is listed, but is not one. A measure-quality run records a check.'
 /** Quality › Why answers failed: the answers the latest try did not get right, and how many of them search missed a field for. */
 export function failuresCard(notRight, missed, tries = 1) {
   if (notRight == null) return { numbers: [], say: 'Not measured yet.' }

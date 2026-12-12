@@ -4600,6 +4600,11 @@ def cmd_check(a) -> int:
         return abandon_check(a, st, p)
     if a.recover:
         p = recover_check(a, st, p, slices)
+    last = (st.get("checks") or {}).get(str(st.get("check_n") or ""))
+    if not p and last and "quick" in (last.get("failed") or []):
+        raise Refused(f"check {st['check_n']} was a quick measurement (one run), so it is already stored as "
+                      f"unverified (quick); there is no run b to compare it with.",
+                      "for a verified check, R measure (without --quick) twice, then R check")
     if not p or not p["a"] or not side_complete(p["a"], slices) or not side_complete(p["b"], slices):
         raise Refused("a check needs run a and run b of one model.", "R measure until both are measured")
     sliced = lambda side: sorted(r.get("slice") or "" for r in side)  # noqa: E731
