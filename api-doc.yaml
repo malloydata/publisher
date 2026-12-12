@@ -7705,11 +7705,12 @@ components:
             message names where it reads the clock and how to answer as
             of each query instead (one per table, `subject` the source,
             the view as `<source> -> <view>`, or the query; `warn`).
-            `materialize-reads-current-time`: the same, for a
-            `#(materialize)` source whose query (outside its own
-            `where:`) reads the current time, or a view or named query
-            declared with `#(materialize)` (`subject` the source, the
-            view as `<source> -> <view>`, or the query; `warn`).
+            `materialize-reads-current-time`: the same, for a source
+            declared with `#(materialize)` or `#@ persist` whose query
+            (outside its own `where:`) reads the current time, or a view
+            or named query declared with `#(materialize)` (`subject` the
+            source, the view as `<source> -> <view>`, or the query;
+            `warn`).
             `incremental-shared-address`: sources that compile to
             the same SQL on one connection, so they share one table and
             one boundary, where at least one is incremental (one per
