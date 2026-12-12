@@ -80,8 +80,9 @@ class Items(unittest.TestCase):
         cases = [{"qid": "a", "golden": {"status": "verified"}}, {"qid": "b", "golden": {"status": "provisional"}},
                  {"qid": "c"}, {"qid": "d", "golden": {"value": 1}}]
         kept, left = P.items(cases)
+        # A key with no status is Key's provisional (key_rules.status_of), so it is left out too.
         self.assertEqual(([c["qid"] for c in kept], left),
-                         (["a", "d"], {"b": "golden_provisional", "c": "golden_missing"}))
+                         (["a"], {"b": "golden_provisional", "c": "golden_missing", "d": "golden_provisional"}))
         every = [{"qid": "b", "golden": {"status": "provisional"}}, {"qid": "c"}]
         self.assertEqual(P.items(every), (every, {}))
 

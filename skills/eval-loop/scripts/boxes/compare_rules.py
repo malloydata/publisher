@@ -15,10 +15,7 @@ from __future__ import annotations
 
 from typing import Iterable
 
-try:
-    from boxes.score_rules import outcome  # Score owns pass, fail or neither
-except ImportError:  # TEMPORARY until boxes/score_rules.py lands: today's one classification
-    from flip_table import outcome  # noqa: F401
+from boxes.score_rules import outcome  # noqa: F401  (Score owns pass, fail or neither)
 
 Tally = tuple[int, int, int]
 

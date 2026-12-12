@@ -298,30 +298,17 @@ def ready(probe: Callable[[], tuple[str | None, str | None]] | None = None, *,
 
 # ---------------------------------------------------------------- which items go in
 
-def _scorable(status: str) -> bool:
-    """Key's rule: can a key with this status be scored?"""
-    try:
-        from boxes.key_rules import scorable  # noqa: E402
-    except ImportError:
-        # TEMPORARY, until boxes/key_rules.py lands: today's rule
-        # (run_baseline.GOLDEN_UNSCORABLE plus verified_wrong). Remove this
-        # fallback once Key's module is merged.
-        return status not in ("provisional", "invalid", "ambiguous", "needs_review", "verified_wrong")
-    return scorable(status)
-
-
 def unscorable_reason(case: dict[str, Any]) -> str | None:
     """Why this question's key cannot be scored, as `golden_<status>`, or None.
 
-    No golden is `golden_missing`. A golden with no status is unguarded, not
-    unscorable: sets written before the field do not stamp one."""
+    No golden is `golden_missing`. Whether a key can be scored is Key's rule
+    (key_rules.scorable); a key with no status reads as provisional."""
+    from boxes import key_rules
     golden = case.get("golden")
     if not golden:
         return "golden_missing"
-    status = golden.get("status")
-    if status is not None and not _scorable(status):
-        return f"golden_{status}"
-    return None
+    status = key_rules.status_of(golden)
+    return None if key_rules.scorable(status) else f"golden_{status}"
 
 
 def items(cases: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], dict[str, str]]:

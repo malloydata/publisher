@@ -1279,7 +1279,7 @@ class UnscorableCasesAreNotAnswered(unittest.TestCase):
 
     def test_a_scorable_set_is_answered_whole(self):
         ok = {"status": "verified", "value": 1}
-        cases = self.cases(ok, {"kind": "unanswerable", "status": "verified"}, {"value": 2})
+        cases = self.cases(ok, {"kind": "unanswerable", "status": "verified"}, {"status": "repaired", "value": 2})
         self.assertEqual(rb.skip_unscorable(cases), (cases, {}))
 
     def test_a_set_with_no_scorable_case_is_left_whole(self):

@@ -452,16 +452,14 @@ def run_status(cfg: Any, lab: str) -> str | None:
 
 
 def key_read(set_dir: pathlib.Path, transcript: pathlib.Path) -> list[str]:
-    """The key-read check on the agent that wrote the edit: each strong read
-    of a held-out key in its transcript. TEMPORARY: Propose owns this check
-    (boxes/propose_rules.check_candidate); until it lands this calls the key
-    audit directly. No transcript, no read found."""
+    """The key-read check on the agent that wrote the edit: Propose's
+    (propose_rules.key_reads), over that agent's one transcript, read whole.
+    No transcript, no read found."""
     if not transcript.is_file():
         return []
-    import key_audit
-    hits = key_audit.audit(set_dir, [transcript])
-    return [f"{pathlib.Path(h['file']).name}:{h['line']} read {', '.join(h['what'])}"
-            for h in hits if h.get("strength") == "strong"]
+    from boxes import propose_rules
+    hits = propose_rules.strong(propose_rules.key_reads(set_dir, since=None, agent_files=[transcript]))
+    return [f"{pathlib.Path(h['file']).name}:{h['line']} read {', '.join(h['what'])}" for h in hits]
 
 
 def earlier_kept(workdir: pathlib.Path, name: str) -> tuple[dict[str, str], dict[str, str]]:

@@ -1,4 +1,4 @@
-"""Score's rules, each in one place. Stdlib only.
+"""Score's rules, each in one place. Stdlib and Key's rules only.
 
 Score is the box that turns what was measured into verdicts and totals
 (reference/boxes.md). Every rule below is defined here and nowhere else;
@@ -15,14 +15,16 @@ What is here:
   the judging numbers   votes, the confidence floors, the code scorer's limit.
   the check's limits    unscored share, doubted keys, mixed judge verdicts.
 
-This module imports nothing from the skill, so any script, in any of the
-eval skills, can import it.
+This module imports nothing from the skill but Key's rules (boxes/key_rules.py,
+stdlib only), so any script, in any of the eval skills, can import it.
 """
 from __future__ import annotations
 
 import json
 import math
 from typing import Any, Iterable
+
+from boxes import key_rules  # Key's: whether a key can be scored, the one number comparison
 
 # ------------------------------------------------------------ the verdicts
 # The four verdicts the judge's prompt allows (run_baseline.JUDGE_PROMPT).
@@ -64,8 +66,9 @@ def passed(verdict: str | None) -> bool | None:
 
 # ------------------------------------------------------------ what counts
 # What the judge says about the key, in its own four words (the `gold_status`
-# of a score event). Any other word is dropped and reported, never stored.
-JUDGE_DOUBTS = ("verified", "verified_benign", "suspect", "verified_wrong")
+# of a score event): Key's list (key_rules.JUDGE_KEY_DOUBTS). Any other word is
+# dropped and reported, never stored.
+JUDGE_DOUBTS = key_rules.JUDGE_KEY_DOUBTS
 # The two that say the judge does not believe the key. A doubted key is
 # flagged and still counted, except as below.
 DOUBTED = ("suspect", "verified_wrong")
@@ -73,13 +76,6 @@ DOUBTED = ("suspect", "verified_wrong")
 # does not hold, so its verdict says nothing about the model and it leaves
 # every total.
 WRONG_KEY = "verified_wrong"
-
-try:
-    from boxes.key_rules import scorable as _key_scorable
-except ImportError:  # TEMPORARY, until the Key box's key_rules.py is merged: today's rule.
-    def _key_scorable(status: str | None) -> bool:
-        return status not in ("provisional", "invalid", "ambiguous", "needs_review", "verified_wrong")
-
 
 def judge_doubt(row: dict[str, Any]) -> str | None:
     """The judge's word about the key, from a score event or a verdict.
@@ -101,7 +97,7 @@ def counts(row: dict[str, Any]) -> bool:
     if judge_doubt(row) == WRONG_KEY:
         return False
     status = row.get("key_status")
-    return status in (None, "") or _key_scorable(status)
+    return status in (None, "") or key_rules.scorable(status)
 
 
 def row_outcome(row: dict[str, Any]) -> str | None:
@@ -170,19 +166,11 @@ UNSURE_CONFIDENCE = 5
 # by value alone starts to pair the wrong columns.
 CODE_SCORE_MAX_VALUES = 12
 
-try:
-    from boxes.key_rules import close_enough as _key_close_enough
-except ImportError:  # TEMPORARY, until the Key box's key_rules.py is merged: today's comparison.
-    def _key_close_enough(a: Any, b: Any) -> bool:
-        import verify_goldens
-        return verify_goldens.close_enough(a, b, None)
-
-
 def states_value(key_value: Any, got: Any) -> bool:
     """Does a re-executed cell hold this key value? The one number
     comparison (the Key box's `close_enough`), so the code scorer and the
     judge's rule 5 use the same tolerance."""
-    return _key_close_enough(key_value, got)
+    return key_rules.close_enough(key_value, got)
 
 
 def rejudge_reason(first: dict[str, Any], previous: str | None) -> str | None:
