@@ -50,6 +50,8 @@ class FakeTds extends EventEmitter implements TdsConnection {
    resets = 0;
    cancels = 0;
    hangBatches = false;
+   /** Hang the lane settings too, which hangBatches answers. */
+   hangSettings = false;
    hangResets = false;
    current?: TdsRequest;
 
@@ -81,8 +83,9 @@ class FakeTds extends EventEmitter implements TdsConnection {
       this.batches.push(r.sqlTextOrProcedure);
       this.timeouts.push(this.config.options.requestTimeout);
       if (
-         this.hangBatches &&
-         !r.sqlTextOrProcedure.startsWith("SET CONTEXT_INFO")
+         (this.hangBatches &&
+            !r.sqlTextOrProcedure.startsWith("SET CONTEXT_INFO")) ||
+         this.hangSettings
       )
          return;
       setImmediate(() => {
@@ -885,6 +888,47 @@ describe("Malloy's SQL Server connection over the broker", () => {
                d.connections.some((c) => c.connection === "mssql_declared"),
             ),
       ).toBe(false);
+   });
+
+   it("closes a connection test's session whose lane settings never answer, and frees its slot", async () => {
+      const made: FakeTds[] = [];
+      const pool = new BrokeredSqlServerPool({
+         connectionName: "mssql_probe_hang",
+         config: { server: "probehang.example.com", database: "d" },
+         probe: true,
+         probeSettingsMs: 50,
+         connect: async () => {
+            const fake = new FakeTds();
+            fake.hangSettings = made.length === 0;
+            made.push(fake);
+            return fake;
+         },
+      });
+      const acquire = (
+         pool as unknown as {
+            acquire: (r: unknown) => Promise<TdsConnection>;
+         }
+      ).acquire.bind(pool);
+      try {
+         const err = await withSessionScope(
+            { lane: "metadata", path: "test" },
+            () => acquire(undefined),
+         ).catch((e: Error) => e);
+         expect((err as Error).message).toContain(
+            "did not answer within 50 ms",
+         );
+         await tick();
+         expect(made[0].closed).toBe(true);
+         // The slot is free: the next test logs in and is lent its settings.
+         const lent = await withSessionScope(
+            { lane: "metadata", path: "test" },
+            () => acquire(undefined),
+         );
+         expect(made[1].batches[0]).toBe(laneSettingsBatch("metadata", "test"));
+         pool.release(lent);
+      } finally {
+         await pool.retire();
+      }
    });
 
    it("shares sessions only with a connection that sets the same request timeout", async () => {

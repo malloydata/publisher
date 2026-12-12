@@ -692,7 +692,12 @@ export interface BrokeredSqlServerPoolArgs {
    probe?: boolean;
    /** Replaces the login (a spec's fake driver). */
    connect?: SqlServerSessionSpec["connect"];
+   /** Replaces {@link PROBE_SETTINGS_MS} (a spec's). */
+   probeSettingsMs?: number;
 }
+
+/** How long a connection test's session may take to answer its lane settings: the broker's own bound on a lend. */
+const PROBE_SETTINGS_MS = 10_000;
 
 /** Numbers each connection test's own session group. */
 let probeGroups = 0;
@@ -833,16 +838,37 @@ export class BrokeredSqlServerPool extends MssqlPool {
                // them, as every other catalog read does.
                if (probe) {
                   const scope = currentSessionScope();
+                  // Bounded as the broker bounds a lend, whatever the lane's
+                  // timeout (0 sets none): a server that stops answering
+                  // the settings closes the session, not holds its slot.
+                  const boundMs =
+                     this.args.probeSettingsMs ?? PROBE_SETTINGS_MS;
+                  let timer: ReturnType<typeof setTimeout> | undefined;
                   try {
-                     await lendToLane(
-                        lease.session,
-                        scope?.lane ?? "query",
-                        scope?.path ?? "query",
-                        scope?.statementTimeoutMs,
-                     );
+                     await Promise.race([
+                        lendToLane(
+                           lease.session,
+                           scope?.lane ?? "query",
+                           scope?.path ?? "query",
+                           scope?.statementTimeoutMs,
+                        ),
+                        new Promise<never>((_, reject) => {
+                           timer = setTimeout(
+                              () =>
+                                 reject(
+                                    new Error(
+                                       `The SQL Server session's lane settings did not answer within ${boundMs} ms`,
+                                    ),
+                                 ),
+                              boundMs,
+                           );
+                        }),
+                     ]);
                   } catch (err) {
                      lease.release(true);
                      throw err;
+                  } finally {
+                     clearTimeout(timer);
                   }
                }
                const connection = lease.session.connection;
