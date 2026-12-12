@@ -178,16 +178,17 @@ class OptimizeTest(OptimizeBase):
         c = st["candidates"]["1"]
         self.assertEqual(len(c["reruns"]["candidate"]), 3)
         self.assertEqual(len(c["reruns"]["baseline"]), 3)
-        # The key doubted only on the candidate halted the first decision; the
-        # repair agent repaired it with three derivations, and the candidate
-        # was reopened on the repaired key and kept.
+        # The key doubted only on the candidate left the first decision
+        # undecided (stored inconclusive, reason doubted_key), not dropped;
+        # the repair agent repaired it with three derivations, and the
+        # candidate was reopened on the repaired key and kept.
         rounds = [(r["round"], r["result"]) for r in self.rows("opt_decision__")]
-        self.assertIn("rejected", [x for _, x in rounds])
         self.assertEqual(rounds[-1][1], "kept")
         self.assertEqual(c["last"], "kept")
-        events = [e["event"] for e in self.rows("opt_candidate_event__")]
-        self.assertEqual(sorted(events), ["kept", "open", "rejected", "reopened"])
-        self.assertEqual([x for _, x in sorted(rounds)], ["more_runs", "rejected", "kept"])
+        events = {e["event"]: e for e in self.rows("opt_candidate_event__")}
+        self.assertEqual(sorted(events), ["inconclusive", "kept", "open", "reopened"])
+        self.assertEqual(events["inconclusive"]["reason"], "doubted_key")
+        self.assertEqual([x for _, x in sorted(rounds)], ["more_runs", "inconclusive", "kept"])
         self.assertIn("repaired", [r["status"] for r in self.rows("opt_golden__") if r["qid"] == "q7"])
         # The repair judged only q7's stored answers again, and answered nothing.
         rj = [w for w in self.fake.calls if w[:2] == ["EVAL", "run"] and "--rejudge" in w]
@@ -201,6 +202,21 @@ class OptimizeTest(OptimizeBase):
         summary = json.loads((self.out / "optimize.json").read_text())
         self.assertEqual((summary["exit"], summary["candidates"]), (0, {f"{wf}_c1": "kept"}))
         self.assertLess(summary["spent_usd"], 100)
+
+    def test_reruns_nobody_can_serve_leave_the_candidate_undecided_and_say_what_to_set(self):
+        # No [optimize] serve, no $R_SERVE and no [model] repo: R decide
+        # cannot serve each model for the reruns the keep rule asks for. With
+        # nobody to run them, the candidate is undecided, with a reason that
+        # names what to set; it used to be rejected as "other".
+        record.serve_model = lambda a, st, c, side: False
+        self.assertEqual(self.optimize(), optimize.EXIT_DONE, self.err)
+        st = self.state()
+        c = st["candidates"]["1"]
+        self.assertEqual(c["last"], "inconclusive")
+        events = {e["event"]: e for e in self.rows("opt_candidate_event__")}
+        self.assertNotIn("rejected", events)
+        self.assertEqual(events["inconclusive"]["reason"], "reruns_not_served")
+        self.assertIn("set [optimize] serve or [model] repo in eval.toml", self.err)
 
     def test_every_run_lands_in_the_workdir_it_was_given(self):
         # The eval run writes where it is told (--out), or else under eval.toml's

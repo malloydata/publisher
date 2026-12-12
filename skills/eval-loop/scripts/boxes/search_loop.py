@@ -5,10 +5,13 @@ The owner's decisions (the search-first design, "Decided"):
 - Stop on a budget, not a target share: up to `max_candidates` candidates
   tried, and stop early when `dropped_in_a_row` in a row are dropped.
 - An item is found when its status is `ready` or `shaky` (FOUND).
-- Go on to the paid answer check only after a real gain: the share of
-  working items search finds rose by at least `gain_points` points and at
-  least `gain_items` items, with no item found on the base lost.
+- Go on to the paid answer check as soon as there is a real gain: the share
+  of working items search finds rose by at least `gain_points` points and at
+  least `gain_items` items, with no item found on the base lost. It does not
+  run on to the end of its budget first.
 - What is still missed is reported for a person, not chased.
+
+The numbers and the stop rules are the loop's (boxes/loop_rules.py).
 
 `account` reads the Decisions made on one base, in the order they were
 made, and the Scorecards they compared. A candidate kept becomes the base the
@@ -24,12 +27,12 @@ from __future__ import annotations
 
 from typing import Any
 
-from boxes import values
+from boxes import loop_rules, values
 
 import ledger  # noqa: E402
 
 FOUND = ("ready", "shaky")
-SETTINGS: dict[str, Any] = {"max_candidates": 10, "dropped_in_a_row": 3, "gain_points": 5.0, "gain_items": 2}
+SETTINGS: dict[str, Any] = dict(loop_rules.SEARCH)
 NEXT_WORDS = {"go_on": "go on", "stop": "stop", "answer_check": "go to the answer check"}
 
 
@@ -60,7 +63,7 @@ def account(base: values.Scorecard, steps: list[tuple[values.Decision, values.Co
     whose comparison's base is not this base or a candidate kept on it is left out."""
     cfg = {**SETTINGS, **(settings or {})}
     chain, current = {base.id}, base
-    tried, run, streak = [], {"kept": 0, "dropped": 0, "undecided": 0}, 0
+    tried, run = [], {"kept": 0, "dropped": 0, "undecided": 0}
     for d, c in steps:
         if c.base_scorecard_id not in chain or c.instrument != base.instrument:
             continue
@@ -70,9 +73,7 @@ def account(base: values.Scorecard, steps: list[tuple[values.Decision, values.Co
         if d.result == "kept":
             current = scorecards[c.candidate_scorecard_id]
             chain.add(current.id)
-            streak = 0
-        elif d.result == "dropped":
-            streak += 1
+    streak = loop_rules.dropped_in_a_row(s["result"] for s in tried)
     before, after = share(base, work), share(current, work)
     was, now = set(found(base, work)), set(found(current, work))
     gained, lost = sorted(now - was), sorted(was - now)
@@ -81,22 +82,21 @@ def account(base: values.Scorecard, steps: list[tuple[values.Decision, values.Co
         else round(100 * (after["share"] - before["share"]), 9)
     reached = (rise is not None and rise >= cfg["gain_points"] and after["found"] - before["found"] >= cfg["gain_items"]
                and not lost)
-    ends = []
-    if len(tried) >= cfg["max_candidates"]:
-        ends.append(f"{len(tried)} candidates tried, the budget")
-    if streak >= cfg["dropped_in_a_row"]:
-        ends.append(f"{streak} dropped in a row")
+    codes = loop_rules.stops(tried=len(tried), results=[s["result"] for s in tried],
+                             max_candidates=cfg["max_candidates"], max_dropped=cfg["dropped_in_a_row"])
+    ends = [{"candidates": f"{len(tried)} candidates tried, the budget",
+             "dropped": f"{streak} dropped in a row"}[k] for k in codes]
     if after["items"] and after["found"] == after["items"]:
         ends.append("search finds every working item")
     gain_words = (f"found share {'+' if (rise or 0) >= 0 else ''}{rise or 0:.1f} points, "
                   f"{after['found'] - before['found']:+d} items, {len(lost)} lost; the bar is "
                   f"+{cfg['gain_points']:g} points and +{cfg['gain_items']} items with none lost")
-    if not ends:
+    if reached:
+        nxt, why = "answer_check", "; ".join([*ends, f"the gain reached the bar ({gain_words})"])
+    elif not ends:
         nxt = "go_on"
         why = (f"try candidate {len(tried) + 1} of up to {cfg['max_candidates']}; {streak} dropped in a row "
                f"(stop at {cfg['dropped_in_a_row']})")
-    elif reached:
-        nxt, why = "answer_check", "; ".join(ends) + f"; the gain reached the bar ({gain_words})"
     else:
         nxt, why = "stop", "; ".join(ends) + f"; the gain did not reach the bar ({gain_words}), so report what is " \
                                              "still missed for a person"

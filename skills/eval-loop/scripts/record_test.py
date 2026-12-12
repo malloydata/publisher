@@ -407,11 +407,13 @@ class ImproveQualityTest(Base):
         self.R("measure")
         self.R("check")
         self.fake.accept_rc = 1
-        self.fake.accept_out = ("acceptance: a, b against c\n  ok   twice          2 runs\n"
-                                "  FAIL no regression  q3 in x\n  FAIL targets fixed  q1 in x (no_match)\n")
+        self.fake.accept_rules = {"twice": {"ok": True, "detail": "2 runs"},
+                                  "no regression": {"ok": False, "detail": "q3 in x"},
+                                  "targets fixed": {"ok": False, "detail": "q1 in x (no_match)"},
+                                  "made up": {"ok": False, "detail": "a rule R does not know"}}
         self.R("decide")
         (ev,) = [r for r in self.rows("opt_candidate_event__") if r["event"] == "rejected"]
-        self.assertEqual(ev["reason"], "no_regression,targets_fixed")
+        self.assertEqual(ev["reason"], "no_regression,other,targets_fixed")
         self.assertIn("pr", self.refused("pr", "--url", "u"))
 
     def test_accept_could_not_check_records_nothing(self):
@@ -1262,7 +1264,7 @@ class SelectionTest(SelectionBase):
                          ([f"q-{wf}-3a-k", f"q-{wf}-3b-k"], [f"q-{wf}-1a", f"q-{wf}-1b"]))
         self.assertIn("--final", accept)
         self.assertEqual(accept[accept.index("--targets") + 1], "s00,s01,s02")
-        self.assertEqual(self.state()["confirm"]["decided"], "confirmed")
+        self.assertEqual(self.state()["confirm"]["decided"], "kept")
         self.assertEqual(self.R("pr", "--url", "https://x/pull/9")[0], 0)
 
     def test_a_run_of_an_undecided_confirm_check_cannot_be_voided(self):
@@ -1752,10 +1754,15 @@ class LatencyTest(Base):
         # No comparison is no evidence: never confirmed.
         self.assertEqual(record.confirm_outcome({}), "undecided")
         self.assertEqual(record.confirm_outcome({"compared": 3}), "confirmed")
-        self.assertEqual(record.confirm_outcome({"faster": [{"qid": "x"}], "slower": slow}), "slower")
-        # Changed answers refuse first, and moved data settles nothing.
-        self.assertEqual(record.confirm_outcome({"blocked": True, "slower": slow}), "answers_changed")
-        self.assertEqual(record.confirm_outcome({"data_moved": ["y"], "slower": slow}), "undecided")
+        self.assertEqual(record.confirm_outcome({"compared": 3, "faster": [{"qid": "x"}], "slower": slow}), "slower")
+        # Changed rows refuse first. A query whose data moved is set aside by
+        # the comparison, so the slower query on the rest still drops it.
+        self.assertEqual(record.confirm_outcome({"compared": 3, "rows_changed": ["z"], "slower": slow}),
+                         "answers_changed")
+        self.assertEqual(record.confirm_outcome({"compared": 2, "set_aside": ["y"], "data_moved": ["y"],
+                                                 "slower": slow}), "slower")
+        # An answer that could not be checked is undecided, not a changed one.
+        self.assertEqual(record.confirm_outcome({"compared": 3, "missing": ["m"]}), "undecided")
         self.assertIn("dash-season 21 -> 3809 ms", record.slower_message("w_c1", {"slower": slow}))
         self.assertIn("slower", record.OUTCOMES)
         self.assertIn("slower", record.STATUS_LABEL)
@@ -2004,6 +2011,7 @@ class LatencyTest(Base):
 
     def test_confirm_replay_against_the_baseline(self):
         self.fake.replay_summary = {"compare": {"compared": 3}}
+        self.fake.replay_extra = {0: {"served_by": {"kind": "materialized"}}}
         self.R("begin", "--task", "improve-latency", "--target", TARGET)
         wf = self.state()["workflow"]
         self.R("measure")
@@ -2152,6 +2160,7 @@ class LatencyTest(Base):
         # A candidate published as a test package on a staging host, and the
         # untouched package on the same host, replayed side by side.
         self.fake.replay_summary = {"compare": {"compared": 3}}
+        self.fake.replay_extra = {0: {"served_by": {"kind": "materialized"}}}
         self.R("begin", "--task", "improve-latency", "--target", TARGET)
         wf = self.state()["workflow"]
         self.R("measure")
@@ -2264,7 +2273,7 @@ class LatencyTest(Base):
 
     def test_a_confirm_replayed_under_simulation_is_undecided_not_confirmed(self):
         # Same answers, but no table exists: every answer and time is live.
-        ok = {"blocked": False, "rows_changed": [], "broke": [], "data_moved": []}
+        ok = {"blocked": False, "rows_changed": [], "broke": [], "data_moved": [], "compared": 3}
         ev = self.confirm(ok, served={"w1": "rollup"}, simulated=True)
         self.assertNotIn("confirmed", ev)
         self.assertEqual({r["reason"] for r in self.rows("opt_candidate_event__") if r["event"] == "undecided"},
@@ -2272,11 +2281,12 @@ class LatencyTest(Base):
         self.assertIn("without --materialize-simulate", self.err)
 
     def test_a_confirm_replay_no_table_answered_leaves_it_undecided(self):
-        ok = {"blocked": False, "rows_changed": [], "broke": [], "data_moved": []}
+        ok = {"blocked": False, "rows_changed": [], "broke": [], "data_moved": [], "compared": 3}
         ev = self.confirm(ok, served={}, summary={"as_of_extended": ["w0", "w1"]})
         self.assertNotIn("confirmed", ev)
         self.assertNotIn("answers_changed", ev)
-        self.assertIn("undecided: none of its tables answered a query in its confirm replay", self.err)
+        self.assertIn("undecided: none of its tables answered a query it was aimed at in its confirm replay",
+                      self.err)
         self.assertIn("undecided", ev)
         self.assertEqual({r["reason"] for r in self.rows("opt_candidate_event__") if r["event"] == "undecided"},
                          {"none_from_storage"})
@@ -2284,22 +2294,28 @@ class LatencyTest(Base):
         self.assertIn("run R measure --confirm", self.err)
 
     def test_a_confirm_replay_a_table_answered_is_confirmed(self):
-        ok = {"blocked": False, "rows_changed": [], "broke": [], "data_moved": []}
+        ok = {"blocked": False, "rows_changed": [], "broke": [], "data_moved": [], "compared": 3}
         self.assertIn("confirmed", self.confirm(ok, served={"w0": "materialized"}))
         self.assertNotIn("undecided", self.err)
 
-    def test_a_host_that_does_not_say_what_answered_is_confirmed_with_a_warning(self):
-        ok = {"blocked": False, "rows_changed": [], "broke": [], "data_moved": []}
-        self.assertIn("confirmed", self.confirm(ok))
-        self.assertIn("could not tell whether any of its tables answered", self.err)
-
-    def test_rows_that_differ_because_the_data_moved_do_not_refuse_it(self):
-        ev = self.confirm({"blocked": False, "rows_changed": [], "broke": [], "data_moved": ["w1"]})
-        self.assertNotIn("answers_changed", ev)
-        # Undecided, not confirmed: those queries could not be compared.
+    def test_a_host_that_does_not_say_what_answered_leaves_it_undecided(self):
+        # Nothing shows a table answered: the one latency rule does not keep
+        # a candidate on an answer it cannot check.
+        ok = {"blocked": False, "rows_changed": [], "broke": [], "data_moved": [], "compared": 3}
+        ev = self.confirm(ok)
         self.assertNotIn("confirmed", ev)
         self.assertEqual({r["reason"] for r in self.rows("opt_candidate_event__") if r["event"] == "undecided"},
-                         {"data_moved"})
+                         {"answerer_unknown"})
+        self.assertIn("the host reported neither servedFrom nor a path", self.err)
+
+    def test_rows_that_differ_because_the_data_moved_do_not_refuse_it(self):
+        # Every query was set aside: nothing is left to compare, so undecided.
+        ev = self.confirm({"blocked": True, "rows_changed": [], "broke": [], "data_moved": ["w1"],
+                           "set_aside": ["w0", "w1", "w2"], "compared": 0}, served={"w0": "materialized"})
+        self.assertNotIn("answers_changed", ev)
+        self.assertNotIn("confirmed", ev)
+        self.assertEqual({r["reason"] for r in self.rows("opt_candidate_event__") if r["event"] == "undecided"},
+                         {"nothing_compared"})
 
     def test_candidate_status_out_of_order_warns_and_records(self):
         self.baseline()
@@ -3198,7 +3214,8 @@ class ReopenTest(Base):
         self.R("candidate", "--reopen", "c1", "--why", self.WHY)
         c = self.state()["candidates"]["1"]
         self.assertEqual((c["last"], c["rounds"], c["max_rounds"]), ("open", 1, 3))
-        self.assertIn("keep rule changed (version 1 decided it; it is 2 now)", c["reopened"][0]["changed"][0])
+        self.assertIn(f"keep rule changed (version 1 decided it; it is {accept_py.KEEP_RULE_VERSION} now)",
+                      c["reopened"][0]["changed"][0])
         ev = next(r for r in self.rows("opt_candidate_event__") if r["event"] == "reopened")
         self.assertTrue(ev["reason"].startswith(self.WHY))
         self.assertIn("keep rule changed", (self.out / "notes" / f"{wf}_c1.md").read_text())
@@ -3286,7 +3303,7 @@ class ReopenTest(Base):
             self.assertEqual(self.R("measure", "--rerun")[0], 0)
         self.assertEqual(self.R("decide")[0], 0)
         c = self.state()["candidates"]["1"]
-        self.assertEqual((c["last"], c["rule_version"]), ("kept", 2))
+        self.assertEqual((c["last"], c["rule_version"]), ("kept", accept_py.KEEP_RULE_VERSION))
         r = json.loads((self.out / "accept" / f"{wf}_c1_2.json").read_text())
         self.assertEqual((r["decision"], r["score"]["net"], r["score"]["lost"]), ("kept", 2, ["q3"]))
         self.assertEqual((r["heldForRepair"], r["heldWhy"]), (["q3"], {"q3": "doubted only with the edit"}))
@@ -4041,7 +4058,7 @@ class CandidateOutcomeTest(unittest.TestCase):
     def test_a_later_confirm_replaces_an_earlier_refusal(self):
         got = self.status([("open", "07:23", ""), ("predicted", "07:23", ""), ("answers_changed", "07:46", ""),
                            ("confirmed", "08:37", "")])
-        self.assertEqual(got, 'confirmed,"kept, built and checked"')
+        self.assertEqual(got, 'confirmed,kept: built and checked')
 
     def test_a_later_refusal_replaces_an_earlier_confirm(self):
         got = self.status([("open", "07:23", ""), ("confirmed", "07:46", ""), ("answers_changed", "08:37", "")])
@@ -4050,7 +4067,7 @@ class CandidateOutcomeTest(unittest.TestCase):
     def test_a_later_undecided_replay_replaces_an_earlier_outcome(self):
         got = self.status([("open", "07:23", ""), ("answers_changed", "07:46", ""),
                            ("undecided", "08:37", "none_from_storage")])
-        self.assertEqual(got, '"undecided","undecided: no stored table answered its After replay"'
+        self.assertEqual(got, '"undecided","undecided: no stored table answered the calls it was aimed at"'
                          .replace('"', ''))
 
     def test_the_lifecycle_ranks_without_an_outcome(self):
@@ -5093,7 +5110,7 @@ class SchemaTest(unittest.TestCase):
         self.assertIn("group_by: workflow_run_id, check_n, cause, owner",
                       self.view_body(model, "flips", "by_class"))
         # Inconclusive is a status of its own, with its words.
-        self.assertIn("when 'inconclusive' then 'inconclusive'", model)
+        self.assertIn("when 'inconclusive' then 'undecided'", model)
 
     def test_the_app_appends_nested_nodes_not_their_text(self):
         """A list of links in one cell printed each link's full URL: h() must flatten fully."""

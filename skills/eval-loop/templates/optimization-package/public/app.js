@@ -288,7 +288,7 @@ function quality(root, path) {
   panel(root, "Edits tried", "Each change to the model the loop measured. It is kept only when, over every working question, the pass rate rises and more questions gain than lose, and no holdout question that passed every try before fails two or more of its tries with the edit (one failure is noise). The pass rate of the questions it aimed at decides nothing on its own. Some losses, such as a question that always passed or a critical one, are kept only with a written reason.", async (body) => {
     const r = await q("run: attempts -> recent");
     rowsOr(body, r, "No edit has been measured in this package's history yet.", (rows) => table(rows, [
-      ["When", (x) => when(x.at)], ["Outcome", (x) => pill(x.outcome, x.outcome === "accepted" ? "good" : "bad")],
+      ["When", (x) => when(x.at)], ["Outcome", (x) => pill(x.outcome, x.outcome === "kept" ? "good" : x.outcome === "undecided" ? "" : "bad")],
       ["What", (x) => x.what], ["Fixed", (x) => `${x.targets_fixed ?? ""} of ${x.targets ?? ""}`, 1],
       ["Rule it failed", (x) => x.failed_rule], ["Lesson", (x) => x.lesson]]));
   });

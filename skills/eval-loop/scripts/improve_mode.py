@@ -15,8 +15,8 @@ repository owns (largest first, `--max-edits` of them, default 1):
   5. accept      the acceptance rules, against tonight's run (accept.py), with
                  the reruns it asks for: the edit's on its experiment, the
                  baseline's on an experiment of the commit tonight measured
-  6. keep or drop   an accepted edit stays on the branch, with the acceptance in
-                 its commit message. A rejected or inconclusive one is taken off.
+  6. keep or drop   a kept edit stays on the branch, with the acceptance in
+                 its commit message. A dropped or undecided one is taken off.
                  Either way the attempt is recorded in <set>/attempts.jsonl and
                  that line is committed, so the next night reads it.
 
@@ -42,6 +42,7 @@ sys.path.insert(0, str(HERE))
 
 import accept  # noqa: E402
 import config  # noqa: E402
+from boxes import keep_answer, loop_rules  # noqa: E402
 from ledger import read_jsonl  # noqa: E402
 import ledger  # noqa: E402
 import rules  # noqa: E402
@@ -243,21 +244,22 @@ def keep_or_drop(R: Any, repo: pathlib.Path, out: dict[str, Any], accepted: bool
         if in_repo:
             git(repo, "add", "-A", "--", str(line))
         commit(repo, message, "--amend")
-        return {**out, "outcome": "accepted",
+        return {**out, "outcome": "kept",
                 "commit": git(repo, "rev-parse", "HEAD").stdout.strip()}
     git(repo, "reset", "-q", "--hard", "HEAD~1")
     if in_repo and kept is not None and recorded:
         line.write_text(kept)
         git(repo, "add", "-A", "--", str(line))
         commit(repo, f"eval: record a rejected attempt at {out['issue']}\n\n{out['what']}")
-    return {**out, "outcome": outcome or ("rejected" if measured else "skipped"),
-            "why": why or "not accepted"}
+    return {**out, "outcome": outcome or ("dropped" if measured else "skipped"),
+            "why": why or "not kept"}
 
 
 # Rounds of the reruns the acceptance check asks for, before it must decide
-# (--final). Each round runs each side at most RERUN_TRIES_MAX times.
-RERUN_ROUNDS = 2
-RERUN_TRIES_MAX = 6
+# (--final), and what each round runs: Decide's, the same as R decide's
+# (boxes/decide_rules.py rerun_plan).
+from boxes import decide_rules  # noqa: E402
+RERUN_ROUNDS = decide_rules.MAX_RERUN_ROUNDS
 
 
 def judge_failed(cfg: Any, lab: str) -> str | None:
@@ -296,17 +298,17 @@ def one_edit(R: Any, repo: pathlib.Path, issue: dict[str, Any], k: int,
     The edit is re-asked twice as an experiment. When the acceptance check
     needs more tries (exit 4), the reruns it names are run, on the baseline
     model and on the experiment, for up to RERUN_ROUNDS rounds; the last check
-    is --final, so it keeps, rejects, or says inconclusive, and each of those
+    is --final, so it keeps, drops, or leaves it undecided, and each of those
     is recorded in attempts.jsonl. Never a decision left at "more runs".
 
     The baseline's reruns are an experiment too, made from `base_commit`, the
     commit the night's run measured. The main package can serve the candidate
     by now (a watched package serves the working tree), so a rerun on it would
     measure the edit as the baseline. Before each check, every baseline run
-    must have served one model; when not, the edit is inconclusive.
+    must have served one model; when not, the edit is undecided.
 
     A run whose judge failed (judge_failed) is run once more under a new
-    label. When that one fails too, the edit is inconclusive. An inconclusive
+    label. When that one fails too, the edit is undecided. An undecided
     edit is recorded in attempts.jsonl with its reason, never skipped."""
     import accept
     import attempts
@@ -359,17 +361,17 @@ def one_edit(R: Any, repo: pathlib.Path, issue: dict[str, Any], k: int,
                     break
             final = rnd == RERUN_ROUNDS
             result = cfg.workdir() / "acceptances" / f"{name}-{rnd}.json"
-            # More than one baseline turns accept's own second-run search off,
-            # so the one it found the first time is named.
+            # The base runs are the night's run and its reruns, as R decide's
+            # are its baseline check and its reruns: accept never picks a
+            # second base run by itself (--aa none).
             code = R.do(f"accept {iid}", "accept", *s,
-                        *(w for b in base for w in ("--baseline", b)),
-                        *(("--aa", "none") if len(base) > 1 else ()),
+                        *(w for b in base for w in ("--baseline", b)), "--aa", "none",
                         *(w for c in cand for w in ("--run", c)), "--targets", ",".join(targets),
                         "--issue", iid, "--patch", str(cluster / "edit.patch"), "--what", what,
                         "--result", str(result), *(("--final",) if final else ()))
             if code == 3:
                 # The check refused to measure (accept's CannotCheck): the
-                # edit is inconclusive, in accept's own words, and recorded.
+                # edit is undecided, in accept's own words, and recorded.
                 said = json.loads(result.read_text()).get("reason") if result.is_file() else None
                 unsure = f"the acceptance check could not check: {said or 'it gave no reason (exit 3)'}"
                 break
@@ -379,8 +381,6 @@ def one_edit(R: Any, repo: pathlib.Path, issue: dict[str, Any], k: int,
             r = json.loads(result.read_text()) if result.is_file() else newest_acceptance(cfg.workdir())
             if code != 4:
                 break
-            if r.get("aa") and r["aa"] not in base:
-                base.append(r["aa"])
             tries = r.get("rerunTries") or {}
             for side, want in (("b", tries.get("baseline") or {}), ("r", tries.get("candidate") or {})):
                 if side == "b" and want and not served_base:
@@ -390,9 +390,8 @@ def one_edit(R: Any, repo: pathlib.Path, issue: dict[str, Any], k: int,
                         break
                     served_base = True
                 extra = ("--experiment", base_name if side == "b" else name)
-                for i in range(1, min(max(want.values(), default=0), RERUN_TRIES_MAX) + 1):
-                    got = run(f"{name}-{side}{rnd + 1}-{i}", ",".join(q for q, n in want.items() if n >= i),
-                              *extra)
+                for i, qs in enumerate(decide_rules.rerun_plan(want), 1):
+                    got = run(f"{name}-{side}{rnd + 1}-{i}", ",".join(qs), *extra)
                     if got is None:
                         break
                     (base if side == "b" else cand).append(got)
@@ -409,20 +408,84 @@ def one_edit(R: Any, repo: pathlib.Path, issue: dict[str, Any], k: int,
         # recorded is proposed again tomorrow and fails the same way.
         diff = (cluster / "edit.patch").read_text() if (cluster / "edit.patch").exists() else None
         attempts.append(cfg.set_dir, attempts.row(
-            what=what, outcome="inconclusive", baseline=label, candidates=cand, targets=targets,
+            what=what, outcome="undecided", baseline=label, candidates=cand, targets=targets,
             issue_ids=[iid], failed={"measured": unsure}, effect={}, diff=diff))
-        return keep_or_drop(R, repo, out, False, "", unsure, True, before, outcome="inconclusive")
-    if r and failed is None:
-        out["acceptance"] = {k: r.get(k) for k in ("targetsFixed", "failedAnotherWay", "regressions", "noise",
-                                                    "unstable", "doubtedGoldens", "decision")}
-        out["acceptance"]["rules"] = {k: v.get("ok") for k, v in (r.get("rules") or {}).items()}
-    else:
-        r = {}
-    why = failed or "; ".join(f"{k}: {v['detail']}" for k, v in (r.get("rules") or {}).items()
-                              if not v["ok"])
-    return keep_or_drop(R, repo, out, failed is None and bool(r.get("accepted")),
-                        accept.commit_message(r, what) if r.get("accepted") else "",
-                        why, failed is None, before)
+        return keep_or_drop(R, repo, out, False, "", unsure, True, before, outcome="undecided")
+    if not r or failed is not None:
+        return keep_or_drop(R, repo, out, False, "", failed, failed is None, before)
+    out["acceptance"] = {k: r.get(k) for k in ("targetsFixed", "failedAnotherWay", "regressions", "noise",
+                                                "unstable", "doubtedGoldens", "decision")}
+    out["acceptance"]["rules"] = {k: v.get("ok") for k, v in (r.get("rules") or {}).items()}
+    # The one quality decision, as R decide makes it (decide_rules.decide_quality):
+    # every run finished, no held-out key read by the agent that wrote the
+    # edit, the rule, and the triggers. Nobody is here to write the reason a
+    # trigger asks for, so a trigger leaves the edit undecided, never kept.
+    d = decide_rules.decide_quality(
+        r, checks=[(f"run {lab}", "VALID" if run_status(cfg, lab) == "complete" else run_status(cfg, lab))
+                   for lab in [*base, *cand]],
+        key_read=key_read(cfg.set_dir, cluster / "improver.jsonl"),
+        flips=keep_answer.flips(*earlier_kept(cfg.workdir(), name), r.get("questions") or []),
+        explanation=None)
+    out["acceptance"]["result"], out["acceptance"]["reason"] = d["result"], d["reason"]
+    if result.is_file():
+        result.write_text(json.dumps({**r, "result": d["result"], "reason": d["reason"]}, indent=1) + "\n")
+    if d["result"] == "undecided":
+        why = f"{decide_rules.REASON_WORDS[d['reason']]} ({d['detail']})"
+        if d["reason"] in ("needs_reason", "key_read", "check_invalid"):
+            # accept recorded the check as it saw it; the decision is this one.
+            diff = (cluster / "edit.patch").read_text() if (cluster / "edit.patch").exists() else None
+            attempts.append(cfg.set_dir, attempts.row(
+                what=what, outcome="undecided", baseline=label, candidates=cand, targets=targets,
+                issue_ids=[iid], failed={d["reason"]: d["detail"]}, effect={}, diff=diff))
+        return keep_or_drop(R, repo, out, False, "", why, True, before, outcome="undecided")
+    why = "; ".join(f"{k}: {v['detail']}" for k, v in (r.get("rules") or {}).items() if v["ok"] is False)
+    return keep_or_drop(R, repo, out, d["result"] == "kept",
+                        accept.commit_message(r, what) if d["result"] == "kept" else "",
+                        why, True, before)
+
+
+def run_status(cfg: Any, lab: str) -> str | None:
+    """A run's status in its run.json, or None when it cannot be read."""
+    try:
+        return json.loads((cfg.workdir() / "runs" / lab / "run.json").read_text()).get("status")
+    except (OSError, ValueError):
+        return None
+
+
+def key_read(set_dir: pathlib.Path, transcript: pathlib.Path) -> list[str]:
+    """The key-read check on the agent that wrote the edit: each strong read
+    of a held-out key in its transcript. TEMPORARY: Propose owns this check
+    (boxes/propose_rules.check_candidate); until it lands this calls the key
+    audit directly. No transcript, no read found."""
+    if not transcript.is_file():
+        return []
+    import key_audit
+    hits = key_audit.audit(set_dir, [transcript])
+    return [f"{pathlib.Path(h['file']).name}:{h['line']} read {', '.join(h['what'])}"
+            for h in hits if h.get("strength") == "strong"]
+
+
+def earlier_kept(workdir: pathlib.Path, name: str) -> tuple[dict[str, str], dict[str, str]]:
+    """For the flip trigger: each question an earlier kept edit gained, and
+    each it lost (or regressed), with that edit's name, from the acceptance
+    results this routine decided (`result` kept). This edit's own are not
+    read."""
+    gained: dict[str, str] = {}
+    lost: dict[str, str] = {}
+    for f in sorted((workdir / "acceptances").glob("*.json")):
+        try:
+            got = json.loads(f.read_text())
+        except (OSError, ValueError):
+            continue
+        if got.get("result") != "kept" or f.stem.startswith(f"{name}-"):
+            continue
+        who = f.stem.rsplit("-", 1)[0]
+        for q in got.get("questions") or []:
+            if q.get("moved") == "gained":
+                gained[q["qid"]] = who
+            elif q.get("moved") == "lost" or q.get("role") == "regression":
+                lost[q["qid"]] = who
+    return gained, lost
 
 
 # ------------------------------------------------------------------- speed
@@ -484,70 +547,37 @@ def why_live(answers: dict[str, dict[str, Any]], verdicts: list[dict[str, Any]] 
     return "no table answered them, and the path report gave no reason"
 
 
-def speed_verdict(summaries: list[dict[str, Any]], band: float,
-                  answers: list[dict[str, dict[str, Any]]] | None = None) -> tuple[bool, dict[str, str]]:
-    """Is the edit a speed-up? (accepted, the rules it failed).
+def speed_verdict(summaries: list[dict[str, Any]], answers: list[dict[str, dict[str, Any]]],
+                  targets: list[str]) -> tuple[str, dict[str, str]]:
+    """The speed edit's result over its replays: (kept, dropped or undecided,
+    the reason for each replay that did not keep it).
 
-    Every replay of the edit must say the same thing: no stored answer's rows
-    changed and none now errors, no query is slower, at least one is faster,
-    and the total is faster by more than the band. Two replays, because one
-    replay's total moves by itself: an unchanged package measured 11 to 24%
-    apart on a loaded machine.
-
-    With `answers` (one `target_answers` per replay), the speed-up must come
-    from tables, in every replay: at least one targeted query is answered by
-    a table, and every targeted query counted faster is one a table answered.
-    Faster alone is not proof: the noise band can pass a change whose table
-    never answered. A target that stays live is allowed, since "nothing
-    slower" already holds it: a hot source's targets are all its queries, and
-    some (a distinct count, say) no rollup can answer, so requiring every one
-    rejected an edit that made the rest 20% faster with the same rows. A
-    targeted query whose answerer is unknown (no path report) fails the rule,
-    and so does a replay that timed no targeted query at all.
-    """
-    failed: dict[str, str] = {}
-    if len(summaries) < 2:
-        failed["twice"] = f"{len(summaries)} replay(s) of the edit"
-    for n, a in enumerate(answers or [], 1):
-        if not a:
-            failed[f"answered by a table (replay {n})"] = (
-                "the replay timed none of the targeted queries, so nothing shows a table "
-                "answered them")
-            continue
-        unknown = sorted(q for q, x in a.items() if x["kind"] is None)
-        if unknown:
-            # No path report: whether a table answered is unknown, and a
-            # rule that cannot be checked does not pass.
-            failed[f"answered by a table (replay {n})"] = (
-                f"the server sent no path report for {', '.join(unknown)}, so whether a table "
-                f"answered is unknown; a speed edit needs a server that reports what answered")
-            continue
-        live = still_live(a)
-        c = (summaries[n - 1].get("compare") or {}) if n <= len(summaries) else {}
-        faster_live = sorted({e["qid"] for e in c.get("faster") or []} & set(live))
-        if a and len(live) == len(a):
-            failed[f"answered by a table (replay {n})"] = (
-                f"no targeted query was answered by a table; {why_live(a)}")
-        elif faster_live:
-            failed[f"answered by a table (replay {n})"] = (
-                f"{', '.join(faster_live)} counted faster but still answered live, so the "
-                f"gain is noise; {why_live({q: a[q] for q in faster_live})}")
+    Each replay is decided by the one latency keep rule
+    (decide_rules.latency_keep, the rule R measure --confirm and the boxes
+    read): a stored table answered a targeted query, no answer changed, every
+    answer was checked, and no query is slower beyond the band. Nothing has
+    to get faster. Two replays, because one replay's total moves by itself
+    (an unchanged package measured 11 to 24% apart on a loaded machine): it
+    is kept only when both keep it, dropped when either drops it, and
+    undecided otherwise."""
+    why: dict[str, str] = {}
+    results = []
     for n, s in enumerate(summaries, 1):
-        c = s.get("compare")
-        if not c:
-            failed[f"compared (replay {n})"] = "the replay was not compared with the baseline"
-            continue
-        if c.get("rows_changed") or c.get("broke"):
-            failed[f"rows held (replay {n})"] = (
-                f"{len(c.get('rows_changed') or [])} changed, {len(c.get('broke') or [])} now error")
-        if c.get("slower"):
-            failed[f"nothing slower (replay {n})"] = ", ".join(e["qid"] for e in c["slower"])
-        ratio = c.get("total_ratio")
-        if not c.get("faster") or ratio is None or ratio > 1 - band:
-            failed[f"faster (replay {n})"] = (
-                f"{len(c.get('faster') or [])} quer(ies) faster, total x{ratio} "
-                f"(needs under x{round(1 - band, 3)})")
-    return not failed, failed
+        a = answers[n - 1] if n <= len(answers) else {}
+        answered = {q: (None if x["kind"] is None else "live" if x["kind"] == "live" else "table")
+                    for q, x in a.items()}
+        result, reason = decide_rules.latency_keep(s.get("compare") or {}, answered=answered, aimed=targets)
+        results.append(result)
+        if result != "kept":
+            words = decide_rules.REASON_WORDS[reason]
+            if reason == "none_from_storage":
+                words += f"; {why_live(a)}"
+            why[f"replay {n}"] = words
+    if len(summaries) < 2:
+        why["twice"] = f"{len(summaries)} replay(s) of the edit"
+    result = ("dropped" if "dropped" in results else
+              "kept" if len(results) >= 2 and all(r == "kept" for r in results) else "undecided")
+    return result, why
 
 
 def build_said(build: dict[str, Any]) -> str:
@@ -619,17 +649,16 @@ def one_speed_edit(R: Any, repo: pathlib.Path, issue: dict[str, Any], k: int,
         R.do(f"stop {name}", "experiment", "stop", name, *s)
     out["runs"] = replays if early is None else replays[:1]
     before = len(attempts.read(cfg.set_dir))
-    accepted, rules, effect = False, {}, {}
+    result, rules, effect = "undecided", {}, {}
     if failed is None:
         got = [json.loads((runs / r / "summary.json").read_text())
                for r in out["runs"] if (runs / r / "summary.json").exists()]
-        band = json.loads((runs / replays[0] / "run.json").read_text()).get("latencyBand") or 0.2 \
-            if (runs / replays[0] / "run.json").exists() else 0.2
         if early:
-            rules = {"answered by a table (replay 1)": early}
+            rules = {"replay 1": f"{decide_rules.REASON_WORDS['none_from_storage']}; {early}"}
         else:
-            accepted, rules = speed_verdict(
-                got, band, [target_answers(runs / r, out["targets"]) for r in replays])
+            result, rules = speed_verdict(got, [target_answers(runs / r, out["targets"]) for r in replays],
+                                          out["targets"])
+        outcome = result
         last = (got[-1].get("compare") or {}) if got else {}
         effect = {"totalBeforeMs": last.get("total_before_ms"),
                   "totalAfterMs": last.get("total_after_ms"),
@@ -637,20 +666,22 @@ def one_speed_edit(R: Any, repo: pathlib.Path, issue: dict[str, Any], k: int,
                   "buildAfter": got[-1].get("build") if got else None}
         diff = (cluster / "edit.patch").read_text() if (cluster / "edit.patch").exists() else None
         attempts.append(cfg.set_dir, attempts.row(
-            what=what, outcome="accepted" if accepted else "rejected", baseline=label,
+            what=what, outcome=outcome, baseline=label,
             candidates=out["runs"], targets=out["targets"], issue_ids=[iid], failed=rules,
             effect=effect, diff=diff))
+    accepted = result == "kept"
     out["effect"] = effect
     build = (effect.get("buildAfter") or {})
     message = "\n".join([
         f"checkpoint: {accept.subject(what)}", "", what, "",
-        f"A speed edit, accepted on two query replays against {label}: no stored answer's "
-        f"rows changed, no query slower, total {effect.get('totalBeforeMs')} -> "
-        f"{effect.get('totalAfterMs')} ms.",
+        f"A speed edit, kept on two query replays against {label}: a stored table answered "
+        f"what it was aimed at, no answer changed, no query slower, total "
+        f"{effect.get('totalBeforeMs')} -> {effect.get('totalAfterMs')} ms.",
         build_said(build) if build else "It builds no table.",
         f"Replays: {', '.join(replays)}."])
     why = failed or "; ".join(f"{k}: {v}" for k, v in rules.items())
-    return keep_or_drop(R, repo, out, accepted, message, why, failed is None, before)
+    return keep_or_drop(R, repo, out, accepted, message, why, failed is None, before,
+                        outcome="undecided" if failed is None and result == "undecided" else None)
 
 
 def improve_quality(R: Any) -> dict[str, Any]:
@@ -729,30 +760,34 @@ def on_a_branch(R: Any, found: list[dict[str, Any]], try_one: Any, nothing: str)
     spent = sum(v or 0 for v in ((R.result.get("number") or {}).get("costUsd") or {}).values())
     capped = None
     stop_after = getattr(R.a, "max_rejected", None)
-    in_a_row = 0
     try:
         for k, issue in enumerate(issues, 1):
-            if cap is not None and spent >= cap:
+            # The loop's stop rules (boxes/loop_rules.py): the cost cap, and
+            # drops in a row. An undecided edit or one never
+            # measured (skipped) is not a drop.
+            ends = loop_rules.stops(tried=k - 1, results=[e["outcome"] for e in edits], max_dropped=stop_after,
+                                    spent=spent, cap=cap)
+            if "cost" in ends:
                 capped = (f"stopped before edit {k} of {len(issues)}: ${spent:.2f} spent, at or "
                           f"over --max-cost-usd {cap:g}")
                 break
-            if stop_after and in_a_row >= stop_after:
+            if "dropped" in ends:
+                in_a_row = loop_rules.dropped_in_a_row(e["outcome"] for e in edits)
                 capped = (f"stopped before edit {k} of {len(issues)}: the last {in_a_row} "
-                          f"edits were not accepted (--max-rejected {stop_after})")
+                          f"edits were rejected (--max-rejected {stop_after})")
                 break
             e = try_one(R, repo, issue, k, base)
             e["costUsd"] = edit_cost(R, issue, e)
             spent += e["costUsd"]
             edits.append(e)
-            in_a_row = 0 if e["outcome"] == "accepted" else in_a_row + 1
     finally:
         moved = git(repo, "rev-parse", "HEAD").stdout.strip() != base
         git(repo, "checkout", "-q", start)
         if not moved:
             git(repo, "branch", "-q", "-D", branch)
     return {"branch": branch if moved else None, "base": base, "edits": edits,
-            "accepted": sum(e["outcome"] == "accepted" for e in edits),
-            "measured": sum(e["outcome"] in ("accepted", "rejected", "inconclusive") for e in edits),
+            "kept": sum(e["outcome"] == "kept" for e in edits),
+            "measured": sum(e["outcome"] in decide_rules.OUTCOMES for e in edits),
             "costUsd": round(sum(e["costUsd"] for e in edits), 4),
             **({"capped": capped} if capped else {})}
 
@@ -812,12 +847,12 @@ def pr_body(R: Any, imp: dict[str, Any]) -> str:
     lines = [f"Eval routine `{R.label}` on set `{R.cfg.set_name}`"
              + (f", version `{meta['version']}`" if meta.get("version") else "")
              + ".", ""]
-    accepted = [e for e in imp.get("edits") or [] if e["outcome"] == "accepted"]
+    accepted = [e for e in imp.get("edits") or [] if e["outcome"] == "kept"]
     lines += ["## What changed", ""]
     for e in accepted:
         lines.append(f"- {e['what']}")
     if not accepted:
-        lines.append("- No edit was accepted.")
+        lines.append("- No edit was kept.")
     aimed = [q for e in accepted or [e for e in imp.get("edits") or [] if e.get("targets")]
              for q in e.get("targets") or []]
     # A set written before launch has no production behind its questions:
@@ -860,7 +895,7 @@ def pr_body(R: Any, imp: dict[str, Any]) -> str:
                      + (f"; controls re-asked: {len(controls)}" if controls else "")
                      + (f"; rules: {', '.join(k + (' ok' if v else ' FAILED') for k, v in rules.items())}"
                         if rules else "")
-                     + (f". Why not: {e['why'][:300]}" if e.get("why") and e["outcome"] != "accepted" else ""))
+                     + (f". Why not: {e['why'][:300]}" if e.get("why") and e["outcome"] != "kept" else ""))
     if imp.get("capped"):
         lines.append(f"- {imp['capped']}")
     cost = (n.get("costUsd") or {})

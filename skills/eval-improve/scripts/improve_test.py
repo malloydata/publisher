@@ -551,12 +551,12 @@ class WhatTheImproverIsToldAndWhatItsDiffIsCheckedFor(unittest.TestCase):
         patch = (self.root / "run" / first["patchPath"]).read_text()
         shutil.rmtree(self.root / "run")
         rejected = improve.attempts.row(
-            what="doc net sales", outcome="rejected", baseline="b", candidates=["a", "b2"],
+            what="doc net sales", outcome="dropped", baseline="b", candidates=["a", "b2"],
             targets=["q1"], failed={"no regression": "keep in a"},
             effect={"targets": 1, "targetsFixed": 1, "regressions": ["keep in a"]}, diff=patch)
         r = self.improve("  #(doc) Net sales. Excludes returned lines.", prior=[rejected])
         self.assertIn("REJECTED", self.prompt)
-        self.assertIn("rejected because: no regression: keep in a", self.prompt)
+        self.assertIn("dropped because: no regression: keep in a", self.prompt)
         self.assertEqual(r["duplicateOf"]["what"], "doc net sales")
 
     def test_a_leak_stops_the_check_until_the_conductor_gives_a_reason(self):
@@ -583,7 +583,7 @@ class WhatTheImproverIsToldAndWhatItsDiffIsCheckedFor(unittest.TestCase):
         patch = (self.root / "run" / first["patchPath"]).read_text()
         shutil.rmtree(self.root / "run")
         rejected = improve.attempts.row(
-            what="doc net sales", outcome="rejected", baseline="b", candidates=["a", "b2"],
+            what="doc net sales", outcome="dropped", baseline="b", candidates=["a", "b2"],
             targets=["q1"], failed={"no regression": "keep in a"},
             effect={"targets": 1, "targetsFixed": 1, "regressions": ["keep in a"]}, diff=patch)
         r = self.improve("  #(doc) Net sales. Excludes returned lines.", prior=[rejected])

@@ -131,7 +131,7 @@ def routine_rows(workdir: pathlib.Path) -> list[dict[str, Any]]:
                                        + (imp.get("costUsd") or 0), 4) if cost or imp else None),
                     "keys_verified": r.get("keysVerified", True if r.get("kind") == "quality" else None),
                     "edits_tried": len(edits) if imp else None,
-                    "edits_accepted": sum(e.get("outcome") == "accepted" for e in edits) if imp else None,
+                    "edits_accepted": sum(e.get("outcome") == "kept" for e in edits) if imp else None,
                     "branch": imp.get("branch")})
     out.sort(key=lambda x: x["started"] or "")
     return out
