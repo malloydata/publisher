@@ -365,6 +365,20 @@ class JobInputs {
    private readonly tables = new Map<string, unknown>();
    private readonly sql = new Map<string, unknown>();
    readonly reads = new ColumnReads();
+   /** Why a model's reads could not be walked; the contract then is not captured. */
+   readError?: string;
+
+   /** Add one compiled model's reads; a failure is recorded, never thrown. */
+   addModel(...args: Parameters<ColumnReads["addModel"]>): void {
+      try {
+         this.reads.addModel(...args);
+      } catch (error) {
+         this.readError ??= errMessage(error);
+         logger.warn("A model's column reads could not be walked", {
+            code: errorCodeOf(error),
+         });
+      }
+   }
    /**
     * What the compile read live of each contract-held input, by
     * {@link inputKey} of its connection and the path or SQL the compile
@@ -1477,7 +1491,7 @@ async function compileMalloyModel(
       warnings,
       gateUsage,
    } = await extractCheckedModel(mm, compiled);
-   load.inputs?.reads.addModel(modelDef, {
+   load.inputs?.addModel(modelDef, {
       surface: load.surfaceOf?.(modelPath, modelDef) ?? "all",
       gateUsage,
    });
@@ -1800,7 +1814,7 @@ async function compileNotebookModel(
    const modelDef = compiled?._modelDef;
    // A notebook's own sources are on no surface; what its cells read counts.
    if (modelDef) {
-      load?.inputs?.reads.addModel(modelDef, {
+      load?.inputs?.addModel(modelDef, {
          surface: new Set(),
          gateUsage: checked?.gateUsage,
       });
@@ -1810,7 +1824,7 @@ async function compileNotebookModel(
       for (const cell of cells) {
          if (cell.type !== "code" || !cell.modelDef) continue;
          const queryDef = cell.query?.queryDef;
-         load?.inputs?.reads.addModel(
+         load?.inputs?.addModel(
             queryDef
                ? { ...cell.modelDef, queryList: [queryDef] }
                : cell.modelDef,
@@ -1951,9 +1965,10 @@ async function loadPackage(
    // A load that captures a contract, or checks one, reads its inputs.
    const jobInputs =
       job.inputs?.capture || job.inputs?.contract ? new JobInputs() : undefined;
-   // A version with a contract compiles against it (docs/inputs.md, §8):
-   // under observe, an input only where what the compile reads live has the
-   // fields captured, so a changed input compiles live, as before contracts.
+   // A version with a contract (docs/inputs.md, §8): under observe every
+   // input compiles live, exactly as before contracts, and the contract is
+   // only compared against; under enforce each input it holds compiles from
+   // it. The binding check then reads each input fresh, its own read.
    const contractSchemas = job.inputs?.contract
       ? new ContractSchemas(job.inputs.contract)
       : undefined;
@@ -2035,18 +2050,13 @@ async function loadPackage(
    const schemaFetchCount = schemaWait.fetches;
    const schemaCacheHits = schemaCache.hits - schemaCacheHitsAtStart;
    // After the compile's counters are read: the check's own reads are not
-   // the compile's.
-   const inputs = !jobInputs
-      ? undefined
-      : job.inputs?.contract
-        ? await checkInputs(
-             job,
-             malloyConfig,
-             job.inputs.contract,
-             jobInputs,
-             models,
-          )
-        : await captureContract(job, jobInputs, models, load.softDeadline);
+   // the compile's. A capture shares the plan's catalog reads, so it runs
+   // first; the binding check runs after the plan, so its fresh reads can
+   // never be what the plan reads.
+   const captured =
+      jobInputs && !job.inputs?.contract
+         ? await captureContract(job, jobInputs, models, load.softDeadline)
+         : undefined;
    // Only a published version's tables are named per version.
    const versionScoped =
       !!job.publishedVersion && packageMetadata.scope === "version";
@@ -2060,6 +2070,17 @@ async function loadPackage(
       job.planProxiesAsHost === true,
       job.extractReaderStored ?? [],
    );
+   const inputs =
+      jobInputs && job.inputs?.contract
+         ? await checkInputs(
+              job,
+              malloyConfig,
+              job.inputs.contract,
+              jobInputs,
+              models,
+              load.softDeadline,
+           )
+         : captured;
    const timings = {
       // Clamped: rounding can nudge it slightly negative.
       compileDurationMs: Math.max(
@@ -2142,6 +2163,7 @@ async function readLiveInputs(
    malloyConfig: MalloyConfig,
    contract: VersionContract,
    jobInputs: JobInputs,
+   softDeadline: number,
 ): Promise<LiveInputs> {
    const live: LiveInputs = new Map();
    const proxyOf = async (name: string) =>
@@ -2236,7 +2258,9 @@ async function readLiveInputs(
    const reads = [...tables].flatMap(([connectionName, byKey]) =>
       [...byKey].map(([key, path]) => ({ key, connectionName, table: path })),
    );
-   if (reads.length > 0) {
+   // Past the load's soft deadline the check stands on Malloy's types: the
+   // native-type read is skipped, as a capture's is.
+   if (reads.length > 0 && performance.now() < softDeadline) {
       const readings = await callMain<UpstreamSchemasResponse>((requestId) => {
          const req: UpstreamSchemasRequest = {
             type: "upstream-schemas",
@@ -2284,9 +2308,16 @@ async function checkInputs(
    contract: VersionContract,
    jobInputs: JobInputs,
    models: readonly SerializedModel[],
+   softDeadline: number,
 ): Promise<NonNullable<LoadPackageResult["inputs"]>> {
    try {
-      const live = await readLiveInputs(job, malloyConfig, contract, jobInputs);
+      const live = await readLiveInputs(
+         job,
+         malloyConfig,
+         contract,
+         jobInputs,
+         softDeadline,
+      );
       const sourcesOf = (input: InputContract): string[] => {
          const read = jobInputs.reads.inputs.get(
             inputKey(input.connectionName, input.handle),
@@ -2470,6 +2501,11 @@ async function captureContract(
 ): Promise<NonNullable<LoadPackageResult["inputs"]>> {
    if (models.some((m) => m.compilationError)) {
       return { captureError: "a model did not compile" };
+   }
+   if (jobInputs.readError !== undefined) {
+      return {
+         captureError: `a model's reads could not be walked: ${jobInputs.readError}`,
+      };
    }
    try {
       const reads = [...jobInputs.reads.inputs.values()];

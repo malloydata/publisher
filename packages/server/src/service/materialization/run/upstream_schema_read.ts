@@ -91,6 +91,12 @@ export async function readUpstreamSchemas(args: {
     */
    keepLastOnFailure?: boolean;
    /**
+    * False reads without recording: a reading neither answers a later read
+    * nor is kept as the table's last one, so a diagnostic read (the binding
+    * check's) never moves what a later plan reads. Default true.
+    */
+   recordReading?: boolean;
+   /**
     * Filled with each table whose read failed, by key: whether the
     * failure was a transient database error, and the driver's message
     * (redacted), for a caller that treats the two apart.
@@ -135,7 +141,7 @@ export async function readUpstreamSchemas(args: {
       const last = readingsOf(connections.get(table.connectionName)!).get(
          cached,
       );
-      if (last && !args.refresh) {
+      if (last && !args.refresh && args.recordReading !== false) {
          out[key] = last;
          continue;
       }
@@ -194,7 +200,7 @@ export async function readUpstreamSchemas(args: {
             ...reading,
             dialect: connections.get(t.table.connectionName)!.dialectName,
          };
-         readings.set(t.cached, reading);
+         if (args.recordReading !== false) readings.set(t.cached, reading);
       } else if (isFailedRead(reading.unread)) {
          const last = keepLast ? readings.get(t.cached) : undefined;
          logger.warn(
