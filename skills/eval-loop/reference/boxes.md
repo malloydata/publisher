@@ -17,9 +17,10 @@ a full one. Pin, Compare, Decide and the record are the same for all four.
 | simulation | latency, quick | none: reads the base replay's Measurement | `simulate.score` over a Candidate's tables (`score_simulation.py`) | `decide.simulation_rule()` | `simulate.py`'s forecast |
 | replay | latency, full | times each query (`measure_replay.py`) | each answer against the base's rows (`score_replay.py`) | `decide.replay_rule()`, `confirm_outcome`'s | `query_replay.py`'s timing and answer check |
 
-Each instrument keeps its verdicts in a table of its own: `search_verdict`,
-`answer_verdict`, and `box_verdict` for the replay and the simulation. The
-store picks the table by the Scorecard's instrument.
+Each instrument is declared once, as `SPEC` in its Score module (see
+"Adding an instrument"). Every instrument's verdicts go to one `verdict`
+table: the status, the score, the flags (`doubted`), the item's two hashes,
+and the rest of the verdict as JSON.
 
 ## The chain
 
@@ -37,26 +38,48 @@ Under them is the record (`store.py`): every value is written as rows in
 `record.py`'s format, with its id and the ids of what it came from, and read
 back by id.
 
-## The nine words
+## The words
 
 `values.py` is the one definition of each.
 
 - **Workload**: what is measured. The set's items with every key field left
-  out, and a version: the set's content hash (`ledger.dataset_sha`). An item
-  may carry `context.priorQuestions`, the earlier questions a follow-up
-  depends on; it is not a key.
+  out. Each item has two hashes: `item_sha`, over what Measure reads (the
+  item as it is), and `key_sha`, over everything else on the case, which only
+  Score reads. `items_version` hashes every item_sha and `keys_version` every
+  key_sha. Its id is made from the items alone, so a key repair keeps the
+  Workload and every Measurement of it. `version` is still the set's content
+  hash (`ledger.dataset_sha`). An item may carry `context.priorQuestions`, the
+  earlier questions a follow-up depends on; it is not a key.
 - **Key**: the answer for each item. For the search check, each target's
   `expectedEntities`, the case's own, and its `coverage`.
 - **Subject**: what it is measured on. The served package's content hash
   (`sourceContentSha`), the server, and how the server searches (`semantic`
-  or `lexical`). Pin also stores the served model's fields beside it
+  or `lexical`). Pin also records what it takes to serve it again: the model
+  repository, its commit, and when the tree was dirty the uncommitted change
+  and the names of untracked files. These are not part of its id. Pin also stores the served model's fields beside it
   (`subject_field`): each field's source, name and kind, whether it has its
   own `#(doc)`, and whether it is tagged `#(index)`.
 - **Measurement**: what came back when one instrument ran the workload on a
-  subject, per item, with how long it took. No verdicts.
+  subject, per item, with how long it took. No verdicts. Its `settings` say
+  how it was run: the search check's timeout and scope; the answer run's
+  answerer, turns, effort and run; the replay's repeats, cold, timeout, rows
+  kept and row-hash digits. A Measurement that finishes an unfinished one
+  names it in `finishes`.
+- **Scorer**: how a Scorecard's verdicts were made. The search check's status
+  rule and the delivery routes it credits (`exact`, `alias` for a sibling
+  source, `in_docs` for a name in a description). The answer run's judge
+  model, version and prompt hashes as the run pinned them, its votes, how
+  saved votes are tallied (`majority` or `first`), whether the `mustNotUse`
+  veto applies, and that a saved code-scorer verdict is read. The replay's
+  float tolerance and touched sources. The simulation's method, whether it
+  was calibrated, and the objective's constants whole. Each Score module's
+  `scorer()` reads these from where its engine holds them.
 - **Scorecard**: a verdict per item and the totals. It also carries its
   statuses in order, best first, so Compare can rank them without knowing
-  the instrument. A Scorecard with no Measurement of its own (the
+  the instrument. It names its Scorer, which is part of its id, so one
+  Measurement scored two ways gives two Scorecards. It records the
+  workload's items and keys versions as Score read them, and each verdict
+  carries its item's two hashes. A Scorecard with no Measurement of its own (the
   simulation's) names the Candidate it scores in `candidate_id`.
 - **Finding**: items that miss or are shaky on one needed field for one
   cause, with eval-diagnose's code and owner, what each search returned
@@ -65,10 +88,13 @@ back by id.
   and the subject it applies to. A latency Candidate holds the stored tables
   it adds in `tables`.
 - **Comparison**: two scorecards paired item by item: each item gained,
-  lost, the same, or undecided, and the totals side by side. A pooled one
+  lost, the same, undecided, or set aside (its item or key changed between
+  the sides), and the totals side by side. A pooled one
   (several scorecards a side) lists them in `base_scorecard_ids` and
   `candidate_scorecard_ids`.
 - **Decision**: kept, dropped or undecided, the rule, and the reason.
+- **Agreement**: how far two Scorecards of the same items agree, where the
+  scorer or the instrument differs. It decides nothing.
 
 A value's id is a hash of its content and of its parents' ids. Equal content
 from equal parents gets the same id: pinning an unchanged model twice gives
@@ -117,6 +143,11 @@ python3 box.py pin       --set <set> --record <dir> --check <workload id>
 python3 box.py diagnose  --record <dir> --scorecard <id>
 python3 box.py loop      --record <dir> --base <scorecard>
 python3 box.py report    --record <dir> --base <scorecard> --json recommendations.json
+python3 box.py score     --set <set> --record <dir> --measurement <id> --credits exact
+python3 box.py agree     --record <dir> --a <scorecard> --b <scorecard>
+python3 box.py redo      --record <dir> --scorecard <id> --credits exact
+python3 box.py subject   --record <dir> --subject <id> --diff-out change.diff
+python3 box.py measure   --instrument search --record <dir> --workload <id> --subject <id> --finish <id>
 ```
 
 ## The search loop
@@ -163,12 +194,12 @@ still open, and `--json` writes the same as `recommendations.json`.
 No box row is a quality or latency number. The history model's quality and
 latency pages read only R's measurements (an empty instrument). The boxes'
 answer run reads a run R already recorded, so counting it would count the
-run twice; the boxes' replay keeps its times in `box_verdict`, not `timing`.
+run twice; the boxes' replay keeps its times in `verdict`, not `timing`.
 A box measurement's tool calls and searches, and a box candidate's edit, are
 left out of the pages too, and a box candidate is a candidate there only
 once it has a full measurement of R's. The boxes' own sources are
 `search_scorecards`, `search_comparisons`, `findings`, `search_needs`,
-`answer_verdicts`, `box_verdicts` and `subject_fields`.
+`verdicts`, `scorers`, `agreements`, `agreement_items` and `subject_fields`.
 
 ## The answer run, the quality loop's full instrument
 
@@ -217,8 +248,7 @@ python3 box.py decide  --record <dir> --comparison <id> --candidate <id> [--fina
 
 Where it differs from `accept.py`: a trigger makes Decide undecided until a
 reason is written, where accept says kept and `R decide` refuses to record it;
-a Comparison never sets a question aside, because Compare refuses two workload
-versions; and the Decision's lost items include held-out ones, where accept's
+and the Decision's lost items include held-out ones, where accept's
 `lost` counts working questions only. `boxes/referee_answer_test.py` runs both
 paths over one fixture and names each difference.
 
@@ -277,6 +307,130 @@ python3 box.py score     --record <dir> --measurement <after> --keys-from <base>
 python3 box.py score     --instrument simulation --record <dir> --measurement <base> [--candidate <id>]
 ```
 
+## How each box was run
+
+A Measurement carries its `settings`, and a Scorecard names its Scorer
+(both in "The words"). Scorers are stored in the `scorer` table. Two
+settings can be chosen at score time: `--credits` for the search check (a
+route left out reads as not returned, so a need delivered only that way is
+a miss), and `--tally` and `--no-veto` for the answer run, which only re-read
+the saved judge replies. The defaults score as before.
+
+## Items and keys
+
+Pin hashes each item twice (see Workload). A Measurement depends on the
+items only; a Scorecard on both. So:
+
+- `box.py score` scores a stored Measurement with the keys as they are now
+  when only keys changed since it was pinned, says which, and stores the
+  Workload pinned again beside the first. It refuses when an item changed:
+  that needs measuring again.
+- Compare sets aside an item whose item or key changed between the two
+  sides, as accept.py sets aside a question whose question or key changed
+  since the baseline. A set-aside item is not a gain or a loss. Each side's
+  totals are then the instrument's own totals over the rest
+  (`totals_over: "the rest"`, with `set_aside`). The replay's and the
+  simulation's totals cannot be made from verdicts alone, so they stay whole
+  and say `totals_over: "every item"`. Decide reads no set-aside item, and an
+  aimed item set aside is not aimed.
+- Compare still refuses a pair whose instrument, search mode or status
+  order differ, and a pair pinned before the hashes existed whose workload
+  versions differ.
+
+## Agreement
+
+`boxes/agree.py` reads two Scorecards of the same items and reduces each
+side to pass, fail or undecided by a reading its instrument declares:
+
+| Instrument | Reading | Pass | Fail |
+| --- | --- | --- | --- |
+| search | `found` (default) | ready, shaky | miss |
+| answer | `passed` (default) | pass | near, fail |
+| replay | `answer_held` (default) | same | changed, failed, missing |
+| replay | `stored` | a stored table answered it | it ran live |
+| simulation | `stored` (default) | stored | live, fails |
+
+Anything else is undecided on that side. It counts both pass, both fail,
+pass only on A, pass only on B, and undecided on each side, and gives the
+share that agree over the items decided on both sides. It decides nothing.
+`box.py agree` stores it in `agreement` and `agreement_item`. It refuses two
+Scorecards of different items.
+
+## Redo
+
+The store's `lineage(id)` lists every value made from a value, read from the
+columns each row names its parents in.
+
+`box.py redo --scorecard <id>` takes a changed Scorer setting (`--credits`,
+`--tally`, `--no-veto`, or any `--scorer-setting key=<json>`) or a changed
+keep rule (the decide flags), and:
+
+1. scores again, from the stored Measurements, every Scorecard of each
+   Comparison that used this one, so both sides are scored the same way;
+2. makes a new Comparison of them;
+3. makes a new Decision for each Decision on the old Comparison, under the
+   new keep rule or the one the old Decision stored.
+
+Nothing is measured again and nothing is overwritten. The new values have
+new ids, and a new Decision is the candidate's next round. A change that
+needs a paid call is refused before anything is written: for the answer
+run, any Scorer setting but `tally` and `veto` needs new judge votes, and
+redo says "needs a judge run". `--measurement <id>` redoes from that
+Measurement's latest Scorecard.
+
+## Serving a Subject again, and finishing a Measurement
+
+`box.py subject --subject <id>` prints the steps to serve a Subject's model
+again (`pin.rebuild_steps`): check out the commit, apply the stored change,
+add the untracked files it names, serve the package, and check the content
+hash. `--candidate <id>` adds the Candidate's diff on top. `--diff-out`
+writes the change to apply. A Subject pinned with no model commit says it
+cannot be rebuilt from the record.
+
+`box.py measure ... --finish <id>` measures only the items that Measurement
+has no result for (an error, or not measured) and adds them. A
+Measurement's id is made from its results, so the finished one is a new
+Measurement that names the old one in `finishes` and reuses its stored
+items. It refuses items measured with another instrument, subject, workload
+or settings. For the answer run it reads the transcripts saved since.
+
+## Swapping a judge prompt or a simulation method
+
+Both are a new Scorer on a Measurement you already have.
+
+**A simulation method.** Say you want to know what another stored-read
+speed does to the forecast for candidate `<cd>`:
+
+1. Score the base replay's Measurement as the simulation, on the set's
+   constants: `python3 box.py score --instrument simulation --record <dir>
+   --measurement <base replay> --candidate <cd>`. This prints Scorecard A.
+2. Change the constant in the set's `eval.toml` (`[performance]
+   table_read_ms = 40`, say) and run the same command. The Scorer now names
+   other constants, so this prints Scorecard B, of the same Measurement.
+3. See where the two forecasts differ: `python3 box.py agree --record <dir>
+   --a <A> --b <B>`.
+4. Once the candidate's tables are built and replayed, check the forecast
+   against what happened: `python3 box.py score --record <dir> --measurement
+   <after replay> --keys-from <base replay>` prints Scorecard C, then
+   `python3 box.py agree --record <dir> --a <B> --b <C> --b-reading stored`.
+
+**A judge prompt.** The answer run's Score reads the judge replies saved
+beside each transcript, so a new prompt needs new replies, and those are
+paid:
+
+1. What is free comes first: `python3 box.py redo --record <dir> --scorecard
+   <sc> --tally first` (or `--no-veto`) re-reads the saved replies and makes
+   the Scorecards, the Comparison and the Decisions again.
+2. For a new prompt, copy the run folder and judge the copy again with
+   `run_baseline.py --rebuild --rejudge` under the new prompt. This is a paid
+   run. `box.py redo --scorer-setting 'judgePromptSha="..."'` refuses it with
+   "needs a judge run".
+3. Measure and score the copy as usual (`box.py measure --instrument answer
+   --run <copy>`, then `box.py score`). It is a second Measurement of the
+   same transcripts, so of the same items.
+4. Set the two judges side by side: `python3 box.py agree --record <dir> --a
+   <old scorecard> --b <new scorecard>`.
+
 ## Adding an instrument
 
 An instrument is declared once, as `SPEC` at the end of its Score module.
@@ -314,10 +468,12 @@ nothing else. It takes:
 
 ## What is built, and what is still the old code
 
-Built: the values, the record, Pin (with the model's fields), all four
-instruments' Measure and Score (the simulation has no Measure of its own),
-the search check's Diagnose, Compare (pairs, and pooled tries), Decide with
-a rule per instrument, the search loop's accounting and report, and
+Built: the values, the record, Pin (with the model's fields, the item and
+key hashes, and what it takes to serve a Subject again), all four
+instruments' Measure and Score with their Scorers (the simulation has no
+Measure of its own), finishing a Measurement, the search check's Diagnose,
+Compare (pairs, pooled tries, and set-aside items), Decide with a rule per
+instrument, Agreement, Redo, the search loop's accounting and report, and
 `box.py`. Propose is a stub that records a diff a person made, or a simulate
 option.
 
