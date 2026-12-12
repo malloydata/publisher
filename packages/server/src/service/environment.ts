@@ -4521,7 +4521,6 @@ export class Environment {
                      },
                   );
                   this.attachDeploymentFacts(created);
-                  await this.commitOrRelease(created, packageName);
                   await this.commitLoadedPackage(packageName, created, {
                      bindServeState: true,
                      replaces: existingPackage,
@@ -4680,15 +4679,18 @@ export class Environment {
          reportSurfaceChange?: boolean;
       },
    ): Promise<void> {
-      // The load commits here: a cancelled one stops before any change, and
-      // one that passes is no longer bound by its deadline (a bind below
-      // that recompiles runs as a load of its own).
-      commitLoad();
       const { replaces } = options;
+      // The new copy's bindings are prepared under the load (a bind that
+      // recompiles shares its deadline), before anything serves it.
       if (options.bindServeState) {
          await this.bindManifestIfConfigured(pkg);
          await this.rebindServeBindingsFromLocalStore(pkg, replaces);
       }
+      // The load commits here, just before the copy serves: a cancelled
+      // one (its deadline passed during the binds, say) changes nothing and
+      // its copy is released. An install committed earlier, in its rollback
+      // window, so this is then a no-op.
+      await this.commitOrRelease(pkg, packageName);
       if (replaces) {
          this.retireConnectionGeneration(`package ${packageName}`, () =>
             replaces.releaseConnections(),

@@ -305,6 +305,39 @@ describe("a package load past its deadline", () => {
       expect(env.getRefusedReloads().has("pkg")).toBe(false);
    }, 30_000);
 
+   it("installs no reload whose deadline passes while its bindings are prepared", async () => {
+      const env = await Environment.create("testEnv", envPath, []);
+      const pkgDir = path.join(envPath, "pkg");
+      writePackage(pkgDir, GOOD_MODEL);
+      await env.addPackage("pkg");
+      const serving = await env.getPackage(parsePackageName("pkg"), false);
+      await fs.writeFile(path.join(pkgDir, "model.malloy"), NEW_MODEL);
+      // The compile finished; the configured manifest's read comes back
+      // after the client has gone.
+      const disconnect = new AbortController();
+      const gone = new Error("client disconnected");
+      const binds = spyOn(
+         Environment.prototype as unknown as {
+            bindManifestIfConfigured: (...args: unknown[]) => Promise<void>;
+         },
+         "bindManifestIfConfigured",
+      ).mockImplementation(async () => {
+         disconnect.abort(gone);
+      });
+      spies.push(binds as unknown as Mock<(...args: never[]) => unknown>);
+      await expect(
+         withPackageLoadDeadline(
+            "pkg",
+            () => env.getPackage(parsePackageName("pkg"), true),
+            { disconnect: disconnect.signal, startedAt: performance.now() },
+         ),
+      ).rejects.toBe(gone);
+      expect(binds).toHaveBeenCalled();
+      expect(await env.getPackage(parsePackageName("pkg"), false)).toBe(
+         serving,
+      );
+   }, 30_000);
+
    it("stops the package's database probes when its worker's job fails", async () => {
       const env = await Environment.create("testEnv", envPath, []);
       writePackage(path.join(envPath, "pkg"), GOOD_MODEL);
