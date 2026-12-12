@@ -1703,6 +1703,10 @@ def waiting_for(st: State, phase: str = "") -> list[str]:
             return [f"{c['id']}: its check (R measure, R measure, R check)"]
         return [f"{c['id']}: R decide"]
     if confirm_due(st) and not st.get("confirm"):
+        if phase == "search":
+            # The search phase is open past the bar: more search edits first; R measure ends it.
+            return ["a search edit for an open search finding (R candidate, edit, R measure --search); or end the "
+                    "search phase with the confirm check of the kept edits (R measure, R measure, R check, R decide)"]
         return ["the confirm check of the kept edits (R measure, R measure, R check, R decide)"]
     return ["nothing: open a candidate, or R end"] if st.get("step") else ["nothing: the step is ended"]
 

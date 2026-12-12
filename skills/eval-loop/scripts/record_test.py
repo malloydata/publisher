@@ -1436,6 +1436,7 @@ class SearchFirstTest(Base):
         # The bar does not end the search phase: the city's finding is open, as c1, aimed at it, was dropped.
         self.assertIn("phase: search. Next: 1 search finding(s) search can test are open", self.err)
         self.assertEqual(self.phase()["phase"], "search")
+        self.assertIn("a search edit for an open search finding", json.loads(self.R("show", "--json")[1])["waiting_for"][0])
         # Nor does an edit search cannot test go first, unless the conductor says why.
         self.assertIn("the search phase is open: 1 search finding(s)", self.refused(
             "candidate", "--targets", "q3", "--title", "x", "--skip-search", "built wrong"))
