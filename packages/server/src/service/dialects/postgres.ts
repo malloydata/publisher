@@ -252,6 +252,9 @@ async function federatePostgres(
          connectionName: config.name,
          target: pg,
          kind: "build",
+         ...(config.sessionLimit !== undefined
+            ? { sessionLimit: config.sessionLimit }
+            : {}),
       });
       let attachString: string;
       if (config.proxy) {

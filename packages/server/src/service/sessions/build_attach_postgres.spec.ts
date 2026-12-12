@@ -298,4 +298,35 @@ describe.skipIf(!PG_URL)("a build's DuckDB attach to Postgres", () => {
          },
       );
    });
+
+   it("holds a build's attach to its source connection's sessionLimit", async () => {
+      await withSessionScope(
+         { lane: "build", path: "build", reservations: new Map() },
+         async () => {
+            const { session, dispose } = createIsolatedBuildSession("limited");
+            let close: (() => Promise<void>) | undefined;
+            try {
+               const federated = await federateSourceForPassthrough(
+                  session,
+                  "postgres",
+                  {
+                     name: "src_limited",
+                     postgresConnection: { connectionString: at },
+                     sessionLimit: 1,
+                  },
+               );
+               close = federated.close;
+               const cap = sessionBroker()
+                  .status()
+                  .find((d) =>
+                     d.connections.some((c) => c.connection === "src_limited"),
+                  )?.cap;
+               expect(cap).toBe(1);
+            } finally {
+               await close?.();
+               await dispose();
+            }
+         },
+      );
+   });
 });
