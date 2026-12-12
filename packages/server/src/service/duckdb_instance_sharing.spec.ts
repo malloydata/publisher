@@ -1945,12 +1945,12 @@ describe("a real DuckDB invalidation, in a child process", () => {
       expect(result.unrecoverable).toBeNull();
    });
 
-   // TODO(duckdb-2.0): duckdb#24311 is closed by #24312 (no release named); once released, trigger with pg_terminate_backend on the catalog connection mid-transaction instead.
+   // The canary for the fixture's trigger, duckdb#27726, open on DuckDB 2.0.1.
    it("the trigger still raises an INTERNAL error", async () => {
       const { rounds } = await fixtureResult<Serving>("serving", "duckdb");
       expect(
          rounds[0].error ?? "the trigger did not raise",
-         "A second read of a cached encrypted Parquet file no longer raises: DuckDB fixed duckdb#24311, so the child-process invalidation tests have no trigger left",
+         "The fixture's trigger no longer raises: DuckDB fixed duckdb#27726, so the child-process invalidation tests need another trigger",
       ).toMatch(INTERNAL);
    });
 

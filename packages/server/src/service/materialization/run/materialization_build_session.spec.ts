@@ -919,7 +919,7 @@ describe("IsolatedSessionConnection", () => {
          .split("\n")
          .find((l) => l.startsWith("RESULT "));
       type Scenario = {
-         secondReadError: string;
+         triggerError: string;
          transaction: string;
          insertAfterFatal?: string;
          later: { message: string | null; causeIsInternal: boolean };
@@ -932,10 +932,10 @@ describe("IsolatedSessionConnection", () => {
          unchanged: number;
       };
       const { propagated, swallowed } = result;
-      // The canary: when the second read stops failing, DuckDB has fixed duckdb#24311 (v2.0.0).
+      // The canary: when the trigger stops failing, DuckDB has fixed duckdb#27726.
       expect(
-         propagated.secondReadError,
-         "The second read of a cached encrypted Parquet file no longer fails: DuckDB fixed duckdb#24311 (v2.0.0), so this trigger is gone. Point this containment test at another fatal trigger, and revisit IsolatedSessionConnection's invalidation override with the DuckDB 2.0 upgrade (the metadata cache stays off regardless: it measured no request savings)",
+         propagated.triggerError,
+         "The fixture's trigger no longer raises: DuckDB fixed duckdb#27726, so point this containment test at another fatal trigger",
       ).toContain("INTERNAL Error");
       expect(propagated.transaction).toContain("INTERNAL Error");
       expect(propagated.later.message).toContain("fatal DuckDB error");

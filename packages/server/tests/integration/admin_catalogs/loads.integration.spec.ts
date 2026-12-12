@@ -3592,7 +3592,7 @@ describe.skipIf(!SUPERUSER)("loads", () => {
          });
          expect(
             run.result?.transaction,
-            "The second read no longer fails: DuckDB fixed duckdb#24311 (v2.0.0), so this case needs another fatal trigger",
+            "The fixture's trigger no longer raises: DuckDB fixed duckdb#27726, so this case needs another fatal trigger",
          ).toContain("INTERNAL Error");
          expect(await rowsOf("fatal")).toEqual([
             { id: 1, v: "v1" },
