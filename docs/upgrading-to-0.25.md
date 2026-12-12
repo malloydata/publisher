@@ -18,7 +18,7 @@ Each row cites the pull request that made the change. The release notes on the
 ## What 0.25.0 includes
 
 Every change below has merged to `main` and ships in 0.25.0. Each row cites the pull request that
-made it: #2363, #2459, #2472.
+made it: #2363, #2459; and, since 0.24.0, #2472 (released in 0.24.1).
 
 ## 1. Package authors (models)
 
@@ -51,7 +51,7 @@ Nothing that loads on 0.24.x fails the load on 0.25.0.
 | Configured | 0.24.x | 0.25.0 | What to do | PR |
 | --- | --- | --- | --- | --- |
 | An `admin.allowedHosts` entry that is not a hostname, an IPv4 address or a bracketed IPv6 address (a scheme, port or path, a leading `.` or `*`, or a trailing dot) | — (new setting) | Startup fails | Write each entry as a bare name or address | #2459 |
-| A DuckDB connection whose `setupSQL` leaves a transaction open (a `BEGIN` without a matching `COMMIT` or `ROLLBACK`); only where `PUBLISHER_ALLOW_DUCKDB_SETUP_SQL` is set | Opened, and held the transaction for the connection's whole life | The connection fails to open: `The setupSQL of DuckDB connection "<name>" leaves a transaction open` | End every transaction the `setupSQL` begins | #2472 |
+| A DuckDB connection whose `setupSQL` leaves a transaction open (a `BEGIN` without a matching `COMMIT` or `ROLLBACK`); only where `PUBLISHER_ALLOW_DUCKDB_SETUP_SQL` is set | Opened, and held the transaction for the connection's whole life | The connection fails to open: `The setupSQL of DuckDB connection "<name>" leaves a transaction open` | End every transaction the `setupSQL` begins | #2472 (already in 0.24.1) |
 | A `publisher.db` DuckDB cannot read (not a database file, cut short, or a block or log entry that fails its check) | Startup failed: up and not ready, `PUBLISHER_INIT_FAILED` with DuckDB's text | Startup fails the same way, with the new code `PUBLISHER_STORE_UNREADABLE`; `PUBLISHER_INIT_FAILED` and `initError` say why and list the ways to recover | Match on the code, not DuckDB's text. Restore the whole backup set, or set the new `store.onUnusable: recreate` where the store is a projection an orchestrator rebuilds ([migrations.md](migrations.md)) | #2363 |
 
 ### The admin listener
