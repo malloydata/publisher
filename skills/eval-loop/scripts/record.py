@@ -4210,6 +4210,9 @@ def measure_latency(a, st: State, role: str, cand: int | None, cid: str, extra: 
     base = None
     if role == "confirm":
         mine = st.cands().get(str(cand)) if cid.startswith(st.wf + "_c") else None
+        if mine and mine.get("option"):
+            # The finished edit: its declared tables are the option's.
+            option_checks(a, st, mine["option"], mine.get("base_tree") or mine.get("base_commit"), finished=True)
         base = (mine or st.get("known", {}).get(cid) or {}).get("baseline")
         if getattr(a, "baseline_package", None) or getattr(a, "baseline_version", None):
             # The untouched package (or version) on the same host, replayed
@@ -5238,6 +5241,9 @@ def cmd_candidate(a) -> int:
                           + (f" ({st.get('simulation_id')}: {', '.join(known[:12])})" if known else
                              ": none is stored yet") + ".",
                           "R options --simulation <its folder>, then name one of its options in --option")
+        repo = model_repo(a)
+        option_checks(a, st, a.option, getattr(a, "base_tree", None) or (repo_point(repo)["commit"] if repo else None),
+                      finished=False)
     oc = st.open_candidate()
     if oc:
         raise Refused(f"candidate {oc[1]['id']} is still open.", "R decide, R predict or R reject it first")
@@ -5564,6 +5570,47 @@ def rejected_edits(a) -> list[dict]:
              "patchSha": attempts.patch_sha(r.get("diff"))}
             for r in stored_rows(a, "model_edit") if r.get("candidate_id") in rejected]
     return attempts.read(a.set_dir) + rows
+
+
+def declared_at(repo: pathlib.Path, tree: str) -> dict | None:
+    """The tables the model declared at `tree` (a commit or a tree id), read
+    as simulate.declared_tables reads them. None when git cannot give it."""
+    import io
+    import tarfile
+    import tempfile
+    import simulate
+    prefix = (git(repo, "rev-parse", "--show-prefix") or "").strip()
+    try:
+        p = subprocess.run(["git", "-C", str(repo), "archive", "--format=tar", f"{tree}:{prefix}"], capture_output=True)
+    except OSError:
+        return None
+    if p.returncode != 0:
+        return None
+    with tempfile.TemporaryDirectory() as d:
+        tarfile.open(fileobj=io.BytesIO(p.stdout)).extractall(d, filter="data")
+        return simulate.declared_tables(pathlib.Path(d))
+
+
+def option_checks(a, st: State, option: str, base: str | None, finished: bool) -> None:
+    """Propose's check on a latency edit (propose_rules.option_mismatch): the
+    tables it declares, over the model at `base`, are the ones the simulated
+    option it names costs. At R candidate the edit may not be made yet, so an
+    edit that declares nothing new is checked only once it is finished (its
+    confirm replay). Refuses with what differs."""
+    repo = model_repo(a)
+    row = next((o for o in stored_rows(a, "option") if o.get("workflow_run_id") == st.wf
+                and o.get("option") == option and o.get("simulation_id") == st.get("simulation_id")), None)
+    if not repo or not base or row is None:
+        return
+    import simulate
+    before, after = declared_at(repo, base), simulate.declared_tables(repo)
+    if before is None or (not finished and after == before):
+        return
+    wrong = propose_rules.option_mismatch(row, before, after)
+    if wrong:
+        raise Refused(f"the edit's declared tables do not match the option it writes: {'; '.join(wrong)}.",
+                      f"declare exactly the tables option {option} costs (R options shows them), or name the "
+                      f"option the edit writes")
 
 
 def candidate_checks(a, st: State, targets: list[str], base_runs: list[str]) -> tuple[list[str], list[str]]:

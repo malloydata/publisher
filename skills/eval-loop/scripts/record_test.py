@@ -771,6 +771,43 @@ class ModelRepoBase(Base):
         self.addCleanup(guard.stop)
 
 
+class OptionMatchTest(ModelRepoBase):
+    """A latency candidate's edit declares the tables the simulated option it
+    names costs (propose_rules.option_mismatch), at R candidate once the edit
+    is made, and at its confirm replay on the finished edit."""
+
+    def option(self, kind="materialized", source="s", grain=""):
+        sim = self.tmp / "sim"
+        sim.mkdir()
+        (sim / "options.csv").write_text(f"option,kind,source,grain\no1,{kind},{source},{grain}\n")
+        self.R("options", "--simulation", str(sim))
+
+    def edit(self, text):
+        (self.repo / "model" / "m.malloy").write_text(text)
+
+    def test_an_edit_that_declares_other_tables_is_refused_with_what_differs(self):
+        self.R("begin", "--task", "improve-latency", "--target", TARGET)
+        self.R("measure")
+        self.option()
+        self.edit("-- a comment\n#(materialize)\nsource: other is t\nsource: s is t\n")
+        msg = self.refused("candidate", "--option", "o1", "--title", "t")
+        self.assertIn("the edit's declared tables do not match the option it writes: the edit declares a stored "
+                      "copy of other, which the option o1 did not cost", msg)
+
+    def test_the_option_s_own_tables_pass_and_an_unmade_edit_waits_for_its_confirm(self):
+        self.R("begin", "--task", "improve-latency", "--target", TARGET)
+        self.R("measure")
+        self.option()
+        self.R("candidate", "--option", "o1", "--title", "t")  # nothing edited yet: not checked
+        self.edit("-- a comment\n#(materialize)\nsource: other is t\nsource: s is t\n")
+        wf = self.state()["workflow"]
+        self.assertIn("the edit declares a stored copy of other", self.refused("measure", "--confirm", f"{wf}_c1"))
+        self.edit("-- a comment\n#(materialize)\nsource: s is t\n")
+        self.assertEqual(record.propose_rules.option_mismatch(
+            {"option": "o1", "kind": "materialized", "source": "s", "grain": ""},
+            record.declared_at(self.where, self.base), __import__("simulate").declared_tables(self.where)), [])
+
+
 class ModelChangeTest(ModelRepoBase):
     """A candidate's change to the model's files, stored when its run decides it."""
 
