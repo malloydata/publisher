@@ -5,7 +5,7 @@ Read `concepts.md` first, and `../reference/set-states.md`.
 **Goal:** store a person's decisions about the set: which goldens that need
 review, or that an agent repaired (`repaired`), they accept or reject, and which questions to stop or start
 measuring. The person decides. You store what they said. You may read a
-dev question's key in the set's working copy to explain it to them; you
+working question's golden in the set's working copy to explain it to them; you
 never read a holdout or test golden (`concepts.md`, "Who reads which golden"):
 the person opens those in the history app.
 

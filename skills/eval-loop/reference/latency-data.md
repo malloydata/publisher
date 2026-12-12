@@ -4,32 +4,15 @@ Every number the cost model and the history app use, with its unit, the step
 that writes it, and what a missing value means. `scripts/costmodel.py` and the
 history model (`scripts/history_model.py`) cite this page.
 
-## One definition
+`SCHEMA` in `scripts/record.py` declares these tables, their columns, types,
+keys and allowed values; `R` writes the rows and the history model reads them.
+An unknown column is dropped, or refused when `R_REFUSE_UNKNOWN_COLUMNS=1` is
+set. The local optimization package (`scripts/optimization_package.py`) still
+declares its own production tables and run views.
 
-`SCHEMA` in `scripts/record.py` is the only declaration of these tables, their
-columns, types, keys and allowed values. `R` writes the rows, locally and on a
-host, and the history model reads them. Nothing else declares a column of
-them.
-
-`record.write(..., strict=True)` refuses a row whose columns differ from its
-table's, in either direction. Any other write leaves a missing column null and
-drops an unknown one, unless `R_REFUSE_UNKNOWN_COLUMNS=1` is set, as the tests
-set it: then an unknown column, such as a misspelt name, is refused.
-
-One exception remains. The local optimization package
-(`scripts/optimization_package.py`) still declares its own tables: the
-production tables `ingest_logs.py` and `judge_sample.py` append to, and the
-views `build_history.py` rebuilds from run folders (`timings`, `options`,
-`option_queries` and others). Those views repeat facts this page defines.
-Only its `price_card` columns come from `SCHEMA`. Folding the rest in is open
-work.
-
-## Null is unknown, never zero
-
-A value nobody reported is stored as null. Zero is a measurement: a query that
-read 0 bytes was answered by a result cache. A sum over some unknown values is
-null, or is reported with a count of how many were unknown. It is never the
-sum of the known ones presented as the whole.
+**Null is unknown, never zero.** Zero is a measurement: a query that read 0
+bytes was answered by a result cache. A sum over some unknown values is null,
+or is reported with a count of the unknown ones.
 
 ## Per query: `timing`
 
@@ -89,9 +72,8 @@ told apart by `recorded_from`:
 
 - `replay`: a table the package had built when a replay ran (`R measure` on a
   latency task, from the newest materialization's manifest).
-- `production`: a build the host logged. No writer yet.
-- `forecast`: a build a simulated option predicts. No writer yet; an option's
-  totals are on `option` (below).
+- `production` and `forecast`: no writer yet; an option's totals are on
+  `option` (below).
 
 | Column | Unit | Null means |
 |---|---|---|
@@ -101,7 +83,7 @@ told apart by `recorded_from`:
 | `physical_table` | the table's name in its database (`physicalTableName`) | not reported |
 | `storage_destination` | where it is stored | the source's own warehouse |
 | `started_at`, `ended_at` | timestamps of the build | not reported |
-| `build_ms` | ms to build this one table | not reported. The host reports one start and end per build, for all tables and search indexing together, and no per-table time |
+| `build_ms` | ms to build this one table | not reported (the host reports one time per build, not per table) |
 | `rows` | rows in the built table: the build's report, else a stats read of the table after the replay | not reported, the table was gone, or the database gave only an estimate |
 | `scanned_bytes` | bytes the build read from the warehouse | not reported (DuckDB, a reused table) |
 | `stored_bytes` | bytes the table takes in storage, from a stats read of the table after the replay | not reported: the database's catalog does not record it, or the table was gone |
@@ -112,10 +94,8 @@ told apart by `recorded_from`:
 | `data_as_of` | the time its data is as of, as the server wrote it | not reported |
 
 A missing build time is null with status `unknown`, never 0 and never
-`built`. Two tables of one source are two rows: nothing is keyed by source.
-Per-table build time, build bytes and stored size are a request to Publisher
-and the host. Until they report them, these columns stay null: estimate them
-in the forecast, never here.
+`built`. Two tables of one source are two rows. Estimate a missing number in
+the forecast, never here.
 
 ## Per source: `source_size`
 
@@ -134,9 +114,7 @@ row per source, kind and grain.
 | `counted_at` | when a replay's count ran | not a replay count, or one recorded before this was kept |
 | `as_of` | the `--as-of` cutoff a replay counted to: rows at or before it, as the replay's queries read them | the count took every row the source held when it ran |
 
-Compare two counts of one source only at the same `as_of`. A stored copy
-counts the data as of its build, and a live source counts it now, so
-without a cutoff the live count also holds rows written since the build.
+Compare two counts of one source only at the same `as_of`.
 
 Writers: `R measure` on a latency task, from the replay's `source_rows`;
 `R options`, from the simulation's `row-counts.json` and the set's
@@ -144,30 +122,20 @@ Writers: `R measure` on a latency task, from the replay's `source_rows`;
 
 ## Per price: `price_card`
 
-The prices a workflow run priced its options with (`R options`): each from
-the simulation's own objective in `options.json` (which holds any
-calibration a check measured), else the set's `[performance]`. Its columns
-after `workflow_run_id`, `target` and `at` are `costmodel.PRICE_CARD`, which
-the local optimization package's `price_card.csv` uses too. Key:
-`workflow_run_id`. Readers take the newest card per target (`at`).
-`cost.malloy` in the history package prices from it, through the history
-model's `prices` source. That source gives every target with history a row:
-its newest card (`basis` `price_card`), or, for a target with no card,
-BigQuery on demand's public list prices (`basis` `list_price`,
-`costmodel.LIST_PRICES`: $6.25 per TiB scanned, at least 10 MiB a query,
-$0.02 per GiB stored a month). The list fills a missing card only: a price a
-card leaves unset stays null.
+The prices a workflow run priced its options with (`R options`): the
+simulation's own objective in `options.json`, else the set's `[performance]`.
+Its columns after `workflow_run_id`, `target` and `at` are
+`costmodel.PRICE_CARD`. Key: `workflow_run_id`; readers take the newest card
+per target. The history model's `prices` source gives every target a row: its
+newest card (`basis` `price_card`), or, with no card, BigQuery on demand's
+public list prices (`basis` `list_price`, `costmodel.LIST_PRICES`).
 
-The simulator estimates the same way, price by price
-(`costmodel.with_list_prices`). When the set says nothing about how the
-warehouse bills, it bills by bytes. On a warehouse billed by bytes, an unset
-scan price, per-query minimum or storage price is the list price. A price
-the set gives wins. A warehouse billed by time or a fixed fee gets none of
-the list, which is BigQuery's. The managed lake's prices have no public list, so an
-unset one stays unknown. The card `R options` stores is the one the simulator
-used: `price_basis` is `list_price` when any price came from the list, and
-`list_priced` names those prices. The `prices` source carries that basis
-through.
+The simulator fills prices the same way (`costmodel.with_list_prices`): a
+warehouse whose billing the set does not name bills by bytes, and an unset
+byte or storage price is the list price. A price the set gives wins. Time or
+fixed-fee billing, and the managed lake, get no list price: unset stays
+unknown. `price_basis` is `list_price` when any price came from the list, and
+`list_priced` names those prices.
 
 | Column | Unit | Null means |
 |---|---|---|
@@ -199,15 +167,11 @@ query has no cost of its own (`costmodel.warehouse_usd` prices the day).
   `stored_bytes`, the day's dollars (`usd_per_day` and its three parts), and
   `price_basis` (`list_price` when any warehouse price is the public list
   price, else `price_card`).
-  `stored_bytes` is null when any table's size is unknown (`options.json`
-  counts them in `stored_bytes_unreported`). A table on a source with no
-  timed query has an unknown build time, so `build_ms`, `build_ms_per_day`
-  and `warehouse_ms_per_day` are null (`options.json` names those sources in
-  `build_untimed`). An unknown build time neither passes nor fails the build
-  budget; the known builds alone over it still refuse the option. A dollar column is null when a
-  price it needs is not set, or a time or size it prices is unknown. When
-  options are compared on cost, one with a known cost ranks before one
-  without, and dollars are never compared with warehouse time.
+  `stored_bytes` is null when any table's size is unknown
+  (`stored_bytes_unreported`); the build columns are null when a table's
+  source has no timed query (`build_untimed`), and an unknown build time
+  neither passes nor fails the budget. A dollar column is null when a price
+  or a number it prices is unknown; a known cost ranks before an unknown one.
 - `option_query`: per option and replayed query, `before_ms` and
   `predicted_ms` (ms for one run), `covered` (a table of the option answers
   it), `stored_table`, and when none does why (`missed_because`, the
@@ -218,10 +182,9 @@ query has no cost of its own (`costmodel.warehouse_usd` prices the day).
 
 ## Per domain: `domain_result`
 
-One row per option and analytical domain (`R options`, from the
-simulation's `domains.csv`; `scripts/domains.py` holds the rules). A domain is
-a published entry point, a source the package's `index.malloy` exposes; a
-replayed query belongs to the domain of the source it reads. Key:
+One row per option and domain (`R options`, from the simulation's
+`domains.csv`; `scripts/domains.py` holds the rules; domains and targets are
+in `query-performance.md` section 2). Key:
 `simulation_id`, `option`, `domain`, `recorded_from`.
 
 | Column | Unit | Null means |
@@ -234,13 +197,9 @@ replayed query belongs to the domain of the source it reads. Key:
 | `queries`, `runs_per_day` | the domain's replayed queries, and their runs a day in the workload | |
 | `slowest_tile`, `slowest_tile_ms` | the query id of the domain's slowest report tile, and its time on its slowest repeat (`max_ms`); a forecast tile has one number, its predicted time | the domain has no report tile |
 | `slowest_report`, `report_load_ms`, `report_tiles` | the domain's slowest report to load, its load time in ms and its tiles | the domain has no report tile |
-| `report_load_basis` | `estimate`: N tiles on P parallel slots load in ceil(N/P) waves, each as long as its slowest tile; P is `lake_slots` (4) or `warehouse_slots` (8, not measured) | no report |
+| `report_load_basis` | `estimate` (`query-performance.md` section 2) | no report |
 | `option_usd_per_day`, `price_basis` | USD a day for the whole option, as `option.usd_per_day`: tables are shared across domains, so it is not split; where its prices came from | a price it needs is unknown |
 | `meets` | the option meets the domain's freshness and tail targets | |
 | `target_missed_because` | each target it misses, naming the domain and the tile, report or query (the simulator's `why_not`) | it meets them |
 | `closest` | no option met every target, and this one misses by least | |
 | `chosen` | the option the objective picked: the cheapest that meets every target, else the closest | |
-
-A query is a report tile when its workload line names the report (`report`)
-or it ran with a report's path as its model. The workload's counts decide how
-much each query weighs; no target is set per query.

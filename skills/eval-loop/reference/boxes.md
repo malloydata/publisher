@@ -110,6 +110,48 @@ the same Subject.
 4. Only Measure and Score have code per instrument. Pin, Compare, Decide and
    the record are the same for every instrument.
 
+## Who does each step: an agent or a script
+
+An agent does a step that needs judgement: what a question means, whether an answer is right, why it
+failed, what edit fixes it. A script does a step whose answer follows from stored data by a rule. When a
+step changes the model's code, an agent makes the change and a script checks it. This is what runs today.
+
+| Step | What it does | Done by | Why |
+| --- | --- | --- | --- |
+| Collect | Sort logged texts into questions and the rest (labels, instructions, discovery, follow-ups) | Script, by regular expressions (`collect_rules.kind_of`) | A first pass. A person or the conductor reviews what was set aside, by hand, from `questions.json`: no command adds a question back. |
+| Collect | Merge near-duplicates; drop a question the set already covers | Script, by word overlap (`collect_rules.near_duplicate`) | A first pass. A false match drops a real question without a trace. |
+| Collect | Sample size, window, draw, group (working, holdout, test), set audit | Script (`collect_rules`, `set_audit.py`) | Rules over stored data. |
+| Golden | Derive a golden: query, value, second query | Agent (`derive_keys.py`, or the importer by hand) | What a question means is judgement. |
+| Golden | Promote a golden to verified when its two queries return the same rows | Script (`verify_goldens.py --promote`, `golden_rules.rows_agree`) | Row comparison. Both queries come from one agent, so they agree with each other, not with an independent reading. |
+| Golden | What search must find (`expectedEntities`) | Agent writes it; script checks it against the compiled model (`check_findable`, `run_baseline.expected_entity_lint`) | The agent types what the golden query already names. |
+| Golden | Search targets (`searchTargets`) | Agent (the importer); or a script copies one blind run's searches (`targets_from_run.py`) | How a question splits into searches is judgement. The copy is a replay fixture only. |
+| Golden | Re-derive values, find drift, check rubric numbers and names | Script (`verify_goldens.py`) | Row and text checks. |
+| Golden | Check a figure quoted in a prose golden | Agent, when asked (`eval.py verify --verify-figures`, the figure model) | The figure carries no query, so something must read the prose. |
+| Golden | Can the model express the answer (coverage) | Agent (`check_coverage.py`) | Judgement over the model text. |
+| Golden | Repair a doubted golden | Agent (the repair agent); script checks the derivations agree (`R repair`) | Judgement, then a row comparison. |
+| Pin | Pins, readiness, staleness, hashes | Script (`pin.py`, `pin_rules`) | Facts. |
+| Measure | Answer each question | Agent (the blind answerer, `run_baseline.py`) | It is what is under test. |
+| Measure | Voids, contamination, re-running the final query, retries, timing | Script (`measure_rules`, `check_contamination.py`, `measure_replay.py`) | Facts about the attempt. |
+| Score | A golden of a few plain numbers | Script (`run_baseline.code_score`): it can only pass; a miss goes to the judge | Number comparison. |
+| Score | Every other answer | Agent (the judge, with votes) | Judgement. |
+| Score | Turn a judge's fail into "judges not sure" when its reason reads as agreement | Script, by six fixed phrases (`run_baseline` `contradicts`) | A judgement made by pattern. |
+| Score | Pass, fail or neither; pass rate; what search delivered; the mustNotUse veto; replay rows; simulation | Script (`score_rules`, `check_must_not_use.py`, `score_replay`, `score_simulation`) | Rules over stored verdicts and rows. |
+| Score | Check the judge | Script runs the fixtures and re-judging (`check_judge.py`); the judge is an agent | |
+| Diagnose | Why one answer failed | Agent per failure (`diagnose.py`); script checks its codes and owner (`diagnose_rules`) | Judgement. |
+| Diagnose | Group failures by cause | Agent (the cluster agent); script checks each failure is in one group (`diagnose_rules.check_groups`). `cluster_failures.py` also groups by rule, when run by hand. | Judgement. |
+| Diagnose | Search-check and latency findings | Script (`diagnose_search.py`, `perf_findings.py`) | Causes read off stored data. |
+| Diagnose | Why an answer flipped between two runs | Script for "the run failed" (`diagnose_rules.failed_run`); agent for the rest (`flip_triage.py`) | Which reading an answer took is judgement; a failed run is a fact. |
+| Propose | Edit the model or a package skill for quality | Agent (the conductor, or `eval.py improve`); script checks the candidate (`propose_rules.check_candidate`) | An edit is judgement. |
+| Propose | Choose which stored tables to try | Script (`simulate.py`) | A forecast from timings and sizes. |
+| Propose | Write the stored-table annotation into the model | Agent, which then loads the package without building (`eval.py simulate --candidate`) and fixes what it names; `R candidate --option` checks only that the option exists | An edit to model code. |
+| Compare | Pair, pool, set aside, stable pass, regression | Script (`compare.py`, `compare_rules`) | Rules. |
+| Decide | Keep, drop or undecided | Script (`keep_answer.py`, `decide_rules`) | Rules. |
+| Decide | The written reason the keep rule sometimes asks for | Agent or person (`R decide --explain`); script checks only its length | A judgement on a trade. |
+| The loop | Which finding to act on next | Agent (the conductor) | Judgement. |
+| The loop | When to stop | Script (`loop_rules`, the budget in `optimize.py`); the conductor may also stop | Rules. |
+| The report | Tables, case matrix, recall numbers, history app | Script (`eval.py package`, `eval.py history`) | Computed. |
+| The report | The written summary and "What to do next" | Agent (skill:eval-report) | Writing; the next-step table is a fixed list the writer applies by hand. |
+
 ## The search check, the first instrument
 
 Measure sends one `get_context` per item, as `retrieval_replay.py` does: the
@@ -191,15 +233,10 @@ settings (`box.py loop --max-candidates --dropped-in-a-row --gain-points
 --gain-items`). `box.py report` prints what the loop tried and the Findings
 still open, and `--json` writes the same as `recommendations.json`.
 
-No box row is a quality or latency number. The history model's quality and
-latency pages read only R's measurements (an empty instrument). The boxes'
-answer run reads a run R already recorded, so counting it would count the
-run twice; the boxes' replay keeps its times in `verdict`, not `timing`.
-A box measurement's tool calls and searches, and a box candidate's edit, are
-left out of the pages too, and a box candidate is a candidate there only
-once it has a full measurement of R's. The boxes' own sources are
-`search_scorecards`, `search_comparisons`, `findings`, `search_needs`,
-`verdicts`, `scorers`, `agreements`, `agreement_items` and `subject_fields`.
+Box rows are not quality or latency numbers: the history pages read only R's measurements, and a box
+candidate shows there only once R has measured it. The boxes' own sources are `search_scorecards`,
+`search_comparisons`, `findings`, `search_needs`, `verdicts`, `scorers`, `agreements`, `agreement_items`
+and `subject_fields`.
 
 ## The answer run, the quality loop's full instrument
 
@@ -231,13 +268,10 @@ side of one subject. Each item carries, per side, how many tries were judged,
 how many passed, how many scorecards held it, and whether any doubted its
 golden. The search check still uses `compare.compare`, unchanged.
 
-The keep rule is accept.py's, unchanged: its body moved to
-`boxes/keep_answer.py`, and accept.py and Decide both call it.
-`decide.answer_rule()` lists one condition per rule it checks, then two more:
-a doubted golden must not decide it, and a trigger (much movement, a working
-question lost, a critical question lost) needs a written reason
-(`--explanation`) before it is kept. Pass `--final` when no more reruns are
-allowed.
+The keep rule is accept.py's (`boxes/keep_answer.py`, called by both). It is stated in
+`reference/keep-rule.md`. `decide.answer_rule()` adds two conditions: a doubted golden must not decide it,
+and when the rule asks for a written reason, Decide is undecided until `--explanation` gives one. Pass
+`--final` when no more reruns are allowed.
 
 ```
 python3 box.py measure --instrument answer --record <dir> --workload <id> --subject <id> --run <run>
@@ -246,11 +280,8 @@ python3 box.py compare --record <dir> --base <sc> --base <sc> ... --candidate <s
 python3 box.py decide  --record <dir> --comparison <id> --candidate <id> [--final] [--explanation "..."]
 ```
 
-Where it differs from `accept.py`: a trigger makes Decide undecided until a
-reason is written, where accept says kept and `R decide` refuses to record it;
-and the Decision's lost items include held-out ones, where accept's
-`lost` counts working questions only. `boxes/referee_answer_test.py` runs both
-paths over one fixture and names each difference.
+Decide's lost items include held-out ones, where accept's `lost` counts working questions only.
+`boxes/referee_answer_test.py` runs both paths over one fixture and names each difference.
 
 ## The replay and the simulation, the latency instruments
 
@@ -277,27 +308,19 @@ the golden's). A verdict's score is minus its median time in ms, for a query
 whose answer held and whose time is its own. The total `weighted_ms` is the
 replay's own (`query_replay.summarize`).
 
-The keep rule is `decide.replay_rule(band, min_delta_ms)`, today's
-`confirm_outcome`: read in order, the first condition that fails decides.
-Nothing compared refuses; a changed, failed, missing or unverifiable answer
-refuses; moved data makes it undecided; a query slower by more than the band
-and the floor refuses. A comparison with no golden read is undecided. The band
-and floor come from `decide --latency-band` and `--min-delta-ms`.
+The keep rule is `decide.replay_rule(band, min_delta_ms)`. It is stated, with the band and the floor, in
+`reference/latency-concepts.md` "The keep rule". `decide --latency-band` and `--min-delta-ms` set them.
 
 **The simulation, the quick instrument.** It builds nothing and runs no query,
 so it has no Measure of its own: Score (`boxes/score_simulation.py`) reads the
 base replay's Measurement and asks `simulate.score` what a Candidate's stored
 tables would do. A Candidate is a simulate option (`candidate --options
-<options.json> --option <name>`), its tables in `tables`; one stored before
-that field kept them as JSON in `diff`, and still reads. With no candidate,
+<options.json> --option <name>`), its tables in `tables`; With no candidate,
 the same forecast with no table is the baseline. Statuses: `stored`, `live`,
 `fails`, and `undecided` for a query the base replay did not time. The score
-is minus the predicted time. The keep rule (`decide.simulation_rule(band,
-min_delta_ms)`): the aimed queries would be stored, none of them is
-predicted slower than it runs today by more than the band and the floor (a
-rollup read can be slower than a quick live query), and the builds and cost
-fit the set's `[performance]` budget. `decide --latency-band` and
-`--min-delta-ms` set the band and floor, as for the replay.
+is minus the predicted time. The keep rule is `decide.simulation_rule(band, min_delta_ms)`: the aimed queries would be stored, none is
+predicted slower than today beyond the band and floor, and the builds and cost fit the set's
+`[performance]` budget. `decide --latency-band` and `--min-delta-ms` set the band and floor.
 
 ```
 python3 box.py pin       --queries <workload.jsonl> --record <dir> --publisher <url> --environment <env> --package <pkg>
@@ -466,25 +489,12 @@ nothing else. It takes:
    reaches the model. Leave its rows out of the quality and latency pages
    until it replaces R's rows for its loop.
 
-## What is built, and what is still the old code
+## What is not built yet
 
-Built: the values, the record, Pin (with the model's fields, the item and
-golden hashes, and what it takes to serve a Subject again), all four
-instruments' Measure and Score with their Scorers (the simulation has no
-Measure of its own), finishing a Measurement, the search check's Diagnose,
-Compare (pairs, pooled tries, and set-aside items), Decide with a rule per
-instrument, Agreement, Redo, the search loop's accounting and report, and
-`box.py`. Propose is a stub that records a diff a person made, or a simulate
-option.
-
-Still the old code:
-
-- **The answerer and the judge are not lifted.** The answer run's Measure
-  reads a run `run_baseline.py` already finished, and its Score reads the
-  judge replies that run saved. Starting the agent, its server checks, its
-  recovery of voided cases and its cost cap all stay in `run_baseline.py`.
-- Every `R` and `eval.py` command, which do not use the boxes.
-- `accept.py` calls its keep rule from the boxes, `query_replay.py` imports
-  its timing and its answer check from the replay's boxes, and `simulate.py`
-  is called by the simulation's Score; each prints what it printed before.
+- Propose is a stub: it records a diff a person or agent made, or a simulate option.
+- The answer run's Measure reads a run `run_baseline.py` finished, and its Score reads the judge replies that
+  run saved. Starting the answerer and the judge, the server checks, recovering voided cases and the cost cap
+  stay in `run_baseline.py`.
+- `R` and `eval.py` commands do not use the boxes. `accept.py`, `query_replay.py` and `simulate.py` call the
+  boxes' code for their keep rule, timing, answer check and forecast.
 - Diagnose exists for the search check only.
