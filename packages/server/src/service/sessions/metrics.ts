@@ -114,7 +114,7 @@ const gauges = lazyInstrument(() => {
    });
    const inUse = meter.createObservableGauge("publisher_db_sessions_in_use", {
       description:
-         "Sessions of a database lent out now. Labels: connection, lane.",
+         "Sessions of a database taken now: lent to a statement, logging in for one, or reserved by a DuckDB attach. Labels: connection, lane.",
    });
    const waiting = meter.createObservableGauge(
       "publisher_db_sessions_waiting",

@@ -824,7 +824,10 @@ catalog's database), and each admin catalog read running at once (one session ea
   as a timed-out build does), and a
   connection's own `statementTimeoutMilliseconds` when lower; `lock_timeout` 5 s and read-only on
   the catalog-read lane only; `idle_in_transaction_session_timeout` 60 s on every lane; and an
-  `application_name` naming its lane and path.
+  `application_name` naming its lane and path. A session behind a transaction-mode pooler, or a
+  connection test's, is lent none of these: its catalog reads run in a read-only transaction of
+  their own with the catalog lane's statement and lock timeouts set for it, and its queries and
+  builds get only the connection's own setup.
 
 `GET /api/v0/status` reports each physical database under `databases`, one entry per database
 (the cap is per database), its `connections` listing every environment and connection that reaches

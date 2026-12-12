@@ -24,7 +24,7 @@ export const sessions = [
       type: integer({ min: 1 }),
       default: DEFAULT_SESSIONS_PER_DATABASE,
       description: "Most sessions this server opens on one database.",
-      notes: "The most sessions this server holds open on one database (host, port and database name; behind an SSH tunnel, the database at the far end), across every connection, environment, lane and path that reaches it: queries, schema and catalog reads, connection tests, builds, a DuckDB connection's attached Postgres database (one session each) and a build's or an extract's DuckDB attach (one session each). Not counted yet: a DuckLake catalog's in Postgres (at most 2 each), the admin API's catalog lock, and each admin catalog read running at once (one each); budget them beside it. A connection's `sessionLimit` lowers it for its database, and the lowest among the connections that share a database wins. When every session is busy a caller waits up to `sessions.waitMs` in a queue, then fails with HTTP 503 `CONNECTION_POOL_EXHAUSTED`. Size it with [the sizing rule](connections.md#sizing-the-session-budget): this cap times the servers that reach the database, plus headroom, under the database's `max_connections`. Replaces `postgres.poolMax`, which was per connection and is read as this setting, deprecated.",
+      notes: "The most sessions this server holds open on one database (host, port and database name; behind an SSH tunnel, the database at the far end), across every connection, environment, lane and path that reaches it: queries, schema and catalog reads, connection tests, builds, a DuckDB connection's attached Postgres database (one session each) and a build's or an extract's DuckDB attach (one session each). Not counted yet: a DuckLake catalog's in Postgres (at most 2 each when DuckDB takes that cap, else DuckDB's own pool, logged), the admin API's catalog lock, and each admin catalog read running at once (one each); budget them beside it. A connection's `sessionLimit` lowers it for its database, and the lowest among the connections that share a database wins. When every session is busy a caller waits up to `sessions.waitMs` in a queue, then fails with HTTP 503 `CONNECTION_POOL_EXHAUSTED`. Size it with [the sizing rule](connections.md#sizing-the-session-budget): this cap times the servers that reach the database, plus headroom, under the database's `max_connections`. Replaces `postgres.poolMax`, which was per connection and is read as this setting, deprecated.",
       aliases: {
          env: ["PUBLISHER_POSTGRES_POOL_MAX"],
          flags: ["--postgres-pool-max"],
@@ -77,7 +77,7 @@ export const sessions = [
       type: number({ above: 0 }),
       default: 5,
       description: "New sessions a second per database.",
-      notes: 'The rate of the token bucket every login to one database goes through. A caller that finds no idle session and no token waits in the queue. A login that fails still spends its token, so a database that refuses logins is not asked faster than this. A connection with `pooler: "transaction"` logs in to its pooler once per statement and skips the bucket; the cap and the breaker still apply to it. A connection test\'s fresh login takes a token like any other. The sessions a DuckDB attach opens itself are counted against the cap, not the bucket.',
+      notes: 'The rate of the token bucket every login to one database goes through. A caller that finds no idle session and no token waits in the queue. A login that fails still spends its token, so a database that refuses logins is not asked faster than this. A connection with `pooler: "transaction"` logs in to its pooler once per statement and skips the bucket; the cap and the breaker still apply to it. A connection test\'s fresh login takes a token like any other, unless it is behind a transaction-mode pooler, where it logs in to the pooler as its statements do. The sessions a DuckDB attach opens itself are counted against the cap, not the bucket.',
    }),
    setting({
       key: "sessions.loginBurst",
@@ -90,7 +90,7 @@ export const sessions = [
       key: "sessions.statementsPerDatabase",
       type: integer({ min: 1 }),
       description: "Statements in flight per database.",
-      notes: "The most statements in flight on one database at once. A Postgres session runs one statement at a time, so this binds only when it is set below the session cap. Separately, at most 2 catalog statements (the `metadata` lane) run at once per database, whatever this is.",
+      notes: "The most statements the broker lends a session for in flight on one database at once; the sessions a DuckDB attach opens itself, and a build's statements under its attach's reservation, are not held to it. A Postgres session runs one statement at a time, so this binds only when it is set below the session cap. Separately, at most 2 catalog statements (the `metadata` lane) run at once per database, whatever this is.",
       defaultText: "the database's session cap",
    }),
    setting({

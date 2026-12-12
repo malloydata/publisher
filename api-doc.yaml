@@ -10134,9 +10134,12 @@ components:
             (by default `query.timeoutMs`, so a longer timeout needs an
             operator to raise it). A value over that cap, or not a whole
             number of milliseconds of at least 1, is refused with a 400 that
-            names the cap. The query's statements on the database get 30 s
-            less (under 60 s, half; never under 1 s), so the database cancels
-            them first. Absent, `query.timeoutMs` applies.
+            names the cap (MCP answers `InvalidParams`). It bounds the request
+            on every connection. On a Postgres connection whose sessions are
+            reused (not `pooler: transaction`), the query's statements on the
+            database also get a `statement_timeout` 30 s less (under 60 s,
+            half; never under 1 s), so the database cancels them first.
+            Absent, `query.timeoutMs` applies.
         versionId:
           type: string
           description: >-

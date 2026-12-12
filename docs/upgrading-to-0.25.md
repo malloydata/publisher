@@ -21,7 +21,9 @@ Each row below cites the pull request that made it: #2461.
 
 ## 1. Package authors (models)
 
-Nothing that loads on 0.24.x fails to load on 0.25.0, and no model reports anything differently.
+No Malloy syntax or model semantics change. Some unchanged configurations behave differently at
+load or at query time (a second attached Postgres database at the default cap, the new statement
+timeouts): see [section 3](#3-operators) and [section 4](#4-check-before-you-upgrade).
 
 ## 2. API clients and hosts
 

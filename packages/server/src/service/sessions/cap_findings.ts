@@ -12,6 +12,7 @@
  */
 
 import type { components } from "../../api";
+import { errorCodeOf } from "../../error_code";
 import { logger } from "../../logger";
 import { sessionBroker } from "./instance";
 import { capForLongLivedAttaches, longLivedAttachesAllowed } from "./lanes";
@@ -64,7 +65,13 @@ export function sessionCapFindings(
                   connectionString: pg.connectionString,
                }),
             );
-         } catch {
+         } catch (err) {
+            // The attach itself fails loudly at load; only its forecast is
+            // skipped here.
+            logger.debug("Session cap finding skipped: attach target unread", {
+               connection: connection.name,
+               code: errorCodeOf(err),
+            });
             continue;
          }
          byDatabase.set(key, [
