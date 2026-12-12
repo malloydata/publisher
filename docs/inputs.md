@@ -333,7 +333,9 @@ columns the live table has that its schema did not have when the contract was ca
 `load-input-columns-added` (info), with the columns in `detail.columnsAdded`. It is compared with
 the whole captured schema, not the contract's columns, so a column the table always had and the
 version never read is not one. A declared contract (`virtual('h')::T`) names its columns on
-purpose, so a column outside `T` is never reported. The check reads the catalog, not the data. Its cost is one
+purpose, so a column outside `T` is never reported. In the observe-mode release a load still
+compiles live, so a source that exposes every column may already answer for an added one; publishing
+a new version is what takes it into the contract. The check reads the catalog, not the data. Its cost is one
 schema fetch per distinct bound path, batched per connection (what a `table()` compile costs today,
 and the compile itself now fetches nothing), plus one small compile per load with declared
 contracts. On Snowflake each check is a `DESCRIBE` of the bound path, plus a sampling query where

@@ -257,6 +257,15 @@ describe("a column the table gained after publish", () => {
    it("is not a column whose name only changed case", () => {
       expect(checkInferred(input, live("ID", "Memo"), ["s"])).toEqual([]);
    });
+
+   it("is a column that differs only in case from one still there", () => {
+      expect(
+         checkInferred(input, live("id", "Id", "memo"), ["s"]).map((f) => [
+            f.code,
+            f.detail?.columnsAdded,
+         ]),
+      ).toEqual([["load-input-columns-added", ["Id"]]]);
+   });
 });
 
 describe("the binding check, enforced", () => {
@@ -575,12 +584,16 @@ describe("case-variant column names", () => {
          ],
          schema: { fields: [field("Id"), field("id")] },
       };
-      // Only `ID` is left: neither `Id` nor `id` may take it.
+      // Only `ID` is left: neither `Id` nor `id` may take it, so it is a
+      // column the table gained.
       expect(
          checkInferred(input, { schema: { fields: [field("ID")] } }, ["s"]).map(
-            (f) => [f.code, f.detail?.tableColumns],
+            (f) => [f.code, f.detail?.tableColumns ?? f.detail?.columnsAdded],
          ),
-      ).toEqual([["load-type-field-missing", ["Id", "id"]]]);
+      ).toEqual([
+         ["load-type-field-missing", ["Id", "id"]],
+         ["load-input-columns-added", ["ID"]],
+      ]);
    });
 });
 

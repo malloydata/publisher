@@ -376,24 +376,45 @@ export function checkInferred(
  * The live columns the table had no column for when the contract was
  * captured: compared with the whole captured schema, not the contract's
  * columns, which hold only what the version depends on, so a column the
- * table always had and the version never read is not one. A column whose
- * name only changed case is the same column, as the per-column check
- * matches it.
+ * table always had and the version never read is not one. Matched as the
+ * per-column check matches: a live column whose exact name was captured is
+ * that column; otherwise it is a captured column only when that column has
+ * no exact live match and its name, case aside, is the only one of its
+ * kind among them (a case-only rename). So beside a captured `id`, a live
+ * `Id` is added.
  */
 function columnsAdded(
    input: InputContract,
    liveColumns: readonly ContractColumn[],
 ): string[] {
    if (input.schema === undefined) return [];
-   const captured = new Set(
-      fieldsOf(input.schema)
-         .map((f) => f.name)
-         .filter((n): n is string => typeof n === "string")
-         .map((n) => n.toLowerCase()),
+   const captured = fieldsOf(input.schema)
+      .map((f) => f.name)
+      .filter((n): n is string => typeof n === "string");
+   const liveNames = new Set(liveColumns.map((c) => c.name));
+   const capturedNames = new Set(captured);
+   const fold = (names: Iterable<string>): Map<string, number> => {
+      const counts = new Map<string, number>();
+      for (const n of names) {
+         const k = n.toLowerCase();
+         counts.set(k, (counts.get(k) ?? 0) + 1);
+      }
+      return counts;
+   };
+   // Captured columns with no exact live match, and live columns with no
+   // exact captured match, by folded name: a pair is a rename only when
+   // each side has exactly one.
+   const unmatchedCaptured = fold(captured.filter((n) => !liveNames.has(n)));
+   const unmatchedLive = fold(
+      liveColumns.map((c) => c.name).filter((n) => !capturedNames.has(n)),
    );
    return liveColumns
       .map((c) => c.name)
-      .filter((n) => !captured.has(n.toLowerCase()));
+      .filter((n) => {
+         if (capturedNames.has(n)) return false;
+         const k = n.toLowerCase();
+         return !(unmatchedCaptured.get(k) === 1 && unmatchedLive.get(k) === 1);
+      });
 }
 
 /**
