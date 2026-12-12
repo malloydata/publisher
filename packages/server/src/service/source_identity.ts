@@ -39,7 +39,8 @@ export function relativeSourceIDSplits(
    id: string,
 ): { name: string; url: string }[] {
    const out: { name: string; url: string }[] = [];
-   for (let i = id.indexOf("@"); i > 0; i = id.indexOf("@", i + 1)) {
+   // From the second character: a name is never empty, and may start with `@`.
+   for (let i = id.indexOf("@", 1); i > 0; i = id.indexOf("@", i + 1)) {
       out.push({ name: id.slice(0, i), url: id.slice(i + 1) });
    }
    return out;

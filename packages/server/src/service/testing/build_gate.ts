@@ -436,6 +436,9 @@ async function tableColumns(
 ): Promise<Set<string> | "empty"> {
    if (target.signal?.aborted) throw new BuildCancelledError();
    const { rows } = await target.read(`SELECT * FROM ${target.table} LIMIT 1`);
+   // Cancelled during the read: an empty answer would skip every check and
+   // let the build go on.
+   if (target.signal?.aborted) throw new BuildCancelledError();
    if (rows.length === 0) return "empty";
    return new Set(Object.keys(rows[0]).map((k) => k.toLowerCase()));
 }

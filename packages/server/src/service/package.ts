@@ -1,7 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import { testResults } from "./testing/results_store";
+import { testResults, testsConfigSha } from "./testing/results_store";
 import { testWarningMessage, withholdCounts } from "./testing/results";
 import { gateTestsOf, type GateTest } from "./testing/build_gate";
 import type { TestDeclaration } from "./testing/test_note";
@@ -715,6 +715,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
    private malloyConfig: MalloyConfig;
    private testGateMemo?: {
       forModels: Package["models"];
+      testsSha: string;
       value: ReadonlyMap<string, readonly GateTest[]>;
    };
    /**
@@ -2964,18 +2965,22 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
    /**
     * Each source's gated data tests, by source and model file (gateKey):
     * what a build of its table runs before the table serves (the build gate,
-    * D8). Memoized per models map.
+    * D8). Memoized per models map and `publisher.json` `tests` block: an
+    * override edit, which reloads no model, changes the gate too.
     */
    public buildTestGates(): ReadonlyMap<string, readonly GateTest[]> {
       const memo = this.testGateMemo;
-      if (memo?.forModels === this.models) return memo.value;
+      const testsSha = testsConfigSha(this.packagePath);
+      if (memo?.forModels === this.models && memo.testsSha === testsSha) {
+         return memo.value;
+      }
       const written: (readonly TestDeclaration[])[] = [];
       for (const model of this.models.values()) {
          const inventory = model.testInventory();
          if (inventory) written.push(inventory.written);
       }
       const value = gateTestsOf(written, this.packagePath);
-      this.testGateMemo = { forModels: this.models, value };
+      this.testGateMemo = { forModels: this.models, testsSha, value };
       return value;
    }
 

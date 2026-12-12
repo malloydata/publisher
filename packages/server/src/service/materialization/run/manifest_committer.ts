@@ -477,19 +477,15 @@ export class ManifestCommitter {
    }
 
    /**
-    * Seed upstream reuse from the package's BOUND manifest (`manifestLocation`),
-    * so a worker that never built an upstream can still reuse its table. Adds
-    * bound upstreams not already carried and fills gaps in thin references; an
-    * explicit `referenceManifest` field always wins. Sources this build produces
-    * are skipped. Best-effort: a fetch failure is ignored. Mutates `carried`.
+    * The package's bound manifest (`manifestLocation`) as entries by
+    * address, or undefined when it has none or the fetch fails: what a
+    * host distributed, which serves now.
     */
-   async seedFromBoundManifest(
-      carried: Record<string, ManifestEntry>,
-      pkg: { getPackageMetadata(): { manifestLocation?: string | null } },
-      instructions: BuildInstruction[],
-   ): Promise<void> {
+   async boundManifestEntries(pkg: {
+      getPackageMetadata(): { manifestLocation?: string | null };
+   }): Promise<Record<string, ManifestEntry> | undefined> {
       const manifestLocation = pkg.getPackageMetadata().manifestLocation;
-      if (!manifestLocation) return;
+      if (!manifestLocation) return undefined;
       let fetched;
       try {
          fetched = await fetchManifestEntries(manifestLocation);
@@ -501,7 +497,7 @@ export class ManifestCommitter {
                code: errorCodeOf(err),
             },
          );
-         return;
+         return undefined;
       }
       // Storage entries carry their full shape; database ones are rebuilt from
       // the tableName manifest.
@@ -523,6 +519,23 @@ export class ManifestCommitter {
             };
          }
       }
+      return bound;
+   }
+
+   /**
+    * Seed upstream reuse from the package's BOUND manifest (`manifestLocation`),
+    * so a worker that never built an upstream can still reuse its table. Adds
+    * bound upstreams not already carried and fills gaps in thin references; an
+    * explicit `referenceManifest` field always wins. Sources this build produces
+    * are skipped. Best-effort: a fetch failure is ignored. Mutates `carried`.
+    */
+   async seedFromBoundManifest(
+      carried: Record<string, ManifestEntry>,
+      pkg: { getPackageMetadata(): { manifestLocation?: string | null } },
+      instructions: BuildInstruction[],
+   ): Promise<void> {
+      const bound = await this.boundManifestEntries(pkg);
+      if (!bound) return;
       const building = new Set(instructions.map((i) => i.sourceEntityId));
       for (const [eid, entry] of Object.entries(bound)) {
          if (building.has(eid)) continue;

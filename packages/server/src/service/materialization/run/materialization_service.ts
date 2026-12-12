@@ -1463,21 +1463,27 @@ export class MaterializationService {
          );
 
          // A refused rebuild's previous table is carried before the
-         // extracts build, so an extract over it reads that table.
-         const built = await this.withExtractBuilds(
+         // extracts build, so an extract over it reads that table; an
+         // extract the gate refused is carried once the extracts are in.
+         const built = await this.withGateRefusalsCarried(
             run,
             target,
             derived,
-            await this.withGateRefusalsCarried(
+            await this.withExtractBuilds(
                run,
                target,
                derived,
-               await this.runInstructedBuild(
+               await this.withGateRefusalsCarried(
                   run,
                   target,
                   derived,
-                  incremental,
-                  state,
+                  await this.runInstructedBuild(
+                     run,
+                     target,
+                     derived,
+                     incremental,
+                     state,
+                  ),
                ),
             ),
          );
@@ -2225,8 +2231,10 @@ export class MaterializationService {
       const gates = target.pkg.buildTestGates?.();
       if (!gates || gates.size === 0) return entries;
       // What this run wrote: every entry it neither carried nor left
-      // untouched, each by its source in the package's plans.
-      const sourceIDOf = new Map<string, string>([
+      // untouched, by every source on its address in the package's plans
+      // (sources of one SQL share a table, and its gate is all of theirs).
+      const sourceIDsOf = new Map<string, string[]>();
+      for (const [address, sourceID] of [
          ...Object.entries(target.pkg.getBuildPlan()?.sources ?? {}).map(
             ([sourceID, s]): [string, string] => [s.sourceEntityId, sourceID],
          ),
@@ -2234,14 +2242,20 @@ export class MaterializationService {
             e.planned.sourceEntityId,
             e.planned.sourceID,
          ]),
-      ]);
+      ]) {
+         const list = sourceIDsOf.get(address);
+         if (list) list.push(sourceID);
+         else sourceIDsOf.set(address, [sourceID]);
+      }
       const marked = { ...entries };
       for (const [address, entry] of Object.entries(entries)) {
          if (address in derived.carried || address in (derived.untouched ?? {}))
             continue;
          if (isLegacyFailedEntry(entry)) continue;
-         const sourceID = sourceIDOf.get(address);
-         if (!sourceID || !gateTestsFor(gates, sourceID)?.length) continue;
+         const gated = (sourceIDsOf.get(address) ?? []).some(
+            (sourceID) => (gateTestsFor(gates, sourceID)?.length ?? 0) > 0,
+         );
+         if (!gated) continue;
          marked[address] = { ...entry, testGateSkipped: true };
       }
       return marked;
@@ -2269,7 +2283,8 @@ export class MaterializationService {
       built: InstructedBuildResult,
    ): Promise<InstructedBuildResult> {
       const refused = Object.values(built.failures ?? {}).filter(
-         (f) => f.code === "tests_failed",
+         (f) =>
+            f.code === "tests_failed" && !(f.sourceEntityId in derived.carried),
       );
       if (refused.length === 0) return built;
       const prior = await this.committer.mostRecentEntries(
@@ -2278,10 +2293,16 @@ export class MaterializationService {
          run.id,
          target.reader,
       );
+      // On a host's run, the manifest the host bound is the previous one
+      // first: this worker may never have built the source itself.
+      const bound = run.orchestrated
+         ? await this.committer.boundManifestEntries(target.pkg)
+         : undefined;
       const entries = { ...built.entries };
       const kept: string[] = [];
       for (const failure of refused) {
-         const previous = prior[failure.sourceEntityId];
+         const previous =
+            bound?.[failure.sourceEntityId] ?? prior[failure.sourceEntityId];
          if (!previous || isLegacyFailedEntry(previous)) continue;
          entries[failure.sourceEntityId] = previous;
          // Carried, as the run's other kept tables are: the commit keeps its
