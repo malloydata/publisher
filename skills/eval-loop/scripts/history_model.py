@@ -95,6 +95,10 @@ views and lays out what they return:
                                     the search loop: the free search check's found share over
                                     time, each candidate it compared and why it was kept or
                                     dropped, and each Finding. No quality number reads them.
+  search_checks -> over_time, by_run; search_items -> current, by_check; search_moves -> of_candidate
+                                    the search check as the app shows it: each check's found
+                                    counts and decision, each question's searches and causes,
+                                    and the questions each change moved
   verdicts                          every box verdict, of all four instruments, joined to its
                                     scorecard. No quality or latency number reads them.
 
@@ -2070,6 +2074,97 @@ SEARCH_COMPARISONS = """select c.comparison_id, c.target, c."at" as compared_at,
       on cs.scorecard_id = c.candidate_scorecard_id
     where c.instrument = 'search'"""
 
+# The search check as the app shows it (the history app's Search page, each
+# change's page, the found-over-time chart). One row per search check a
+# workflow measured: the base's, or a change's, with its found counts, and
+# for a change the counts of the check it was compared with and the search
+# rule's decision. `state` says where the change stands: dropped at the
+# search check (no answer run was paid for it), waiting for its answer check
+# (kept at search, no answer check measured since), or answer_checked. A
+# search decision and an answer decision share a candidate id, so only
+# decisions with instrument `search` are read. `is_current` marks each
+# target's newest check of the model in use: a base, or a change kept at
+# search.
+SEARCH_CHECKS = """with m as (
+      select run_id, workflow_run_id, target, started_at, nullif(candidate_id, '') as candidate_id, measurement_id
+      from ({measurement_stored}) where instrument = 'search'),
+    s as (select * exclude (k) from (select s.*, row_number() over (partition by s.measurement_id order by s."at") as k
+                                     from ({search_scorecards}) s) where k = 1),
+    c as (select * from ({comparison}) where instrument = 'search'),
+    d as (select * exclude (k) from (select d.*, row_number() over (partition by d.comparison_id order by d."at" desc) as k
+                                     from ({decision}) d where d.instrument = 'search') where k = 1),
+    -- an answer check: a full answer measurement (not a search check)
+    paid as (select nullif(candidate_id, '') as candidate_id, coalesce(selection_params, '') as selection_params
+             from ({measurement_stored})
+             where kind = 'quality' and coalesce(instrument, '') in ('', 'answer')
+               and coalesce(measurement_id, '') <> run_id),
+    x as (
+      select m.run_id, m.workflow_run_id, m.target, m.started_at, m.candidate_id, m.candidate_id is null as is_base,
+        s.scorecard_id, s.items, s.ready, s.shaky, s.miss, s.undecided, s.found, s.working_items, s.working_found,
+        s.working_found_share, s.recall_exact,
+        c.comparison_id, c.base_scorecard_id, c.gained as items_gained, c.lost as items_lost,
+        b.working_found as base_working_found, b.working_items as base_working_items, b.ready as base_ready,
+        b.shaky as base_shaky, b.miss as base_miss, b.undecided as base_undecided,
+        b.working_found_share as base_working_found_share,
+        d.decision_id, d."at" as decided_at, d.result, d.reason as reason_code, d.explanation, d.failed_rules,
+        d.regressions as items_lost_list,
+        -- a change's answer runs come after its search check: its own, or the confirm check that names it
+        exists (select 1 from paid p
+                where p.candidate_id = m.candidate_id or p.selection_params like ('%"' || m.candidate_id || '"%'))
+          as answer_checked
+      from m
+      left join s on s.measurement_id = m.measurement_id
+      left join c on c.candidate_scorecard_id = s.scorecard_id and c.workflow_run_id = m.workflow_run_id
+      left join d on d.comparison_id = c.comparison_id
+      left join ({search_scorecards}) b on b.scorecard_id = c.base_scorecard_id)
+    select x.*, {reason_words} as reason_words,
+      (case when x.is_base then 'base' when x.result = 'dropped' then 'dropped'
+            when x.result = 'kept' and x.answer_checked then 'answer_checked'
+            when x.result = 'kept' then 'waiting' else 'undecided' end) as state,
+      coalesce(x.is_base or x.result = 'kept', false)
+        and row_number() over (partition by x.target, coalesce(x.is_base or x.result = 'kept', false)
+                               order by x.started_at desc, x.run_id desc) = 1 as is_current
+    from x"""
+# Each question at each search check: its status, the searches that were
+# sent for it, the first three fields that came back, and for a question not
+# found the causes and owners Diagnose stored (findings).
+SEARCH_ITEMS = """with k as (select run_id, workflow_run_id, target, started_at, candidate_id, is_base, scorecard_id, is_current
+               from ({search_checks})),
+    v as (select scorecard_id, qid, status from ({verdict}) where instrument = 'search'),
+    i as (select * from ({measurement_item}) where run_id in (select run_id from k)),
+    sent as (select i.run_id, i.qid,
+        string_agg(coalesce(json_extract_string(t.t, '$.target_type'), '?')
+                   || coalesce(': ' || json_extract_string(t.t, '$.search_text'), ''), '; ' order by t.n) as searches,
+        count(*) as searches_sent
+      from i, (select unnest(json_extract(i.request_json, '$.search_targets[*]')) as t,
+                      generate_subscripts(json_extract(i.request_json, '$.search_targets[*]'), 1) as n) t
+      group by all),
+    -- the first three fields that came back, in rank order (a source card is not a field)
+    ids as (select i.run_id, i.qid, e.id, e.n
+      from i, (select unnest(json_extract_string(i.event_json, '$.rankedSummary.entityIds[*]')) as id,
+                      generate_subscripts(json_extract(i.event_json, '$.rankedSummary.entityIds[*]'), 1) as n) e
+      where e.id not like 'source:%'),
+    hits as (select run_id, qid, string_agg(id, ', ' order by n) as first_hits
+      from (select *, row_number() over (partition by run_id, qid order by n) as r from ids) where r <= 3
+      group by all),
+    f as (select f.scorecard_id, trim(u.qid) as qid, string_agg(distinct f.cause, '; ' order by f.cause) as causes,
+                 string_agg(distinct f.owner, ',' order by f.owner) as owners
+          from ({finding}) f, unnest(string_split(f.qids, ',')) as u(qid)
+          where f.instrument = 'search' group by all)
+    select k.run_id || '|' || v.qid as "key", k.*, v.qid, v.status, v.status in ('ready', 'shaky') as found,
+      s.searches, coalesce(s.searches_sent, 0) as searches_sent, h.first_hits, nullif(e.error, '') as error,
+      f.causes, f.owners
+    from k join v using (scorecard_id)
+    left join sent s on s.run_id = k.run_id and s.qid = v.qid
+    left join hits h on h.run_id = k.run_id and h.qid = v.qid
+    left join i e on e.run_id = k.run_id and e.qid = v.qid
+    left join f on f.scorecard_id = k.scorecard_id and f.qid = v.qid"""
+# Each question a change's search check compared, before and with it.
+SEARCH_MOVES = """select k.candidate_id, k.workflow_run_id, k.run_id, i.comparison_id || '|' || i.qid as "key", i.qid,
+      i.base_status, i.candidate_status, i.moved, i.seq
+    from ({comparison_item}) i join (select * from ({search_checks}) where comparison_id is not null) k
+      on k.comparison_id = i.comparison_id"""
+
 MALLOY = """
 // The eval set. Only modelers can read this package: `goldens` holds every
 // golden, and pull_set.py reads it to build a run's set. No column here
@@ -3377,6 +3472,64 @@ source: findings is {db}.sql(\"\"\"{finding}\"\"\") extend {{
   }}
 }}
 
+#(doc) Each search check a workflow measured, the base's or a change's: how many working questions search found, and for a change the check it was compared with and the search rule's decision.
+source: search_checks is {db}.sql(\"\"\"{search_checks}\"\"\") extend {{
+  primary_key: run_id
+  #(doc) Changes dropped at the search check with no answer check after them: the answer checks not paid for.
+  measure: dropped_free is count() {{ where: state = 'dropped' and not answer_checked }}
+  #(doc) Changes the search check measured.
+  measure: changes_checked is count(candidate_id)
+  #(doc) Changes kept at the search check that no answer check has measured yet.
+  measure: waiting is count() {{ where: state = 'waiting' }}
+  #(doc) Every search check, oldest first: the points of the found-over-time chart.
+  view: over_time is {{
+    select: run_id, workflow_run_id, started_at, candidate_id, is_base, state, is_current, scorecard_id,
+      items, ready, shaky, miss, undecided, found, working_items, working_found, working_found_share, recall_exact,
+      base_scorecard_id, base_working_found, base_working_items, base_ready, base_shaky, base_miss, base_undecided,
+      items_gained, items_lost, items_lost_list, result, reason_code, reason_words, explanation, failed_rules,
+      decided_at, answer_checked
+    order_by: started_at, run_id
+    limit: 5000
+  }}
+  #(doc) Per workflow run: changes checked, dropped for free, and waiting for their answer check.
+  view: by_run is {{
+    group_by: workflow_run_id
+    aggregate: changes_checked, dropped_free, waiting, checks is count()
+    limit: 5000
+  }}
+}}
+
+#(doc) Each question at each search check: found, shaky or missed, the searches sent, what came back first, and for one not found the causes and owners Diagnose named.
+source: search_items is {db}.sql(\"\"\"{search_items}\"\"\") extend {{
+  primary_key: `key`
+  #(doc) Each question at the newest search check of the model in use, missed first.
+  view: current is {{
+    where: is_current
+    select: `key`, qid, status, found, searches, searches_sent, first_hits, error, causes, owners, run_id,
+      workflow_run_id, started_at, candidate_id
+    order_by: found, status, qid
+    limit: 5000
+  }}
+  #(doc) Each question at every search check, for one question's history (filter by qid).
+  view: by_check is {{
+    select: `key`, qid, status, found, searches, first_hits, causes, owners, run_id, workflow_run_id, started_at,
+      candidate_id, is_base
+    order_by: started_at, run_id
+    limit: 5000
+  }}
+}}
+
+#(doc) Each question a change's search check compared, with its status before and with the change, and whether it was gained, lost or the same.
+source: search_moves is {db}.sql(\"\"\"{search_moves}\"\"\") extend {{
+  primary_key: `key`
+  #(doc) One change's questions (filter by candidate_id): those that moved first.
+  view: of_candidate is {{
+    select: qid, base_status, candidate_status, moved, run_id, seq
+    order_by: moved, seq
+    limit: 5000
+  }}
+}}
+
 // Each need of a search Scorecard, delivered or not (search_rows.py's rules).
 source: search_needs is {db}.sql(\"\"\"{search_need}\"\"\") extend {{
   primary_key: `key`
@@ -3779,6 +3932,10 @@ def sources(batches: dict[str, list[str]], target: str | None = None) -> dict[st
     part("search_scorecards", SEARCH_SCORECARDS, "scorecard verdict workload_item subject",
          held_out=", ".join(f"'{x}'" for x in HELD_OUT_SPLITS))
     part("search_comparisons", SEARCH_COMPARISONS, "comparison decision candidate_stored search_scorecards")
+    part("search_checks", SEARCH_CHECKS, "measurement_stored search_scorecards comparison decision",
+         reason_words=label("x.reason_code", REASON_WORDS))
+    part("search_items", SEARCH_ITEMS, "search_checks verdict measurement_item finding")
+    part("search_moves", SEARCH_MOVES, "comparison_item search_checks")
     part("prices", PRICES, "price_card workflow timing option", list_prices=", ".join(
         (f"'{v}'" if isinstance(v, str) else f"{v!r}::double") + f' as "{k}"'
         for k, v in costmodel.LIST_PRICES.items()))
