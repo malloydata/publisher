@@ -18,21 +18,22 @@ Rules, each defined here once:
   readers take the highest revision per key, then the row written later
   (`at`). A `case` or `golden` row carries `content_sha` (record.py), so a
   review settles the content it saw (`golden_sha`), not only a number.
-- A case's split is chosen once and never moves: a later revision keeps the
-  split of the first.
+- A case's split is chosen once, and may move only one way: from holdout or
+  test to working (`dev`), as a later revision (collect_rules.settled_split).
+  A later revision that moves it any other way keeps the split it had.
 - Only cases whose state is `selected` are measured. A `retired` case is
   kept and not measured. `record.py review` is the only writer of a change
   of state, as a new case revision.
-- A golden is stored `verified`, `provisional`, `needs_review` or `repaired`
-  (GOLDEN_STATUSES). A run scores it by its effective status
-  (`effective_status`): `verified`; or `needs_review` with an `accept` review
-  of that same revision, which reads as `verified`. `needs_review` with no
-  review is not scored; a `reject` reads as `invalid`, which is not scored
-  either. `invalid` is never stored: the stored row keeps `needs_review`.
-  `repaired` is a key an agent fixed during a run (`record.py repair`): it is
-  scored at once, and a review settles it the same way, `accept` to
-  `verified` and `reject` to `invalid`. `record.py review` is the only writer
-  of a review.
+- A golden carries one of key_rules.STATUSES, the one list the files, the
+  importer and storage share (GOLDEN_STATUSES is that list). A run scores it
+  by its effective status (`effective_status`) when key_rules.scorable says
+  so: `verified` or `repaired`. `needs_review` with an `accept` review of
+  that same revision reads as `verified`; a `reject` reads as `invalid`, and
+  the stored row keeps `needs_review`. A `needs_review` key records why in
+  `needsReviewBecause` (key_rules.NEEDS_REVIEW_BECAUSE). `repaired` is a key
+  an agent fixed during a run (`record.py repair`): it is scored at once, and
+  a review settles it the same way. `record.py review` is the only writer of
+  a review.
 
 - The keys of the holdout and test questions are not in the working copy.
   `write_set` moves them to `<set>/held-out/` (ledger.seal_set), and
@@ -68,7 +69,13 @@ CASE_SKIP = {"golden", "goldenRevision", "caseRevision", "goldenSha", "caseSha"}
 # golden's own queries. The rest (truthRows, verifyRows) is `record_json`.
 RECORD_SKIP = {"qid", "truthQuery", "verifyQuery", "agreement", "derivedAt", "truthPackage"}
 CASE_STATES = ("selected", "retired")
-GOLDEN_STATUSES = ("verified", "provisional", "needs_review", "repaired")
+# The key statuses and the split rule are Key's and Collect's
+# (eval-loop's boxes/key_rules.py and boxes/collect_rules.py).
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+from boxes import key_rules  # noqa: E402
+from boxes.collect_rules import settled_split  # noqa: E402
+
+GOLDEN_STATUSES = key_rules.STATUSES
 # The stored statuses a person's review settles. `repaired` is scored before
 # the review (an agent re-derived it, `record.py repair`); `needs_review` is not.
 REVIEWABLE = ("needs_review", "repaired")
@@ -127,7 +134,10 @@ def case_row(c: dict, target: str, wf: str, at: str, state: str | None = None) -
 
 
 def golden_row(c: dict, record: dict | None, target: str, wf: str, at: str,
-               status: str | None = None) -> dict | None:
+               status: str | None = None, because: str | None = None) -> dict | None:
+    """The golden's row. `status` overrides the one it carries; `because`,
+    with `needs_review`, is why (key_rules.NEEDS_REVIEW_BECAUSE), kept as
+    `needsReviewBecause` so a reader does not have to work it out."""
     g = c.get("golden")
     if not isinstance(g, dict):
         return None
@@ -136,6 +146,11 @@ def golden_row(c: dict, record: dict | None, target: str, wf: str, at: str,
     rest = {k: v for k, v in g.items() if k not in ("kind", "status", "value", "canonicalQuery", "verification")}
     if ver:
         rest["verification"] = ver
+    if because and (status or g.get("status")) == "needs_review":
+        if because not in key_rules.NEEDS_REVIEW_BECAUSE:
+            raise ValueError(f"Invalid needsReviewBecause on '{c.get('qid')}': expected one of "
+                             f"{', '.join(key_rules.NEEDS_REVIEW_BECAUSE)}, got {because!r}.")
+        rest["needsReviewBecause"] = because
     rec = record or {}
     agreement = rec.get("agreement") or {}
     rows = {k: v for k, v in rec.items() if k not in RECORD_SKIP}
@@ -156,9 +171,10 @@ def golden_row(c: dict, record: dict | None, target: str, wf: str, at: str,
 
 def rows_from_set(set_dir: pathlib.Path, target: str, wf: str, at: str,
                   only: Iterable[str] | None = None, statuses: dict[str, str] | None = None,
-                  meta: bool = True) -> dict[str, list[dict]]:
+                  meta: bool = True, because: dict[str, str] | None = None) -> dict[str, list[dict]]:
     """Rows for every case in the set (or `only` these qids). `statuses` maps
-    a qid to the golden status to store, over the one the case carries."""
+    a qid to the golden status to store, over the one the case carries;
+    `because` a qid stored `needs_review` to why."""
     keep = set(only) if only is not None else None
     out: dict[str, list[dict]] = {"case": [], "golden": [], "set_meta": []}
     for c in read_cases(set_dir):
@@ -167,7 +183,7 @@ def rows_from_set(set_dir: pathlib.Path, target: str, wf: str, at: str,
         out["case"].append(case_row(c, target, wf, at))
         rec_path = ledger.gold_record(set_dir, c["qid"])
         rec = json.loads(rec_path.read_text()) if rec_path.is_file() else None
-        g = golden_row(c, rec, target, wf, at, (statuses or {}).get(c["qid"]))
+        g = golden_row(c, rec, target, wf, at, (statuses or {}).get(c["qid"]), (because or {}).get(c["qid"]))
         if g:
             out["golden"].append(g)
     sj = set_dir / "set.json"
@@ -267,13 +283,16 @@ def latest(rows: Iterable[dict], keys: tuple[str, ...] = ("target", "qid")) -> d
 
 
 def first_split(rows: Iterable[dict]) -> dict[tuple, str]:
-    """The split of each case's lowest revision: a split never moves."""
-    first: dict[tuple, dict] = {}
+    """Each case's split: its lowest revision's, then each later revision's
+    move collect_rules.may_move allows (only from holdout or test to
+    working). Any other move is ignored."""
+    by: dict[tuple, list[dict]] = {}
     for r in rows:
         k = (str(r.get("target") or ""), str(r.get("qid") or ""))
-        if r.get("split") and (k not in first or revision(r) < revision(first[k])):
-            first[k] = r
-    return {k: r["split"] for k, r in first.items()}
+        if r.get("split"):
+            by.setdefault(k, []).append(r)
+    return {k: settled_split(r["split"] for r in sorted(rs, key=lambda r: (revision(r), str(r.get("at") or ""))))
+            for k, rs in by.items()}
 
 
 def effective_status(g: dict, reviews: Iterable[dict]) -> str:

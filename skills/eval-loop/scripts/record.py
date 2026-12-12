@@ -6413,6 +6413,19 @@ def golden_status_to_store(case: dict) -> str | None:
     return "verified" if g.get("status") == "verified" else "needs_review"
 
 
+def needs_review_because(set_dir: pathlib.Path, qid: str) -> str:
+    """Why a new key needs a review (key_rules.NEEDS_REVIEW_BECAUSE):
+    `disagreed` when its derivation record shows the two derivations
+    disagreeing, else `unchecked` (no truth model checked it)."""
+    import ledger
+    f = ledger.gold_record(set_dir, qid)
+    try:
+        agree = (json.loads(f.read_text()).get("agreement") or {}).get("agree") if f.is_file() else None
+    except (OSError, ValueError):
+        agree = None
+    return "disagreed" if agree is False else "unchecked"
+
+
 def store_new_cases(a, st: State, qids: list[str]) -> None:
     """case, golden and case_ask rows for the cases this sample added. The
     goldens go to storage, never to the screen."""
@@ -6421,8 +6434,9 @@ def store_new_cases(a, st: State, qids: list[str]) -> None:
         return
     cases = {c["qid"]: c for c in set_store.read_cases(a.set_dir)}
     statuses = {q: s for q in qids if q in cases for s in (golden_status_to_store(cases[q]),) if s}
+    because = {q: needs_review_because(a.set_dir, q) for q, s in statuses.items() if s == "needs_review"}
     rows = set_store.rows_from_set(a.set_dir, st["target"], st.wf, now(), only=qids, statuses=statuses,
-                                   meta=False)
+                                   meta=False, because=because)
     n = int(st.get("set_rows_n", 0)) + 1
     st["set_rows_n"] = n
     st.save()
@@ -6602,7 +6616,8 @@ def cmd_review(a) -> int:
     wrong += [f"{q} is not a retired question of {a.set_dir}" for q in select if q not in held]
     for q in accept + reject:
         status = ((measured.get(q) or {}).get("golden") or {}).get("status")
-        if q in measured and status not in ("needs_review", "repaired", "invalid"):
+        # A review settles a key that waits for one, or one a review rejected.
+        if q in measured and status not in (*set_store.REVIEWABLE, "invalid"):
             wrong.append(f"{q} is not waiting for a review (its golden is {status or 'missing'})")
     if wrong:
         raise Refused("; ".join(wrong) + ".", "pull the set again (pull_set.py) and name questions it lists; "
@@ -7206,9 +7221,10 @@ def cmd_repair(a) -> int:
         was = (stored_revision(stored_goldens, target, a.qid, old.get("goldenSha"))
                or int(old.get("goldenRevision") or 1))
         rev = next_revision(stored_goldens, target, a.qid, was)
-        golden = {k: v for k, v in new.items() if k not in ("status", "repair")}
+        golden = {k: v for k, v in new.items() if k not in ("status", "repair", "needsReviewBecause")}
         golden.update(status="needs_review" if a.hold else "repaired",
-                      repair={**note, "fromRevision": was, **({"held": True} if a.hold else {})})
+                      repair={**note, "fromRevision": was, **({"held": True} if a.hold else {})},
+                      **({"needsReviewBecause": "held"} if a.hold else {}))
         case.update(golden=golden, goldenRevision=rev)
         rec = record
         if rec is None:

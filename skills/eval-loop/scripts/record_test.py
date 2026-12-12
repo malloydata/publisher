@@ -1570,6 +1570,32 @@ class StepsTest(Base):
         self.assertNotIn("--mcp-url", derive[-1])  # no eval.toml: derive_keys keeps its default
         self.assertNotIn("--truth-url", derive[-1])
 
+    def test_sample_logs_keys_go_on_when_the_set_holds_a_reviewed_or_repaired_key(self):
+        """The importer's check runs for real here. It once knew only the file
+        statuses, so a set pulled from storage holding a needs_review or
+        repaired key stopped `sample-logs keys` with exit 1."""
+        import subprocess
+        fake = self.fake
+
+        def call(words, env_file, capture=False):
+            if len(words) > 1 and str(words[1]).endswith("import_cases.py"):
+                r = subprocess.run([str(w) for w in words], capture_output=True, text=True)
+                self.import_out = r.stdout + r.stderr
+                return r.returncode, r.stdout
+            return fake(words, env_file, capture)
+        record.call = call
+        rows = [{"qid": q, "question": f"How many in {i}?", "split": "dev"} for i, q in enumerate(QIDS)]
+        rows[0]["golden"] = {"kind": "scalar", "value": {"n": 1}, "status": "needs_review"}
+        rows[1]["golden"] = {"kind": "scalar", "value": {"n": 2}, "status": "repaired"}
+        (self.set / "cases.jsonl").write_text("".join(json.dumps(c) + "\n" for c in rows))
+        (self.set / "set.json").write_text(json.dumps({"name": "s", "datasetVersion": "1"}))
+        self.R("begin", "--task", "sample-logs", "--target", TARGET)
+        logs, q = self.tmp / "logs", self.tmp / "q.json"
+        q.write_text("[]")
+        self.R("sample-logs", "pick", "--rows", str(q), "--logs", str(logs), "--until", "2026-12-01")
+        rc, _ = self.R("sample-logs", "keys", "--logs", str(logs))
+        self.assertEqual(rc, 0, self.import_out)
+
     def test_new_keys_are_stored_verified_only_when_promoted(self):
         """A key both derivations agreed on is stored verified; any other
         needs review. The new cases, their goldens and their asks are stored."""
@@ -1586,6 +1612,8 @@ class StepsTest(Base):
         goldens = {r["qid"]: r for r in self.rows("opt_golden__")}
         self.assertEqual({q: g["status"] for q, g in goldens.items()}, {q1: "needs_review", q2: "verified"})
         self.assertEqual(json.loads(goldens[q1]["value_json"]), {"n": 7})
+        # Why it needs a review is stored with it: no truth model checked it.
+        self.assertEqual(json.loads(goldens[q1]["golden_json"])["needsReviewBecause"], "unchecked")
         asks = {r["qid"]: r for r in self.rows("opt_case_ask__")}
         self.assertEqual(set(asks), {q1, q2, q3})
         self.assertEqual(asks[q1]["sample_id"], self.state()["sample_id"])
@@ -3042,6 +3070,7 @@ class RepairTest(Base):
         (g,) = self.rows("opt_golden__")
         self.assertEqual((g["revision"], g["status"]), ("2", "needs_review"))
         self.assertTrue(self.cases()["a"]["golden"]["repair"]["held"])
+        self.assertEqual(json.loads(g["golden_json"])["needsReviewBecause"], "held")
         self.assertIn("already held", self.refused("repair", "--qid", "a", "--hold", "--reason", self.REASON))
         # A hold is not a repair: two more questions can still be repaired.
         g2 = {"kind": "scalar", "value": {"n": 1}, "rubric": "new"}

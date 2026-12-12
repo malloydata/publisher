@@ -684,17 +684,22 @@ def promotion_blocker(case: dict[str, Any], set_dir: pathlib.Path) -> str | None
     - Only `provisional` promotes. `invalid` and `ambiguous` are judgements
       about the QUESTION or the key that a re-derivation cannot answer; they go
       through the golden side door and a person settles them.
-    - The golden must hold a value. A `criteria` or `unanswerable` golden is
-      already verified on arrival and has nothing to re-derive.
+    - The golden must hold a value. A `criteria` or `unanswerable` golden has
+      nothing to re-derive: `verify()` promotes it on its rubric, above the
+      value loop (`verifiedBy: authored_criteria`).
     - The value check must have re-derived it from the TRUTH package this run,
       cleanly. Caller's job; this function is told.
-    - A second, differently shaped derivation must exist. One query agreeing
-      with itself is not agreement, and `verifiedBy: authored_query` is the
-      author's own query, which is why `skill:eval-import` keeps that case
-      provisional even when the number matches.
+    - A second, differently shaped derivation must have been run and agree:
+      gold/<qid>.json holds both derivations' rows (`has_second_derivation`).
+      One query agreeing with itself is not agreement, and `verifiedBy:
+      authored_query` is the author's own query, which is why
+      `skill:eval-import` keeps that case provisional even when the number
+      matches.
+
+    A key with no status reads as provisional (key_rules.status_of).
     """
     g = case.get("golden") or {}
-    status = g.get("status")
+    status = key_rules.status_of(g)
     if status == "verified":
         return "already verified"
     if status != "provisional":
@@ -1537,7 +1542,7 @@ def verify(set_dir: pathlib.Path, publisher: str, environment: str,
     if promote and ledger_validated:
         for c in keyed:
             g = c["golden"]
-            if not needs_value_check(c) or g.get("status") != "provisional":
+            if not needs_value_check(c) or key_rules.status_of(g) != "provisional":
                 continue
             why = promotion_blocker(c, set_dir)
             if why:
