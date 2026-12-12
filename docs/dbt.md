@@ -167,8 +167,8 @@ dbt writes where its project says, with its own materializations, incremental mo
 Each dbt model's relation is an **input** with a contract, as [inputs](inputs.md#2-contracts)
 defines it: the `#(pipeline) dbt=` source is its injection point, and the `#(pipeline) dbt=` provider resolves
 its handle to the relation the run actually wrote (`results[].relation_name` in
-`run_results.json`). Package versions share these relations, as they do today (relayed, to
-confirm with Kyle). The contracts and generated files follow the layout the semantic-interop design sets out (its
+`run_results.json`). Package versions share these relations, as they do today (relayed, to confirm
+with Kyle). The contracts and generated files follow the layout the semantic-interop design sets out (its
 decision 9): the contracts in `contracts/<connection>.malloy`, and the generated semantics in
 `generated/dbt/`.
 
