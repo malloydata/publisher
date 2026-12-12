@@ -366,6 +366,8 @@ class Base(unittest.TestCase):
         DuckDB writes it in CSV: null is empty."""
         parts = {t: [f"read_csv('{f}', all_varchar = true)" for f in sorted(self.out.glob(f"{record.PREFIX}{t}__*.csv"))]
                  for t in record.SCHEMA}
+        if not shutil.which("duckdb"):
+            self.skipTest("no DuckDB CLI")
         body = history_model.sources(parts, TARGET)[part]
         r = subprocess.run(["duckdb", "-csv", "-nullvalue", "", "-c", f"select * from ({body}) x"], capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stderr[:500])

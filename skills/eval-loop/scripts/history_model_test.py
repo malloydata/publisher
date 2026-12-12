@@ -24,6 +24,8 @@ def run_sql(d: pathlib.Path, part: str, select: str, target: str = "t") -> str:
     """`select` (with {x} for the part) over the rows record.py wrote in `d`, as CSV with no header."""
     parts = {t: [f"read_csv('{f}', all_varchar = true)" for f in sorted(d.glob(f"{record.PREFIX}{t}__*.csv"))]
              for t in record.SCHEMA}
+    if not shutil.which("duckdb"):
+        raise unittest.SkipTest("no DuckDB CLI")
     body = history_model.sources(parts, target)[part]
     r = subprocess.run(["duckdb", "-csv", "-noheader", "-c", select.replace("{x}", f"({body})")],
                        capture_output=True, text=True)
@@ -743,6 +745,8 @@ def every_part(d: pathlib.Path) -> dict[str, str]:
     src = history_model.sources(parts, "t")
     sql = "".join(f"select '{n}' as part, md5(coalesce(string_agg(x::varchar, '|' order by x::varchar), ''))"
                   f" from ({b}) x;\n" for n, b in sorted(src.items()))
+    if not shutil.which("duckdb"):
+        raise unittest.SkipTest("no DuckDB CLI")
     r = subprocess.run(["duckdb", "-csv", "-noheader"], input=sql, capture_output=True, text=True)
     if r.returncode:
         raise AssertionError(r.stderr[:1000])
