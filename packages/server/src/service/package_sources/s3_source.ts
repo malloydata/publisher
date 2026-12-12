@@ -12,6 +12,7 @@ import {
 } from "../../path_safety";
 import {
    settledOrThrow,
+   unlessAborted,
    type PackageFetchOptions,
    type PackageSource,
 } from "./types";
@@ -65,7 +66,9 @@ export class S3PackageSource implements PackageSource {
       { environmentName, signal }: PackageFetchOptions,
    ): Promise<void> {
       signal?.throwIfAborted();
-      // Each request is aborted with the load.
+      // Each request is aborted with the load, and the load does not wait
+      // on one that does not stop (resolving credentials ignores the
+      // abortSignal).
       const abort = signal ? { abortSignal: signal } : {};
       const isCompressedFile = s3Path.endsWith(".zip");
       assertSafeEnvironmentPath(absoluteDirPath);
@@ -85,7 +88,10 @@ export class S3PackageSource implements PackageSource {
                Bucket: bucketName,
                Key: prefix,
             });
-            const item = await s3Client.send(command, abort);
+            const item = await unlessAborted(
+               s3Client.send(command, abort),
+               signal,
+            );
             if (!item.Body) {
                throw new EnvironmentNotFoundError(
                   `Environment ${environmentName} not found in ${s3Path}`,
@@ -97,12 +103,15 @@ export class S3PackageSource implements PackageSource {
          return;
       }
 
-      const objects = await s3Client.listObjectsV2(
-         {
-            Bucket: bucketName,
-            Prefix: prefix,
-         },
-         abort,
+      const objects = await unlessAborted(
+         s3Client.listObjectsV2(
+            {
+               Bucket: bucketName,
+               Prefix: prefix,
+            },
+            abort,
+         ),
+         signal,
       );
       await fs.promises.rm(absoluteDirPath, { recursive: true, force: true });
       await fs.promises.mkdir(absoluteDirPath, { recursive: true });
@@ -138,7 +147,10 @@ export class S3PackageSource implements PackageSource {
                Bucket: bucketName,
                Key: key,
             });
-            const item = await s3Client.send(command, abort);
+            const item = await unlessAborted(
+               s3Client.send(command, abort),
+               signal,
+            );
             if (!item.Body) {
                return;
             }

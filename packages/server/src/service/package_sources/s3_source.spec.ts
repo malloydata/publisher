@@ -180,6 +180,27 @@ describe("S3PackageSource cancellation", () => {
       ]);
    });
 
+   it("stops waiting on a request that ignores the abort (credentials still resolving)", async () => {
+      const s3 = () =>
+         ({
+            // Never settles, whatever the signal says.
+            listObjectsV2: () => new Promise(() => {}),
+         }) as unknown as S3;
+      const controller = new AbortController();
+      const why = new Error("cancelled");
+      const fetching = new S3PackageSource(s3).fetch(
+         "s3://bucket/pkg",
+         path.join(root, "pkg"),
+         {
+            environmentName: "env",
+            packageName: "pkg",
+            signal: controller.signal,
+         },
+      );
+      setTimeout(() => controller.abort(why), 20);
+      await expect(fetching).rejects.toBe(why);
+   });
+
    it("does not start a fetch for a load already cancelled", async () => {
       const controller = new AbortController();
       const why = new Error("cancelled");
