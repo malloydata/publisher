@@ -62,7 +62,7 @@ Two things about a target can be optimized:
   (`../reference/sizing-a-set.md`; the rules are in
   `scripts/boxes/collect_rules.py`).
 - **key**: a question's answer key, the case's `golden` field. It is scored
-  when its status is `verified` or `repaired` (`scripts/boxes/key_rules.py`,
+  when its status is `verified` or `repaired` (`scripts/boxes/golden_rules.py`,
   `scorable`; Set states, below); a key with no status reads as
   `provisional`. You read the working keys and never a holdout or test key
   (Who reads which key, below). A question whose key is not scorable, or
@@ -212,13 +212,13 @@ judge, the flip classifier, the key deriver and diagnose's agents. You start
 the repair agent, which holds every key too.
 
 **The rule is checked.** `R end` and `R decide` read your own transcript
-since the run began (`scripts/key_audit.py`). They find it by the mark `R
+since the run began (`scripts/golden_audit.py`). They find it by the mark `R
 begin` prints as its last line, so let `R begin` print in full: never send
 its output to `/dev/null`. Your caller's transcript and the repair agent's
 are not yours and are not read. A tool call that opens a place a held-out
 key lives (the list above) voids every candidate of the run: `R decide`
 refuses, and the app shows the candidate as void, naming the agent and the
-call. `R end` refuses too and ends the step as stopped, `key_read`, whether
+call. `R end` refuses too and ends the step as stopped, `golden_read`, whether
 or not the run has a candidate. Reading the working copy, the truth model or
 the model is not a hit, and neither is any text you receive: only where a
 tool call reads counts. The read stays in your transcript, so a new run in
@@ -226,7 +226,7 @@ the same session is void too: start again from a fresh session that has
 never read a held-out key. Your own `R` and `eval.py` commands are not
 counted, but another command on their line is. When the audit cannot tell
 which transcript is yours, it says how to fix it (`R begin --mark`); with no
-transcript at all, it records `key_audit_skipped`. `../reference/recording.md`, "The
+transcript at all, it records `golden_audit_skipped`. `../reference/recording.md`, "The
 key audit", says what it catches and what it cannot.
 
 ## When a quality number counts

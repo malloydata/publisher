@@ -55,16 +55,16 @@ def transcript(text: str, query: str | None = None, cut: bool = False, cost: flo
     return "".join(json.dumps(e) + "\n" for e in ev)
 
 
-def reply(verdict: str, gold_status: str | None = None) -> str:
+def reply(verdict: str, judge_doubt: str | None = None) -> str:
     v: dict[str, Any] = {"verdict": verdict, "why": "saved reply", "confidence": 9}
-    if gold_status:
-        v["gold_status"] = gold_status
+    if judge_doubt:
+        v["judge_doubt"] = judge_doubt
     return "The judge reasoned.\n" + json.dumps(v)
 
 
 def make_run(d: pathlib.Path, verdicts: dict[str, Any]) -> pathlib.Path:
     """A run folder with a transcript and a judge reply per case. A verdict
-    is a word, a (word, gold_status) pair, `None` for no reply saved, or
+    is a word, a (word, judge_doubt) pair, `None` for no reply saved, or
     `"cut"` for an answerer stopped by its turn cap."""
     for q, v in verdicts.items():
         a = d / "artifacts" / q

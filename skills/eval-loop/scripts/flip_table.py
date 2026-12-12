@@ -56,10 +56,10 @@ from boxes.score_rules import FAIL, NEITHER, PASS, outcome, passed  # noqa: E402
 from boxes.score_rules import counts  # noqa: E402
 
 
-def counts_toward_score(gold_status: str | None) -> bool:
-    """score_rules.counts for a bare `gold_status`: kept for callers that
+def counts_toward_score(judge_doubt: str | None) -> bool:
+    """score_rules.counts for a bare `judge_doubt`: kept for callers that
     hold only that field."""
-    return counts({"gold_status": gold_status})
+    return counts({"judge_doubt": judge_doubt})
 
 
 def verdicts(run: Path) -> dict[str, dict[str, Any]]:
@@ -102,7 +102,7 @@ def verdicts(run: Path) -> dict[str, dict[str, Any]]:
             # None for neither, and for an answer that does not count (the
             # judge says its key is wrong): it is in no pass rate.
             "passed": passed(v) if counts(e) else None,
-            "gold_status": e.get("gold_status"),
+            "judge_doubt": e.get("judge_doubt"),
         }
     # Filled after the loop: an attempt event may follow its score event.
     for q, row in out.items():

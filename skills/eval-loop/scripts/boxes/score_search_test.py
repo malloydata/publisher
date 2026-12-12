@@ -20,7 +20,7 @@ class EveryItem(unittest.TestCase):
                          {"items": 4, "ready": 1, "shaky": 0, "miss": 1, "undecided": 2, "judged": 2})
         self.assertEqual(sc.totals["recall_exact"], 0.5)
         self.assertEqual(sc.totals["ready_share"], 0.25)
-        self.assertEqual(sc.parents(), [m.id, sc.key_id, score_search.scorer().id])
+        self.assertEqual(sc.parents(), [m.id, sc.golden_id, score_search.scorer().id])
 
 
 if __name__ == "__main__":

@@ -230,12 +230,12 @@ already had, and never edit `state.json` to void one.
 
 `python3 record.py --help` lists every verb and flag.
 
-**The key audit.** `R end` and `R decide` run `scripts/key_audit.py` over the
+**The key audit.** `R end` and `R decide` run `scripts/golden_audit.py` over the
 conductor's own transcript since the run began, and write what it found to
 `<out>/audit/<workflow>.json`. It looks for a read of a holdout or test key:
 the conductor may read the dev keys. A hit writes an `undecided` event with
-the reason `key_read` for each candidate of the run, which voids it; `R decide` then refuses. `R end` refuses
-too (exit 1) and ends the step as stopped with reason `key_read`, so a run
+the reason `golden_read` for each candidate of the run, which voids it; `R decide` then refuses. `R end` refuses
+too (exit 1) and ends the step as stopped with reason `golden_read`, so a run
 with no candidate, such as a measurement, still records the key read.
 
 - **Whose transcript.** Only the conductor's: the agent that ran `R begin`.
@@ -252,13 +252,13 @@ with no candidate, such as a measurement, still records the key read.
   `$R_TRANSCRIPT` (paths split by `:`).
 - **Could not audit.** When no transcript searched holds the newest mark,
   `R decide` refuses and decides nothing, and `R end` refuses and ends the
-  step as stopped with reason `key_audit_failed`. It never audits another
+  step as stopped with reason `golden_audit_failed`. It never audits another
   agent's transcript instead. Fix: run `R begin --mark` in the agent
   conducting the run, with its output shown (no `2>/dev/null`), then run the
   command again. With no transcript at all (no Claude Code session and no
   `--transcript`, as under another agent CLI or a hosted conductor), `R`
   refuses nothing: it prints that the run was not audited, ends the step
-  with reason `key_audit_skipped` when no other reason was given, and
+  with reason `golden_audit_skipped` when no other reason was given, and
   writes `{"skipped": true, "why": ...}` to the audit file.
 - **A sub-agent's calls are its own.** A sub-agent's tool calls are not
   audited, the repair agent's included, and what it replies is not scanned.

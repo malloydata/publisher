@@ -2,7 +2,7 @@
  "gates": {
   "doubted_target": "a target whose key the judge doubted in the baseline check",
   "judge_mixed": "more than 10% of answers got mixed verdicts in the judge check",
-  "leaked_key": "an edit that states a working question's answer",
+  "leaked_golden": "an edit that states a working question's answer",
   "max_repairs": "more than 2 repairs in one workflow run",
   "max_tries": "more than 3 candidates in one workflow run",
   "mixed_target": "a target the judge check gave mixed verdicts",
@@ -93,13 +93,13 @@
    "result": "undecided",
    "words": "the judge doubted the answer key of a question the decision hinges on: a person must check that key before the candidate can be decided"
   },
+  "golden_read": {
+   "result": "undecided",
+   "words": "not measured: an agent of the run read a held-out answer key"
+  },
   "holdout_held": {
    "result": "dropped",
    "words": "a holdout question that passed every try before failed with it"
-  },
-  "key_read": {
-   "result": "undecided",
-   "words": "not measured: an agent of the run read a held-out answer key"
   },
   "more_runs": {
    "result": "undecided",

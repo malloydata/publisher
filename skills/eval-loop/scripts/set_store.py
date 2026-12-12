@@ -24,13 +24,13 @@ Rules, each defined here once:
 - Only cases whose state is `selected` are measured. A `retired` case is
   kept and not measured. `record.py review` is the only writer of a change
   of state, as a new case revision.
-- A golden carries one of key_rules.STATUSES, the one list the files, the
+- A golden carries one of golden_rules.STATUSES, the one list the files, the
   importer and storage share (GOLDEN_STATUSES is that list). A run scores it
-  by its effective status (`effective_status`) when key_rules.scorable says
+  by its effective status (`effective_status`) when golden_rules.scorable says
   so: `verified` or `repaired`. `needs_review` with an `accept` review of
   that same revision reads as `verified`; a `reject` reads as `invalid`, and
   the stored row keeps `needs_review`. A `needs_review` key records why in
-  `needsReviewBecause` (key_rules.NEEDS_REVIEW_BECAUSE). `repaired` is a key
+  `needsReviewBecause` (golden_rules.NEEDS_REVIEW_BECAUSE). `repaired` is a key
   an agent fixed during a run (`record.py repair`): it is scored at once, and
   a review settles it the same way. `record.py review` is the only writer of
   a review.
@@ -65,7 +65,7 @@ CASE_COLUMNS = {"qid": "qid", "question": "question", "questionSha": "question_s
 # The case's lists with a column each, comma-joined: its patterns and tags.
 CASE_LISTS = {"patterns": "patterns", "tags": "tags"}
 # The golden's fields with a column of their own besides its value and queries:
-# why it needs a review (key_rules.NEEDS_REVIEW_BECAUSE) and how it was verified.
+# why it needs a review (golden_rules.NEEDS_REVIEW_BECAUSE) and how it was verified.
 GOLDEN_COLUMNS = {"needsReviewBecause": "needs_review_because", "verifiedBy": "verified_by"}
 # Never stored on the case: the golden has its own table, and the revisions
 # are columns.
@@ -75,12 +75,12 @@ CASE_SKIP = {"golden", "goldenRevision", "caseRevision", "goldenSha", "caseSha"}
 RECORD_SKIP = {"qid", "truthQuery", "verifyQuery", "agreement", "derivedAt", "truthPackage"}
 CASE_STATES = ("selected", "retired")
 # The key statuses and the split rule are Key's and Collect's
-# (eval-loop's boxes/key_rules.py and boxes/collect_rules.py).
+# (eval-loop's boxes/golden_rules.py and boxes/collect_rules.py).
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
-from boxes import key_rules  # noqa: E402
+from boxes import golden_rules  # noqa: E402
 from boxes.collect_rules import settled_split  # noqa: E402
 
-GOLDEN_STATUSES = key_rules.STATUSES
+GOLDEN_STATUSES = golden_rules.STATUSES
 # The stored statuses a person's review settles. `repaired` is scored before
 # the review (an agent re-derived it, `record.py repair`); `needs_review` is not.
 REVIEWABLE = ("needs_review", "repaired")
@@ -152,7 +152,7 @@ def case_row(c: dict, target: str, wf: str, at: str, state: str | None = None) -
 def golden_row(c: dict, record: dict | None, target: str, wf: str, at: str,
                status: str | None = None, because: str | None = None) -> dict | None:
     """The golden's row. `status` overrides the one it carries; `because`,
-    with `needs_review`, is why (key_rules.NEEDS_REVIEW_BECAUSE), kept in
+    with `needs_review`, is why (golden_rules.NEEDS_REVIEW_BECAUSE), kept in
     its own column so a reader does not have to work it out."""
     g = c.get("golden")
     if not isinstance(g, dict):
@@ -164,9 +164,9 @@ def golden_row(c: dict, record: dict | None, target: str, wf: str, at: str,
     if ver:
         rest["verification"] = ver
     if because and (status or g.get("status")) == "needs_review":
-        if because not in key_rules.NEEDS_REVIEW_BECAUSE:
+        if because not in golden_rules.NEEDS_REVIEW_BECAUSE:
             raise ValueError(f"Invalid needsReviewBecause on '{c.get('qid')}': expected one of "
-                             f"{', '.join(key_rules.NEEDS_REVIEW_BECAUSE)}, got {because!r}.")
+                             f"{', '.join(golden_rules.NEEDS_REVIEW_BECAUSE)}, got {because!r}.")
     because = because if because and (status or g.get("status")) == "needs_review" else g.get("needsReviewBecause")
     rec = record or {}
     agreement = rec.get("agreement") or {}

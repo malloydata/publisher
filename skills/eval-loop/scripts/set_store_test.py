@@ -198,7 +198,7 @@ class RoundTrip(unittest.TestCase):
     def test_every_status_a_file_may_carry_is_stored(self):
         # Storage once refused ambiguous, invalid and verified_wrong, which a
         # set's files allow, so storing such a set failed.
-        from boxes.key_rules import STATUSES
+        from boxes.golden_rules import STATUSES
         for st in STATUSES:
             row = set_store.golden_row({"qid": "x", "golden": {"status": st}}, None, "t", "w", "x")
             self.assertEqual(row["status"], st)

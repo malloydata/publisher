@@ -66,22 +66,22 @@ class CheckCandidate(unittest.TestCase):
                                  rejected=[{"outcome": "dropped", "patchSha": pr.attempts.patch_sha(diff),
                                             "at": "2026-12-01", "what": "same line"}])
         self.assertEqual([(r["check"], r["passable"]) for r in got],
-                         [("leaked_key", True), ("leaked_key", False), ("repeated_edit", True)])
+                         [("leaked_golden", True), ("leaked_golden", False), ("repeated_edit", True)])
         self.assertEqual(got[1]["said"], "an edit states a held-out answer in the line '// 48213': take the "
                                          "figures in that line out.")
         self.assertNotIn("h", got[1]["said"].split())
 
     def test_a_key_read_voids_it(self):
         got = pr.check_candidate(targets=["q1"], splits=self.SPLITS, findings=[issue("a")], diff=None,
-                                 key_read=lambda: [{"agent": "conductor", "file": "/x/t.jsonl", "line": 9}])
-        self.assertEqual([(r["check"], r["passable"]) for r in got], [("key_read", False)])
+                                 golden_read=lambda: [{"agent": "conductor", "file": "/x/t.jsonl", "line": 9}])
+        self.assertEqual([(r["check"], r["passable"]) for r in got], [("golden_read", False)])
         self.assertIn("conductor, t.jsonl line 9", got[0]["said"])
 
     def test_r_candidate_asks_this_rule(self):
         record = (SCRIPTS / "record.py").read_text()
         self.assertIn("propose_rules.check_candidate(", record)
-        self.assertIn("propose_rules.key_reads(", record)
-        self.assertNotIn("key_audit.audit(", record)
+        self.assertIn("propose_rules.golden_reads(", record)
+        self.assertNotIn("golden_audit.audit(", record)
 
 
 if __name__ == "__main__":

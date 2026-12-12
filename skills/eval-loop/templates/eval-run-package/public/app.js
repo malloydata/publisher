@@ -437,7 +437,7 @@ function summaryTab(d, mine) {
   // Flags first: each one changes what the rest of the panel means.
   const flags = [];
   if (truthy(d.contaminated)) flags.push(`<b>Contaminated.</b> The agent saw something it should not have (such as the answer key), so this attempt is not a measurement.`);
-  if (d.gold_status && d.gold_status !== 'verified') flags.push(`<b>The answer key is ${esc(d.gold_status)}.</b> It has not been confirmed two ways, so a mismatch may be the key's fault.`);
+  if (d.judge_doubt && d.judge_doubt !== 'verified') flags.push(`<b>The answer key is ${esc(d.judge_doubt)}.</b> It has not been confirmed two ways, so a mismatch may be the key's fault.`);
   if (d.must_not_use_hits) flags.push(`<b>Vetoed by a script.</b> The final query used <span class="mono">${esc(d.must_not_use_hits)}</span>, which this question forbids, so it scored wrong whatever the judge thought. The judge itself said <b>${esc(d.judge_verdict || 'nothing')}</b>. If the field is fine and only its use is wrong, the rule should be prose instead, and this is a false failure.`);
   if (flags.length) h += `<div class="flags">${flags.map(f => `<div class="flag">${f}</div>`).join('')}</div>`;
 

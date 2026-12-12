@@ -341,7 +341,7 @@ def score(events: list[dict[str, Any]],
                  and t.get("tool") == "get_context" and attempt_key(t) == k]
         v = verdicts.get(k) or {}
         row = score_attempt(case, calls, k, v.get("verdict"))
-        row["gold_status"] = v.get("gold_status")
+        row["judge_doubt"] = v.get("judge_doubt")
         rows.append(row)
     rows.sort(key=lambda r: (str(r["qid"]), str(r["sample"])))
     return rows

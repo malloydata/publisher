@@ -271,7 +271,7 @@ class OptimizeTest(OptimizeBase):
         self.assertEqual(st.get("candidates") or {}, {})
         self.assertIn("the candidate's author read a sealed key", self.err)
         [ended] = [r for r in self.rows("opt_step__") if r["event"] == "ended" and r["command"] != "True" and r["seq"] == "1"]
-        self.assertEqual((ended["status"], ended["reason"]), ("stopped", "key_read"))
+        self.assertEqual((ended["status"], ended["reason"]), ("stopped", "golden_read"))
         self.assertNotIn("kept", [r["result"] for r in self.rows("opt_decision__")])
 
     def test_the_budget_stops_the_run_before_it_spends(self):
@@ -314,7 +314,7 @@ class OptimizeTest(OptimizeBase):
         record.run_agent = agent
         self.assertEqual(self.optimize(), optimize.EXIT_SAFETY, self.err)
         summary = json.loads((self.out / "optimize.json").read_text())
-        self.assertEqual((summary["exit"], summary["reason"]), (optimize.EXIT_SAFETY, "key_read"))
+        self.assertEqual((summary["exit"], summary["reason"]), (optimize.EXIT_SAFETY, "golden_read"))
 
     def test_an_optimize_calls_transcript_is_audited_whole(self):
         # A conductor call that runs a deciding verb, then reads a key: optimize
@@ -333,7 +333,7 @@ class OptimizeTest(OptimizeBase):
         record.run_agent = agent
         self.assertEqual(self.optimize(), optimize.EXIT_SAFETY, self.err)
         summary = json.loads((self.out / "optimize.json").read_text())
-        self.assertEqual((summary["exit"], summary["reason"]), (optimize.EXIT_SAFETY, "key_read"))
+        self.assertEqual((summary["exit"], summary["reason"]), (optimize.EXIT_SAFETY, "golden_read"))
 
     def test_a_refused_begin_cannot_start_and_leaves_no_lock(self):
         def gaps(a):
@@ -585,7 +585,7 @@ class PiecesTest(record_test.Base):
 
     def test_an_automatic_repair_counts_against_the_runs_repair_limit(self):
         # It used to pass --why on its own, so the per-run limit never stopped it.
-        from boxes.key_rules import MAX_REPAIRS_PER_RUN
+        from boxes.golden_rules import MAX_REPAIRS_PER_RUN
         self.baseline()
         calls = []
         old = record.run_agent

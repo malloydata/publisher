@@ -19,7 +19,7 @@ export const droppedSlower = (c) => c?.status === 'dropped' && c.reason === 'slo
 /** A latency change dropped because an answer changed or a query failed with its tables. */
 export const droppedAnswers = (c) => c?.status === 'dropped' && ['rows_changed', 'query_failed'].includes(c.reason)
 /** A change left undecided because an agent of its run read a held-out key: not measured. */
-export const voided = (c) => c?.status === 'undecided' && c.reason === 'key_read'
+export const voided = (c) => c?.status === 'undecided' && c.reason === 'golden_read'
 /** A result in words ("tried, not kept"), and a reason code in words. */
 export const resultWords = (result) => RULES?.outcomes?.[result] ?? result
 export const reasonWords = (code) => RULES?.reasons?.[code]?.words ?? null
@@ -497,9 +497,9 @@ export function keptLatencyLine(c) {
 }
 /** A refused change in a table row: how many queries it broke, never their error, which its own page shows. */
 export const refusedShort = (n) => (n ? `Not kept: ${n === 1 ? 'one query' : `${n} queries`} broke once its tables existed. Open it for the error.` : null)
-/** Whether a run scores a question's key: Key's rule (key_rules.SCORED), as rules.json says it. */
-export const isScored = (q) => (RULES?.keys?.scored || []).includes(q?.key_status)
-/** Why a key needs a review, in Key's words (key_rules.NEEDS_REVIEW_BECAUSE), by the reason stored with it. */
+/** Whether a run scores a question's key: Key's rule (golden_rules.SCORED), as rules.json says it. */
+export const isScored = (q) => (RULES?.keys?.scored || []).includes(q?.effective_status)
+/** Why a key needs a review, in Key's words (golden_rules.NEEDS_REVIEW_BECAUSE), by the reason stored with it. */
 const reviewBecause = (because) => RULES?.keys?.needs_review_because?.[because] ?? null
 /**
  * The line for questions whose key an agent repaired and no person has reviewed yet. They are scored, and they count
@@ -514,14 +514,14 @@ export function repairedLine(n) {
 export function notScored(q, latest) {
   if (!q || isScored(q)) return null
   const disagreed = latest && latest.agree === false
-  if (q.key_status === 'no_key') return { why: 'it has no key', todo: 'A key has to be derived for it. No workflow does that yet for a question already in the set: ask for one, or retire the question with the review-set workflow so runs stop listing it.' }
-  if (q.key_status === 'invalid') return { why: 'a person rejected its key in review', todo: 'Accept the key instead with the review-set workflow (R review --accept), ask for a new key to be derived, or retire the question (R review --retire).' }
+  if (q.effective_status === 'no_golden') return { why: 'it has no key', todo: 'A key has to be derived for it. No workflow does that yet for a question already in the set: ask for one, or retire the question with the review-set workflow so runs stop listing it.' }
+  if (q.effective_status === 'invalid') return { why: 'a person rejected its key in review', todo: 'Accept the key instead with the review-set workflow (R review --accept), ask for a new key to be derived, or retire the question (R review --retire).' }
   // Why it needs a review is what Key stored with it (needs_review_because), never worked out here.
   const g = (latest && parse(latest.golden_json)) || {}
   const because = latest?.needs_review_because
   const why = reviewBecause(because) || 'a person has to decide its key'
-  if (q.key_status === 'needs_review' && because === 'held') return { why, todo: `Read why below${g.repair?.reason ? ` (“${g.repair.reason}”)` : ''}. Then decide it: reword or retire it with the review-set workflow, or let an agent decide (ask your agent to run the repair agent on this question with R repair --decide; it records that it chose).` }
-  if (q.key_status === 'needs_review') return { why, todo: 'Read the key below. If it is right, accept it with the review-set workflow (R review --accept); if not, reject it (R review --reject). An accepted key is scored from the next run on.' }
+  if (q.effective_status === 'needs_review' && because === 'held') return { why, todo: `Read why below${g.repair?.reason ? ` (“${g.repair.reason}”)` : ''}. Then decide it: reword or retire it with the review-set workflow, or let an agent decide (ask your agent to run the repair agent on this question with R repair --decide; it records that it chose).` }
+  if (q.effective_status === 'needs_review') return { why, todo: 'Read the key below. If it is right, accept it with the review-set workflow (R review --accept); if not, reject it (R review --reject). An accepted key is scored from the next run on.' }
   return { why: disagreed ? 'the two ways of deriving its answer disagreed, so no key was trusted' : 'nobody has checked its key (it is provisional)', todo: 'A provisional key is scored only once a new revision of it is derived and verified. No workflow does that yet for a question already in the set: ask for it to be derived again, or retire the question with the review-set workflow (R review --retire) so runs stop listing it.' }
 }
 
@@ -1738,7 +1738,7 @@ export function candidatesCard(tried, kept) {
 export function repairMarks(events) {
   const by = new Map()
   for (const e of events || []) {
-    if (e.what !== 'key_revised') continue
+    if (e.what !== 'golden_revised') continue
     const k = `${e.on_day}|${e.workflow_run_id || ''}`
     by.set(k, { at: e.on_day, after: true, kind: 'repair', n: (by.get(k)?.n || 0) + (num(e.n) ?? 1), workflow_run_id: e.workflow_run_id || null })
   }

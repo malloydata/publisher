@@ -523,11 +523,11 @@ def other_instrument_rows(d: pathlib.Path) -> None:
     s = fixtures.SUBJECT
     m = values.Measurement(instrument="answer", workload_id=w.id, subject_id=s.id, search_mode=s.search_mode,
                            started_at=at, ended_at=at, finished=True, items=m.items)
-    sc = values.Scorecard(instrument="answer", measurement_id=m.id, key_id="ky-1", workload_id=w.id,
+    sc = values.Scorecard(instrument="answer", measurement_id=m.id, golden_id="ky-1", workload_id=w.id,
                           workload_version=w.version, subject_id=s.id, search_mode=s.search_mode,
                           statuses=["pass", "near", "fail"], totals={"items": len(m.items)}, at=at,
                           items=[{"qid": i["qid"], "status": "pass", "score": 1.0, "verdict": "match",
-                                  "gold_status": None, "doubted": False, "split": "dev"} for i in m.items])
+                                  "judge_doubt": None, "doubted": False, "split": "dev"} for i in m.items])
     for x in (w, s):
         (st.write_workload if x is w else st.write_subject)(x)
     st.write_measurement(m, s, w)

@@ -122,7 +122,7 @@ REASONS: dict[str, tuple[str, str]] = {
     "needs_reason": ("undecided", "a trigger asked for a written reason and nobody was there to write it"),
     "check_invalid": ("undecided", "a measurement it was decided on was not valid"),
     "cannot_check": ("undecided", "the acceptance check could not read its runs"),
-    "key_read": ("undecided", "not measured: an agent of the run read a held-out answer key"),
+    "golden_read": ("undecided", "not measured: an agent of the run read a held-out answer key"),
     "reruns_not_served": ("undecided", "nobody could serve each model for its reruns: set [optimize] serve or [model] repo in eval.toml"),
     # latency, dropped
     "rows_changed": ("dropped", "a call returned other rows with its tables"),
@@ -167,13 +167,13 @@ def words(result: str, reason: str | None = None) -> str:
 
 # ------------------------------------------------------------------ quality
 def decide_quality(r: dict[str, Any], *, checks: Iterable[tuple[str, str | None]] = (),
-                   key_read: Iterable[str] = (), flips: dict[str, str] | None = None,
+                   golden_read: Iterable[str] = (), flips: dict[str, str] | None = None,
                    explanation: str | None = None) -> dict[str, Any]:
     """One quality candidate decided, the same way for every caller.
 
     `r` is the keep rule's result (accept.check / keep_answer.keep). `checks`
     names each measurement and its check verdict ("VALID", or why not);
-    `key_read` the refusals of the key-read check (Propose's); `flips` the
+    `golden_read` the refusals of the key-read check (Propose's); `flips` the
     questions on which it undoes an earlier kept edit (keep_answer.flips);
     `explanation` the written reason, None when nobody is there to write it.
 
@@ -186,9 +186,9 @@ def decide_quality(r: dict[str, Any], *, checks: Iterable[tuple[str, str | None]
 
     def out(result: str, reason: str | None, detail: str) -> dict[str, Any]:
         return {"result": result, "reason": reason, "failed": failed, "explain": explain, "detail": detail}
-    read = list(key_read)
+    read = list(golden_read)
     if read:
-        return out("undecided", "key_read", "; ".join(read))
+        return out("undecided", "golden_read", "; ".join(read))
     bad = [f"{name}: {v or 'none'}" for name, v in checks if v != "VALID"]
     if bad:
         return out("undecided", "check_invalid", "; ".join(bad))
@@ -285,9 +285,9 @@ def _other_numbers() -> dict[str, Any]:
 
 def _key_rules() -> dict[str, Any]:
     """Key's rules the app shows: the statuses a run scores, and why a key
-    needs a review, in words (boxes/key_rules.py)."""
-    from boxes import key_rules
-    return {"scored": list(key_rules.SCORED), "needs_review_because": dict(key_rules.NEEDS_REVIEW_BECAUSE)}
+    needs a review, in words (boxes/golden_rules.py)."""
+    from boxes import golden_rules
+    return {"scored": list(golden_rules.SCORED), "needs_review_because": dict(golden_rules.NEEDS_REVIEW_BECAUSE)}
 
 
 def _owner_words() -> dict[str, str]:

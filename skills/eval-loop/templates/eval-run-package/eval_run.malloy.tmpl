@@ -346,8 +346,8 @@ include {
   #(doc) Golden revision at score time.
   public: golden_revision
   #(doc) verified, verified_benign, suspect or verified_wrong.
-  public: gold_status
-  #(doc) Whether this score belongs in the aggregates. False for a golden a person has established is WRONG (gold_status verified_wrong): the answer was scored against a key that does not hold, so its verdict says nothing about the model. Written by build_run_package.py from score_rules.counts, the same rule run_baseline.py applies before printing a pass rate -- this column exists so the two cannot drift, which they had.
+  public: judge_doubt
+  #(doc) Whether this score belongs in the aggregates. False for a golden a person has established is WRONG (judge_doubt verified_wrong): the answer was scored against a key that does not hold, so its verdict says nothing about the model. Written by build_run_package.py from score_rules.counts, the same rule run_baseline.py applies before printing a pass rate -- this column exists so the two cannot drift, which they had.
   public: counts
   #(doc) Fields from golden.mustNotUse found in the final query, pipe-separated.
   #(doc) A hit forces no_match: a script decides this, never the judge.
@@ -802,7 +802,7 @@ query: case_drawer is scores -> {
             rubric is cases.rubric,
             must_state is cases.must_state,
             coverage is cases.coverage,
-            verdict, confidence, gold_status,
+            verdict, confidence, judge_doubt,
             must_not_use_hits, judge_verdict,
             judge_reasoning is reason,
             answer is attempts.answer_text,

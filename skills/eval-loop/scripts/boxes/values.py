@@ -56,22 +56,22 @@ class Workload(Value):
 
     `items` hold only ITEM_FIELDS, and each search target only TARGET_FIELDS.
     `shas` gives each item two hashes: `item_sha`, over what Measure reads
-    (the item as it is in `items`), and `key_sha`, over everything else on
+    (the item as it is in `items`), and `golden_sha`, over everything else on
     the case, which only Score reads. `items_version` is a hash of every
-    item_sha and `keys_version` of every key_sha (`versions`). `version` is
+    item_sha and `goldens_version` of every golden_sha (`versions`). `version` is
     the set's content hash (ledger.dataset_sha), keys included.
 
     The id is made from the items alone: a key repair keeps the Workload, and
-    so every Measurement of it, and changes only `keys_version`."""
+    so every Measurement of it, and changes only `goldens_version`."""
     PREFIX: ClassVar[str] = "wl"
-    NOT_CONTENT: ClassVar[tuple[str, ...]] = ("set_dir", "version", "keys_version", "shas")
+    NOT_CONTENT: ClassVar[tuple[str, ...]] = ("set_dir", "version", "goldens_version", "shas")
     LATER: ClassVar[tuple[str, ...]] = ("items_version",)
     set_name: str
     version: str
     items: list[dict[str, Any]]
     set_dir: str = ""
     items_version: str = ""
-    keys_version: str = ""
+    goldens_version: str = ""
     shas: list[dict[str, Any]] = dataclasses.field(default_factory=list)
 
 
@@ -82,23 +82,23 @@ def sha(x: Any) -> str:
 
 
 def versions(shas: list[dict[str, Any]]) -> tuple[str, str]:
-    """(items_version, keys_version) of a workload's per-item hashes, in order."""
-    return (sha([[x["qid"], x["item_sha"]] for x in shas]), sha([[x["qid"], x["key_sha"]] for x in shas]))
+    """(items_version, goldens_version) of a workload's per-item hashes, in order."""
+    return (sha([[x["qid"], x["item_sha"]] for x in shas]), sha([[x["qid"], x["golden_sha"]] for x in shas]))
 
 
 def stamp(verdicts: list[dict[str, Any]], w: "Workload") -> list[dict[str, Any]]:
-    """Each verdict with its item's `item_sha` and `key_sha`, so Compare can
+    """Each verdict with its item's `item_sha` and `golden_sha`, so Compare can
     set aside an item whose question or key changed between two Scorecards.
     Unchanged when the workload has no hashes (pinned before they existed)."""
     by = {x["qid"]: x for x in w.shas}
     if not by:
         return verdicts
-    return [{**v, **({"item_sha": by[v["qid"]]["item_sha"], "key_sha": by[v["qid"]]["key_sha"]}
+    return [{**v, **({"item_sha": by[v["qid"]]["item_sha"], "golden_sha": by[v["qid"]]["golden_sha"]}
                      if v.get("qid") in by else {})} for v in verdicts]
 
 
 @dataclasses.dataclass(frozen=True)
-class Key(Value):
+class Golden(Value):
     """The answer key for a workload's items. Read only by Score. Per item:
     `qid`, the case's `expectedEntities` and `coverage`, and one
     `expectedEntities` per search target, in the item's order."""
@@ -195,14 +195,14 @@ class Scorecard(Value):
     `scorer_id` names the Scorer that made the verdicts. It is a parent, so
     one Measurement scored two ways gives two Scorecards.
 
-    `items_version` and `keys_version` are the workload's as Score read it,
-    and each verdict carries its item's `item_sha` and `key_sha` (`stamp`)."""
+    `items_version` and `goldens_version` are the workload's as Score read it,
+    and each verdict carries its item's `item_sha` and `golden_sha` (`stamp`)."""
     PREFIX: ClassVar[str] = "sc"
     NOT_CONTENT: ClassVar[tuple[str, ...]] = ("at",)
-    LATER: ClassVar[tuple[str, ...]] = ("candidate_id", "scorer_id", "items_version", "keys_version")
+    LATER: ClassVar[tuple[str, ...]] = ("candidate_id", "scorer_id", "items_version", "goldens_version")
     instrument: str
     measurement_id: str
-    key_id: str
+    golden_id: str
     workload_id: str
     workload_version: str
     subject_id: str
@@ -214,10 +214,10 @@ class Scorecard(Value):
     candidate_id: str = ""
     scorer_id: str = ""
     items_version: str = ""
-    keys_version: str = ""
+    goldens_version: str = ""
 
     def parents(self) -> list[str]:
-        return ([self.measurement_id, self.key_id] + ([self.candidate_id] if self.candidate_id else [])
+        return ([self.measurement_id, self.golden_id] + ([self.candidate_id] if self.candidate_id else [])
                 + ([self.scorer_id] if self.scorer_id else []))
 
 

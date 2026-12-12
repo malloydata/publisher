@@ -106,7 +106,7 @@ something to check, not a fact.
         `truthQuery` and `truthRows` (yours), `independent: {"saw":
         ["question", "tables"], "query": "...", "rows": [...]}` (its),
         `derivedAt`, `truthPackage`. `R repair` compares the two sets of rows
-        itself (`scripts/boxes/key_rules.py`, `rows_agree`): the key's value
+        itself (`scripts/boxes/golden_rules.py`, `rows_agree`): the key's value
         columns must carry the same names in both, other columns pair by
         name, rows in any order, and numbers within the one tolerance. When
         they differ, the key is not changed:
@@ -138,7 +138,7 @@ something to check, not a fact.
    reading or one that passes a wrong answer, and a repair while a candidate
    is open. Do not work around those: hold the question. A second repair of
    one question, or a third repair in one workflow run (the limits are
-   `key_rules.MAX_REPAIRS_PER_QUESTION` and `MAX_REPAIRS_PER_RUN`), also
+   `golden_rules.MAX_REPAIRS_PER_QUESTION` and `MAX_REPAIRS_PER_RUN`), also
    stops, unless `--why "..."` says why this run needs it; the reason is
    stored with the key. Only a person or the conductor gives that reason:
    use it when the conductor asks, for example when the judge check cannot
@@ -200,7 +200,7 @@ the truth model, an independent agent's that saw only the question and the
 raw tables, and a direct query of the raw data. `R` stores the key as
 `repaired` only when all three return the same rows. A manual repair needs
 two; this one needs three because nobody reads the evidence before it is
-stored (`key_rules.REPAIR_DERIVATIONS_AUTOMATIC`). Otherwise it holds the
+stored (`golden_rules.REPAIR_DERIVATIONS_AUTOMATIC`). Otherwise it holds the
 question for a person. It counts against the run's repair limits like any
 repair, and past them the question is held without starting the agent.
 Either way the run goes on. Each repair is still a

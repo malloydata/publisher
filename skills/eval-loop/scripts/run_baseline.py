@@ -1883,7 +1883,7 @@ def summary_lines(*, out: pathlib.Path, set_dir: pathlib.Path, events_n: int,
         # longer attributes all of them to the judge.
         lines += ["", f"! {len(doubted)} golden(s) not believed. "
                       f"Dataset issues, NOT model failures:"]
-        # Status and qid only. The judge's `gold_note` describes the key it
+        # Status and qid only. The judge's `judge_doubt_note` describes the key it
         # doubts (in one live run, the key's date window), and this console is
         # the conductor's, which must never see a key. The note stays on the
         # score event in events.jsonl, a key file, for the repair agent.
@@ -2933,7 +2933,7 @@ def run_status(aborted: bool, moved: Any, still: list[str], left_out: bool,
 JUDGE_PROMPT = """/eval-judge
 
 Follow `skill:eval-judge`. It defines every verdict, the anchors,
-the output shape and the `gold_status` judgement. Read it before you
+the output shape and the `judge_doubt` judgement. Read it before you
 emit anything; reach for the other skills in your workspace if a
 Malloy query needs understanding.
 
@@ -2945,8 +2945,8 @@ with the keys in exactly this order:
 {{"why": "one or two sentences of reasoning",
   "verdict": "match|near_match|no_match|needs_human",
   "confidence": 1-10, "column_pairing": null,
-  "gold_status": "verified|verified_benign|suspect|verified_wrong",
-  "gold_note": null, "depends_on": [], "model_gap": []}}
+  "judge_doubt": "verified|verified_benign|suspect|verified_wrong",
+  "judge_doubt_note": null, "depends_on": [], "model_gap": []}}
 
 `depends_on` lists the numbers of the EARLIER MESSAGES below that the question
 cannot be understood without, directly or through another earlier message.
@@ -2960,9 +2960,9 @@ orders"). Never a value from the golden. `[]` when there is none.
 emit `verdict`, re-read what you wrote in `why`: if it says the value and the
 filter agree with the golden, the verdict is `match`, not `no_match`.
 
-`gold_status` is a SEPARATE judgement from the verdict, and it does not soften
+`judge_doubt` is a SEPARATE judgement from the verdict, and it does not soften
 it: score against the golden as written, then say whether you believe the golden.
-It is `verified` unless you can point at something specific, and `gold_note` has
+It is `verified` unless you can point at something specific, and `judge_doubt_note` has
 to be concrete enough for someone else to check.
 
 QUESTION: {question}
@@ -3117,9 +3117,9 @@ def parse_verdict(text: str) -> dict[str, Any]:
         # doing so invents work for whoever is told to fix it.
         verdict = "needs_human"
         reason = f"[verdict contradicted its own reasoning] {reason}"
-    # Only the judge's four words survive in `gold_status`. Another word is
-    # kept apart as `gold_status_unknown`, so it is reported rather than lost.
-    gs = v.get("gold_status")
+    # Only the judge's four words survive in `judge_doubt`. Another word is
+    # kept apart as `judge_doubt_unknown`, so it is reported rather than lost.
+    gs = v.get("judge_doubt")
     unknown = gs if gs not in (None, "") and gs not in score_rules.JUDGE_DOUBTS else None
     if gs not in score_rules.JUDGE_DOUBTS:
         gs = None
@@ -3131,8 +3131,8 @@ def parse_verdict(text: str) -> dict[str, Any]:
     return {"verdict": verdict, "reason": reason, "confidence": conf,
             "raw_verdict": raw, "contradicted": contradicted,
             "column_pairing": v.get("column_pairing"),
-            "gold_status": gs, "gold_note": v.get("gold_note"),
-            **({"gold_status_unknown": str(unknown)[:40]} if unknown else {}),
+            "judge_doubt": gs, "judge_doubt_note": v.get("judge_doubt_note"),
+            **({"judge_doubt_unknown": str(unknown)[:40]} if unknown else {}),
             **({"depends_on": dep} if dep else {}),
             **({"model_gap": gaps} if gaps else {})}
 
@@ -3202,7 +3202,7 @@ def vetoed(hits: list[str]) -> dict[str, Any]:
 
 def settle_verdict(v: dict[str, Any], case: dict[str, Any], att: dict[str, Any]) -> list[str]:
     """The verdict, settled as the run records it: the key's own status
-    (`key_status`) beside it, and the void of a contaminated attempt.
+    (`golden_status`) beside it, and the void of a contaminated attempt.
     Mutates `v`; returns the veto's hits, which `run_judge` already applied
     before any judge was asked.
 
@@ -3210,12 +3210,12 @@ def settle_verdict(v: dict[str, Any], case: dict[str, Any], att: dict[str, Any])
     settle a verdict the same way.
     """
     hits = veto_hits(case, att)
-    # The key's own status, in its own field. `gold_status` is the judge's
+    # The key's own status, in its own field. `judge_doubt` is the judge's
     # word about the key only: it used to take the set's status when the judge
     # gave none, which mixed the two vocabularies in one field.
     declared = (case.get("golden") or {}).get("status")
     if declared:
-        v.setdefault("key_status", declared)
+        v.setdefault("golden_status", declared)
     # The schema: a score copies the attempt's contamination flag and
     # a contaminated attempt carries no verdict. Written into the verdict, not
     # only the ledger row, so the run summary reads what the ledger says.
@@ -3471,7 +3471,7 @@ def case_model_src(a, case: dict[str, Any], default: str) -> str:
 def golden_refusal(golden: dict[str, Any] | None) -> str | None:
     """The reason a verdict cannot be issued against this answer key, as
     `golden_<status>`, or None. Key decides which keys can be scored
-    (key_rules.scorable; a key with no status reads as provisional), and Pin
+    (golden_rules.scorable; a key with no status reads as provisional), and Pin
     asks it the same way to choose the items (pin_rules.unscorable_reason),
     so this is that one question. A golden holding no value is not refused:
     that is how an unanswerable case is written, and a `criteria` golden has
@@ -3854,13 +3854,13 @@ def run_judge(case: dict[str, Any], att: dict[str, Any], a: argparse.Namespace,
 
     # Before the judge is paid for, and before a saved verdict is reused: a
     # verdict against a key nobody has established is not cheaper to keep than
-    # to refuse, it is just less honest. `gold_status` carries the set's own
+    # to refuse, it is just less honest. `judge_doubt` carries the set's own
     # word so the summary and the ledger row agree about why.
     refusal = golden_refusal(case.get("golden"))
     if refusal:
         declared = (case.get("golden") or {}).get("status")
         return {"verdict": None, "reason": refusal, "confidence": None,
-                **({"key_status": declared} if declared else {})}
+                **({"golden_status": declared} if declared else {})}
 
     # The `mustNotUse` veto, before any judge is paid for and before a saved
     # verdict is reused: using a forbidden field is a failure however good the
@@ -4689,10 +4689,10 @@ def main(argv: list[str] | None = None) -> int:
                   + f"): {', '.join(ids[:8])}{' ...' if len(ids) > 8 else ''}. "
                   f"{len(cases)} case(s) will be answered. --include-unscorable answers them too.")
             # Key's fix for each kind, named once, on its first question.
-            from boxes import key_rules
+            from boxes import golden_rules
             for why in sorted(set(skipped_unscorable.values()) - {"golden_missing"}):
                 first = min(q for q, w in skipped_unscorable.items() if w == why)
-                print(f"    {key_rules.unscorable_message(first, why.removeprefix('golden_'))}")
+                print(f"    {golden_rules.unscorable_message(first, why.removeprefix('golden_'))}")
     # `is not None`: see diagnose.py's select_cases. 0 means zero cases,
     # not every case -- this one spawns a fresh answerer per case, so the
     # fail-open reading was the most expensive of the three.
@@ -5173,15 +5173,15 @@ def main(argv: list[str] | None = None) -> int:
     # next agent to fix a model that is already right, and the whole point of
     # asking the judge was to catch that before anyone acts on the run.
     # The judge's doubts, and the keys the set itself says are wrong.
-    doubted = sorted([(q, v.get("gold_status"), "judge") for q, v in verdicts.items()
-                      if v.get("gold_status") in score_rules.DOUBTED]
-                     + [(q, v.get("key_status"), "set") for q, v in verdicts.items()
-                        if v.get("key_status") == score_rules.WRONG_KEY
-                        and v.get("gold_status") not in score_rules.DOUBTED])
-    unknown_doubts = sorted((q, v["gold_status_unknown"]) for q, v in verdicts.items()
-                            if v.get("gold_status_unknown"))
+    doubted = sorted([(q, v.get("judge_doubt"), "judge") for q, v in verdicts.items()
+                      if v.get("judge_doubt") in score_rules.DOUBTED]
+                     + [(q, v.get("golden_status"), "set") for q, v in verdicts.items()
+                        if v.get("golden_status") == score_rules.WRONG_KEY
+                        and v.get("judge_doubt") not in score_rules.DOUBTED])
+    unknown_doubts = sorted((q, v["judge_doubt_unknown"]) for q, v in verdicts.items()
+                            if v.get("judge_doubt_unknown"))
     if unknown_doubts:
-        print("! the judge wrote a gold_status outside its four words (verified, verified_benign, "
+        print("! the judge wrote a judge_doubt outside its four words (verified, verified_benign, "
               "suspect, verified_wrong), so none was recorded: "
               + ", ".join(f"{q} ({w})" for q, w in unknown_doubts))
 
@@ -5244,7 +5244,7 @@ def main(argv: list[str] | None = None) -> int:
     unscorable = sum(1 for v in verdicts.values()
                      if (v.get("reason") or "").startswith("golden_"))
     # Read off `verdicts` rather than `scored`, because a case the judge could
-    # not be read on has no gold_status either and must not be filtered out by
+    # not be read on has no judge_doubt either and must not be filtered out by
     # the one thing that would have named it.
     unparseable = sorted(q for q, v in verdicts.items()
                          if v.get("reason") == "judge_unparseable")
@@ -5370,9 +5370,9 @@ def main(argv: list[str] | None = None) -> int:
                       **models_of_run(attempts.values()),
                       reExecution=reexecution_summary(
                           art, [c["qid"] for c in cases], judged=judged_qids),
-                      # No `gold_note`: the conductor reads run.json, and
+                      # No `judge_doubt_note`: the conductor reads run.json, and
                       # the note describes the key.
-                      doubtedGoldens=[{"qid": q, "gold_status": st,
+                      doubtedGoldens=[{"qid": q, "judge_doubt": st,
                                        "declaredBy": src}
                                       for q, st, src in doubted],
                       truncated=truncated, contaminated=contaminated,

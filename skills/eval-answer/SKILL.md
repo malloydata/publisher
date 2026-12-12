@@ -79,7 +79,7 @@ any answer text, when the golden is missing, provisional, invalid, ambiguous,
 or needs review (its two derivations disagreed, until a person accepts it), or when a verified golden that holds a value has no local artifact to compare.
 A key with no status reads as provisional. Which statuses a run scores
 (`verified` and `repaired`) is one rule, `scorable` in `skill:eval-loop`
-`scripts/boxes/key_rules.py`.
+`scripts/boxes/golden_rules.py`.
 A `criteria` golden holds no value and needs no artifact: its clauses are the
 whole comparison, and withholding a verdict for a missing artifact there drops
 a scorable case out of the pass rate. An attempt that
@@ -283,10 +283,10 @@ uniform duplication. Classify `verified_wrong` (exclude from scoring) vs
 **The judge produces this, not you.** It is the only station holding the golden,
 the re-executed rows and the model source at once, so it is the only one that can
 see the key contradict any of them; the rules and the four values are in
-`skill:eval-judge`. Carry its `gold_status` and `gold_note` onto the score
-event unchanged. The case's own `golden.status` goes in `key_status`, never in
-`gold_status`: the two say different things. An answer scored by code or by
-the veto has no `gold_status`, since no judge read it.
+`skill:eval-judge`. Carry its `judge_doubt` and `judge_doubt_note` onto the score
+event unchanged. The case's own `golden.status` goes in `golden_status`, never in
+`judge_doubt`: the two say different things. An answer scored by code or by
+the veto has no `judge_doubt`, since no judge read it.
 
 Do not encode a rewrite of a bad golden into the model. A `suspect` or
 `verified_wrong`, or a no_match whose why indicts the golden rather than the
@@ -308,7 +308,7 @@ live in `reference/ledger-schema-events.md`.
    rank; read `hits[].relevance`. Do not copy full traces into the event; the
    trace store holds the body.
 3. `score`: the judge's verdict object plus `judge_version`, `rubric_sha`,
-   `golden_revision`, `contaminated`, `gold_status`, and the judge output's
+   `golden_revision`, `contaminated`, `judge_doubt`, and the judge output's
    artifact path.
 
 A stage never rewrites another stage's fields. End-of-run numbers come from

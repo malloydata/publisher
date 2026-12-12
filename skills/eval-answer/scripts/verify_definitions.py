@@ -90,7 +90,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 
 from mcp_payload import entity_id                                  # noqa: E402
 from publisher_rest import try_query                               # noqa: E402
-from verify_goldens import has_second_derivation, key_rules, parse_definitions  # noqa: E402
+from verify_goldens import has_second_derivation, golden_rules, parse_definitions  # noqa: E402
 
 CANNOT_RUN = 3
 
@@ -408,8 +408,8 @@ def within_model_query(rec: dict[str, Any]) -> str:
 def close_enough(a: Any, b: Any) -> bool:
     """Floats from two aggregation orders differ in the last places; that is
     association, not disagreement. Both sides are query results, so this is
-    key_rules.close_enough with `written=False`: the one number comparison."""
-    return key_rules.close_enough(a, b, written=False)
+    golden_rules.close_enough with `written=False`: the one number comparison."""
+    return golden_rules.close_enough(a, b, written=False)
 
 
 def run_authored(rec: dict[str, Any], a: argparse.Namespace) -> tuple[str, str]:

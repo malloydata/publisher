@@ -403,7 +403,7 @@ class CountsTowardScore(unittest.TestCase):
 
     `run_baseline.py` dropped a `verified_wrong` golden before counting and
     `eval_run.malloy` did not, while the package's own doc comment on
-    `gold_status` said it did. On a real 13-case run with one such golden the
+    `judge_doubt` said it did. On a real 13-case run with one such golden the
     printed rate read 91.67% and the notebook's `pass_rate` read 92.31%, off
     the same rows, with nothing to say which was right.
     """
@@ -418,7 +418,7 @@ class CountsTowardScore(unittest.TestCase):
                 self.assertTrue(ft.counts_toward_score(s))
 
     def test_an_absent_status_counts(self):
-        # A run predating gold_status must not silently lose every case.
+        # A run predating judge_doubt must not silently lose every case.
         self.assertTrue(ft.counts_toward_score(None))
 
     def test_run_baseline_reads_this_rule_rather_than_restating_it(self):
@@ -430,7 +430,7 @@ class CountsTowardScore(unittest.TestCase):
         # and is correctly separate.
         # Now score_rules.tally, which reads score_rules.counts.
         self.assertIn("score_rules.tally(", src)
-        self.assertNotIn('v.get("gold_status") == "verified_wrong"', src)
+        self.assertNotIn('v.get("judge_doubt") == "verified_wrong"', src)
 
     def test_the_flattener_writes_it_as_a_column(self):
         src = (pathlib.Path(__file__).resolve().parent

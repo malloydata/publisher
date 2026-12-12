@@ -424,9 +424,9 @@ function setCounts(qs) {
   const scorable = (list) => list.filter(isScored).length
   const splits = ['dev', 'holdout', 'test', 'none'].map((split) => { const list = live.filter((q) => (q.split || 'none') === split); return { split, n: list.length, scorable: scorable(list) } }).filter((x) => x.n)
   const why = {}
-  for (const q of live.filter((x) => !isScored(x))) why[q.key_status_label] = (why[q.key_status_label] || 0) + 1
+  for (const q of live.filter((x) => !isScored(x))) why[q.effective_status_label] = (why[q.effective_status_label] || 0) + 1
   // Scored, and waiting for a person to review an agent's repair of the key.
-  const repaired = live.filter((q) => q.key_status === 'repaired')
+  const repaired = live.filter((q) => q.effective_status === 'repaired')
   return { all: qs.length, live: live.length, retired: qs.length - live.length, splits, scorable: scorable(live), why, repaired }
 }
 const setLine = (c) => [b(plural(c.live, 'question')), `: ${c.splits.map((x) => `${x.n} ${SPLIT_NAME[x.split].toLowerCase()}`).join(', ')}. `, c.scorable === c.live ? 'Every one can be scored.' : `${c.scorable} can be scored; ${c.live - c.scorable} cannot.`]
@@ -781,7 +781,7 @@ function needsLine() {
   kitQuery(Q.attention).then((rows) => {
     const open = arr(rows).filter((r) => r.n > 0)
     if (!open.length) return
-    const pick = { no_key: [QUESTIONS, 'unusable'], keys: [QUESTIONS, 'needs_review'], open_candidates: [CANDIDATES, 'undecided'] }
+    const pick = { no_golden: [QUESTIONS, 'unusable'], goldens: [QUESTIONS, 'needs_review'], open_candidates: [CANDIDATES, 'undecided'] }
     el.replaceChildren(h('strong', { text: 'Needs a person: ' }), ...open.flatMap((r, i) => [i ? '; ' : '',
       h('a', { href: store.linkTo(needsPage(r.opens)), text: `${r.label} (${r.n})`, onclick: () => pick[r.what] && picked.set(...pick[r.what]) })]), '.')
     el.hidden = false
@@ -812,7 +812,7 @@ function needsPerson(kicker, loops) {
     draw: ([rows], body) => {
       const open = arr(rows).filter((r) => r.n > 0 && loops.includes(r.loop))
       if (!open.length) return null
-      const pick = { no_key: [QUESTIONS, 'unusable'], keys: [QUESTIONS, 'needs_review'], open_candidates: [CANDIDATES, 'undecided'] }
+      const pick = { no_golden: [QUESTIONS, 'unusable'], goldens: [QUESTIONS, 'needs_review'], open_candidates: [CANDIDATES, 'undecided'] }
       put(body, h('ul', { class: 'rows' }, open.map((r) => h('li', {}, h('span', {}, h('a', { href: store.linkTo(needsPage(r.opens)), text: r.label, onclick: () => pick[r.what] && picked.set(...pick[r.what]) }), r.todo ? ` ${r.todo}` : ''), h('span', { text: String(r.n) })))))
     },
   })
@@ -2063,7 +2063,7 @@ function valueView(value) {
   if (isRow(value)) return facts(Object.entries(value).map(([k, v]) => [k, show(v)]))
   return h('pre', { class: 'text', text: typeof value === 'string' ? value : JSON.stringify(value, null, 2) })
 }
-const KEY_STATUS_WORDS = { verified: 'verified', needs_review: 'needs review', provisional: 'provisional: nobody has checked it', repaired: 'corrected during a run, not reviewed yet' }
+const EFFECTIVE_STATUS_WORDS = { verified: 'verified', needs_review: 'needs review', provisional: 'provisional: nobody has checked it', repaired: 'corrected during a run, not reviewed yet' }
 const REPAIRED_NOTE = 'This right answer was corrected during a run, and a person has not reviewed the correction yet.'
 const isRefusal = (r) => ['unanswerable', 'refusal'].includes(r?.kind)
 /** The right answer's value as a person reads it: "5,819", or a table for rows. */
@@ -2095,7 +2095,7 @@ function workedOut(r) {
     r.agreement_note ? h('p', { class: 'missing', text: `The comparison says: ${r.agreement_note}.` }) : null,
     arr(g.evidence).length ? part('Why the data cannot answer it', h('ul', { class: 'story' }, arr(g.evidence).map((e) => h('li', {}, h('pre', { class: 'text', text: String(e.query || '') }), h('p', { class: 'missing', text: `It returned: ${e.result ?? ''}` }))))) : null,
     g.rubric ? part('What the judge accepts', h('p', { class: 'text text--prose', text: String(g.rubric) })) : null,
-    more('Details of the answer key', facts([['Revision', r.revision], ['Kind', r.kind], ['Status', KEY_STATUS_WORDS[r.status] || r.status], ['Worked out on', day(r.derived_at)], ['True of the data as of', r.data_as_of && r.data_as_of !== r.derived_at ? day(r.data_as_of) : null],
+    more('Details of the answer key', facts([['Revision', r.revision], ['Kind', r.kind], ['Status', EFFECTIVE_STATUS_WORDS[r.status] || r.status], ['Worked out on', day(r.derived_at)], ['True of the data as of', r.data_as_of && r.data_as_of !== r.derived_at ? day(r.data_as_of) : null],
       ['Reviewed', r.review_decision ? `A person ${r.review_decision}ed it${r.reviewer ? ` (${r.reviewer})` : ''}${r.reviewed_at ? ` on ${day(r.reviewed_at)}` : ''}` : null], ['Worked out in', r.truth_package]]),
     Object.keys(rest).length ? h('pre', { class: 'text', text: JSON.stringify(rest, null, 2) }) : null))
 }
@@ -2267,11 +2267,11 @@ function answerPage(s) {
 
 // ---- The set ----
 const SET_EVENT = { added: (e) => `${plural(e.n, 'question')} added${sourceWords(e.source) ? `: ${sourceWords(e.source).replace(/^The logs/, 'from the logs').replace(/^Written/, 'written')}` : ''}`, retired: (e) => `${plural(e.n, 'question')} retired (kept, no longer measured)`,
-  selected_again: (e) => `${plural(e.n, 'question')} selected again`, key_revised: (e) => `${plural(e.n, 'key')} derived again (a new revision)`, key_accepted: (e) => `${plural(e.n, 'key')} accepted in review`, key_rejected: (e) => `${plural(e.n, 'key')} rejected in review` }
+  selected_again: (e) => `${plural(e.n, 'question')} selected again`, golden_revised: (e) => `${plural(e.n, 'key')} derived again (a new revision)`, golden_accepted: (e) => `${plural(e.n, 'key')} accepted in review`, golden_rejected: (e) => `${plural(e.n, 'key')} rejected in review` }
 // ---- Questions ----
 // Every question and its key, on the Quality page under the summary.
 function questionsTable() {
-  const is = (...ss) => (q) => ss.includes(q.key_status)
+  const is = (...ss) => (q) => ss.includes(q.effective_status)
   const unusable = (q) => q.state === 'selected' && !isScored(q)
   return tableBlock({
     kicker: QUESTIONS, queries: () => [Q.questions], open: { entity: 'question', key: 'qid' }, pageSize: 10,
@@ -2282,7 +2282,7 @@ function questionsTable() {
     filter: { label: 'Show', initial: 'all', none: (o) => `No question is in “${o.label}”.`,
       options: [{ key: 'all', label: 'All', test: () => true }, { key: 'needs_review', label: 'Right answer needs review', test: is('needs_review', 'repaired') }, { key: 'verified', label: 'Right answer verified', test: is('verified') }, { key: 'repaired', label: 'Right answer corrected, not reviewed', test: is('repaired') }, { key: 'unusable', label: 'Not scored', test: unusable },
         { key: 'unanswerable', label: 'Right answer is a refusal', test: (q) => ['refusal', 'unanswerable'].includes(q.golden_kind) }, { key: 'retired', label: 'Retired', test: (q) => q.state === 'retired' }] },
-    columns: [{ key: 'qid', label: 'Question', format: questionText }, { key: 'split', label: 'Split', format: (v) => SPLIT_NAME[v] || v }, { key: 'measured', label: 'Measured' }, { key: 'key_status_label', label: 'Right answer' },
+    columns: [{ key: 'qid', label: 'Question', format: questionText }, { key: 'split', label: 'Split', format: (v) => SPLIT_NAME[v] || v }, { key: 'measured', label: 'Measured' }, { key: 'effective_status_label', label: 'Right answer' },
       { key: 'agreed', label: 'Worked out two ways, both agree' }, { key: 'right', label: 'Right, of scored answers' }],
   })
 }
@@ -2322,7 +2322,7 @@ function questionPage(s) {
         what: 'How the question is used, where it came from, and the status of its answer key.',
         draw: ([[q], revs], body) => (q ? put(body, facts([['Split', q.split ? `${SPLIT_LEAD[q.split] || q.split}` : null], ['What that means', q.split === 'holdout' ? HOLDOUT_WORDS : q.split === 'dev' ? 'The loop reads working questions, and their right answers, to choose a change.' : null], ['Measured', q.state === 'selected' ? 'Yes' : 'No: retired'], ['Came from', sourceWords(q.source)],
           ['Asked in the logs', q.asks ? `${plural(q.asks, 'time')}${q.users ? ` by ${plural(q.users, 'user')}` : ''}` : null], ['First and last asked', q.first_seen ? `${day(q.first_seen)} to ${day(q.last_seen)}` : null],
-          ['Answer key status', q.key_status_label], ['Id', q.qid]])) : put(body, missing(`This recording holds answers to this question but no row describing it. Its id is ${qid}.`))),
+          ['Answer key status', q.effective_status_label], ['Id', q.qid]])) : put(body, missing(`This recording holds answers to this question but no row describing it. Its id is ${qid}.`))),
       }),
       tableBlock({
         kicker: 'Runs where the two tries disagreed on it', queries: () => [Q.questionFlips(qid)], hideEmpty: true, open: { entity: 'run', key: 'workflow_run_id' },

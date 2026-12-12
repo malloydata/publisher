@@ -191,7 +191,7 @@ csv.field_size_limit(sys.maxsize)
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE.parent.parent / "eval-answer" / "scripts"))
-from boxes import diagnose_rules, key_rules, propose_rules, score_rules  # noqa: E402
+from boxes import diagnose_rules, golden_rules, propose_rules, score_rules  # noqa: E402
 from boxes import decide_rules  # noqa: E402  (the keep rules, their numbers and words)
 EVAL_PY = HERE / "eval.py"
 
@@ -260,8 +260,8 @@ STEP_REASON_LABEL = {"logs_unreadable": "the logs could not be read",
                      "nothing_to_do": "there was nothing to do",
                      "blocked": "it was blocked and needs a person",
                      "needs_person": "incomplete: a question needs a person",
-                     "key_read": "an agent of the run read a held-out answer key",
-                     "key_audit_skipped": "no transcript to audit, so nobody checked the held-out keys"}
+                     "golden_read": "an agent of the run read a held-out answer key",
+                     "golden_audit_skipped": "no transcript to audit, so nobody checked the held-out keys"}
 STEP_REASON = re.compile(r"exit \d+|[a-z][a-z0-9_]{1,39}")
 # The reasons `R reject` takes (decide_rules.REASONS, each a drop).
 REJECT_REASONS = ("no_table_serves", "worse_than_predicted", "serving_rule", "constraint", "trade", "other")
@@ -293,7 +293,7 @@ from boxes.loop_rules import MAX_CANDIDATES as MAX_TRIES  # noqa: E402
 # the repair note of the key it writes. Each is advice, not an honesty guard.
 CANDIDATE_GATES = ("no_judge_check", "judge_mixed", "max_tries", "doubted_target", "mixed_target",
                    # Propose's checks a reason may go past (boxes/propose_rules.check_candidate).
-                   "not_actionable", "leaked_key", "repeated_edit")
+                   "not_actionable", "leaked_golden", "repeated_edit")
 REPAIR_GATES = ("max_repairs", "repeat_repair")
 GATE_WORDS = {"no_judge_check": "no judge check of this set version",
               "judge_mixed": f"more than {JUDGE_MIXED_MAX:.0%} of answers got mixed verdicts in the judge check",
@@ -301,9 +301,9 @@ GATE_WORDS = {"no_judge_check": "no judge check of this set version",
               "doubted_target": "a target whose key the judge doubted in the baseline check",
               "mixed_target": "a target the judge check gave mixed verdicts",
               "not_actionable": "a target in no open finding owned by the model or a package skill",
-              "leaked_key": "an edit that states a working question's answer",
+              "leaked_golden": "an edit that states a working question's answer",
               "repeated_edit": "an edit that repeats one already dropped",
-              "max_repairs": f"more than {key_rules.MAX_REPAIRS_PER_RUN} repairs in one workflow run",
+              "max_repairs": f"more than {golden_rules.MAX_REPAIRS_PER_RUN} repairs in one workflow run",
               "repeat_repair": "a second repair of the same question in one workflow run"}
 # Reruns (concepts.md, "The keep rule"): each round reruns the asked
 # questions at most RERUNS times on each model it names, and a candidate gets
@@ -974,9 +974,9 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         ("agree", "boolean", V), ("agreement_note", "varchar", V),
         # As the derivation wrote it (a date or a time): text, so it comes back the same.
         ("derived_at", "varchar", V), ("data_as_of", "varchar", V), ("truth_package", "varchar", V),
-        # Why a `needs_review` key needs one (key_rules.NEEDS_REVIEW_BECAUSE),
-        # and how a key came to be verified (key_rules.VERIFIED_BY_*).
-        ("needs_review_because", "varchar", (*key_rules.NEEDS_REVIEW_BECAUSE, "")),
+        # Why a `needs_review` key needs one (golden_rules.NEEDS_REVIEW_BECAUSE),
+        # and how a key came to be verified (golden_rules.VERIFIED_BY_*).
+        ("needs_review_because", "varchar", (*golden_rules.NEEDS_REVIEW_BECAUSE, "")),
         ("verified_by", "varchar", V),
         # The rest of the golden (rubric, mustState, evidence, ...), and both
         # derivations' rows.
@@ -1017,18 +1017,18 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
     # as sent to an instrument, with no key in it.
     # A Workload's id is made from its items alone, so one pinned again after
     # a key repair is a second row of the same id with another set_sha and
-    # keys_version.
+    # goldens_version.
     "workload": (("workload_id", "set_sha"), [
         ("workload_id", "varchar", V), ("workflow_run_id", "varchar", V), ("target", "varchar", V), ("set_sha", "varchar", V),
         ("set_name", "varchar", V), ("set_dir", "varchar", V), ("items", "integer", V),
         ("at", "timestamp", V),
-        # A hash of every item's item_sha, and of every item's key_sha (boxes/values.Workload).
-        ("items_version", "varchar", V), ("keys_version", "varchar", V)]),
+        # A hash of every item's item_sha, and of every item's golden_sha (boxes/values.Workload).
+        ("items_version", "varchar", V), ("goldens_version", "varchar", V)]),
     "workload_item": (("workload_id", "set_sha", "qid"), [
         ("workload_id", "varchar", V), ("workflow_run_id", "varchar", V), ("target", "varchar", V),
         ("qid", "varchar", V), ("seq", "integer", V), ("item_json", "varchar", V),
         # What Measure reads of the item, and what only Score reads, each hashed.
-        ("keys_version", "varchar", V), ("item_sha", "varchar", V), ("key_sha", "varchar", V),
+        ("goldens_version", "varchar", V), ("item_sha", "varchar", V), ("golden_sha", "varchar", V),
         ("set_sha", "varchar", V)]),
     # A Subject: the served model's content hash, the server, and how it searches.
     "subject": (("subject_id",), [
@@ -1054,7 +1054,7 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
     "scorecard": (("scorecard_id",), [
         ("scorecard_id", "varchar", V), ("workflow_run_id", "varchar", V), ("target", "varchar", V),
         ("measurement_id", "varchar", V),
-        ("key_id", "varchar", V), ("workload_id", "varchar", V), ("workload_version", "varchar", V),
+        ("golden_id", "varchar", V), ("workload_id", "varchar", V), ("workload_version", "varchar", V),
         ("subject_id", "varchar", V), ("instrument", "varchar", BOX_INSTRUMENTS),
         ("search_mode", "varchar", V), ("statuses_json", "varchar", V), ("totals_json", "varchar", V),
         ("items", "integer", V), ("ready", "integer", V), ("shaky", "integer", V), ("miss", "integer", V),
@@ -1065,7 +1065,7 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         # The Scorer that made its verdicts (the `scorer` table).
         ("scorer_id", "varchar", V),
         # The workload's items and keys versions as Score read them.
-        ("items_version", "varchar", V), ("keys_version", "varchar", V)]),
+        ("items_version", "varchar", V), ("goldens_version", "varchar", V)]),
     # A Comparison of two Scorecards, and how each item moved (boxes/compare.py).
     "comparison": (("comparison_id",), [
         ("comparison_id", "varchar", V), ("workflow_run_id", "varchar", V), ("target", "varchar", V),
@@ -1125,7 +1125,7 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         ("scorecard_id", "varchar", V), ("measurement_id", "varchar", V), ("workflow_run_id", "varchar", V),
         ("target", "varchar", V), ("instrument", "varchar", BOX_INSTRUMENTS), ("qid", "varchar", V),
         ("seq", "integer", V), ("status", "varchar", V), ("score", "double", V), ("flags", "varchar", V),
-        ("item_sha", "varchar", V), ("key_sha", "varchar", V), ("detail_json", "varchar", V)]),
+        ("item_sha", "varchar", V), ("golden_sha", "varchar", V), ("detail_json", "varchar", V)]),
     # How far two Scorecards of the same items agree (boxes/agree.py): each
     # side's instrument, Scorer and the reading that reduced its verdicts to
     # pass, fail or undecided, the counts, and the share that agree over the
@@ -2365,10 +2365,10 @@ def previous_retrieval(rows_dir: pathlib.Path, target: str) -> str | None:
 def issue_mark(st: State) -> None:
     """Print a new key-audit mark and keep it. The audit finds the
     conductor's own transcript as the one where an R command got this mark
-    back (key_audit.conductor_files), so it is printed last, where a
+    back (golden_audit.conductor_files), so it is printed last, where a
     truncated output still shows it."""
-    import key_audit
-    m = key_audit.new_mark()
+    import golden_audit
+    m = golden_audit.new_mark()
     st["audit_marks"] = [*st.get("audit_marks", []), {"mark": m, "at": now()}]
     st.save()
     print(f"# key audit mark {m}: the key audit reads the transcript of the agent that sees this line",
@@ -2732,13 +2732,13 @@ def cmd_end(a) -> int:
     # step itself: a run with no candidate has no candidate event to carry it,
     # and the audit file alone let `R end` exit 0 on a void run.
     try:
-        strong = key_audit_gate(a, st)
+        strong = golden_audit_gate(a, st)
         unaudited = None
     except AuditUnavailable as exc:
         strong, unaudited = [], exc
     status = "stopped" if strong or unaudited else a.status
-    reason = ("key_read" if strong else "key_audit_failed" if unaudited
-              else reason or ("key_audit_skipped" if st.get("key_audit_skipped") else ""))
+    reason = ("golden_read" if strong else "golden_audit_failed" if unaudited
+              else reason or ("golden_audit_skipped" if st.get("golden_audit_skipped") else ""))
     write_step(a, st, step["seq"], "ended", step["task"], status=status, reason=reason)
     st["step"] = None
     st.save()
@@ -2749,11 +2749,11 @@ def cmd_end(a) -> int:
               f"lets an agent decide (R repair --qid <qid> --decide).", file=sys.stderr)
     if strong:
         raise Refused("an agent of this run read a held-out answer key, so the run is void. The step is "
-                      "ended as stopped, key_read.",
+                      "ended as stopped, golden_read.",
                       f"see {a.out / 'audit' / (st.wf + '.json')}; {FRESH_SESSION}")
     if unaudited:
         raise Refused(f"the key audit could not run, so nothing shows this run left the held-out keys alone: "
-                      f"{unaudited} The step is ended as stopped, key_audit_failed.", unaudited.fix)
+                      f"{unaudited} The step is ended as stopped, golden_audit_failed.", unaudited.fix)
     return 0
 
 
@@ -2775,8 +2775,8 @@ def audit_transcripts(a) -> list[str]:
         return list(a.transcript)
     if os.environ.get("R_TRANSCRIPT"):
         return [p for p in os.environ["R_TRANSCRIPT"].split(os.pathsep) if p]
-    import key_audit
-    p = key_audit.session_transcript()
+    import golden_audit
+    p = golden_audit.session_transcript()
     return [str(p)] if p else []
 
 
@@ -2795,10 +2795,10 @@ def conductor_agent_files(a, st: State) -> list[pathlib.Path] | None:
     return sorted(d.glob("conductor-*.jsonl")) if d.is_dir() else []
 
 
-def key_audit_gate(a, st: State) -> list[dict]:
+def golden_audit_gate(a, st: State) -> list[dict]:
     """Audit the run's transcripts since it began for reads of a held-out answer key
     (concepts.md, "Who reads which key"). A strong hit voids every candidate of the
-    run that is not void yet: a `key_read` event naming the agent and call.
+    run that is not void yet: a `golden_read` event naming the agent and call.
     The report goes to <out>/audit/<workflow>.json. Returns the strong hits."""
     if not st.get("workflow"):
         return []
@@ -2815,7 +2815,7 @@ def key_audit_gate(a, st: State) -> list[dict]:
         # step `R end` writes and in the audit file, and said.
         why = ("no transcript to read: not run inside Claude Code, and neither --transcript nor "
                "R_TRANSCRIPT names one")
-        st["key_audit_skipped"] = why
+        st["golden_audit_skipped"] = why
         st.save()
         d = a.out / "audit"
         d.mkdir(parents=True, exist_ok=True)
@@ -2824,14 +2824,14 @@ def key_audit_gate(a, st: State) -> list[dict]:
               f"alone. Fix: pass --transcript (or set R_TRANSCRIPT) on a host that keeps it elsewhere.",
               file=sys.stderr)
         return []
-    st["key_audit_skipped"] = None
-    import key_audit
-    since = key_audit.parse_time(st.get("started_at") or run_started(st.wf))
+    st["golden_audit_skipped"] = None
+    import golden_audit
+    since = golden_audit.parse_time(st.get("started_at") or run_started(st.wf))
     marks = [m["mark"] for m in st.get("audit_marks") or [] if m.get("mark")]
     # Under `eval.py optimize` the conductor is called once per judgement,
     # and each call's transcript is its own file: those are audited whole.
-    # Propose's check: who read a sealed key (propose_rules.key_reads).
-    hits = propose_rules.key_reads(
+    # Propose's check: who read a sealed key (propose_rules.golden_reads).
+    hits = propose_rules.golden_reads(
         a.set_dir, since=since, transcripts=paths, agent_files=agents, marks=marks,
         on_files=lambda own: print("# key audit reads the conductor's own transcript: "
                                    + (", ".join(f.name for f in own if "tool-results" not in f.parts)
@@ -2839,7 +2839,7 @@ def key_audit_gate(a, st: State) -> list[dict]:
     d = a.out / "audit"
     d.mkdir(parents=True, exist_ok=True)
     (d / f"{st.wf}.json").write_text(json.dumps(hits, indent=1))
-    print("# " + key_audit.summary(hits).replace("\n", "\n# "), file=sys.stderr)
+    print("# " + golden_audit.summary(hits).replace("\n", "\n# "), file=sys.stderr)
     strong = [h for h in hits if h["strength"] == "strong"]
     if strong:
         h = strong[0]
@@ -2851,8 +2851,8 @@ def key_audit_gate(a, st: State) -> list[dict]:
             if c.get("voided"):
                 continue
             # The event's reason is the code; why (which agent, which file) goes in the notes.
-            event(a, st, c.get("id") or f"{st.wf}_c{n}", "undecided", reason="key_read")
-            notes(a, c.get("id") or f"{st.wf}_c{n}", f"Undecided: {decide_rules.REASON_WORDS['key_read']}: {why}.")
+            event(a, st, c.get("id") or f"{st.wf}_c{n}", "undecided", reason="golden_read")
+            notes(a, c.get("id") or f"{st.wf}_c{n}", f"Undecided: {decide_rules.REASON_WORDS['golden_read']}: {why}.")
             c["last"], c["voided"] = "undecided", True
         st.save()
         print(f"# key audit: an agent read a held-out answer key, so this run's candidates are void: {why}",
@@ -5510,17 +5510,17 @@ def candidate_checks(a, st: State, targets: list[str], base_runs: list[str]) -> 
 
     def read() -> list[dict]:
         try:
-            return key_audit_gate(a, st)
+            return golden_audit_gate(a, st)
         except AuditUnavailable as exc:
             raise Refused(f"the key audit could not run, so no candidate is opened: {exc}", exc.fix) from exc
     got = propose_rules.check_candidate(
         targets=targets, splits=case_splits(a.set_dir), findings=findings, diff=diff,
-        leaks_of=lambda d: propose_rules.leaks(d, a.set_dir), rejected=rejected_edits(a), key_read=read)
+        leaks_of=lambda d: propose_rules.leaks(d, a.set_dir), rejected=rejected_edits(a), golden_read=read)
     ok = {q.strip() for q in (getattr(a, "target_ok", "") or "").split(",") if q.strip()}
     kept, gates = list(targets), []
     for r in got:
         if not r["passable"]:
-            raise Refused(r["said"], r["fix"] if r["check"] != "key_read" else f"{r['fix']}; {FRESH_SESSION}")
+            raise Refused(r["said"], r["fix"] if r["check"] != "golden_read" else f"{r['fix']}; {FRESH_SESSION}")
         if r["check"] == "not_actionable" and r["qid"] not in ok:
             print(f"# {r['qid']} is left out of the targets: {r['said']} Keep it with --target-ok {r['qid']} "
                   f"--why \"<how the model misled the agent>\".", file=sys.stderr)
@@ -5567,7 +5567,7 @@ def cmd_decide(a) -> int:
     st = State.load(a.out)
     st.wf
     try:
-        read = key_audit_gate(a, st)
+        read = golden_audit_gate(a, st)
     except AuditUnavailable as exc:
         raise Refused(f"the key audit could not run, so no candidate is decided: {exc}", exc.fix) from exc
     if read:
@@ -5964,7 +5964,7 @@ def r_verb(a, verb: str, *argv: str) -> int:
 
 def auto_repair(a, st: State, qid: str, why: str) -> str:
     """Start the repair agent for one doubted key and store what it
-    settled: `repaired` only when key_rules.REPAIR_DERIVATIONS_AUTOMATIC
+    settled: `repaired` only when golden_rules.REPAIR_DERIVATIONS_AUTOMATIC
     derivations agree (the truth model, an agent that saw only the question
     and the raw tables, and a direct query), else `held` for a person.
     Returns repaired, held or nothing.
@@ -5973,7 +5973,7 @@ def auto_repair(a, st: State, qid: str, why: str) -> str:
     past them: only a person or the conductor does, with a reason. A doubted
     key past the per-run limit is held for a person without starting the
     agent."""
-    from boxes.key_rules import MAX_REPAIRS_PER_RUN, REPAIR_DERIVATIONS_AUTOMATIC
+    from boxes.golden_rules import MAX_REPAIRS_PER_RUN, REPAIR_DERIVATIONS_AUTOMATIC
     if qid in (st.get("repaired") or []) or qid in (st.get("held") or []):
         print(f"# {qid}: already repaired or held in this run; not repaired again", file=sys.stderr)
         return "nothing"
@@ -6616,7 +6616,7 @@ def golden_status_to_store(case: dict) -> str | None:
 
 
 def needs_review_because(set_dir: pathlib.Path, qid: str) -> str:
-    """Why a new key needs a review (key_rules.NEEDS_REVIEW_BECAUSE):
+    """Why a new key needs a review (golden_rules.NEEDS_REVIEW_BECAUSE):
     `disagreed` when its derivation record shows the two derivations
     disagreeing, else `unchecked` (no truth model checked it)."""
     import ledger
@@ -6890,7 +6890,7 @@ def target_batch(environment: str, name: str, revision: int) -> str:
 
 def cmd_void(a) -> int:
     """A step or a measurement that must not count, with why. Like a voided
-    answer or a key_read event, it adds a row and changes none: a `voided`
+    answer or a golden_read event, it adds a row and changes none: a `voided`
     step row, or a measurement_void row. A rerun of the open candidate that
     is voided leaves the round, so R measure --rerun runs it again under a
     new label. A run the open check or a decision still to come reads is
@@ -7260,8 +7260,8 @@ def past_gate(a, gate: str, said: str, fix: str) -> None:
           file=sys.stderr)
 
 
-# The repair limits and derivation counts are Key's rules (boxes/key_rules.py).
-from boxes.key_rules import MAX_REPAIRS_PER_QUESTION, MAX_REPAIRS_PER_RUN as MAX_REPAIRS  # noqa: E402
+# The repair limits and derivation counts are Key's rules (boxes/golden_rules.py).
+from boxes.golden_rules import MAX_REPAIRS_PER_QUESTION, MAX_REPAIRS_PER_RUN as MAX_REPAIRS  # noqa: E402
 
 
 def cmd_repair(a) -> int:
@@ -7368,7 +7368,7 @@ def cmd_repair(a) -> int:
                           "agent that saw only the question and the raw tables.",
                           "start that agent (reference/repair-agent.md, step 4), write the record, then "
                           "--record FILE")
-        from boxes.key_rules import REPAIR_DERIVATIONS_MANUAL
+        from boxes.golden_rules import REPAIR_DERIVATIONS_MANUAL
         need = int(getattr(a, "derivations", None) or REPAIR_DERIVATIONS_MANUAL)
         cols = repair_value_columns(new, record["truthRows"])
         if need >= 3 and not ("rows" in ((record or {}).get("direct") or {})
@@ -7376,7 +7376,7 @@ def cmd_repair(a) -> int:
             raise Refused("this repair needs a third derivation (record.direct.rows, a direct query of the "
                           "raw data) that agrees with the other two.", "hold it: R repair --hold, with all three")
         if not rows_agree(record["truthRows"], indep["rows"], cols):
-            from boxes.key_rules import rows_disagreement
+            from boxes.golden_rules import rows_disagreement
             raise Refused(f"the independent derivation's rows differ from the new key's "
                           f"({rows_disagreement(record['truthRows'], indep['rows'], cols)}), so the key is not "
                           f"changed.", "hold it for the end-of-run report: R repair --hold, with both "
@@ -7535,12 +7535,12 @@ def repair_needs(a, old: dict, changed: str) -> dict | None:
 
 
 # Whether two derivations returned the same rows: Key's one row comparison.
-from boxes.key_rules import rows_agree, value_columns  # noqa: E402
+from boxes.golden_rules import rows_agree, value_columns  # noqa: E402
 
 
 def repair_value_columns(golden: dict, truth_rows) -> list[str]:
     """The columns of a repaired key every derivation must name the same: the
-    key's value columns (key_rules.value_columns)."""
+    key's value columns (golden_rules.value_columns)."""
     rows = truth_rows if isinstance(truth_rows, list) and all(isinstance(r, dict) for r in truth_rows) else []
     return value_columns((golden or {}).get("value"), rows)
 
@@ -8474,7 +8474,7 @@ def parser() -> argparse.ArgumentParser:
                          "a workflow run, or a second repair of one question); stored in the repair note")
     rp.add_argument("--derivations", type=int, default=None,
                     help="how many derivations must agree for a changed value (default "
-                         "key_rules.REPAIR_DERIVATIONS_MANUAL; an automatic repair passes "
+                         "golden_rules.REPAIR_DERIVATIONS_MANUAL; an automatic repair passes "
                          "REPAIR_DERIVATIONS_AUTOMATIC)")
     rp.add_argument("--reading", default=None,
                     help="a changed rubric: the labelled reading it now accepts")

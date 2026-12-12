@@ -39,12 +39,12 @@ def workload(path: pathlib.Path, default_model: str | None = None, name: str | N
     if missing:
         raise pin.PinRefused(f"no model path for {', '.join(missing[:5])}.",
                              "give each line a modelPath, or pass --model-path <file>.malloy.")
-    # A query's key is a base replay's rows, not in the file: no key_sha.
+    # A query's key is a base replay's rows, not in the file: no golden_sha.
     shas = pin.shas_of(items, [{}] * len(items))
-    items_version, keys_version = values.versions(shas)
+    items_version, goldens_version = values.versions(shas)
     return values.Workload(set_name=name or path.parent.name or path.stem, version=workload_sha(path),
                            items=items, set_dir=str(path), items_version=items_version,
-                           keys_version=keys_version, shas=shas)
+                           goldens_version=goldens_version, shas=shas)
 
 
 def rehash(w: values.Workload) -> tuple[bool, str]:

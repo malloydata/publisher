@@ -168,18 +168,18 @@ def timed(r: dict[str, Any]) -> bool:
 
 # --------------------------------------------------------------------------- the box
 
-def keys(base: values.Measurement | None, workload_id: str) -> values.Key:
+def keys(base: values.Measurement | None, workload_id: str) -> values.Golden:
     """The key of each query: the row the base replay recorded for it
     (KEY_FIELDS), named with the measurement it came from. None, a base that
     could not be read, gives a Key with no items: nothing can be judged."""
     if base is None:
-        return values.Key(workload_id=workload_id, items=[])
+        return values.Golden(workload_id=workload_id, items=[])
     if base.instrument != INSTRUMENT:
         raise ValueError(f"Refused: keys come from a replay measurement, got a {base.instrument} one ({base.id}).")
     if base.workload_id != workload_id:
         raise ValueError(f"Refused: the base measurement ({base.id}) is of workload {base.workload_id}, "
                          f"not {workload_id}.")
-    return values.Key(workload_id=workload_id, items=[
+    return values.Golden(workload_id=workload_id, items=[
         {**{k: it["event"].get(k) for k in KEY_FIELDS if k in it["event"]}, "qid": it["qid"],
          "measurement_id": base.id} for it in base.items])
 
@@ -225,7 +225,7 @@ def verdict(row: dict[str, Any] | None, key: dict[str, Any] | None, moved: dict[
     return {**base, "status": status, "score": score, "answer": kind, "why": why}
 
 
-def totals(verdicts: list[dict[str, Any]], rows: list[dict[str, Any]], k: values.Key) -> dict[str, Any]:
+def totals(verdicts: list[dict[str, Any]], rows: list[dict[str, Any]], k: values.Golden) -> dict[str, Any]:
     import query_replay  # noqa: E402  (imports this module; read here, at call time)
     n = len(verdicts)
     count = {s: sum(1 for v in verdicts if v["status"] == s) for s in (*STATUSES, UNDECIDED)}
@@ -244,7 +244,7 @@ def scorer(touched: set[str] | None = None) -> values.Scorer:
         "float_rel_tol": FLOAT_REL_TOL, "touched": sorted(touched) if touched is not None else None})
 
 
-def score(m: values.Measurement, k: values.Key, workload: values.Workload,
+def score(m: values.Measurement, k: values.Golden, workload: values.Workload,
           touched: set[str] | None = None, by: values.Scorer | None = None) -> values.Scorecard:
     """One verdict per measured query, in the measurement's order, then one
     `missing` for each keyed query it did not measure: none is dropped. `by`
@@ -267,10 +267,10 @@ def score(m: values.Measurement, k: values.Key, workload: values.Workload,
     t = totals(verdicts, rows, k)
     t["moved_sources"] = moved
     return values.Scorecard(
-        instrument=INSTRUMENT, measurement_id=m.id, key_id=k.id, workload_id=workload.id,
+        instrument=INSTRUMENT, measurement_id=m.id, golden_id=k.id, workload_id=workload.id,
         workload_version=workload.version, subject_id=m.subject_id, search_mode=m.search_mode,
         statuses=list(STATUSES), items=values.stamp(verdicts, workload), totals=t, at=ledger.now(), scorer_id=by.id,
-        items_version=workload.items_version, keys_version=workload.keys_version)
+        items_version=workload.items_version, goldens_version=workload.goldens_version)
 
 
 # ------------------------------------------------------------ the instrument

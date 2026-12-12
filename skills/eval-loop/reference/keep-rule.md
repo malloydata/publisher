@@ -35,7 +35,7 @@ first row that applies decides. A candidate ends **kept**, **dropped** or
 
 | # | Test | Result (reason) |
 |---|---|---|
-| 1 | An agent read a held-out key (the key-read check) | undecided (`key_read`) |
+| 1 | An agent read a held-out key (the key-read check) | undecided (`golden_read`) |
 | 2 | The base's check or the candidate's check is not VALID | undecided (`check_invalid`) |
 | 3 | Fewer than 2 candidate runs | dropped (`twice`) |
 | 4 | The score: the pooled pass rate over the scored dev questions does not rise, or net is 0 or less. Also when it has already lost: even if every pending try went the edit's way, it would not rise | dropped (`score_rises`) |

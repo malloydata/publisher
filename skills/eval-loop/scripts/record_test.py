@@ -814,7 +814,7 @@ class CandidateChecksTest(ModelRepoBase):
         msg = self.refused("candidate", "--targets", "q1", "--title", "t")
         self.assertIn("the edit states q1's answer", msg)
         self.R("candidate", "--targets", "q1", "--title", "t", "--why", "48213 is a fixed business constant")
-        self.assertEqual(self.rows("opt_candidate__")[0]["gates"], "leaked_key")
+        self.assertEqual(self.rows("opt_candidate__")[0]["gates"], "leaked_golden")
 
     def test_a_held_out_key_in_the_edit_cannot_be_passed_and_is_not_named(self):
         self.keyed(q9="holdout")
@@ -883,12 +883,12 @@ class CandidateChecksTest(ModelRepoBase):
         self.assertEqual(self.R("decide")[0], 0)
 
 
-class KeyAuditTest(Base):
+class GoldenAuditTest(Base):
     """R end and R decide read the run's transcript for reads of a key."""
 
     def transcript(self, *entries, mark=True):
         """A transcript of the conductor: it ran R begin and got the newest
-        mark back, as the audit finds it (key_audit.conductor_files)."""
+        mark back, as the audit finds it (golden_audit.conductor_files)."""
         f = self.tmp / "session.jsonl"
         if mark:
             m = self.state()["audit_marks"][-1]["mark"]
@@ -914,7 +914,7 @@ class KeyAuditTest(Base):
         self.R("measure"), self.R("measure"), self.R("check")
         self.assertIn("read a held-out answer key", self.refused("decide", "--transcript", t))
         self.assertEqual(self.state()["candidates"]["1"]["last"], "undecided")
-        [ev] = [r for r in self.rows("opt_candidate_event__") if r["reason"] == "key_read"]
+        [ev] = [r for r in self.rows("opt_candidate_event__") if r["reason"] == "golden_read"]
         self.assertEqual((ev["candidate_id"], ev["event"]), (f"{wf}_c1", "undecided"))
         notes = (self.out / "notes" / f"{wf}_c1.md").read_text()
         self.assertIn("conductor read the sealed held-out keys (held-out/)", notes)
@@ -922,7 +922,7 @@ class KeyAuditTest(Base):
         self.assertTrue((self.out / "audit" / f"{wf}.json").is_file())
         # R end audits again, refuses too, and writes no second event.
         self.refused("end", "--transcript", t)
-        self.assertEqual(len([r for r in self.rows("opt_candidate_event__") if r["reason"] == "key_read"]), 1)
+        self.assertEqual(len([r for r in self.rows("opt_candidate_event__") if r["reason"] == "golden_read"]), 1)
 
     def test_end_refuses_and_records_a_key_read_with_no_candidate(self):
         # A measure-quality run opens no candidate, so the candidate event
@@ -934,7 +934,7 @@ class KeyAuditTest(Base):
         self.assertIn("read a held-out answer key", self.refused("end", "--transcript", t))
         [ended] = [r for r in self.rows("opt_step__") if r["event"] == "ended" and r["command"] != "True"
                    and r["seq"] == "1"]
-        self.assertEqual((ended["status"], ended["reason"]), ("stopped", "key_read"))
+        self.assertEqual((ended["status"], ended["reason"]), ("stopped", "golden_read"))
         self.assertTrue((self.out / "audit" / f"{wf}.json").is_file())
         self.assertIsNone(self.state().get("step"))
 
@@ -947,7 +947,7 @@ class KeyAuditTest(Base):
                             self.read_of(str(self.set / "gold" / "q1.json"), later))
         self.R("measure"), self.R("measure"), self.R("check")
         self.R("decide", "--transcript", t)
-        self.assertNotIn("key_read", [r["reason"] for r in self.rows("opt_candidate_event__")])
+        self.assertNotIn("golden_read", [r["reason"] for r in self.rows("opt_candidate_event__")])
 
     def test_a_read_before_the_run_and_no_transcript_change_nothing(self):
         self.baseline()
@@ -956,7 +956,7 @@ class KeyAuditTest(Base):
         self.R("end", "--transcript", t)
         self.assertEqual(self.state()["candidates"]["1"]["last"], "open")
         self.R("end") if self.state().get("step") else None
-        self.assertNotIn("key_read", [r["event"] for r in self.rows("opt_candidate_event__")])
+        self.assertNotIn("golden_read", [r["event"] for r in self.rows("opt_candidate_event__")])
 
     def test_begin_prints_a_mark_and_keeps_it(self):
         self.R("begin", "--task", "improve-quality", "--target", TARGET)
@@ -979,9 +979,9 @@ class KeyAuditTest(Base):
         self.assertEqual(self.state()["candidates"]["1"]["last"], "open")
         self.assertIn("could not run", self.refused("end", "--transcript", t))
         [ended] = [r for r in self.rows("opt_step__") if r["event"] == "ended" and r["command"] != "True"
-                   and r["reason"] == "key_audit_failed"]
+                   and r["reason"] == "golden_audit_failed"]
         self.assertEqual(ended["status"], "stopped")
-        self.assertNotIn("key_read", [r["event"] for r in self.rows("opt_candidate_event__")])
+        self.assertNotIn("golden_read", [r["event"] for r in self.rows("opt_candidate_event__")])
 
     def test_no_transcript_at_all_is_recorded_as_not_audited(self):
         # Another agent CLI or a hosted conductor keeps no transcript here:
@@ -994,18 +994,18 @@ class KeyAuditTest(Base):
         self.assertIn("SKIPPED, not audited", self.err)
         [ended] = [r for r in self.rows("opt_step__") if r["event"] == "ended" and r["command"] != "True"
                    and r["seq"] == "1"]
-        self.assertEqual((ended["status"], ended["reason"]), ("done", "key_audit_skipped"))
+        self.assertEqual((ended["status"], ended["reason"]), ("done", "golden_audit_skipped"))
         self.assertTrue(json.loads((self.out / "audit" / f"{wf}.json").read_text())["skipped"])
 
     def test_a_set_with_no_cases_has_nothing_to_audit(self):
         # A latency-only set: no cases.jsonl, so no key to read. R end ends
-        # the step as asked, not stopped as key_audit_failed.
+        # the step as asked, not stopped as golden_audit_failed.
         self.baseline(task="measure-quality")
         (self.set / "cases.jsonl").unlink()
         t = self.transcript(mark=False)
         self.R("end", "--transcript", t)
         self.assertIn("nothing to audit", self.err)
-        self.assertFalse([r for r in self.rows("opt_step__") if r["reason"] in ("key_audit_failed", "key_read")])
+        self.assertFalse([r for r in self.rows("opt_step__") if r["reason"] in ("golden_audit_failed", "golden_read")])
 
     def test_a_key_read_says_to_start_from_a_fresh_session(self):
         self.baseline(task="measure-quality")
@@ -3172,7 +3172,7 @@ class RepairTest(Base):
         self.assertIn("differ from the new key's", self.refused(*self.repair(
             "a", new, {**mine, "independent": {"saw": ["question", "tables"], "rows": [{"count": 3}]}})))
         self.assertEqual(self.cases()["a"]["goldenRevision"], 1)   # not applied
-        # The key's value column must carry its name in both (key_rules.rows_agree).
+        # The key's value column must carry its name in both (golden_rules.rows_agree).
         self.assertIn("does not return the key's value column(s) n", self.refused(*self.repair(
             "a", new, {**mine, "independent": {"saw": ["question", "tables"], "rows": [{"count": 2.0}]}})))
         # 2 is 2.0: the same rows.
@@ -4129,7 +4129,7 @@ class TwoTargetTest(unittest.TestCase):
         self.assertEqual(q, [("alpha", 2, 5), ("beta", 2, 1)])
         latest = [json.loads(r) for r in self.rows(shared["timing_detail"])]
         self.assertTrue(all(r["in_latest_replay"] == "true" for r in latest), latest)
-        att = [json.loads(r) for r in self.rows(shared["attention"], "where what = 'keys'")]
+        att = [json.loads(r) for r in self.rows(shared["attention"], "where what = 'goldens'")]
         self.assertEqual(sorted((r["target"], int(r["n"])) for r in att), [("alpha", 0), ("beta", 2)])
 
     def test_the_target_list_and_whose_turn_is_next(self):
@@ -4466,10 +4466,10 @@ class SetVersionTest(Base):
                  for t in record.SCHEMA}
         body = history_model.sources(parts, TARGET)["question_status"]
         r = subprocess.run(["duckdb", "-list", "-noheader", "-c",
-                            f"select qid, split, key_status, answers_scored from ({body}) where qid = 'q9'"],
+                            f"select qid, split, effective_status, answers_scored from ({body}) where qid = 'q9'"],
                            capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertEqual(r.stdout.splitlines(), ["q9|test|no_key|1"])
+        self.assertEqual(r.stdout.splitlines(), ["q9|test|no_golden|1"])
         body = history_model.sources(parts, TARGET)["set_versions"]
         r = subprocess.run(["duckdb", "-list", "-noheader", "-c", f"select questions, measurements from ({body})"],
                            capture_output=True, text=True)

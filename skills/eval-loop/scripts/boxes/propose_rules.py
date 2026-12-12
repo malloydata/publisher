@@ -8,14 +8,14 @@ or a conductor in an agent session running `R candidate`):
   not_working     every target is a working question
   not_actionable  every target is in an open finding owned by the model or a
                   package skill
-  leaked_key      the edit states no question's key
+  leaked_golden      the edit states no question's key
   repeated_edit   the edit is not one already dropped
-  key_read        the candidate's author read no sealed key
+  golden_read        the candidate's author read no sealed key
 
 `check_candidate` runs them and returns each refusal. The key-read check is
 also asked again just before a decision (`R decide`, through record.py's
-key_audit_gate), because a key can be read after a candidate is recorded: one
-function, `key_reads`, asked from both places.
+golden_audit_gate), because a key can be read after a candidate is recorded: one
+function, `golden_reads`, asked from both places.
 """
 from __future__ import annotations
 
@@ -44,7 +44,7 @@ ACTIONABLE_OWNERS = ("model", "package-skill")
 # read first.
 NO_EDIT_CODES = ("TABLE-NOT-BUILT", "LIVE-FALLBACK")
 WORKING_SPLITS = ("dev", None, "")
-CHECKS = ("not_working", "not_actionable", "leaked_key", "repeated_edit", "key_read")
+CHECKS = ("not_working", "not_actionable", "leaked_golden", "repeated_edit", "golden_read")
 
 
 # ------------------------------------------------------------------ which findings
@@ -166,25 +166,25 @@ class AuditUnavailable(Exception):
         self.fix = fix
 
 
-def key_reads(set_dir: pathlib.Path, *, since: Any, transcripts: list[str] | None = None,
+def golden_reads(set_dir: pathlib.Path, *, since: Any, transcripts: list[str] | None = None,
               agent_files: list[pathlib.Path] | None = None, marks: list[str] = (),
               on_files: Callable[[list[pathlib.Path]], None] | None = None) -> list[dict[str, Any]]:
     """Every read of a sealed key by the candidate's author since `since`
-    (key_audit.audit's hits; a strong hit is a read). The author's
+    (golden_audit.audit's hits; a strong hit is a read). The author's
     transcripts are `agent_files` when `eval.py optimize` conducts (one file
     per call, read whole), else the ones among `transcripts` that carry one
     of the run's `marks`, cut at the last decision (a read after a run was
     decided informed nothing it decided). `on_files` is told which files are
     read. Raises AuditUnavailable when the author's transcript cannot be
     found or read."""
-    import key_audit
+    import golden_audit
     try:
         own = (agent_files if agent_files is not None
-               else key_audit.conductor_files(key_audit.transcript_files(transcripts or []), list(marks)))
+               else golden_audit.conductor_files(golden_audit.transcript_files(transcripts or []), list(marks)))
         if on_files:
             on_files(own)
-        return key_audit.audit(set_dir, own, since, scoped=True, before_decision=agent_files is None)
-    except key_audit.NotFound as exc:
+        return golden_audit.audit(set_dir, own, since, scoped=True, before_decision=agent_files is None)
+    except golden_audit.NotFound as exc:
         raise AuditUnavailable(
             f"{exc}.", "run R begin --mark in the agent that conducts this run, with its output shown "
             "(no 2>/dev/null), so its own transcript holds a mark, then run the command again; never "
@@ -215,7 +215,7 @@ def refusal(check: str, said: str, fix: str, *, passable: bool, qid: str | None 
 
 def check_candidate(*, targets: list[str], splits: dict[str, Any], findings: list[dict[str, Any]] | None,
                     diff: str | None, leaks_of: Callable[[str], list[dict[str, Any]]] | None = None,
-                    rejected: list[dict[str, Any]] = (), key_read: Callable[[], list[dict[str, Any]]] | None = None
+                    rejected: list[dict[str, Any]] = (), golden_read: Callable[[], list[dict[str, Any]]] | None = None
                     ) -> list[dict[str, Any]]:
     """Every check a quality candidate fails, in CHECKS order. Empty when it
     passes them all.
@@ -227,7 +227,7 @@ def check_candidate(*, targets: list[str], splits: dict[str, Any], findings: lis
     says so. `diff` is its edit
     from the base, as it stands; `leaks_of(diff)` the leaks in it
     (`leaks`). `rejected` are earlier attempts (attempts.read's rows, and any
-    other rejected edit with its `patchSha`). `key_read()` returns the strong
+    other rejected edit with its `patchSha`). `golden_read()` returns the strong
     reads of a sealed key by the candidate's author."""
     out = []
     outside = not_working(targets, splits)
@@ -245,7 +245,7 @@ def check_candidate(*, targets: list[str], splits: dict[str, Any], findings: lis
                                    f"can say how the model misled the agent, keep it", passable=True, qid=t))
     if (diff or "").strip():
         for x in (leaks_of(diff) if leaks_of else []):
-            out.append(refusal("leaked_key", leak_said(x) + ".",
+            out.append(refusal("leaked_golden", leak_said(x) + ".",
                                "take the figure or the query out of the edit" + (
                                    "" if x.get("heldOut") else
                                    "; or, when it is a constant of the business and not the answer, say so"),
@@ -256,11 +256,11 @@ def check_candidate(*, targets: list[str], splits: dict[str, Any], findings: lis
                                f"({again.get('what') or 'no title'}).",
                                "read why it was dropped before paying to drop it again; or say what "
                                "differs this time", passable=True))
-    if key_read is not None:
-        hits = key_read()
+    if golden_read is not None:
+        hits = golden_read()
         if hits:
             h = hits[0]
-            out.append(refusal("key_read", f"the candidate's author read a sealed key "
+            out.append(refusal("golden_read", f"the candidate's author read a sealed key "
                                f"({h.get('agent')}, {pathlib.Path(str(h.get('file'))).name} line {h.get('line')}), "
                                f"so the candidate is void.", "start again from a fresh agent session that has "
                                "never read a held-out key", passable=False))

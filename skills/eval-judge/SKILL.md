@@ -1,6 +1,6 @@
 ---
 name: eval-judge
-description: 'Decide whether ONE answer matches its golden, and say whether you believe the golden. Read this before emitting any verdict. Covers containment, column pairing, near_match, refusals, and the gold_status judgement. Use when scoring an attempt in an evaluation run; never to conduct a run (eval-loop), diagnose a failure (eval-diagnose) or edit a model (eval-improve).'
+description: 'Decide whether ONE answer matches its golden, and say whether you believe the golden. Read this before emitting any verdict. Covers containment, column pairing, near_match, refusals, and the judge_doubt judgement. Use when scoring an attempt in an evaluation run; never to conduct a run (eval-loop), diagnose a failure (eval-diagnose) or edit a model (eval-improve).'
 ---
 
 # The judge
@@ -54,7 +54,7 @@ A third kind holds no value: `criteria`, where the case's rubric IS the key
 and there is no number to contain. Grade the clauses and nothing else. Do not
 manufacture a figure to check the answer against, and do not read the absence
 of a value as a missing golden: a `criteria` golden is complete. Report
-`gold_status` on it the same way, on the criteria rather than on a number, so
+`judge_doubt` on it the same way, on the criteria rather than on a number, so
 a clause that contradicts the model still surfaces.
 
 ## Answer judge
@@ -86,8 +86,8 @@ Output, exactly this shape:
   "confidence": 7,
   "why": "one short paragraph",
   "column_pairing": { "gold_col": "pred_col", ... },
-  "gold_status": "verified | verified_benign | suspect | verified_wrong",
-  "gold_note": "why, when not verified",
+  "judge_doubt": "verified | verified_benign | suspect | verified_wrong",
+  "judge_doubt_note": "why, when not verified",
   "depends_on": [],
   "model_gap": []
 }
@@ -116,7 +116,7 @@ Output, exactly this shape:
    states: a key of 75.7 matches 75.74, and a key of 0.005 does not match
    0.016. There is no absolute floor. This is the comparison the script that
    scores by code uses (`close_enough` in eval-loop's
-   `scripts/boxes/key_rules.py`). A value the answer rounds for display (1.83M) still matches when
+   `scripts/boxes/golden_rules.py`). A value the answer rounds for display (1.83M) still matches when
    the rows hold the exact value. A percentage and its fraction
    (50 and 0.5) are the same value in different units when the pairing says
    the column is a rate.
@@ -212,8 +212,8 @@ Output, exactly this shape:
    to pick a sensible definition and say both what it used and that the model
    lacks one.
    - It says both, and its figures are right at its definition: `match`, even
-     when the golden used another definition. Then also set `gold_status`
-     `suspect`, with a `gold_note` saying the key uses a definition neither the
+     when the golden used another definition. Then also set `judge_doubt`
+     `suspect`, with a `judge_doubt_note` saying the key uses a definition neither the
      question nor the model states. The set or the model must fix that, not the
      answerer.
    - It picks a definition silently: `near_match` when its figures equal the
@@ -313,7 +313,7 @@ Some answers never reach you. A script scores a `match` where the key is a
 value, every value of it is in the re-executed rows by the tolerance in rule
 5, and the answer states each at the precision it writes it. A script also
 decides `no_match` when the final query uses a `mustNotUse` field (rule 9).
-Neither asks for a `gold_status`: no judge read the answer, so nothing is
+Neither asks for a `judge_doubt`: no judge read the answer, so nothing is
 said about the key.
 
 ## Versioning and regressions

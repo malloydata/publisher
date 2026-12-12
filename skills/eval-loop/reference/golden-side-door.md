@@ -36,14 +36,14 @@ status the judge assigns. Those wait here for a person.
 ## Repair a bad key
 
 This is **your** job as conductor, after `eval-diagnose` writes
-`BAD-REFERENCE`. It is not the answerer's job, and it is not a reason to
+`BAD-GOLDEN`. It is not the answerer's job, and it is not a reason to
 change the model.
 
 Diagnosis is not the only way one arrives. The judge also reports a
-`gold_status` on every score (`skill:eval-judge`), and a
+`judge_doubt` on every score (`skill:eval-judge`), and a
 `suspect` or `verified_wrong` comes through this same door -- earlier, because it
-lands during scoring rather than after. Treat it as a `BAD-REFERENCE` with the
-judge's `gold_note` as its evidence. Adjudicate it **before** improve runs: a
+lands during scoring rather than after. Treat it as a `BAD-GOLDEN` with the
+judge's `judge_doubt_note` as its evidence. Adjudicate it **before** improve runs: a
 doubted key sends a modelling agent to fix a model that is already right, which
 is the most expensive wrong turn this loop can take.
 
@@ -129,7 +129,7 @@ rather than failed: neither moves a number.
 
 This needs `--model` pointing at the model tree, so pass it on every run.
 
-When one turns up it is `BAD-REFERENCE`, and it goes through this side door.
+When one turns up it is `BAD-GOLDEN`, and it goes through this side door.
 Never let it reach improve: the model is right, and an edit would be damage.
 
 ## A key must match the state the model is in

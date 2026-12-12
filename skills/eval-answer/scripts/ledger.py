@@ -149,7 +149,7 @@ EVENTS: dict[str, dict[str, set[str]]] = {
         # judge's own agreement rate stays measurable.
         "optional": {"judge_version", "rubric_sha", "golden_revision",
                      "artifactPath", "confidence", "column_pairing",
-                     "contaminated", "gold_status", "gold_note",
+                     "contaminated", "judge_doubt", "judge_doubt_note",
                      "must_not_use_hits", "judge_verdict",
                      # What this case's judge call cost. Collected per case and
                      # discarded on the write path until now, so the run could
@@ -170,10 +170,10 @@ EVENTS: dict[str, dict[str, set[str]]] = {
                      # again (`low_confidence` or `verdict_changed`).
                      "scorer", "judge_votes", "judge_agree", "rejudge_reason",
                      # The key's own status as the set states it, apart from
-                     # the judge's word about the key (`gold_status`); and a
-                     # `gold_status` word outside the judge's four, dropped
-                     # from `gold_status` and kept here so it is reported.
-                     "key_status", "gold_status_unknown"},
+                     # the judge's word about the key (`judge_doubt`); and a
+                     # `judge_doubt` word outside the judge's four, dropped
+                     # from `judge_doubt` and kept here so it is reported.
+                     "golden_status", "judge_doubt_unknown"},
     },
     "retrieval_score": {
         "required": {"intentId", "term"},

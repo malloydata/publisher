@@ -483,7 +483,7 @@ class JudgeGate(unittest.TestCase):
         self.assertEqual(v["reason"], "no_saved_verdict")
 
     def test_an_unstamped_golden_is_provisional_and_takes_no_verdict(self):
-        # Key's rule (key_rules.status_of): a key with no status reads as
+        # Key's rule (golden_rules.status_of): a key with no status reads as
         # provisional, and a provisional key is not scored.
         v = self.judge({"answer_text": "1830000", "submitted": True},
                        golden={"value": 1830000})
@@ -828,10 +828,10 @@ class GoldenStatusGate(unittest.TestCase):
         v = self.judge({"status": "provisional", "value": 4200000})
         self.assertIsNone(v["verdict"])
         self.assertEqual(v["reason"], "golden_provisional")
-        # The key's own status goes in `key_status`, never in `gold_status`,
+        # The key's own status goes in `golden_status`, never in `judge_doubt`,
         # which holds only the judge's word about the key.
-        self.assertEqual(v["key_status"], "provisional")
-        self.assertNotIn("gold_status", v)
+        self.assertEqual(v["golden_status"], "provisional")
+        self.assertNotIn("judge_doubt", v)
 
     def test_invalid_and_ambiguous_are_refused(self):
         for st in ("invalid", "ambiguous"):
@@ -882,8 +882,8 @@ class GoldenStatusGate(unittest.TestCase):
                  / "eval-answer" / "SKILL.md").read_text()
         self.assertIn("missing, provisional, invalid, ambiguous,\nor needs review", skill)
         # Key's one rule: every status but the scored ones is refused.
-        from boxes import key_rules
-        self.assertEqual({s for s in key_rules.STATUSES if rb.golden_refusal({"status": s})},
+        from boxes import golden_rules
+        self.assertEqual({s for s in golden_rules.STATUSES if rb.golden_refusal({"status": s})},
                          {"provisional", "invalid", "ambiguous", "needs_review", "verified_wrong"})
         self.assertEqual(rb.golden_refusal({"value": 1}), "golden_provisional")
 
@@ -3374,8 +3374,8 @@ class FollowUps(unittest.TestCase):
         self.assertIn("WHAT THE PERSON SAID NEXT", text)
         self.assertEqual(rb.conversation_for_judge({"question": "x"}), "")
         v = rb.parse_verdict('{"why": "ok", "verdict": "match", "confidence": 9, '
-                             '"column_pairing": null, "gold_status": "verified", '
-                             '"gold_note": null, "depends_on": [1, 1, 0, "x"]}')
+                             '"column_pairing": null, "judge_doubt": "verified", '
+                             '"judge_doubt_note": null, "depends_on": [1, 1, 0, "x"]}')
         self.assertEqual(v["depends_on"], [1])
         self.assertNotIn("depends_on", rb.parse_verdict(
             '{"why": "ok", "verdict": "match", "confidence": 9, "depends_on": []}'))
@@ -3602,13 +3602,13 @@ class VetoBeforeTheJudge(unittest.TestCase):
                                  {"final_query": "run: orders -> { aggregate: gross_sales }"})
         self.assertEqual(hits, ["gross_sales"])
         # The key's status in its own field; the judge's field untouched.
-        self.assertEqual(v["key_status"], "verified")
-        self.assertNotIn("gold_status", v)
+        self.assertEqual(v["golden_status"], "verified")
+        self.assertNotIn("judge_doubt", v)
 
     def test_a_gold_status_outside_the_four_is_kept_apart_not_dropped(self):
-        v = rb.parse_verdict('{"why": "x", "verdict": "match", "confidence": 9, "gold_status": "dubious"}')
-        self.assertIsNone(v["gold_status"])
-        self.assertEqual(v["gold_status_unknown"], "dubious")
+        v = rb.parse_verdict('{"why": "x", "verdict": "match", "confidence": 9, "judge_doubt": "dubious"}')
+        self.assertIsNone(v["judge_doubt"])
+        self.assertEqual(v["judge_doubt_unknown"], "dubious")
 
 class PreviousOutcomes(unittest.TestCase):
     def setUp(self):

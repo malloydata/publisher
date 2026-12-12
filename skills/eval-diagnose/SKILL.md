@@ -195,8 +195,8 @@ Use these codes verbatim. Re-wording them destroys the cross-answer pattern.
 
 | Code | When | Owner |
 |---|---|---|
-| `BAD-REFERENCE` | the golden itself is wrong, and you can name the defect | dataset |
-| `AMBIGUOUS-REFERENCE` | the key is untrustworthy as a score, but a replacement is not uniquely determined (two honest replays disagree; later cases may confirm a convention) | dataset |
+| `BAD-GOLDEN` | the golden itself is wrong, and you can name the defect | dataset |
+| `AMBIGUOUS-GOLDEN` | the key is untrustworthy as a score, but a replacement is not uniquely determined (two honest replays disagree; later cases may confirm a convention) | dataset |
 | `BAD-QUESTION` | the question has no single answer even with every term defined: ties, a rank with no order, a figure the data does not hold | dataset |
 | `UNDERSPECIFIED` | a term in the question has no agreed meaning yet, because the business has not decided it: "adjusted sales" that never says what the adjustment is, or whether revenue includes tax. Not a model gap: once someone decides, a model that lacks the meaning is `UNDEFINED-TERM` | dataset: the asker, or whoever owns the definition, decides. Never scored against the model |
 | `CORRECT-SUPERSET` | every expected row present, plus extra context, and the judge failed it | dataset: the rubric should accept it |
@@ -206,12 +206,12 @@ entities that should differ; `SUM` / `COUNT(*)` over a join that duplicates on
 both sides. `AVG` / `STDDEV` / `MIN` / `MAX` survive uniform duplication, so
 fanout alone proves nothing.
 
-**BAD-REFERENCE and AMBIGUOUS-REFERENCE are first-class outcomes, not awkward
+**BAD-GOLDEN and AMBIGUOUS-GOLDEN are first-class outcomes, not awkward
 misses.** Goldens often encode assumptions we want in the model. They can also
 be wrong. Flag the case when the key is defective or when two justified
 replays disagree: do not edit the model to match a bad or unsettled key, and
-do not invent a replacement number. `BAD-REFERENCE` goes to Repair a bad
-golden. `AMBIGUOUS-REFERENCE` goes to Hold an ambiguous golden. Do not leave
+do not invent a replacement number. `BAD-GOLDEN` goes to Repair a bad
+golden. `AMBIGUOUS-GOLDEN` goes to Hold an ambiguous golden. Do not leave
 the run looking like the model failed.
 
 This skill **classifies and hands off**. Write the issue with
@@ -466,7 +466,7 @@ run to reach for"); a cluster's `qids` are what such a slice names.
 
 `owner: agent-skill` findings go back into the shared analysis or
 phrase-detection skill, outside this loop. Retrieval findings go to the tool.
-`BAD-REFERENCE` and `AMBIGUOUS-REFERENCE` go to the golden side door in
+`BAD-GOLDEN` and `AMBIGUOUS-GOLDEN` go to the golden side door in
 `skill:eval-loop` (repair or hold). Do not send them to improve. Other dataset
 findings (a bad question, a case worth excluding) go back to the case in
 `cases.jsonl` via the conductor. Routing a guidance bug into the model is how

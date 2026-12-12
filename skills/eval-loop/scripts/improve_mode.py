@@ -241,7 +241,7 @@ def propose_check(R: Any, repo: pathlib.Path, targets: list[str], issue: dict[st
         targets=targets, splits={c["qid"]: c.get("split") or "" for c in ledger.read_cases(R.cfg.set_dir)},
         findings=[issue], diff=diff, leaks_of=lambda d: propose_rules.leaks(d, R.cfg.set_dir),
         rejected=attempts.read(R.cfg.set_dir),
-        key_read=lambda: propose_rules.strong(propose_rules.key_reads(
+        golden_read=lambda: propose_rules.strong(propose_rules.golden_reads(
             R.cfg.set_dir, since=None, agent_files=[transcript])) if transcript.is_file() else [])
     return "; ".join(r["said"] for r in got) or None
 
@@ -455,7 +455,7 @@ def one_edit(R: Any, repo: pathlib.Path, issue: dict[str, Any], k: int,
         result.write_text(json.dumps({**r, "result": d["result"], "reason": d["reason"]}, indent=1) + "\n")
     if d["result"] == "undecided":
         why = f"{decide_rules.REASON_WORDS[d['reason']]} ({d['detail']})"
-        if d["reason"] in ("needs_reason", "key_read", "check_invalid"):
+        if d["reason"] in ("needs_reason", "golden_read", "check_invalid"):
             # accept recorded the check as it saw it; the decision is this one.
             diff = (cluster / "edit.patch").read_text() if (cluster / "edit.patch").exists() else None
             attempts.append(cfg.set_dir, attempts.row(
@@ -830,8 +830,8 @@ def for_a_person(run: pathlib.Path, set_dir: pathlib.Path,
         # named to the conductor. The text stays in events.jsonl and findings.jsonl.
         if e.get("kind") == "score" and e.get("verdict") == "needs_human":
             out.append(f"`{e['qid']}`: the judge would not decide")
-        elif e.get("kind") == "score" and e.get("gold_status") in ("suspect", "verified_wrong"):
-            out.append(f"`{e['qid']}`: the judge doubts the key ({e['gold_status']})")
+        elif e.get("kind") == "score" and e.get("judge_doubt") in ("suspect", "verified_wrong"):
+            out.append(f"`{e['qid']}`: the judge doubts the key ({e['judge_doubt']})")
         elif e.get("kind") == "issue" and e.get("owner") == "dataset" or (
                 e.get("kind") == "issue" and e.get("component") == "dataset"):
             out.append(f"`{', '.join(e.get('qids') or [])}`: diagnosed as the eval's own problem "

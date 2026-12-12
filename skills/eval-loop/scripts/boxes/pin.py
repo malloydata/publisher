@@ -63,8 +63,8 @@ def key_part(case: dict[str, Any]) -> dict[str, Any]:
 
 
 def shas_of(items: list[dict[str, Any]], keys: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Each item's `item_sha` and `key_sha` (values.Workload)."""
-    return [{"qid": it.get("qid"), "item_sha": values.sha(it), "key_sha": values.sha(k) if k else ""}
+    """Each item's `item_sha` and `golden_sha` (values.Workload)."""
+    return [{"qid": it.get("qid"), "item_sha": values.sha(it), "golden_sha": values.sha(k) if k else ""}
             for it, k in zip(items, keys)]
 
 
@@ -87,9 +87,9 @@ def workload(set_dir: pathlib.Path) -> values.Workload:
     version = ledger.dataset_sha(set_dir)
     meta = json.loads((set_dir / "set.json").read_text()) if (set_dir / "set.json").is_file() else {}
     shas = shas_of(items, [key_part(c) for c in cases])
-    items_version, keys_version = values.versions(shas)
+    items_version, goldens_version = values.versions(shas)
     return values.Workload(set_name=meta.get("name") or set_dir.name, version=version, items=items,
-                           set_dir=str(set_dir), items_version=items_version, keys_version=keys_version,
+                           set_dir=str(set_dir), items_version=items_version, goldens_version=goldens_version,
                            shas=shas)
 
 
@@ -109,7 +109,7 @@ def moved(w: values.Workload, now: values.Workload) -> dict[str, list[str]]:
     if not a:
         return {"items": [], "keys": []}
     items = sorted(q for q in set(a) | set(b) if q not in a or q not in b or a[q]["item_sha"] != b[q]["item_sha"])
-    keys = sorted(q for q in set(a) & set(b) if q not in items and a[q]["key_sha"] != b[q]["key_sha"])
+    keys = sorted(q for q in set(a) & set(b) if q not in items and a[q]["golden_sha"] != b[q]["golden_sha"])
     return {"items": items, "keys": keys}
 
 

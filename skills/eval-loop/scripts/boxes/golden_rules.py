@@ -6,7 +6,7 @@ set_store.py, record.py and run_baseline.py ask these functions; none keeps a
 copy. Key never reads an agent's answer.
 
 A key's STATUS is a different thing from the judge's word on a key
-(JUDGE_KEY_DOUBTS). A status is stored on the key and says where it stands;
+(JUDGE_GOLDEN_DOUBTS). A status is stored on the key and says where it stands;
 the judge's word is a doubt raised while scoring one answer, and it never
 changes a status by itself.
 """
@@ -47,10 +47,10 @@ FIX = {
     "verified_wrong": "R repair --qid <qid> --golden <file> with the right key",
 }
 
-# The judge's word on a key while scoring one answer (`gold_status` in the
+# The judge's word on a key while scoring one answer (`judge_doubt` in the
 # ledger). Not a key status: it raises a doubt, and only Key's own routes
 # (repair, review) change a status.
-JUDGE_KEY_DOUBTS = ("verified", "verified_benign", "suspect", "verified_wrong")
+JUDGE_GOLDEN_DOUBTS = ("verified", "verified_benign", "suspect", "verified_wrong")
 
 
 def status_of(golden: dict | None) -> str:

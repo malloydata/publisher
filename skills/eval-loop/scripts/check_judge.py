@@ -66,9 +66,9 @@ VERDICTS = score_rules.JUDGE_VERDICTS
 # Each is a `protects` value on a fixture. Drawn from where the ecommerce set's
 # own failures landed: both headline failures turned on a REQUIRED disclosure,
 # eight of its cases are refusals in one direction or the other, and
-# gold_status decides whether a case counts at all.
+# judge_doubt decides whether a case counts at all.
 REQUIRED_CLASSES = ("required_disclosure", "refusal_correct", "refusal_wrong",
-                    "gold_status", "near_match_boundary")
+                    "judge_doubt", "near_match_boundary")
 
 
 def read_jsonl(p: pathlib.Path) -> list[dict]:

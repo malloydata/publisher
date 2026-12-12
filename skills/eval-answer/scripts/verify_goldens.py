@@ -85,7 +85,7 @@ loop: an imported set is unscorable forever and no file says why. A golden
 promotes only when its value re-derived cleanly from the truth package on THIS
 run and a second, differently shaped derivation has been RUN and agrees: its
 rows and the canonical query's are stored in gold/<qid>.json and agree by
-key_rules.rows_agree -- the standard `ledger-schema.md` already states. A
+golden_rules.rows_agree -- the standard `ledger-schema.md` already states. A
 `verification` block with no query and no stored rows is not a derivation.
 The one other route is `--attest`, which a person gives and the key records
 as `verifiedBy: attested: ...`. `invalid` and `ambiguous` never promote;
@@ -161,11 +161,11 @@ import golden_rows
 import ledger
 from publisher_rest import get_json, try_query  # the direct paths to a Publisher
 
-# Key's rules (eval-loop's boxes/key_rules.py) own the number and row
+# Key's rules (eval-loop's boxes/golden_rules.py) own the number and row
 # comparisons, the value columns and the statuses: this file asks them.
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2] / "eval-loop" / "scripts"))
-from boxes import key_rules  # noqa: E402
-from boxes.key_rules import as_number, close_enough, value_columns  # noqa: E402,F401  (re-exported)
+from boxes import golden_rules  # noqa: E402
+from boxes.golden_rules import as_number, close_enough, value_columns  # noqa: E402,F401  (re-exported)
 
 _TABLE_REF = re.compile(r"""duckdb\.table\(\s*['"](?:\.\./)?data/(\w+)\.\w+['"]\s*\)""")
 
@@ -611,10 +611,10 @@ def has_second_derivation(case: dict[str, Any], set_dir: pathlib.Path) -> bool:
 
 def rows_agree(truth: list[dict[str, Any]], second: list[dict[str, Any]],
                required: list[str] | None = None) -> tuple[bool, str]:
-    """(agree, note) for two derivations, by key_rules.rows_disagreement:
+    """(agree, note) for two derivations, by golden_rules.rows_disagreement:
     the one row comparison, with `required` (from `value_columns`) the
     columns the second derivation must name the same."""
-    why = key_rules.rows_disagreement(truth, second, required)
+    why = golden_rules.rows_disagreement(truth, second, required)
     if why is not None:
         return False, why
     if not truth:
@@ -664,8 +664,8 @@ def second_derivation(case: dict[str, Any], a: argparse.Namespace,
         f"the two derivations disagree: {note}")
 
 
-# How a key came to be verified, kept in `verifiedBy` (key_rules).
-PROMOTED_BY = key_rules.VERIFIED_BY_PROMOTE
+# How a key came to be verified, kept in `verifiedBy` (golden_rules).
+PROMOTED_BY = golden_rules.VERIFIED_BY_PROMOTE
 
 
 def promotion_blocker(case: dict[str, Any], set_dir: pathlib.Path) -> str | None:
@@ -697,10 +697,10 @@ def promotion_blocker(case: dict[str, Any], set_dir: pathlib.Path) -> str | None
       `skill:eval-import` keeps that case provisional even when the number
       matches.
 
-    A key with no status reads as provisional (key_rules.status_of).
+    A key with no status reads as provisional (golden_rules.status_of).
     """
     g = case.get("golden") or {}
-    status = key_rules.status_of(g)
+    status = golden_rules.status_of(g)
     if status == "verified":
         return "already verified"
     if status != "provisional":
@@ -1529,7 +1529,7 @@ def verify(set_dir: pathlib.Path, publisher: str, environment: str,
                     continue
                 had_status = g.get("status") is not None
                 g["status"] = "verified"
-                g["verifiedBy"] = key_rules.VERIFIED_BY_CRITERIA
+                g["verifiedBy"] = golden_rules.VERIFIED_BY_CRITERIA
                 promoted.append(c["qid"])
                 value_free_reasons.append(
                     f"{c['qid']}: {g['kind']}, settled by its rubric (no value to re-derive)"
@@ -1544,7 +1544,7 @@ def verify(set_dir: pathlib.Path, publisher: str, environment: str,
     if promote and ledger_validated:
         for c in keyed:
             g = c["golden"]
-            if not needs_value_check(c) or key_rules.status_of(g) != "provisional":
+            if not needs_value_check(c) or golden_rules.status_of(g) != "provisional":
                 continue
             why = promotion_blocker(c, set_dir)
             if why:
@@ -1587,7 +1587,7 @@ def verify(set_dir: pathlib.Path, publisher: str, environment: str,
                     # `ambiguous`: a person vouches, and the record says so
                     # rather than pretending a second query was run.
                     g["status"] = "verified"
-                    g["verifiedBy"] = key_rules.VERIFIED_BY_ATTESTED + attest
+                    g["verifiedBy"] = golden_rules.VERIFIED_BY_ATTESTED + attest
                     g["verification"] = {
                         "primaryAxis": "canonicalQuery",
                         "variesAxis": "human-attestation",

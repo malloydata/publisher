@@ -74,7 +74,7 @@ class DecideQuality(unittest.TestCase):
 
     def test_each_branch(self):
         d = dr.decide_quality
-        self.assertEqual(d(self.KEPT, key_read=["t.jsonl:4 read held-out"])["reason"], "key_read")
+        self.assertEqual(d(self.KEPT, golden_read=["t.jsonl:4 read held-out"])["reason"], "golden_read")
         self.assertEqual(d(self.KEPT, checks=[("base", "INVALID")])["reason"], "check_invalid")
         rej = {"result": "dropped", "reason": "score_rises", "rules": {"score rises": {"ok": False, "detail": "net 0"}}}
         self.assertEqual((d(rej)["result"], d(rej)["reason"], d(rej)["failed"]), ("dropped", "score_rises", ["score_rises"]))

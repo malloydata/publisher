@@ -195,11 +195,11 @@ of the candidates and what became of each: usually up to 3 (`R candidate
 
       When it **refuses because an agent read a held-out answer key**, the run is
       void. Only a read made before a decision counts: one made after the
-      last `R decide` (or `R end`) informed nothing that was decided. `R` has marked every candidate of it undecided with the reason `key_read`, and nothing
+      last `R decide` (or `R end`) informed nothing that was decided. `R` has marked every candidate of it undecided with the reason `golden_read`, and nothing
       more can be decided in this session: the read stays in your
       transcript, so every later audit finds it again. Stop the loop and
       skip steps 3 and 4. Run `R end`. It audits again, ends the step as
-      stopped with the reason `key_read`, and refuses: that is expected.
+      stopped with the reason `golden_read`, and refuses: that is expected.
       Report the agent and the call the audit named (`R` printed them, and
       `<out>/audit/<workflow>.json` holds them with no key text). Then start
       the run again from a fresh agent session that has never read a

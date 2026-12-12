@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """No key-derived text reaches the conductor's console or run.json.
 
-A live run printed the judge's `gold_note` in the run summary, and diagnose
+A live run printed the judge's `judge_doubt_note` in the run summary, and diagnose
 printed a cluster root cause, both describing the answer key's date window.
 The conductor reads both and must never see a key. Here every piece of text an
 agent that holds the keys writes (the judge's note, reason and model_gap, the
@@ -56,10 +56,10 @@ def transcript(i: str, answer: str) -> str:
     return "".join(json.dumps(e) + "\n" for e in events)
 
 
-def verdict(v: str, gold_status: str = "verified") -> str:
+def verdict(v: str, judge_doubt: str = "verified") -> str:
     return json.dumps({"why": f"why {SENTINEL}", "verdict": v, "confidence": 9,
-                       "column_pairing": None, "gold_status": gold_status,
-                       "gold_note": None if gold_status == "verified" else f"the key uses {SENTINEL}",
+                       "column_pairing": None, "judge_doubt": judge_doubt,
+                       "judge_doubt_note": None if judge_doubt == "verified" else f"the key uses {SENTINEL}",
                        "depends_on": [], "model_gap": [f"summer {SENTINEL}"]})
 
 

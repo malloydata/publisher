@@ -193,7 +193,7 @@ class Pool(unittest.TestCase):
         self.assertEqual(st.comparison(c.id), c)
 
     def card(self, subject, *items):
-        return values.Scorecard(instrument="answer", measurement_id="ms", key_id="ky", workload_id="wl",
+        return values.Scorecard(instrument="answer", measurement_id="ms", golden_id="ky", workload_id="wl",
                                 workload_version="v1", subject_id=subject, search_mode="lexical",
                                 statuses=["pass", "near", "fail"],
                                 items=[{"qid": q, "status": s, "score": None, "split": "dev"} for q, s in items],

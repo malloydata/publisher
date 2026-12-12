@@ -274,7 +274,7 @@ class TheAnswer(unittest.TestCase):
                    "phase": "baseline"},
                   {"kind": "score", "qid": "q", "sample": None,
                    "phase": "baseline", "verdict": "match",
-                   "gold_status": "verified_wrong"}]
+                   "judge_doubt": "verified_wrong"}]
         self.assertEqual(summarise(score(events, {"q": g}))["decided"], 0)
 
     def test_near_match_is_not_decided(self):

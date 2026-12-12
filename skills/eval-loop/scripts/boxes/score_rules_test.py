@@ -33,14 +33,14 @@ class OneRate(unittest.TestCase):
         for q, v, g in ROWS:
             ev.append({"kind": "attempt", "qid": q, "sample": None, "phase": "baseline", "answer_text": "a"})
             ev.append({"kind": "score", "qid": q, "sample": None, "phase": "baseline", "verdict": v,
-                       "reason": "r", **({"gold_status": g} if g else {})})
+                       "reason": "r", **({"judge_doubt": g} if g else {})})
         (self.run / "events.jsonl").write_text("".join(json.dumps(e) + "\n" for e in ev))
         self.set = self.tmp / "set"
         self.set.mkdir()
         (self.set / "set.json").write_text('{"name": "s"}')
         (self.set / "cases.jsonl").write_text("".join(
             json.dumps({"qid": q, "question": "?", "split": "dev", "tags": ["t"]}) + "\n" for q, _, _ in ROWS))
-        self.verdicts = {q: {"verdict": v, **({"gold_status": g} if g else {})} for q, v, g in ROWS}
+        self.verdicts = {q: {"verdict": v, **({"judge_doubt": g} if g else {})} for q, v, g in ROWS}
 
     def test_score_rules_itself(self):
         t = R.tally(self.verdicts.values())
@@ -72,19 +72,19 @@ class OneRate(unittest.TestCase):
         import history_model
         import record
         scored = set(re.findall(r"'(\w+)'", history_model.SCORED))
-        outs = [record.answer_outcome(v, R.counts({"gold_status": g})) for _, v, g in ROWS]
+        outs = [record.answer_outcome(v, R.counts({"judge_doubt": g})) for _, v, g in ROWS]
         self.assertEqual(outs, ["pass", "pass", "fail", "near", "unsure", "not_counted"])
         self.assertEqual((outs.count("pass"), sum(o in scored for o in outs)), ONE_RATE)
 
     def test_the_run_package(self):
         import build_run_package as brp
-        rows = [{"outcome": brp.outcome(v), "counts": brp.counts({"gold_status": g})} for _, v, g in ROWS]
+        rows = [{"outcome": brp.outcome(v), "counts": brp.counts({"judge_doubt": g})} for _, v, g in ROWS]
         decided = [r for r in rows if r["outcome"] in ("pass", "fail") and r["counts"]]
         self.assertEqual((sum(r["outcome"] == "pass" for r in decided), len(decided)), ONE_RATE)
 
     def test_the_frames_answer_score(self):
         from boxes import score_answer
-        vs = [{"status": "x", "verdict": v, "gold_status": g, "split": "dev"} for _, v, g in ROWS]
+        vs = [{"status": "x", "verdict": v, "judge_doubt": g, "split": "dev"} for _, v, g in ROWS]
         r = score_answer.rate(vs, "working")
         self.assertEqual((r["working_passes"], r["working_tries"]), ONE_RATE)
 
@@ -99,10 +99,10 @@ class Outcome(unittest.TestCase):
 
     def test_counts(self):
         self.assertTrue(R.counts({}))
-        self.assertTrue(R.counts({"gold_status": "suspect"}))       # doubted: flagged, still counted
-        self.assertFalse(R.counts({"gold_status": "verified_wrong"}))
-        self.assertFalse(R.counts({"key_status": "provisional"}))
-        self.assertTrue(R.counts({"key_status": "verified"}))
+        self.assertTrue(R.counts({"judge_doubt": "suspect"}))       # doubted: flagged, still counted
+        self.assertFalse(R.counts({"judge_doubt": "verified_wrong"}))
+        self.assertFalse(R.counts({"golden_status": "provisional"}))
+        self.assertTrue(R.counts({"golden_status": "verified"}))
 
     def test_no_decided_answer_has_no_rate(self):
         self.assertIsNone(R.pass_rate([{"verdict": "near_match"}, {"verdict": None}]))

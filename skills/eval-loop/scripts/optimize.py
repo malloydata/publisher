@@ -87,7 +87,7 @@ class Run:
         except record.Refused as exc:
             text = str(exc)
             if any(w in text for w in SAFETY):
-                raise Stop(EXIT_SAFETY, "key_read" if "held-out" in text else "refused", text) from exc
+                raise Stop(EXIT_SAFETY, "golden_read" if "held-out" in text else "refused", text) from exc
             if "budget" in text and "budget_reached" in text:
                 raise Stop(EXIT_BUDGET, "budget_reached", text) from exc
             raise

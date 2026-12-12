@@ -4,7 +4,7 @@ import pathlib
 import unittest
 
 import boxes  # noqa: F401
-from boxes import key_rules as k
+from boxes import golden_rules as k
 
 SCRIPTS = pathlib.Path(__file__).resolve().parent.parent
 

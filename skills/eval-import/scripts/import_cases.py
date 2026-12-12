@@ -52,15 +52,15 @@ import sys
 from typing import Any
 
 # The key statuses and the groups are Key's and Collect's rules (eval-loop's
-# boxes/key_rules.py and boxes/collect_rules.py). This file once kept its own
+# boxes/golden_rules.py and boxes/collect_rules.py). This file once kept its own
 # list of statuses, which lacked the two storage writes (`needs_review`,
 # `repaired`), so `R sample-logs keys` stopped on any set pulled from storage
 # that held a reviewed or repaired key.
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2] / "eval-loop" / "scripts"))
-from boxes import key_rules  # noqa: E402
+from boxes import golden_rules  # noqa: E402
 from boxes.collect_rules import GROUPS as SPLITS  # noqa: E402
 
-STATUSES = key_rules.STATUSES
+STATUSES = golden_rules.STATUSES
 
 
 def sha256_text(text: str) -> str:
@@ -415,7 +415,7 @@ def summarize(cases: list[dict[str, Any]], lines: int) -> list[str]:
             no_golden += 1
             continue
         status = golden.get("status")
-        if status in STATUSES and key_rules.scorable(status):
+        if status in STATUSES and golden_rules.scorable(status):
             scorable += 1
             if status == "verified" and holds_value(golden):
                 verified_values += 1

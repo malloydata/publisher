@@ -15,7 +15,7 @@ What is here:
   the judging numbers   votes, the confidence floors, the code scorer's limit.
   the check's limits    unscored share, doubted keys, mixed judge verdicts.
 
-This module imports nothing from the skill but Key's rules (boxes/key_rules.py,
+This module imports nothing from the skill but Key's rules (boxes/golden_rules.py,
 stdlib only), so any script, in any of the eval skills, can import it.
 """
 from __future__ import annotations
@@ -24,7 +24,7 @@ import json
 import math
 from typing import Any, Iterable
 
-from boxes import key_rules  # Key's: whether a key can be scored, the one number comparison
+from boxes import golden_rules  # Key's: whether a key can be scored, the one number comparison
 
 # ------------------------------------------------------------ the verdicts
 # The four verdicts the judge's prompt allows (run_baseline.JUDGE_PROMPT).
@@ -64,10 +64,10 @@ def passed(verdict: str | None) -> bool | None:
 
 
 # ------------------------------------------------------------ what counts
-# What the judge says about the key, in its own four words (the `gold_status`
-# of a score event): Key's list (key_rules.JUDGE_KEY_DOUBTS). Any other word is
+# What the judge says about the key, in its own four words (the `judge_doubt`
+# of a score event): Key's list (golden_rules.JUDGE_GOLDEN_DOUBTS). Any other word is
 # dropped and reported, never stored.
-JUDGE_DOUBTS = key_rules.JUDGE_KEY_DOUBTS
+JUDGE_DOUBTS = golden_rules.JUDGE_GOLDEN_DOUBTS
 # The two that say the judge does not believe the key. A doubted key is
 # flagged and still counted, except as below.
 DOUBTED = ("suspect", "verified_wrong")
@@ -79,11 +79,11 @@ WRONG_KEY = "verified_wrong"
 def judge_doubt(row: dict[str, Any]) -> str | None:
     """The judge's word about the key, from a score event or a verdict.
 
-    `gold_status` holds it. A row written before `key_status` existed may
+    `judge_doubt` holds it. A row written before `golden_status` existed may
     hold the key's own status there instead (the old fallback copied it in
     when the judge gave none); both vocabularies share `verified` and
     `verified_wrong`, so it reads the same either way."""
-    v = row.get("gold_status")
+    v = row.get("judge_doubt")
     return v if v in JUDGE_DOUBTS else None
 
 
@@ -91,12 +91,12 @@ def counts(row: dict[str, Any]) -> bool:
     """Does this scored answer belong in the totals?
 
     No when the judge says the key is verified wrong, or when the key's own
-    status (`key_status`, the Key box's word) says it cannot be scored.
+    status (`golden_status`, the Key box's word) says it cannot be scored.
     Everywhere a total or a rate is computed, this decides."""
     if judge_doubt(row) == WRONG_KEY:
         return False
-    status = row.get("key_status")
-    return status in (None, "") or key_rules.scorable(status)
+    status = row.get("golden_status")
+    return status in (None, "") or golden_rules.scorable(status)
 
 
 def row_outcome(row: dict[str, Any]) -> str | None:
@@ -169,7 +169,7 @@ def states_value(key_value: Any, got: Any) -> bool:
     """Does a re-executed cell hold this key value? The one number
     comparison (the Key box's `close_enough`), so the code scorer and the
     judge's rule 5 use the same tolerance."""
-    return key_rules.close_enough(key_value, got)
+    return golden_rules.close_enough(key_value, got)
 
 
 def rejudge_reason(first: dict[str, Any], previous: str | None) -> str | None:

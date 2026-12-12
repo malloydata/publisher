@@ -746,7 +746,7 @@ MEASUREMENT_TOTALS = """select m.*,
 # Status, defined once for the app (set_store.effective_status is the same
 # rule for a run): a key that needs review, or one an agent repaired, is
 # verified by an `accept` review of that revision, and invalid after a
-# `reject`. `key_status` is the same status with `no_key` for a question that
+# `reject`. `effective_status` is the same status with `no_golden` for a question that
 # has no golden, and its words; `answers_right` and `answers_scored` count the
 # question's answers over every measurement.
 QUESTION_STATUS = """with v as (
@@ -772,16 +772,16 @@ QUESTION_STATUS = """with v as (
           left join ({golden_every}) gh on gh.target = c0.target and gh.qid = c0.qid
             and gh.content_sha = c0.member_golden_sha
           left join ({golden}) gl on gl.target = c0.target and gl.qid = c0.qid)
-    select q.*, {key_label} as key_status_label from (
+    select q.*, {effective_label} as effective_status_label from (
     select c.* exclude (golden_pick), g.kind as golden_kind, g.revision as golden_revision, g.agree as golden_agree,
       g.derived_at as golden_derived_at,
       case when g.status in ('needs_review', 'repaired') and r.decision = 'accept' then 'verified'
            when g.status in ('needs_review', 'repaired') and r.decision = 'reject' then 'invalid'
            else g.status end as golden_status,
-      case when g.qid is null then 'no_key'
+      case when g.qid is null then 'no_golden'
            when g.status in ('needs_review', 'repaired') and r.decision = 'accept' then 'verified'
            when g.status in ('needs_review', 'repaired') and r.decision = 'reject' then 'invalid'
-           else coalesce(nullif(g.status, ''), 'no_key') end as key_status,
+           else coalesce(nullif(g.status, ''), 'no_golden') end as effective_status,
       coalesce(a.answers_right, 0) as answers_right, coalesce(a.answers_scored, 0) as answers_scored,
       coalesce(k.asks, 0) as asks, k.users, k.first_seen, k.last_seen
     from c
@@ -794,9 +794,9 @@ QUESTION_STATUS = """with v as (
     left join (select target, qid, sum(asks) as asks, max(users) as users, min(first_seen) as first_seen,
                       max(last_seen) as last_seen
                from ({case_ask}) group by target, qid) k on k.target = c.target and k.qid = c.qid) q"""
-KEY_STATUS_LABEL = {"verified": "Verified", "needs_review": "Needs review", "provisional": "Provisional",
+EFFECTIVE_STATUS_LABEL = {"verified": "Verified", "needs_review": "Needs review", "provisional": "Provisional",
                     "repaired": "Repaired by an agent, scored, not reviewed yet",
-                    "invalid": "Rejected in review", "no_key": "No key"}
+                    "invalid": "Rejected in review", "no_golden": "No golden"}
 
 # Every revision of every golden, with the review of it and the key itself:
 # its value, both derivation queries and what each returned. The app shows
@@ -1708,11 +1708,11 @@ TARGETS = f"""with seen as (select target from ({{workflow}}) union select targe
 ATTENTION = """with t as (select target from ({workflow}) union select target from ({case})
                union select target from ({kind_status})),
     n as (
-      select target, 'keys' as what, count(*) as n from ({question_status})
-      where key_status in ('needs_review', 'repaired') and state = 'selected' group by target
+      select target, 'goldens' as what, count(*) as n from ({question_status})
+      where effective_status in ('needs_review', 'repaired') and state = 'selected' group by target
       union all
-      select target, 'no_key', count(*) from ({question_status})
-      where key_status in ('no_key', 'provisional', 'invalid') and state = 'selected' group by target
+      select target, 'no_golden', count(*) from ({question_status})
+      where effective_status in ('no_golden', 'provisional', 'invalid') and state = 'selected' group by target
       union all
       select target, 'invalid_checks', count(*) from ({check}) where verdict = 'INVALID' group by target
       union all
@@ -1726,8 +1726,8 @@ ATTENTION = """with t as (select target from ({workflow}) union select target fr
       select target, 'open_candidates', count(*) from ({candidate_status}) where undecided group by target)
     select t.target, a.what, a.label, a.todo, a.loop, a.opens, coalesce(n.n, 0) as n, t.target || '|' || a.what as attention_key
     from t cross join (values
-        ('keys', 'Right answers that need a person to review them', 'Check each right answer, then accept or reject it.', 'quality', 'questions'),
-        ('no_key', 'Selected questions with no usable right answer', 'Work out a right answer for each, or retire the question.', 'quality', 'questions'),
+        ('goldens', 'Right answers that need a person to review them', 'Check each right answer, then accept or reject it.', 'quality', 'questions'),
+        ('no_golden', 'Selected questions with no usable right answer', 'Work out a right answer for each, or retire the question.', 'quality', 'questions'),
         ('invalid_checks', 'Checks that came out invalid', 'Open the run to see why, then measure again.', 'quality', 'runs'),
         ('stopped', 'Runs that stopped early and were not run again', 'Open each to see why it stopped, then start it again.', 'both', 'runs'),
         ('open_candidates', 'Changes a run stopped before deciding', 'Decide each one, or start its run again.', 'both', 'candidates')) a(what, label, todo, loop, opens)
@@ -1736,8 +1736,8 @@ ATTENTION = """with t as (select target from ({workflow}) union select target fr
 # The set over time: one row per day, workflow run and kind of change.
 # `added`: questions stored for the first time (their first revision);
 # `retired` and `selected_again`: a later revision of a question that changed
-# its state; `key_revised`: a key stored again with a higher revision;
-# `key_accepted` and `key_rejected`: a person's review.
+# its state; `golden_revised`: a key stored again with a higher revision;
+# `golden_accepted` and `golden_rejected`: a person's review.
 SET_EVENTS = """select e.*, e.target || '|' || e.on_day::varchar || '|' || coalesce(e.workflow_run_id, '') || '|'
       || e.what || '|' || coalesce(e.source, '') as event_key
     from (
@@ -1750,11 +1750,11 @@ SET_EVENTS = """select e.*, e.target || '|' || e.on_day::varchar || '|' || coale
     from (select *, lag(state) over (partition by target, qid order by revision) as before from ({case_all}))
     where revision > 1 and before is distinct from state group by all
     union all
-    select target, "at"::date, workflow_run_id, 'key_revised', null, count(*)
+    select target, "at"::date, workflow_run_id, 'golden_revised', null, count(*)
     from ({golden_all}) where revision > 1 group by all
     union all
     select target, "at"::date, workflow_run_id,
-      case decision when 'accept' then 'key_accepted' else 'key_rejected' end, null, count(*)
+      case decision when 'accept' then 'golden_accepted' else 'golden_rejected' end, null, count(*)
     from ({review}) group by all) e"""
 
 # How many questions each workflow run measured: the most any one of its
@@ -1900,7 +1900,7 @@ source: questions is {db}.sql(\"\"\"{question_status}\"\"\") extend {{
   }}
   // Every question, with its key's status and never its value.
   view: by_question is {{
-    select: qid, question, split, state, `source`, golden_kind, golden_status, key_status, key_status_label,
+    select: qid, question, split, state, `source`, golden_kind, golden_status, effective_status, effective_status_label,
       golden_revision, golden_agree, golden_derived_at, answers_right, answers_scored, asks
     order_by: qid
     limit: 5000
@@ -1909,14 +1909,14 @@ source: questions is {db}.sql(\"\"\"{question_status}\"\"\") extend {{
   // first, with whether the set can score them and how they did.
   view: most_asked is {{
     where: asks > 0
-    select: qid, question, split, state, asks, users, first_seen, last_seen, key_status, key_status_label,
+    select: qid, question, split, state, asks, users, first_seen, last_seen, effective_status, effective_status_label,
       answers_right, answers_scored
     order_by: asks desc, users desc
     limit: 200
   }}
   // One question, filtered by qid.
   view: one is {{
-    select: qid, question, split, state, `source`, golden_kind, key_status, key_status_label,
+    select: qid, question, split, state, `source`, golden_kind, effective_status, effective_status_label,
       golden_revision, golden_agree, golden_derived_at, answers_right, answers_scored, asks, users,
       first_seen, last_seen
   }}
@@ -3480,7 +3480,7 @@ def sources(batches: dict[str, list[str]], target: str | None = None) -> dict[st
     part("kind_status_labelled", KIND_STATUS_LABELLED, "kind_status")
     part("question_status", QUESTION_STATUS,
          "set_version set_member case case_every golden golden_every review answer_counted case_ask",
-         key_label=label("q.key_status", KEY_STATUS_LABEL))
+         effective_label=label("q.effective_status", EFFECTIVE_STATUS_LABEL))
     part("key_history", KEY_HISTORY, "golden_all review")
     part("set_versions", SET_VERSIONS, "set_version measurement")
     part("question_stability", QUESTION_STABILITY, "measurement answer case candidate_status",

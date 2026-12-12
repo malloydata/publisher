@@ -61,7 +61,7 @@ def scorer(credits: list[str] | tuple[str, ...] = CREDITS) -> values.Scorer:
                                                           "credits": [c for c in CREDITS if c in credits]})
 
 
-def keys(set_dir: pathlib.Path, workload_id: str) -> values.Key:
+def keys(set_dir: pathlib.Path, workload_id: str) -> values.Golden:
     """The keys of a set, sealed held-out keys read back in (`ledger.read_cases`)."""
     out = []
     for c in ledger.read_cases(set_dir):
@@ -74,7 +74,7 @@ def keys(set_dir: pathlib.Path, workload_id: str) -> values.Key:
         out.append({"qid": c.get("qid"), "expectedEntities": c.get("expectedEntities"),
                     "coverage": c.get("coverage"),
                     "targets": [t.get("expectedEntities") for t in c.get("searchTargets") or []]})
-    return values.Key(workload_id=workload_id, items=out)
+    return values.Golden(workload_id=workload_id, items=out)
 
 
 def case_of(item: dict[str, Any], key: dict[str, Any]) -> dict[str, Any] | None:
@@ -164,7 +164,7 @@ def totals(verdicts: list[dict[str, Any]]) -> dict[str, Any]:
             "recall_exact": pooled["recall_exact"], "recall": pooled["recall"], "judged": len(judged)}
 
 
-def score(m: values.Measurement, k: values.Key, workload: values.Workload,
+def score(m: values.Measurement, k: values.Golden, workload: values.Workload,
           by: values.Scorer | None = None) -> values.Scorecard:
     """One verdict per measured item, in the measurement's order: none is
     dropped. `by` is the Scorer (default: `scorer()`, every route credited)."""
@@ -178,10 +178,10 @@ def score(m: values.Measurement, k: values.Key, workload: values.Workload,
     by_qid = {x["qid"]: x for x in k.items}
     verdicts = [verdict(it, by_qid.get(it["qid"]), by.settings["credits"]) for it in m.items]
     return values.Scorecard(
-        instrument=INSTRUMENT, measurement_id=m.id, key_id=k.id, workload_id=workload.id,
+        instrument=INSTRUMENT, measurement_id=m.id, golden_id=k.id, workload_id=workload.id,
         workload_version=workload.version, subject_id=m.subject_id, search_mode=m.search_mode,
         statuses=list(STATUSES), items=values.stamp(verdicts, workload), totals=totals(verdicts), at=ledger.now(),
-        scorer_id=by.id, items_version=workload.items_version, keys_version=workload.keys_version)
+        scorer_id=by.id, items_version=workload.items_version, goldens_version=workload.goldens_version)
 
 
 # ------------------------------------------------------------ the instrument

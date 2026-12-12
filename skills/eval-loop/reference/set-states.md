@@ -50,8 +50,8 @@ and never between holdout and test: a key the loop has read cannot be held
 out again. Storage reads each question's group by that rule and ignores any
 other move.
 
-A key (`golden.status`), one of the statuses in `scripts/boxes/key_rules.py`
-(`STATUSES`); a run scores the ones `key_rules.scorable` names, `verified`
+A key (`golden.status`), one of the statuses in `scripts/boxes/golden_rules.py`
+(`STATUSES`); a run scores the ones `golden_rules.scorable` names, `verified`
 and `repaired`. A key with no status reads as `provisional`.
 
 - `verified`: scored. `R sample-logs keys` stores a key as verified only

@@ -84,7 +84,7 @@ class KeepRule(unittest.TestCase):
 
     def test_a_scorecard_reads_back_equal(self):
         sc, d = run(OBJ, ["by_category"])
-        self.assertEqual((sc.key_id, sc.candidate_id), ("", d.candidate_id))
+        self.assertEqual((sc.golden_id, sc.candidate_id), ("", d.candidate_id))
         cand = score_simulation.candidate_of({"option": "candidate", "tables": [TABLE]}, "sb-base", ["by_category"])
         self.assertEqual((cand.diff, cand.tables), ("", [TABLE]))
         with tempfile.TemporaryDirectory() as t:

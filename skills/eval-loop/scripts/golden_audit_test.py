@@ -1,4 +1,4 @@
-"""Tests for key_audit.py: what counts as reading a key, and what does not."""
+"""Tests for golden_audit.py: what counts as reading a key, and what does not."""
 from __future__ import annotations
 
 import io
@@ -13,9 +13,9 @@ import unittest
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 
-import key_audit  # noqa: E402
+import golden_audit  # noqa: E402
 
-import ledger  # noqa: E402  (key_audit put eval-answer's scripts on the path)
+import ledger  # noqa: E402  (golden_audit put eval-answer's scripts on the path)
 
 RUBRIC = "Reports the quarter-over-quarter change for denim, broken out by channel."
 DEV = {"qid": "q-dev", "question": "How many orders?", "split": "dev",
@@ -64,8 +64,8 @@ class AuditTest(unittest.TestCase):
         path.write_text("".join(json.dumps(e) + "\n" for e in entries))
 
     def hits(self, since=None):
-        return key_audit.audit(self.set, key_audit.transcript_files([str(self.session)]),
-                               key_audit.parse_time(since))
+        return golden_audit.audit(self.set, golden_audit.transcript_files([str(self.session)]),
+                               golden_audit.parse_time(since))
 
     def test_reading_a_dev_key_is_not_a_hit(self):
         # The working copy holds the dev keys, and the conductor may read
@@ -111,14 +111,14 @@ class AuditTest(unittest.TestCase):
             here, there,
             tool_use(5, "Bash", {"command": "cat cases.jsonl"}),
         ])
-        files = key_audit.transcript_files([str(self.session)])
+        files = golden_audit.transcript_files([str(self.session)])
         # Another set's file is not this run's key. A glob that matches this
         # set's, a relative path from inside it, and a relative path with no
         # working directory recorded all count.
-        self.assertEqual([h["tool_use_id"] for h in key_audit.audit(unsealed, files)],
+        self.assertEqual([h["tool_use_id"] for h in golden_audit.audit(unsealed, files)],
                          ["toolu_2", "toolu_3", "toolu_5"])
         ledger.seal_set(unsealed)
-        self.assertEqual(key_audit.audit(unsealed, files), [])
+        self.assertEqual(golden_audit.audit(unsealed, files), [])
 
     def test_the_files_holding_every_splits_keys_are_key_files(self):
         # The judge's prompts and reasons cover every split, so a run's files
@@ -126,7 +126,7 @@ class AuditTest(unittest.TestCase):
         self.write([
             tool_use(1, "Read", {"file_path": "/w/runs/r1/events.jsonl"}),
             tool_use(2, "Read", {"file_path": "/w/runs/r1/artifacts/q-7/judge.md"}),
-            tool_use(3, "Bash", {"command": "jq .gold_note /w/runs/r1/events.jsonl"}),
+            tool_use(3, "Bash", {"command": "jq .judge_doubt_note /w/runs/r1/events.jsonl"}),
             tool_use(4, "Read", {"file_path": "/w/set/as-received/questions.csv"}),
         ])
         self.assertEqual([(h["strength"], h["tool_use_id"]) for h in self.hits()],
@@ -224,7 +224,7 @@ class AuditTest(unittest.TestCase):
         for flags in (["--json"], []):
             out = io.StringIO()
             with contextlib.redirect_stdout(out):
-                rc = key_audit.main(["--set", str(self.set), "--transcript", str(self.session), *flags])
+                rc = golden_audit.main(["--set", str(self.set), "--transcript", str(self.session), *flags])
             self.assertEqual(rc, 3)
             for secret in ("denim", "1830000", "revenue_change"):
                 self.assertNotIn(secret, out.getvalue())
@@ -236,9 +236,9 @@ class AuditTest(unittest.TestCase):
             os.environ["CLAUDE_CONFIG_DIR"] = str(self.tmp)
             os.environ["CLAUDE_CODE_SESSION_ID"] = "s1"
             self.write([])
-            self.assertEqual(key_audit.session_transcript(), self.session)
+            self.assertEqual(golden_audit.session_transcript(), self.session)
             os.environ["CLAUDE_CODE_SESSION_ID"] = "nope"
-            self.assertIsNone(key_audit.session_transcript())
+            self.assertIsNone(golden_audit.session_transcript())
         finally:
             os.environ.clear()
             os.environ.update(old)
@@ -274,7 +274,7 @@ class ConductorScopeTest(unittest.TestCase):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text("".join(json.dumps(e) + "\n" for e in entries))
 
-    def key_read(self, i="k"):
+    def golden_read(self, i="k"):
         return tool_use(i, "Read", {"file_path": str(self.set / "held-out" / "cases.jsonl")})
 
     def spawn(self, i, report):
@@ -282,23 +282,23 @@ class ConductorScopeTest(unittest.TestCase):
         return [tool_use(i, "Agent", {"prompt": "run the improve-quality workflow"}), tool_result(i, report)]
 
     def audit(self, marks=(MARK,)):
-        files = key_audit.transcript_files([str(self.main)])
-        return key_audit.audit(self.set, files, marks=list(marks))
+        files = golden_audit.transcript_files([str(self.main)])
+        return golden_audit.audit(self.set, files, marks=list(marks))
 
     def test_a_caller_that_read_keys_does_not_void_its_conductor(self):
         # The caller wrote the set, so it read the key. It starts the
         # conductor, whose reply quotes the mark: an Agent result, not its
         # own R command.
-        self.write(self.main, [self.key_read(), *self.spawn("a", f"done; mark was {MARK}")])
+        self.write(self.main, [self.golden_read(), *self.spawn("a", f"done; mark was {MARK}")])
         self.write(self.subs / "agent-c.jsonl", [*begin(), tool_use(2, "Bash", {"command": "R measure"})])
         self.assertEqual(self.audit(), [])
         # Without the mark, the whole session is read, as before: the caller's reads count.
         self.assertTrue(any(h["strength"] == "strong" for h in
-                            key_audit.audit(self.set, key_audit.transcript_files([str(self.main)]))))
+                            golden_audit.audit(self.set, golden_audit.transcript_files([str(self.main)]))))
 
     def test_a_conductor_sub_agent_that_read_a_key_is_caught(self):
         self.write(self.main, self.spawn("a", "done"))
-        self.write(self.subs / "agent-c.jsonl", [*begin(), self.key_read()])
+        self.write(self.subs / "agent-c.jsonl", [*begin(), self.golden_read()])
         [h] = self.audit()
         self.assertEqual((h["agent"], pathlib.Path(h["file"]).name, h["tool_use_id"]),
                          ("conductor", "agent-c.jsonl", "toolu_k"))
@@ -307,23 +307,23 @@ class ConductorScopeTest(unittest.TestCase):
         # The conductor is the main agent here; the repair agent it starts
         # reads keys by design, in its own file.
         self.write(self.main, [*begin(), *self.spawn("r", "q-7: rubric repaired; the key reads [golden]")])
-        self.write(self.subs / "agent-r.jsonl", [self.key_read(), tool_result("k", RUBRIC)])
+        self.write(self.subs / "agent-r.jsonl", [self.golden_read(), tool_result("k", RUBRIC)])
         self.assertEqual(self.audit(), [])
 
     def test_no_transcript_with_the_newest_mark_could_not_audit(self):
         # Only the caller holds the mark, quoted in its sub-agent's reply.
-        self.write(self.main, [self.key_read(), *self.spawn("a", f"mark {MARK}")])
+        self.write(self.main, [self.golden_read(), *self.spawn("a", f"mark {MARK}")])
         self.write(self.subs / "agent-c.jsonl", [*begin(mark="ka-ffffffffffff")])
-        with self.assertRaises(key_audit.NotFound):
+        with self.assertRaises(golden_audit.NotFound):
             self.audit()
-        with self.assertRaises(key_audit.NotFound):
+        with self.assertRaises(golden_audit.NotFound):
             self.audit(marks=[])
         # An older mark found is not enough: the newest names who conducts now.
-        with self.assertRaises(key_audit.NotFound):
+        with self.assertRaises(golden_audit.NotFound):
             self.audit(marks=["ka-ffffffffffff", MARK])
         err = io.StringIO()
         with contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
-            rc = key_audit.main(["--set", str(self.set), "--transcript", str(self.main), "--mark", MARK])
+            rc = golden_audit.main(["--set", str(self.set), "--transcript", str(self.main), "--mark", MARK])
         self.assertEqual(rc, 3)
         self.assertIn("could not audit", err.getvalue())
 
@@ -332,13 +332,13 @@ class ConductorScopeTest(unittest.TestCase):
         # names the conductor, as a bare `R begin` does.
         self.write(self.main, begin(cmd="skills/eval-loop/scripts/R begin --task improve-quality --target t"))
         self.assertEqual(self.audit(), [])
-        self.assertFalse(key_audit.harness_command("cat /x/R begin"))
+        self.assertFalse(golden_audit.harness_command("cat /x/R begin"))
 
     def test_a_mark_in_a_non_harness_command_does_not_count(self):
         # `cat` of another agent's transcript shows its mark: that does not
         # make this agent the conductor.
         self.write(self.main, begin(cmd=f"cat {self.subs}/agent-c.jsonl"))
-        with self.assertRaises(key_audit.NotFound):
+        with self.assertRaises(golden_audit.NotFound):
             self.audit()
 
     def test_the_session_is_found_from_the_environment_with_a_mark(self):
@@ -347,12 +347,12 @@ class ConductorScopeTest(unittest.TestCase):
         try:
             os.environ["CLAUDE_CONFIG_DIR"] = str(self.tmp)
             os.environ["CLAUDE_CODE_SESSION_ID"] = "s1"
-            self.write(self.main, [self.key_read(), *self.spawn("a", "done")])
+            self.write(self.main, [self.golden_read(), *self.spawn("a", "done")])
             self.write(self.subs / "agent-c.jsonl", begin())
             with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
-                self.assertEqual(key_audit.main(["--set", str(self.set), "--mark", MARK]), 0)
+                self.assertEqual(golden_audit.main(["--set", str(self.set), "--mark", MARK]), 0)
                 # With no mark and no transcript, it will not guess whose transcript to read.
-                self.assertEqual(key_audit.main(["--set", str(self.set)]), 2)
+                self.assertEqual(golden_audit.main(["--set", str(self.set)]), 2)
         finally:
             os.environ.clear()
             os.environ.update(old)
@@ -363,19 +363,19 @@ class ConductorScopeTest(unittest.TestCase):
         # A read before the next decision counts again.
         decide = tool_use(5, "Bash", {"command": "R decide"})
         end = tool_use(6, "Bash", {"command": "python3 scripts/record.py end --set s"})
-        self.write(self.main, [*begin(), decide, self.key_read(), end])
-        files = key_audit.transcript_files([str(self.main)])
-        self.assertEqual(key_audit.audit(self.set, files, marks=[MARK], before_decision=True), [])
-        self.assertEqual(len(key_audit.audit(self.set, files, marks=[MARK])), 1)
-        self.write(self.main, [*begin(), decide, self.key_read(), tool_use(7, "Bash", {"command": "R decide"})])
-        self.assertEqual(len(key_audit.audit(self.set, files, marks=[MARK], before_decision=True)), 1)
+        self.write(self.main, [*begin(), decide, self.golden_read(), end])
+        files = golden_audit.transcript_files([str(self.main)])
+        self.assertEqual(golden_audit.audit(self.set, files, marks=[MARK], before_decision=True), [])
+        self.assertEqual(len(golden_audit.audit(self.set, files, marks=[MARK])), 1)
+        self.write(self.main, [*begin(), decide, self.golden_read(), tool_use(7, "Bash", {"command": "R decide"})])
+        self.assertEqual(len(golden_audit.audit(self.set, files, marks=[MARK], before_decision=True)), 1)
         # With no decision yet, R end is the cut; with neither, every read counts.
-        self.write(self.main, [*begin(), self.key_read(), end])
-        self.assertEqual(len(key_audit.audit(self.set, files, marks=[MARK], before_decision=True)), 1)
-        self.write(self.main, [*begin(), end, self.key_read()])
-        self.assertEqual(key_audit.audit(self.set, files, marks=[MARK], before_decision=True), [])
-        self.write(self.main, [*begin(), self.key_read()])
-        self.assertEqual(len(key_audit.audit(self.set, files, marks=[MARK], before_decision=True)), 1)
+        self.write(self.main, [*begin(), self.golden_read(), end])
+        self.assertEqual(len(golden_audit.audit(self.set, files, marks=[MARK], before_decision=True)), 1)
+        self.write(self.main, [*begin(), end, self.golden_read()])
+        self.assertEqual(golden_audit.audit(self.set, files, marks=[MARK], before_decision=True), [])
+        self.write(self.main, [*begin(), self.golden_read()])
+        self.assertEqual(len(golden_audit.audit(self.set, files, marks=[MARK], before_decision=True)), 1)
         # A run resumed in a second session: the read after the first session's
         # decision came before the second session's, so it counts.
         first, second = self.tmp / "first.jsonl", self.tmp / "second.jsonl"
@@ -383,14 +383,14 @@ class ConductorScopeTest(unittest.TestCase):
                            tool_use(2, "Read", {"file_path": str(self.set / "held-out" / "cases.jsonl")},
                                     ts="2026-12-06T10:01:00Z")])
         self.write(second, [tool_use(3, "Bash", {"command": "R decide"}, ts="2026-12-06T11:00:00Z")])
-        self.assertEqual(len(key_audit.audit(self.set, [first, second], scoped=True, before_decision=True)), 1)
+        self.assertEqual(len(golden_audit.audit(self.set, [first, second], scoped=True, before_decision=True)), 1)
         # A second session that only ended decided nothing: it does not move
         # the cutoff past the first session's decision.
         self.write(second, [tool_use(3, "Bash", {"command": "R end"}, ts="2026-12-06T11:00:00Z")])
-        self.assertEqual(key_audit.audit(self.set, [first, second], scoped=True, before_decision=True), [])
-        self.assertEqual(key_audit.harness_verb("eval.py optimize --set s"), "optimize")
-        self.assertEqual(key_audit.harness_verb("R_SET=x R decide --explain y"), "decide")
-        self.assertIsNone(key_audit.harness_verb("cat decide"))
+        self.assertEqual(golden_audit.audit(self.set, [first, second], scoped=True, before_decision=True), [])
+        self.assertEqual(golden_audit.harness_verb("eval.py optimize --set s"), "optimize")
+        self.assertEqual(golden_audit.harness_verb("R_SET=x R decide --explain y"), "decide")
+        self.assertIsNone(golden_audit.harness_verb("cat decide"))
 
 
 if __name__ == "__main__":

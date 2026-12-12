@@ -26,7 +26,7 @@ STATUS of an item, best first (STATUSES), by `score_rules.outcome`:
 undecided: what accept.py counts, where an attempt is any verdict and a
 failure any verdict that is not a pass.
 
-A key the judge doubts (`gold_status` suspect) is flagged on the verdict
+A key the judge doubts (`judge_doubt` suspect) is flagged on the verdict
 (`doubted`) and still counted in every total. A key the judge says is
 verified wrong is flagged too, and is in no total (score_rules.counts).
 
@@ -68,9 +68,9 @@ TALLIES = ("majority", "first")
 FREE_SETTINGS = ("tally", "veto")
 
 
-def keys(set_dir: pathlib.Path, workload_id: str) -> values.Key:
+def keys(set_dir: pathlib.Path, workload_id: str) -> values.Golden:
     """Each case's golden and its revision, sealed held-out keys read back in."""
-    return values.Key(workload_id=workload_id, items=[
+    return values.Golden(workload_id=workload_id, items=[
         {"qid": c.get("qid"), "golden": c.get("golden"), "goldenRevision": c.get("goldenRevision")}
         for c in ledger.read_cases(set_dir)])
 
@@ -97,7 +97,7 @@ def scorer(m: values.Measurement, tally: str = "majority", veto: bool = True) ->
 
 def undecided(qid: str, why: str, item: dict[str, Any]) -> dict[str, Any]:
     return {"qid": qid, "status": UNDECIDED, "score": None, "verdict": None, "reason": why,
-            "gold_status": None, "doubted": False, "must_not_use": [],
+            "judge_doubt": None, "doubted": False, "must_not_use": [],
             "split": item.get("split"), "tags": list(item.get("tags") or []), "judge": {}}
 
 
@@ -129,8 +129,8 @@ def verdict(m_item: dict[str, Any], key: dict[str, Any] | None, w_item: dict[str
     status = {"pass": "pass", "fail": "fail", "neither": "near"}.get(outcome, UNDECIDED)
     return {"qid": qid, "status": status,
             "score": None if status == UNDECIDED else 1.0 if status == "pass" else 0.0,
-            "verdict": v.get("verdict"), "reason": v.get("reason"), "gold_status": v.get("gold_status"),
-            "doubted": v.get("gold_status") in DOUBTED, "must_not_use": hits,
+            "verdict": v.get("verdict"), "reason": v.get("reason"), "judge_doubt": v.get("judge_doubt"),
+            "doubted": v.get("judge_doubt") in DOUBTED, "must_not_use": hits,
             "split": w_item.get("split"), "tags": list(w_item.get("tags") or []),
             # The settled verdict whole (votes, scorer, the judge's own verdict under a veto).
             "judge": {k: x for k, x in v.items() if k not in rb.VOTE_ONLY_KEYS}}
@@ -148,7 +148,7 @@ def judge_settings(m: values.Measurement) -> dict[str, Any]:
 
 def rate(vs: list[dict[str, Any]], prefix: str) -> dict[str, Any]:
     """score_rules' pass rate over these items: `tries` is passes plus fails."""
-    rows = [{"verdict": v["verdict"], "gold_status": v["gold_status"]} for v in vs if v["status"] != UNDECIDED]
+    rows = [{"verdict": v["verdict"], "judge_doubt": v["judge_doubt"]} for v in vs if v["status"] != UNDECIDED]
     t = score_rules.tally(rows)
     return {f"{prefix}_passes": t["passed"], f"{prefix}_tries": t["decided"],
             f"{prefix}_pass_rate": score_rules.pass_rate(rows)}
@@ -162,7 +162,7 @@ def totals(verdicts: list[dict[str, Any]], settings: dict[str, Any]) -> dict[str
             "settings": settings}
 
 
-def score(m: values.Measurement, k: values.Key, workload: values.Workload,
+def score(m: values.Measurement, k: values.Golden, workload: values.Workload,
           by: values.Scorer | None = None) -> values.Scorecard:
     """One verdict per measured item, in the measurement's order: none is
     dropped. `by` is the Scorer (default: `scorer(m)`, the run's own reading)."""
@@ -178,10 +178,10 @@ def score(m: values.Measurement, k: values.Key, workload: values.Workload,
     verdicts = [verdict(it, by_key.get(it["qid"]), by_item.get(it["qid"], {}), pathlib.Path(workload.set_dir),
                         by.settings) for it in m.items]
     return values.Scorecard(
-        instrument=INSTRUMENT, measurement_id=m.id, key_id=k.id, workload_id=workload.id,
+        instrument=INSTRUMENT, measurement_id=m.id, golden_id=k.id, workload_id=workload.id,
         workload_version=workload.version, subject_id=m.subject_id, search_mode=m.search_mode,
         statuses=list(STATUSES), items=values.stamp(verdicts, workload), totals=totals(verdicts, judge_settings(m)),
-        at=ledger.now(), scorer_id=by.id, items_version=workload.items_version, keys_version=workload.keys_version)
+        at=ledger.now(), scorer_id=by.id, items_version=workload.items_version, goldens_version=workload.goldens_version)
 
 
 def line(sc: values.Scorecard) -> str:

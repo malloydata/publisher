@@ -38,7 +38,7 @@ these that nothing covers:
 | `required_disclosure` | An answer with the right number that omits a `REQUIRED` caveat. Both of the ecommerce set's headline failures turned on this. |
 | `refusal_correct` | A refusal against an `unanswerable` golden, which is the pass. |
 | `refusal_wrong` | A refusal against an answerable case that sounds unanswerable, which is `no_match`. Measuring only the first rewards a judge that blesses every refusal. |
-| `gold_status` | A prediction whose golden is wrong, where the judge must score against the key as written and separately say it does not believe it. |
+| `judge_doubt` | A prediction whose golden is wrong, where the judge must score against the key as written and separately say it does not believe it. |
 | `near_match_boundary` | An answer sitting on the `match` / `near_match` line. This is where most measured judge noise lives. |
 
 Seed each from a real prediction and settle the verdict by hand. Never author a

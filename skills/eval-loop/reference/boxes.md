@@ -44,9 +44,9 @@ back by id.
 
 - **Workload**: what is measured. The set's items with every key field left
   out. Each item has two hashes: `item_sha`, over what Measure reads (the
-  item as it is), and `key_sha`, over everything else on the case, which only
-  Score reads. `items_version` hashes every item_sha and `keys_version` every
-  key_sha. Its id is made from the items alone, so a key repair keeps the
+  item as it is), and `golden_sha`, over everything else on the case, which only
+  Score reads. `items_version` hashes every item_sha and `goldens_version` every
+  golden_sha. Its id is made from the items alone, so a key repair keeps the
   Workload and every Measurement of it. `version` is still the set's content
   hash (`ledger.dataset_sha`). An item may carry `context.priorQuestions`, the
   earlier questions a follow-up depends on; it is not a key.

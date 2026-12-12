@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Check whether the conductor read a held-out answer key. Stdlib only.
 
-  python3 key_audit.py --set evals/<set> --mark ka-<hex> [--mark ...]
+  python3 golden_audit.py --set evals/<set> --mark ka-<hex> [--mark ...]
                        [--transcript <file or dir> ...]
                        [--since 2026-12-06T10:00:00Z] [--until ...] [--json]
 
@@ -105,7 +105,7 @@ KEY_PLACES = [
 # A harness command reads keys by design and prints only statuses. `scripts/R`
 # is the wrapper that runs record.py, called by its path.
 HARNESS_SCRIPTS = {"record.py", "eval.py", "run_baseline.py", "verify_goldens.py", "derive_keys.py",
-                   "import_cases.py", "pull_set.py", "key_audit.py"}
+                   "import_cases.py", "pull_set.py", "golden_audit.py"}
 HARNESS_WRAPPERS = {"R", "EVAL"}
 _PYTHON = re.compile(r"python(?:3(?:\.\d+)?)?$")
 _ASSIGN = re.compile(r"[A-Za-z_]\w*=")

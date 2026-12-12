@@ -91,7 +91,7 @@ take before the first question of a run.
    what keys get derived from. A verified golden with a value but no local
    artifact is not scorable until you have rows or a scalar to compare. A `criteria`
    golden is the exception: it holds no value, so its clauses are both sides. If diagnosis later marks
-   `BAD-REFERENCE` or `AMBIGUOUS-REFERENCE`, follow
+   `BAD-GOLDEN` or `AMBIGUOUS-GOLDEN`, follow
    `golden-side-door.md`: the golden side door, not
    improve, and not a sixth step.
 

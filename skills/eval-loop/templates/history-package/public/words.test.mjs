@@ -115,18 +115,18 @@ test('the histogram counts each query as often as it runs, and skips a query wit
   assert.equal(h[2].share, 0.6)
 })
 test('a question that is not scored says why, and what to do', () => {
-  assert.equal(notScored({ key_status: 'verified' }), null)
-  assert.match(notScored({ key_status: 'provisional' }, { agree: false }).why, /disagreed/)
+  assert.equal(notScored({ effective_status: 'verified' }), null)
+  assert.match(notScored({ effective_status: 'provisional' }, { agree: false }).why, /disagreed/)
   // Why a key needs a review is what Key stored with it, in Key's words from rules.json.
-  const disagreed = notScored({ key_status: 'needs_review' }, { needs_review_because: 'disagreed' })
+  const disagreed = notScored({ effective_status: 'needs_review' }, { needs_review_because: 'disagreed' })
   assert.equal(disagreed.why, 'the two derivations disagreed on the truth model')
   assert.match(disagreed.todo, /R review --accept/)
-  assert.equal(notScored({ key_status: 'needs_review' }, { needs_review_because: 'unchecked' }).why, 'no truth model checked it')
-  const held = notScored({ key_status: 'needs_review' }, { needs_review_because: 'held', golden_json: JSON.stringify({ repair: { reason: 'two fair readings' } }) })
+  assert.equal(notScored({ effective_status: 'needs_review' }, { needs_review_because: 'unchecked' }).why, 'no truth model checked it')
+  const held = notScored({ effective_status: 'needs_review' }, { needs_review_because: 'held', golden_json: JSON.stringify({ repair: { reason: 'two fair readings' } }) })
   assert.equal(held.why, 'the repair agent could not settle it during a run')
   assert.match(held.todo, /R repair --decide/)
   assert.match(held.todo, /two fair readings/)
-  assert.match(notScored({ key_status: 'no_key' }).why, /no key/)
+  assert.match(notScored({ effective_status: 'no_golden' }).why, /no key/)
 })
 test('a measurement says which questions it answered, and why focus fell back', () => {
   assert.equal(selectionText({ selection: 'all', selection_label: 'every question in the set', selection_members: 40 }), 'Every question in the set (40 questions)')
@@ -333,12 +333,12 @@ test('the Overview tells traffic, then quality, then latency, each in one senten
 test('a candidate is marked by what was tried and whether it was kept, never by a stored state name', () => {
   assert.equal(markWords({ kind: 'quality', status: 'kept' }), 'Change kept')
   assert.equal(markWords({ kind: 'quality', status: 'dropped' }), 'Change tried, not kept')
-  assert.equal(markWords({ kind: 'quality', status: 'undecided', reason: 'key_read' }), 'Change not measured: its run was voided')
+  assert.equal(markWords({ kind: 'quality', status: 'undecided', reason: 'golden_read' }), 'Change not measured: its run was voided')
   assert.equal(markWords({ kind: 'latency', status: 'kept' }), 'Faster tables kept: same answers, faster')
   assert.equal(markWords({ kind: 'latency', status: 'dropped', reason: 'rows_changed' }), 'Faster tables tried, not kept: with them a query failed or an answer changed')
   assert.equal(markWords({ kind: 'latency', status: 'dropped', reason: 'slower' }), 'Faster tables tried, not kept: a query was slower with them')
   assert.equal(PLANTED_MARK, 'Flaw planted (demo)')
-  for (const [status, reason] of [['kept'], ['dropped'], ['undecided', 'key_read'], ['undecided'], ['open'], ['dropped', 'rows_changed'], ['predicted']]) {
+  for (const [status, reason] of [['kept'], ['dropped'], ['undecided', 'golden_read'], ['undecided'], ['open'], ['dropped', 'rows_changed'], ['predicted']]) {
     for (const kind of ['quality', 'latency']) assert.doesNotMatch(markWords({ kind, status, reason }), /refused,|confirmed|void\b|rejected/i)
   }
 })
@@ -464,7 +464,7 @@ test('a candidate status never reads Rejected, Void or Refused', async () => {
     assert.equal(hit, undefined, `${file} shows "${hit}"`)
   }
   assert.equal(markWords({ kind: 'quality', status: 'dropped' }), 'Change tried, not kept')
-  assert.equal(markWords({ kind: 'quality', status: 'undecided', reason: 'key_read' }), 'Change not measured: its run was voided')
+  assert.equal(markWords({ kind: 'quality', status: 'undecided', reason: 'golden_read' }), 'Change not measured: its run was voided')
 })
 test('a latency candidate is read with the noise allowance its replay recorded, else the defaults', async () => {
   const { movedBy, latencyRules } = await import('./words.js')
@@ -571,11 +571,11 @@ test('a run caveat reads as its first sentence, and a long one is cut', () => {
 })
 
 test('a key an agent repaired is scored, and the line says a person still reviews it', () => {
-  assert.equal(isScored({ key_status: 'verified' }), true)
-  assert.equal(isScored({ key_status: 'repaired' }), true)
-  assert.equal(isScored({ key_status: 'needs_review' }), false)
+  assert.equal(isScored({ effective_status: 'verified' }), true)
+  assert.equal(isScored({ effective_status: 'repaired' }), true)
+  assert.equal(isScored({ effective_status: 'needs_review' }), false)
   assert.equal(isScored(null), false)
-  assert.equal(notScored({ key_status: 'repaired' }), null)
+  assert.equal(notScored({ effective_status: 'repaired' }), null)
   assert.equal(repairedLine(0), null)
   assert.equal(repairedLine(1), '1 question’s right answer was corrected by an agent during a run. Its answers are scored, and count in the numbers here. A person still reviews the correction, in the run’s pull request; until then, the run’s check also prints each number without it.')
   assert.match(repairedLine(2), /^2 questions’ right answers were corrected by an agent during a run\. Their answers are scored.*without them\.$/)
@@ -804,7 +804,7 @@ test('each page leads with one plain sentence of at most about 25 words', async 
   assert.equal(overviewSentence(null, null), 'No candidate has been kept yet.')
   // Every shape a lead takes, at its longest: one sentence, short.
   const leads = [
-    ...[['kept'], ['dropped'], ['undecided', 'key_read'], ['open'], ['undecided']].map(([status, reason]) => qualitySentence(q({ status, reason, screened_on_focus: true }), 'a change to two sources’ descriptions')),
+    ...[['kept'], ['dropped'], ['undecided', 'golden_read'], ['open'], ['undecided']].map(([status, reason]) => qualitySentence(q({ status, reason, screened_on_focus: true }), 'a change to two sources’ descriptions')),
     qualitySentence(q({ status: 'kept', base_a: null })),
     ...['not kept: a query was refused', 'not kept: an answer changed', 'not kept: an answer could not be checked', 'tried, not decided yet'].map((label) => latencySentence(pair({ kept: false, label, before: { p50: 12345, p95: 123456 } }))),
     latencySentence(pair({ before: { p50: 12345, p95: 123456 } })),
@@ -1020,7 +1020,7 @@ test('a set of tables is never "set of tabless"', () => {
 
 test('a repair is marked at its own run, and never on the first point, which every score already used', () => {
   const pts = [{ at: '2026-12-10T05:46:00Z', workflow_run_id: 'r1' }, { at: '2026-12-10T07:00:00Z', workflow_run_id: 'r1' }, { at: '2026-12-10T15:29:00Z', workflow_run_id: 'r2' }, { at: '2026-12-10T16:00:00Z', workflow_run_id: 'r2' }]
-  const m = repairMarks([{ what: 'key_revised', on_day: '2026-12-10', workflow_run_id: 'r2', n: 2 }, { what: 'key_revised', on_day: '2026-12-10', workflow_run_id: 'r1', n: 1 }, { what: 'key_revised', on_day: '2026-12-09', n: 1 }])
+  const m = repairMarks([{ what: 'golden_revised', on_day: '2026-12-10', workflow_run_id: 'r2', n: 2 }, { what: 'golden_revised', on_day: '2026-12-10', workflow_run_id: 'r1', n: 1 }, { what: 'golden_revised', on_day: '2026-12-09', n: 1 }])
   assert.deepEqual(placeRepairs(pts, m).map((x) => [x.index, x.text]), [[2, '2 right answers corrected']])
 })
 
@@ -1045,7 +1045,7 @@ test('a latency candidate that was slower, or not kept, is never said to be unde
 test('repairs with no run on the chart each go on the first point on or after their own day', () => {
   const pts = [{ at: '2026-12-10T12:00:00Z' }, { at: '2026-12-12T12:00:00Z' }, { at: '2026-12-14T12:00:00Z' }]
   // Newest first, the order set_events.by_day gives them.
-  const m = repairMarks([{ what: 'key_revised', on_day: '2026-12-20', n: 1 }, { what: 'key_revised', on_day: '2026-12-13', n: 1 }, { what: 'key_revised', on_day: '2026-12-11', n: 2 }])
+  const m = repairMarks([{ what: 'golden_revised', on_day: '2026-12-20', n: 1 }, { what: 'golden_revised', on_day: '2026-12-13', n: 1 }, { what: 'golden_revised', on_day: '2026-12-11', n: 2 }])
   assert.deepEqual(placeRepairs(pts, m).map((x) => [x.index, x.text]), [[2, '1 right answer corrected'], [1, '2 right answers corrected']])
 })
 test('two rollups: each built table is said from its own annotation', () => {

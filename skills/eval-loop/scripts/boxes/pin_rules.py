@@ -302,13 +302,13 @@ def unscorable_reason(case: dict[str, Any]) -> str | None:
     """Why this question's key cannot be scored, as `golden_<status>`, or None.
 
     No golden is `golden_missing`. Whether a key can be scored is Key's rule
-    (key_rules.scorable); a key with no status reads as provisional."""
-    from boxes import key_rules
+    (golden_rules.scorable); a key with no status reads as provisional."""
+    from boxes import golden_rules
     golden = case.get("golden")
     if not golden:
         return "golden_missing"
-    status = key_rules.status_of(golden)
-    return None if key_rules.scorable(status) else f"golden_{status}"
+    status = golden_rules.status_of(golden)
+    return None if golden_rules.scorable(status) else f"golden_{status}"
 
 
 def items(cases: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], dict[str, str]]:

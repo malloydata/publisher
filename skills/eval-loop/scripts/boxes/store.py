@@ -29,14 +29,14 @@ import search_rows  # noqa: E402
 # A verdict's flags: each a field that is True on it (the answer run's doubted key).
 FLAGS = ("doubted",)
 # A verdict's fields with a column of their own; the rest is its `detail_json`.
-VERDICT_COLUMNS = ("qid", "status", "score", "item_sha", "key_sha")
+VERDICT_COLUMNS = ("qid", "status", "score", "item_sha", "golden_sha")
 # Where the record names what each value came from: per table, the column of
 # its own id, the columns that name a parent, and the columns that hold a JSON
 # list of parents. `lineage` reads these; values.Value.parents() is the same
 # list, made from the value itself.
 PARENT_COLUMNS = {
     "measurement": ("run_id", ("workload_id", "subject_id", "finishes"), ()),
-    "scorecard": ("scorecard_id", ("measurement_id", "key_id", "candidate_id", "scorer_id"), ()),
+    "scorecard": ("scorecard_id", ("measurement_id", "golden_id", "candidate_id", "scorer_id"), ()),
     "candidate": ("candidate_id", ("base_subject_id",), ()),
     "comparison": ("comparison_id", ("base_scorecard_id", "candidate_scorecard_id"),
                    ("base_scorecard_ids_json", "candidate_scorecard_ids_json")),
@@ -104,17 +104,17 @@ class Store:
     def write_workload(self, w: values.Workload) -> str:
         """One batch per items and keys version: a Workload pinned again after a key repair keeps its id
         and adds a second batch beside the first."""
-        batch = f"{w.id}_{w.keys_version[:8]}" if w.keys_version else w.id
+        batch = f"{w.id}_{w.goldens_version[:8]}" if w.goldens_version else w.id
         shas = {x["qid"]: x for x in w.shas}
         self.put("workload", batch, [{"workload_id": w.id, "target": self.target, "set_sha": w.version,
                                       "set_name": w.set_name, "set_dir": w.set_dir, "items": len(w.items),
                                       "at": record.now(), "items_version": w.items_version,
-                                      "keys_version": w.keys_version}])
+                                      "goldens_version": w.goldens_version}])
         self.put("workload_item", batch, [{"workload_id": w.id, "target": self.target, "qid": it["qid"], "seq": n,
-                                           "item_json": j(it), "keys_version": w.keys_version,
+                                           "item_json": j(it), "goldens_version": w.goldens_version,
                                            "set_sha": w.version,
                                            "item_sha": shas.get(it["qid"], {}).get("item_sha"),
-                                           "key_sha": shas.get(it["qid"], {}).get("key_sha")}
+                                           "golden_sha": shas.get(it["qid"], {}).get("golden_sha")}
                                           for n, it in enumerate(w.items, 1)])
         return w.id
 
@@ -174,18 +174,18 @@ class Store:
         t = sc.totals
         self.put("scorecard", sc.id, [{
             "scorecard_id": sc.id, "target": self.target, "measurement_id": sc.measurement_id,
-            "key_id": sc.key_id, "candidate_id": sc.candidate_id, "workload_id": sc.workload_id,
+            "golden_id": sc.golden_id, "candidate_id": sc.candidate_id, "workload_id": sc.workload_id,
             "workload_version": sc.workload_version,
             "subject_id": sc.subject_id, "instrument": sc.instrument, "search_mode": sc.search_mode,
             "statuses_json": j(sc.statuses), "totals_json": j(t), "items": t.get("items"),
             "ready": t.get("ready"), "shaky": t.get("shaky"), "miss": t.get("miss"),
             "undecided": t.get("undecided"), "recall_exact": t.get("recall_exact"), "at": sc.at,
-            "scorer_id": sc.scorer_id, "items_version": sc.items_version, "keys_version": sc.keys_version}])
+            "scorer_id": sc.scorer_id, "items_version": sc.items_version, "goldens_version": sc.goldens_version}])
         self.put("verdict", sc.id, [{
             "scorecard_id": sc.id, "measurement_id": sc.measurement_id, "target": self.target,
             "instrument": sc.instrument, "qid": v["qid"], "seq": n, "status": v["status"], "score": v["score"],
             "flags": ",".join(f for f in FLAGS if v.get(f)), "item_sha": v.get("item_sha"),
-            "key_sha": v.get("key_sha"),
+            "golden_sha": v.get("golden_sha"),
             "detail_json": j({k: x for k, x in inst.detail_out(v).items() if k not in VERDICT_COLUMNS})}
             for n, v in enumerate(sc.items, 1)])
         for table, rows in inst.extra_rows(sc).items():
@@ -307,19 +307,19 @@ class Store:
         return out
 
     # ------------------------------------------------------------ read
-    def workload(self, wid: str, keys_version: str | None = None) -> values.Workload:
-        """The Workload as last pinned, or as pinned with `keys_version`."""
+    def workload(self, wid: str, goldens_version: str | None = None) -> values.Workload:
+        """The Workload as last pinned, or as pinned with `goldens_version`."""
         self.one("workload", "workload", workload_id=wid)
         rows = sorted(self.rows("workload", workload_id=wid), key=lambda x: x.get("at") or "")
-        r = next((x for x in reversed(rows) if keys_version is None or x.get("keys_version") == keys_version), None)
+        r = next((x for x in reversed(rows) if goldens_version is None or x.get("goldens_version") == goldens_version), None)
         if r is None:
-            raise SystemExit(f"Refused: workload {wid} was never pinned with keys version {keys_version}.")
+            raise SystemExit(f"Refused: workload {wid} was never pinned with keys version {goldens_version}.")
         got = [x for x in self.rows("workload_item", workload_id=wid)
                if (x.get("set_sha") or r["set_sha"]) == r["set_sha"]]
         return values.Workload(set_name=r["set_name"], version=r["set_sha"], items=[json.loads(x["item_json"]) for x in got],
                                set_dir=r["set_dir"], items_version=r.get("items_version") or "",
-                               keys_version=r.get("keys_version") or "",
-                               shas=[{"qid": x["qid"], "item_sha": x["item_sha"], "key_sha": x["key_sha"]}
+                               goldens_version=r.get("goldens_version") or "",
+                               shas=[{"qid": x["qid"], "item_sha": x["item_sha"], "golden_sha": x["golden_sha"]}
                                      for x in got if x.get("item_sha")])
 
     def subject(self, sid: str) -> values.Subject:
@@ -349,15 +349,15 @@ class Store:
         inst = instruments.get(r["instrument"])
         items = [{"qid": v["qid"], "status": v["status"], "score": v["score"],
                   **inst.detail_in(json.loads(v["detail_json"])),
-                  **({"item_sha": v["item_sha"], "key_sha": v["key_sha"]} if v.get("item_sha") else {})}
+                  **({"item_sha": v["item_sha"], "golden_sha": v["golden_sha"]} if v.get("item_sha") else {})}
                  for v in self.rows("verdict", scorecard_id=sid)]
         return values.Scorecard(
-            instrument=r["instrument"], measurement_id=r["measurement_id"], key_id=r["key_id"],
+            instrument=r["instrument"], measurement_id=r["measurement_id"], golden_id=r["golden_id"],
             workload_id=r["workload_id"], workload_version=r["workload_version"], subject_id=r["subject_id"],
             search_mode=r["search_mode"], statuses=json.loads(r["statuses_json"]), items=items,
             totals=json.loads(r["totals_json"]), at=r["at"], candidate_id=r.get("candidate_id") or "",
             scorer_id=r.get("scorer_id") or "", items_version=r.get("items_version") or "",
-            keys_version=r.get("keys_version") or "")
+            goldens_version=r.get("goldens_version") or "")
 
     def candidate(self, cid: str) -> values.Candidate:
         r = self.one("candidate", "candidate", candidate_id=cid)

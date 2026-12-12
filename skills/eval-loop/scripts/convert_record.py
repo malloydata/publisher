@@ -32,7 +32,7 @@ covered a changed row, a failed query and, before 2026-12-11, an unchecked
 answer, and cannot say which, so it is read the way the old app read it);
 rejected becomes dropped with its first reason (the old row held several,
 comma-joined; "other" when none); inconclusive becomes undecided with its
-reason; key_read becomes undecided with reason key_read, and the prose it held
+reason; key_read becomes undecided with reason golden_read, and the prose it held
 (which agent read which file) is not kept: it is in the candidate's notes.
 
 Answers. A verdict `wrong` or `refused_wrongly` becomes no_match. outcome is
@@ -67,7 +67,15 @@ match from a fail, so they are read as the old app read them. retrieval_need.sco
 `command` gets the one the old reader guessed (the step before it has the
 same task). A search hit with no `matched` is matched unless its
 target_index is 0. A simulation Scorecard that named its Candidate in key_id
-names it in candidate_id. A pooled Comparison whose scorecard ids were
+names it in candidate_id.
+
+Golden, not key. Columns keys_version, key_sha and key_id are goldens_version,
+golden_sha and golden_id; the reason codes key_read and doubted_key, the step
+reasons key_audit_skipped and key_audit_failed and the gate leaked_key say
+golden; the codes BAD-REFERENCE and AMBIGUOUS-REFERENCE are BAD-GOLDEN and
+AMBIGUOUS-GOLDEN. In a run folder a score event's gold_status, gold_note and
+gold_status_unknown are judge_doubt, judge_doubt_note and judge_doubt_unknown,
+its key_status is golden_status, and run.json's doubtedGoldens say judge_doubt. A pooled Comparison whose scorecard ids were
 comma-joined gets them as JSON lists, its first id kept in the single
 column. A simulation Candidate whose tables were in its model_edit diff gets
 them in tables_json. A set_meta set.json naming the old per-target history
@@ -106,13 +114,25 @@ RULE_ORDER = ("twice", "one_change", "both_splits", "rows_held", "targets_tried"
               "score_rises", "holdout_held", "no_regression", "targets_fixed")
 DECISION_RESULT = {"rejected": "dropped", "inconclusive": "undecided", "more_runs": "undecided"}
 EVENT = {"confirmed": ("kept", None), "slower": ("dropped", "slower"),
-         "answers_changed": ("dropped", "rows_changed"), "key_read": ("undecided", "key_read")}
+         "answers_changed": ("dropped", "rows_changed"), "key_read": ("undecided", "golden_read")}
+# Reason codes, gates and step reasons that named the golden a key.
+OLD_REASONS = {"key_read": "golden_read", "doubted_key": "doubted_golden", "key_audit_skipped": "golden_audit_skipped",
+               "key_audit_failed": "golden_audit_failed"}
+OLD_GATES = {"leaked_key": "leaked_golden"}
 OLD_VERDICTS = {"wrong": "no_match", "refused_wrongly": "no_match"}
 OLD_CODES = {"COVERAGE": "MISSING", "NO-DISAMBIG": "AMBIGUOUS", "CONVENTION": "RULE_UNWRITTEN",
-             "PERSIST-NOT-BUILT": "TABLE-NOT-BUILT", "PERSIST-REFUSED": "TABLE-REFUSED"}
+             "PERSIST-NOT-BUILT": "TABLE-NOT-BUILT", "PERSIST-REFUSED": "TABLE-REFUSED",
+             "BAD-REFERENCE": "BAD-GOLDEN", "AMBIGUOUS-REFERENCE": "AMBIGUOUS-GOLDEN"}
+# A score event's fields that named the golden gold or key (eval-answer's ledger).
+OLD_SCORE_FIELDS = {"gold_status": "judge_doubt", "gold_note": "judge_doubt_note",
+                    "gold_status_unknown": "judge_doubt_unknown", "key_status": "golden_status"}
 OLD_OUTCOMES = {"accepted": "kept", "rejected": "dropped", "inconclusive": "undecided"}
 RENAMED = {"option": {"why_not": "infeasible_because"}, "option_query": {"why_not": "missed_because"},
-           "domain_result": {"why_not": "target_missed_because"}}
+           "domain_result": {"why_not": "target_missed_because"},
+           "workload": {"keys_version": "goldens_version"},
+           "workload_item": {"keys_version": "goldens_version", "key_sha": "golden_sha"},
+           "scorecard": {"key_id": "golden_id", "keys_version": "goldens_version"},
+           "verdict": {"key_sha": "golden_sha"}}
 
 
 def first_rule(codes: str) -> str:
@@ -173,6 +193,10 @@ def convert_row(table: str, r: dict, ctx: dict) -> dict:
     for old, new in RENAMED.get(table, {}).items():
         if old in r:
             r[new] = r.pop(old)
+    if table in ("decision", "candidate_event", "step") and r.get("reason") in OLD_REASONS:
+        r["reason"] = OLD_REASONS[r["reason"]]
+    if table == "candidate" and r.get("gates"):
+        r["gates"] = ",".join(OLD_GATES.get(g, g) for g in r["gates"].split(","))
     if table == "decision":
         res = r.get("result") or ""
         if res in DECISION_RESULT:
@@ -190,6 +214,7 @@ def convert_row(table: str, r: dict, ctx: dict) -> dict:
             r["event"], r["reason"] = "dropped", first_rule(r.get("reason")) or "other"
         elif ev == "inconclusive":
             r["event"] = "undecided"
+            r["reason"] = OLD_REASONS.get(r.get("reason") or "", r.get("reason") or "")
     elif table in ("answer", "answer_override"):
         if table == "answer":
             r = convert_answer(r)
@@ -227,8 +252,8 @@ def convert_row(table: str, r: dict, ctx: dict) -> dict:
         if r.get("matched") in (None, ""):
             r["matched"] = "false" if str(r.get("target_index")) == "0" else "true"
     elif table == "scorecard":
-        if r.get("instrument") == "simulation" and not r.get("candidate_id") and r.get("key_id"):
-            r["candidate_id"], r["key_id"] = r["key_id"], ""
+        if r.get("instrument") == "simulation" and not r.get("candidate_id") and r.get("golden_id"):
+            r["candidate_id"], r["golden_id"] = r["golden_id"], ""
     elif table == "comparison":
         for side in ("base", "candidate"):
             one = str(r.get(f"{side}_scorecard_id") or "")
@@ -360,6 +385,10 @@ def convert_run(run: pathlib.Path, dry: bool) -> list[str]:
         if e.get("kind") == "gate":
             e["kind"] = "acceptance_check"
             said.append("gate event renamed acceptance_check")
+        for old, new in OLD_SCORE_FIELDS.items():
+            if old in e:
+                e[new] = e.pop(old)
+                said.append(f"{old} renamed {new}")
         if isinstance(e.get("contaminated"), str) and e["contaminated"] in ("true", "false"):
             e["contaminated"] = e["contaminated"] == "true"
             said.append("contaminated string made a bool")
@@ -373,6 +402,10 @@ def convert_run(run: pathlib.Path, dry: bool) -> list[str]:
     meta_p = run / "run.json"
     meta = json.loads(meta_p.read_text()) if meta_p.is_file() else {}
     diag = {k: meta.pop(k) for k in ("diagnoserModel", "diagnoserManifest", "diagnoseCostUsd") if k in meta}
+    for d in meta.get("doubtedGoldens") or []:
+        if isinstance(d, dict) and "gold_status" in d:
+            d["judge_doubt"] = d.pop("gold_status")
+            said.append("doubtedGoldens: gold_status renamed judge_doubt")
     if diag:
         findings.append({"kind": "diagnoser", "model": diag.get("diagnoserModel") or "",
                          "manifest": diag.get("diagnoserManifest"), "cost_usd": diag.get("diagnoseCostUsd")})
@@ -391,7 +424,7 @@ def convert_run(run: pathlib.Path, dry: bool) -> list[str]:
         if findings:
             fp = run / "findings.jsonl"
             write_jsonl(fp, (read_jsonl(fp) if fp.is_file() else []) + findings)
-        if diag:
+        if diag or any("doubtedGoldens" in x for x in said):
             meta_p.write_text(json.dumps(meta, indent=2))
         if report is not None and "judge_check.json: stable read as mixed" in said:
             jc.write_text(json.dumps(report, indent=1) + "\n")

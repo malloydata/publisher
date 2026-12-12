@@ -300,7 +300,7 @@ that these are NOT evidence about the model:
 | Harness or server failed | `reason: environment_failure: <what>`, and `run.json` `failed` | fix the environment, then answer them again in place with `--rebuild --recover` |
 | Answer key not established | `reason: golden_provisional` / `_invalid` / `_ambiguous` / `_missing` | derive the key (`skill:eval-import`), or the golden side door |
 | Judge reply unreadable | `reason: judge_unparseable` | it already retried; read `artifacts/<qid>/judge.md` |
-| Judge doubted the key | `gold_status` `suspect` / `verified_wrong`, `run.json` `doubtedGoldens` | the golden side door in `skill:eval-loop`, NOT improve |
+| Judge doubted the key | `judge_doubt` `suspect` / `verified_wrong`, `run.json` `doubtedGoldens` | the golden side door in `skill:eval-loop`, NOT improve |
 | Rubric quoted a stale figure | `verify_goldens.py` check 2 review items | repair the rubric against its own golden rows |
 | Arm stopped early | `run.json` `status: aborted` | four answers in a row failed, were cut off at the turn cap or found the server dead (`abortReason: four_strikes`), or the cost cap was reached (`max_cost`); fix and re-run |
 

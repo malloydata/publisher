@@ -50,7 +50,7 @@ wherever the table permits docs, and never on silence. It is the easiest artifac
 in this loop to overfit, because it is prompt text sitting next to the question
 it just failed, so the expert test in Step 1 applies to it word for word.
 
-Do not edit for `BAD-REFERENCE` or `AMBIGUOUS-REFERENCE`. Those are the
+Do not edit for `BAD-GOLDEN` or `AMBIGUOUS-GOLDEN`. Those are the
 golden side door in `skill:eval-loop`: repair or hold the golden, bump
 `goldenRevision` on the case, and open a new baseline run. Being right and unmatched
 beats encoding a defect or an unsettled key. Do not edit for an `agent-skill`,

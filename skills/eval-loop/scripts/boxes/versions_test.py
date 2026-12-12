@@ -31,13 +31,13 @@ class KeyRepair(unittest.TestCase):
         repair_key(self.set, "missed", [fixtures.SALES])
         now = pin.workload(self.set)
         self.assertEqual((now.id, now.items_version), (self.w.id, self.w.items_version))
-        self.assertNotEqual(now.keys_version, self.w.keys_version)
+        self.assertNotEqual(now.goldens_version, self.w.goldens_version)
         self.assertEqual(pin.moved(self.w, now), {"items": [], "keys": ["missed"]})
         st = Store(self.root / "record", "p")
         st.write_workload(self.w)
         st.write_workload(now)
-        self.assertEqual(st.workload(self.w.id, self.w.keys_version), self.w)
-        self.assertEqual(st.workload(self.w.id, now.keys_version), now)
+        self.assertEqual(st.workload(self.w.id, self.w.goldens_version), self.w)
+        self.assertEqual(st.workload(self.w.id, now.goldens_version), now)
 
     def test_compare_sets_aside_the_repaired_item_and_decides_on_the_rest(self):
         before = score_search.score(self.m, score_search.keys(self.set, self.w.id), self.w)

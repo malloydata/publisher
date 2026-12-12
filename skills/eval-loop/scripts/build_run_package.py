@@ -536,7 +536,7 @@ def build(run_dirs: list[pathlib.Path], set_dir: pathlib.Path,
     write_csv(data / "scores.csv", scores, [
         "attempt_key", "run_id", "qid", "sample", "phase", "verdict", "outcome",
         "counts", "reason", "confidence",
-        "judge_version", "rubric_sha", "golden_revision", "gold_status",
+        "judge_version", "rubric_sha", "golden_revision", "judge_doubt",
         "contaminated", "judge_verdict", "must_not_use_hits", "artifactPath"])
     write_csv(data / "retrieval.csv", retr, [
         "attempt_key", "run_id", "qid", "sample", "phase", "coverage", "verdict", "failed",
