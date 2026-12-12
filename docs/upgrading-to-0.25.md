@@ -11,8 +11,8 @@ This guide lists every change by who has to act:
 
 1. [Package authors](#1-package-authors-models): what a model now builds, refuses or warns.
 2. [API clients and hosts](#2-api-clients-and-hosts): statuses, materialization values and response fields.
-3. [Operators](#3-operators): configuration that fails at load, the admin listener, and materialization
-   metrics and rebuilds.
+3. [Operators](#3-operators): configuration that fails at load, the admin listener, materialization
+   metrics and rebuilds, and the memory governor.
 4. [Check before you upgrade](#4-check-before-you-upgrade): find what changes first.
 
 Each row cites the pull request that made the change. The release notes on the
@@ -23,7 +23,7 @@ Each row cites the pull request that made the change. The release notes on the
 Every change below has merged to `main` and ships in 0.25.0. This guide is filled in as changes
 merge, so a section with no rows is not yet a statement that nothing changed there: until the
 release, the [Next release](https://github.com/malloydata/publisher/issues/2227) issue's notes are
-the full list. Each row cites the pull request that made it: #2363, #2395, #2459, #2485, #2486; and, since 0.24.0, #2472
+the full list. Each row cites the pull request that made it: #2363, #2395, #2459, #2482, #2485, #2486; and, since 0.24.0, #2472
 (released in 0.24.1).
 
 ## 1. Package authors (models)
@@ -132,6 +132,16 @@ the parent by delta only when it defines the watermark as the parent does.
   over, its parent among them, rebuild in full too; a host's `BuildInstruction.reseed` on the one
   source rebuilds it alone.
 
+### The memory governor
+
+Only when `memory.maxBytes` is set (`PUBLISHER_MEMORY_MAX_BYTES`, `--memory-max-bytes` or the config
+file); with it unset or `0` nothing here changes.
+
+| Configured | 0.24.x | 0.25.0 | What to do | PR |
+| --- | --- | --- | --- | --- |
+| `memory.maxBytes` set, and back-pressure held (it starts when RSS reaches the high-water mark and lasts until RSS falls to the low-water mark, so RSS between the two keeps it) with the memory native (DuckDB), nothing in flight, and RSS not 5% or more below what it was when the wait began (such a fall restarts the wait) | Back-pressure held for good: every query and load answered 503, `/status` said `throttled`, and `/health/readiness` stayed `200` | After `memory.stuckReadinessAfterMs` (10 minutes) the governor counts itself stuck: `/health/readiness` answers `503 {"status":"DOWN","reason":"MEMORY_STUCK"}`, liveness stays `200`, and `publisher_memory_stuck` reads `1` ([details](deployment.md#a-memory-governor-stuck-on-native-memory)) | Give the container a `readinessProbe` on `/health/readiness`: only then does the orchestrator stop routing to the stuck pod. Alert on `publisher_memory_stuck` | #2482 |
+| The same, still stuck `memory.stuckExitAfterMs` (20 minutes) after readiness failed, so with the default waits at least 30 minutes after the conditions first held | The process kept running | The process shuts down as on SIGTERM, without the drain, and exits with code `1`, so that it is restarted | Run it where something restarts it: Kubernetes, or Docker with a restart policy (`--restart unless-stopped`). Otherwise set `memory.stuckExitAfterMs` to `0` wherever the server reads it (`PUBLISHER_MEMORY_STUCK_EXIT_AFTER_MS=0`, `--memory-stuck-exit-after-ms 0` or the config file; a flag wins over the variable): the process then stays up and unready until the condition clears | #2482 |
+
 ## 4. Check before you upgrade
 
 1. **Find `#@ persist` lines on sources** (`grep -rn '#@ persist' --include='*.malloy'`), and run a
@@ -155,7 +165,12 @@ the parent by delta only when it defines the watermark as the parent does.
    ([section 3](#the-admin-listener)).
 6. **Find DuckDB connections whose `setupSQL` begins a transaction** it does not end, where
    `PUBLISHER_ALLOW_DUCKDB_SETUP_SQL` is set, and end it ([section 3](#configuration-that-fails-at-load)).
-7. **Look for `materialize-extension-full-refresh` warnings that say "has the name of the parent's
+7. **Find whether the memory governor is on**: `--memory-max-bytes` on the command line,
+   `PUBLISHER_MEMORY_MAX_BYTES` (or the older `PUBLISHER_MAX_MEMORY_BYTES`) in the server's
+   environment, or `memory.maxBytes` in `publisher.config.json`, nonzero. If it is, confirm the
+   process runs under a restart policy, or set `memory.stuckExitAfterMs` to `0` there too, and give
+   the container a `readinessProbe` on `/health/readiness`.
+8. **Look for `materialize-extension-full-refresh` warnings that say "has the name of the parent's
    watermark but not its definition"** in a dry-run publish against a 0.25.0 server
    ([section 1](#an-incremental-extension-on-a-computed-watermark-of-its-parents-name-2486)); each names an
    extension that now rebuilds in full when its parent changes. Reseed each once after the upgrade:
