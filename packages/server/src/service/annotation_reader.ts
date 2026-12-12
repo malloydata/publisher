@@ -775,6 +775,13 @@ export interface RouteSpec {
     */
    retired?: true;
    /**
+    * A retired route that is no older spelling of another, but whose notes
+    * now belong on this route under a key: `#(dbt)` for `#(pipeline)`. A
+    * near miss of it points here, and a different case of it (`#(DBT)`)
+    * fails as it does.
+    */
+   retiredFor?: string;
+   /**
     * Whether the registry's own findings on this route fail the load
     * (`"fail"`, the default) or warn (`"warn"`): the placement, parse,
     * key and deprecation checks. A route warns while deployed packages still
@@ -1123,6 +1130,7 @@ function retiredForPipeline(tool: string): RouteSpec {
       grammar: `Retired: write \`#(pipeline) ${tool}=…\`.`,
       replacedBy: `write \`#(pipeline) ${tool}=…\`: dbt and dlt share the reserved \`#(pipeline)\` route, each by its own key, and nothing reads it yet`,
       deprecation: "fail",
+      retiredFor: "pipeline",
    };
 }
 

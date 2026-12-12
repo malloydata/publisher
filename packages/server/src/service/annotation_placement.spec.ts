@@ -503,6 +503,9 @@ source: s is raw extend {
          ["#(tests) x", "#(test)"],
          ["#(pipline) x", "#(pipeline)"],
          ["#(pipelines) x", "#(pipeline)"],
+         // A near miss of a route retired for #(pipeline) points there.
+         ["#(dbtt) x", "#(pipeline)"],
+         ["#(ingests) x", "#(pipeline)"],
          ["#(contracts) x", "#(contract)"],
       ]) {
          const [finding] = scan(text);

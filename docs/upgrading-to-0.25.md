@@ -44,7 +44,7 @@ retired route, so removing a note on one changes nothing a package does.
 
 | Written | 0.24.x | 0.25.0 | What to do |
 | --- | --- | --- | --- |
-| A note on `#(dbt)` or `#(ingest)`, anywhere and in any bracket (`#(dbt) unique_id="…"`, `##(ingest) …`, `#[dbt]`, `#|(dbt)`) | Loaded: a reserved route, read by nothing and not checked | **Stricter:** fails the load, `dbt-retired` or `ingest-retired`, with the rewrite `#(pipeline) dbt=…` or `#(pipeline) dlt=…` | Remove the note, or write it on `#(pipeline)`, which is reserved and read by nothing yet |
+| A note on `#(dbt)` or `#(ingest)`, anywhere, in any bracket and any case (`#(dbt) unique_id="…"`, `##(ingest) …`, `#[dbt]`, `#|(dbt)`, `#(DBT)`) | Loaded: a reserved route, read by nothing and not checked | **Stricter:** fails the load, `dbt-retired` or `ingest-retired`, with the rewrite `#(pipeline) dbt=…` or `#(pipeline) dlt=…` | Remove the note, or write it on `#(pipeline)`, which is reserved and read by nothing yet |
 | A bare tag opening with `dbt` or `ingest` (`# dbt …`, `## ingest …`) | Failed the load, `dbt-invalid` or `ingest-invalid` | Fails the load, `dbt-retired` or `ingest-retired`, with the same rewrite | Rename the tag |
 | A bracketed note on `#(pipeline)` | Read by nothing | Reserved: read by nothing and not checked | Nothing |
 | A bare tag opening with `pipeline` (`# pipeline …`, `## pipeline …`) | Loaded: a render tag nothing reads | **Stricter:** fails the load, `pipeline-invalid`, as a bare tag named for any owned route does | Rename the tag |
@@ -233,7 +233,7 @@ file); with it unset or `0` nothing here changes.
    `BuildInstruction.reseed` on that source alone.
 10. **Find notes on `#(dbt)` or `#(ingest)`, and bare tags opening with `dbt`, `ingest` or
     `pipeline`**, in every bracket and block form
-    (`grep -rnE '##?\|?[[({<](dbt|ingest)[])}>]|##?\|? *(dbt|ingest|pipeline)\b' --include='*.malloy' --include='*.malloynb'`).
+    (`grep -rniE '##?\|?[[({<](dbt|ingest)[])}>]|##?\|? *(dbt|ingest|pipeline)\b' --include='*.malloy' --include='*.malloynb'`; `-i`, since `#(DBT)` fails too).
     Remove a `#(dbt)` or `#(ingest)` note or move it to `#(pipeline)`, rename a bare tag, and run a
     dry-run publish (`POST …/packages?dryRun=true`) against a 0.25.0 server before the cutover
     ([section 1](#dbt-and-ingest-are-retired-for-pipeline-2498)).

@@ -433,6 +433,39 @@ ${RAW} extend {
    });
 });
 
+describe("#(dbt) and #(ingest) in another case", () => {
+   it.each([
+      ["#(DBT) x", "dbt", "dbt"],
+      ["#(Dbt) x", "dbt", "dbt"],
+      ["##(DBT) x", "dbt", "dbt"],
+      ["#(INGEST) x", "ingest", "dlt"],
+      ["#(Ingest) x", "ingest", "dlt"],
+   ])("fails %s as the retired route", async (note, route, tool) => {
+      const out = await findings(`${note}\n${RAW}\n`);
+      expect(out).toEqual([
+         expect.objectContaining({
+            code: `${route}-retired`,
+            severity: "error",
+         }),
+      ]);
+      expect(out[0]?.rewrite).toStartWith(`write \`#(pipeline) ${tool}=…\``);
+   });
+
+   it.each(["#(dbtt) x", "#(ingests) x"])(
+      "warns on the near miss %s, pointing at #(pipeline)",
+      async (note) => {
+         const out = await findings(`${note}\n${RAW}\n`);
+         expect(out).toEqual([
+            expect.objectContaining({
+               code: "annotation-near-miss",
+               severity: "warn",
+               rewrite: "write `#(pipeline)`",
+            }),
+         ]);
+      },
+   );
+});
+
 describe("text that only looks like #(dbt) or #(ingest)", () => {
    it.each([
       [
