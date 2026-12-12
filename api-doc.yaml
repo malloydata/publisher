@@ -5433,7 +5433,8 @@ components:
           description: >-
             Every environment and connection that reaches this physical
             database now (host, port and database name; behind an SSH
-            tunnel, the far end). The cap is per database, shared by all of
+            tunnel, the far end), each configured connection listed from
+            when its environment loads, before its first statement. The cap is per database, shared by all of
             them, so two environments' connections of one name to different
             databases are two entries, and two connections to one database
             are one entry listing both. The metrics' `connection` label is

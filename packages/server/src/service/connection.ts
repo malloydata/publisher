@@ -116,6 +116,7 @@ import {
 import { sessionBroker } from "./sessions/instance";
 import {
    brokeredPgPool,
+   declarePostgresConnection,
    errorBreaksSession,
    type BrokeredPgPool,
    postgresDatabaseKey,
@@ -3000,6 +3001,44 @@ export function buildEnvironmentMalloyConfig(
       },
    );
 
+   // Every configured Postgres connection is on its database before its
+   // first use: /status lists the database, and its sessionLimit lowers the
+   // cap from the start. No session opens until a statement asks for one.
+   const declarations: (() => Promise<void>)[] = [];
+   if (origin === "connection" && !probe) {
+      for (const [name, metadata] of assembled.metadata) {
+         const pg = metadata.apiConnection.postgresConnection;
+         if (metadata.apiConnection.type !== "postgres" || !pg) continue;
+         const limit = metadata.apiConnection.sessionLimit;
+         if (metadata.proxy) {
+            // Keyed as its tunnelled connection will be: the far end.
+            declarations.push(
+               declarePostgresConnection({
+                  databaseKey: postgresDatabaseKey({
+                     host: pg.host,
+                     port: pg.port ?? 5432,
+                     database: pg.databaseName ?? pg.userName,
+                  }),
+                  connectionName: name,
+                  ...(environmentName !== undefined
+                     ? { environment: environmentName }
+                     : {}),
+                  ...(typeof limit === "number" ? { sessionLimit: limit } : {}),
+               }),
+            );
+            continue;
+         }
+         // The connection a lookup will use, built now and registered.
+         try {
+            const connection = buildEnvironmentPostgresConnection(metadata);
+            postgresConnectionCache.set(name, Promise.resolve(connection));
+            void connection.getPool().catch(() => undefined);
+         } catch {
+            // Its lookup builds it again and reports what is wrong.
+         }
+      }
+   }
+
    return {
       malloyConfig,
       apiConnections: assembled.apiConnections,
@@ -3007,6 +3046,9 @@ export function buildEnvironmentMalloyConfig(
          retired = true;
       },
       releaseConnections: async () => {
+         await Promise.all(
+            declarations.splice(0).map((withdraw) => withdraw()),
+         );
          if (origin === "storage-destination") {
             forgetDestinationSessions(environmentPath, malloyConfig);
          }

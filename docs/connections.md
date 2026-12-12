@@ -835,7 +835,8 @@ catalog's database), and each admin catalog read running at once (one session ea
   their own with the catalog lane's statement and lock timeouts set for it, and its queries and
   builds get only the connection's own setup.
 
-`GET /api/v0/status` reports each physical database under `databases`, one entry per database
+`GET /api/v0/status` reports each physical database under `databases` from when its environment
+loads, before any statement (so a `sessionLimit` is in force from the start), one entry per database
 (the cap is per database), its `connections` listing every environment and connection that reaches
 it as `{ environment, connection }`: two environments' `warehouse` connections to different
 databases are two entries, each naming its environment, and two connections to one database are

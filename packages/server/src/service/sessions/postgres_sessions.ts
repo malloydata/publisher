@@ -622,3 +622,42 @@ export function brokeredPgPool(args: {
    });
    return new BrokeredPgPool(member, args.statementTimeoutMs);
 }
+
+/** A member no statement is lent from: it only declares its connection on its database. */
+const DECLARED: SessionDriver<PgSession> = {
+   open: () =>
+      Promise.reject(new Error("a declared connection opens no session")),
+   reset: async () => undefined,
+   lend: async () => undefined,
+   cancel: async () => undefined,
+   close: () => undefined,
+   broken: () => true,
+   isRefusal: () => false,
+};
+
+/**
+ * Declare a configured connection on its database before its first use, so
+ * /status lists the database and its `sessionLimit` lowers the cap from the
+ * start. Opens no session. Returns how to withdraw the declaration.
+ */
+export function declarePostgresConnection(args: {
+   databaseKey: string;
+   connectionName: string;
+   environment?: string;
+   sessionLimit?: number;
+}): () => Promise<void> {
+   const member = sessionBroker().register<PgSession>({
+      databaseKey: args.databaseKey,
+      groupKey: "declared",
+      connectionName: args.connectionName,
+      ...(args.environment !== undefined
+         ? { environment: args.environment }
+         : {}),
+      ...(args.sessionLimit !== undefined
+         ? { sessionLimit: args.sessionLimit }
+         : {}),
+      reuse: false,
+      driver: DECLARED,
+   });
+   return () => member.close();
+}

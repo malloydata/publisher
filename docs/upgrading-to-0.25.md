@@ -40,7 +40,7 @@ timeouts): see [section 3](#3-operators) and [section 4](#4-check-before-you-upg
 
 | Field | 0.24.x | 0.25.0 | What to do | PR |
 | --- | --- | --- | --- | --- |
-| `GET /api/v0/status` `databases` | — | New: one entry per physical Postgres database, with its sessions, its cap and `connections: [{ environment, connection }]` | Read it to size the database ([connections.md](connections.md#sizing-the-session-budget)) | #2461 |
+| `GET /api/v0/status` `databases` | — | New: one entry per configured Postgres database, from load, with its sessions, its cap, the cap in force (`capEffective`, which folds in `sessions.total`) and `connections: [{ environment, connection }]` | Read it to size the database ([connections.md](connections.md#sizing-the-session-budget)) | #2461 |
 | A build's `SourceFailure` (and an extract's) that the session broker refused | `code` absent | `code: "connection_pool_exhausted"`, `retryAfterSeconds` and `pool`, `retryable: true` (v1 `reason` `CONNECTION_POOL_EXHAUSTED`) | Retry the build after `retryAfterSeconds` | #2461 |
 | A connection's `sessionLimit`, `pooler` and `buildStatementTimeoutMs` | — | New, optional connection fields | Nothing, unless you need them | #2461 |
 
