@@ -69,8 +69,8 @@ function writeUrl({ push = false } = {}) {
       if (value) params.set(name, value);
    const query = params.toString();
    const url = query ? `?${query}` : location.pathname;
-   if (push) history.pushState({}, "", url);
-   else history.replaceState({}, "", url);
+   if (push) history.pushState(Object.assign({}, history.state), "", url);
+   else history.replaceState(history.state, "", url);
 }
 
 /** Only the values that are set: an unset given leaves the model's default alone. */

@@ -111,7 +111,10 @@ rotation, of `PUBLISHER_AUTHORIZE_BYPASS_SECRET_PREVIOUS`), it skips
 `#(authorize)` and `#(access_filter)` on a query or a compile check. Remove it from every inbound
 request at the gateway, so only an internal service behind the gateway (an indexer) can set it. The
 `/api/v1` spec states the same rule in its overview rather than as a parameter or a security scheme,
-so no generated client offers it.
+so no generated client offers it. `x-publisher-page-context` is a second one to strip, but only when the
+`trustPageContextHeader` setting is on (off by default; with it off the header is never read): it
+sets the environment, package and API base of the data-app page it is sent with, so strip it from
+every client request at the gateway, then set it, or leave the setting off.
 
 Without that tier the controls are advisory. Anyone who can reach the port can set their own givens
 and pass any gate. The rest of this page is the detail behind that rule.
@@ -463,6 +466,66 @@ same origin as the REST API. The consequences follow from that and are all inten
   package (`public -> web`) serves. A file in it must resolve inside the real `public/`: a
   symlink escaping the directory returns 403 whether or not its target exists, and a page
   outside it is never opened, not even for its `<title>`.
+- Every `.html` or `.htm` page the static route serves to a document or frame (`Sec-Fetch-Dest` of
+  `document`, `iframe` or `frame`, or none) carries a `publisher-context` JSON block spliced in (its environment,
+  package, version, API base and the hosts that may embed it), except a page over 2 MiB or in UTF-16,
+  which is sent unchanged: its runtime then reads any `publisher-context` the file itself holds,
+  `hostOrigins` and `apiBase` the server never set among it. The block is ASCII-only, so no
+  name in it can close the element or change meaning with the page's charset, and the splice
+  works on bytes, so the file is never decoded. It is built from the request's route
+  parameters (the environment and package its path names, which the route has already checked),
+  the version served and the server's own settings, never from another part of the request,
+  unless `trustPageContextHeader` is on (see the gateway requirement below).
+- A page embedded by another page can exchange messages with it over the **host bus**
+  (`postMessage`, see [html-data-apps.md](html-data-apps.md#talking-to-the-host)). It is a
+  channel between a page and the host that framed it, not a new capability for the page, whose
+  JavaScript could already do everything the viewer can; what it adds is a way for the host to
+  drive the page and to see what it queries. The checks:
+  - **Fail-closed allow-list.** The bus is on only when `frameAncestors` yields a usable
+    origin (`'self'`, exact `scheme://host[:port]`, or a leading-label wildcard host). `*`,
+    scheme-only sources and anything with a path are dropped, so a deployment whose only source is
+    `*` has no bus.
+  - **Origin and source on both sides.** The page takes a `hello` only when `event.source`
+    is `window.parent`, `event.origin` matches the list, and a port rides it (the page uses the
+    first, if it is sent several); the
+    handshake messages are posted only to such an origin (never `*`). The host accepts a proof
+    only on a port it transferred to the iframe it made, at the page's origin.
+  - **A nonce against navigated frames, and a port as the capability.** The host puts a random
+    value in the iframe URL fragment; the page reads it once, removes it from its URL (restoring
+    it only before its own reload) and proves it, in a request on its link's port, once per host. **A host sends
+    nothing on a port until that nonce checks out**, and only the document that took the port can
+    read it, so a document that navigated into the frame gets no token and no reply: it holds no
+    port, and the host never sends it the nonce. Without this, origin and source checks alone
+    would accept a different document in the same window at the same origin. The nonce tells
+    documents apart only when the host is at another origin than the page. A host at the page's
+    own origin is the same principal as any document in that frame, which can reach the host's
+    document directly (the sandbox note in [html-data-apps.md](./html-data-apps.md)), and the SDK's creation
+    hello can reach an `about:blank` frame, which has the host's origin and is the same
+    principal, so the nonce separates nothing there.
+  - **`query.ran` carries query text** (the first 2000 characters) and the givens a query ran
+    with, for every query the page runs, to any host `frameAncestors` allows, with no per-query
+    consent. The host is trusted with the viewer's view of the data by listing it in
+    `frameAncestors`; list no origin you would not.
+  - **Tokens move off the URL, not out of reach.** `getToken` delivers the bearer token in the
+    bind reply and in the reply to the page's `auth.token.request`, never in the iframe URL, which
+    keeps it out of history, `Referer` and server logs. The host never pushes one, so a token
+    reaches only a document that proved the nonce, at the moment it asked. The runtime still holds
+    it in page JavaScript, so any script the page loads can read it. The `token` option of
+    `Publisher.embed` (the `embed_token` URL parameter) is deprecated and removed at 1.0.0.
+  - **Every host post names an exact origin.** The host never posts to `*`, so the bus does not
+    serve a frame with an opaque origin (sandboxed without `allow-same-origin`), whose origin cannot
+    be named and whose requests a stock Publisher rejects anyway (CORS refuses `Origin: null`). The
+    embed's sandbox is `allow-scripts allow-same-origin allow-forms allow-downloads allow-popups`. Containing a page's own
+    JavaScript is the per-package-origin design in Known gaps 8.
+- **`trustPageContextHeader` needs a gateway that strips the header.** With the setting on
+  (default off), the request header `x-publisher-page-context` overrides a page's environment,
+  package and API base; `hostOrigins` is never overridden, since it comes from `frameAncestors`
+  alone. Publisher validates the values (a name that is a bounded string of well-formed text, not only whitespace, with no control character, and neither `.` nor `..`; an API base that is a plain
+  path, with no `?`, `#` or `..` segment) and ignores a bad header
+  whole, and marks responses that read it `Vary: x-publisher-page-context`, but it cannot tell
+  a client's header from the gateway's: a gateway that forwards client headers lets a client
+  choose its own page's API base and the names its queries default to. Strip it at the edge (see
+  "Headers a gateway must strip" above), then set it, or leave the setting off.
 
 **Reports carry no author-written JavaScript file.** A report (a tagged `.malloy`, of either
 layout, or a legacy `.malloynb`) is Malloy, markdown and renderer tags. It is declarative, which
@@ -488,13 +551,18 @@ rather than `*`, so a deployment is closed to cross-origin framing unless it opt
 deployment that embeds Publisher elsewhere sets that variable to its origins, or to `*` to
 restore the previous behaviour deliberately.
 
-**2. There is a token-shaped thing that authenticates nothing.** `Publisher.embed` appends an
-`embed_token` query parameter, and `Publisher.setToken` attaches an `Authorization: Bearer`
-header — and no server code reads either one. The docs describe signed embed tokens as a next
-step, so this is unfinished rather than broken, but an affordance that looks like authentication
-and is not is worse than its absence: it invites an integrator to believe a page is protected.
-Either verify it or remove it until it can be verified. It also gates widening embedding to more
-surfaces ([#931](https://github.com/malloydata/publisher/issues/931)).
+**2. Publisher issues and verifies no token, so a bearer token is only as good as the gateway that reads it.**
+`Publisher.embed`'s `getToken` (and the SDK bridge's) hands the page a string over the host bus, in
+the bind reply and in the reply to the page's `auth.token.request`, and the runtime attaches it to
+every request as `Authorization: Bearer`. No Publisher code reads it. A gateway has to mint it,
+verify it and map it to who is asking; without one it is an affordance that looks like
+authentication and is not, which invites an integrator to believe a page is protected. The older
+route, the `token` option that put an `embed_token` in the iframe URL, is deprecated and removed at
+1.0.0. What the token protocol does settle is delivery: the host never pushes a token, so a
+navigated document cannot be handed one, and a long-lived page asks for a fresh one with a 401
+and a request each time its token expires (size token lifetimes for that). Either document the
+gateway's part as the only verification, or have Publisher verify it before widening embedding to
+more surfaces ([#931](https://github.com/malloydata/publisher/issues/931)).
 
 **3. Package markdown is rendered without raw HTML parsing (closed).** The SDK's `Prose`, which draws
 every markdown surface (text tiles, descriptions, notebook cells and an environment's About panel), runs
@@ -503,7 +571,9 @@ image (`![](url)`) as alt text only, so no image loads from a package-chosen ser
 Link `href`s are scheme-checked as well, because packages can come from untrusted git or S3 sources.
 A new markdown surface should go through `Prose` rather than call the library directly.
 
-**4. Resize messages are not origin-checked.** Both the in-page host runtime
+**4. Resize messages are not origin-checked.** (The host bus beside them is: it takes a port only
+from `window.parent` at an allowed origin and proves a nonce on it. Resize is the legacy,
+envelope-less message and is unchanged.) Both the in-page host runtime
 (`packages/server/src/runtime/publisher.js`) and the Console's data-app viewer
 (`DataAppViewer.tsx`) validate `event.source` against the iframe's `contentWindow` but never
 `event.origin`. Source-matching is the stronger of the two checks and the payload is a single
@@ -661,6 +731,18 @@ that rebinds a name to the main port can therefore reach them. The main listener
 not guarded today: it serves a cross-origin development Console (`routes/main_app.ts`). The target
 is the same guard on every listener, each with its own allowed list, and those deprecated copies
 removed in v1, so the operations an operator uses exist only where the guard already is.
+
+**10. A data app's JavaScript shares the origin of everything else Publisher serves, and the
+host bus cannot change that.** Sandboxing the frame without `allow-same-origin` is not a fix:
+the page then has an opaque origin that a stock Publisher refuses (CORS rejects
+`Origin: null`) and that a host cannot name in a `postMessage`. The way to give a page its own
+boundary is **per-package origins**: serve each package's `public/` from an origin of its own, so a
+page's script cannot read the Console's or another package's cookies and storage, a navigated
+document is not at the page's origin (so it could not read the page's cookies and storage, which
+the port protocol does not address), and CORS and
+`frame-ancestors` become per-package controls. That is a deployment and routing change, not a
+runtime option, and it is not built; "If isolation gets built" below describes the other half of
+the idea.
 
 ## If isolation gets built
 

@@ -14,7 +14,7 @@ let draw = () => {}
 export function init(s, render) {
   state = s
   draw = render
-  history.replaceState(null, '', S.toHash(state))
+  history.replaceState(history.state, '', S.toHash(state))
   // A link drawn as an <a> (linkTo) arrives here, not through go(): it records where it came from the same way, and
   // the browser has already written the address.
   window.addEventListener('popstate', () => {
@@ -33,7 +33,7 @@ function arrive(next) {
 export function go(next, { push = false, toTop = push } = {}) {
   arrive(next)
   const hash = S.toHash(state)
-  if (hash !== location.hash) history[push ? 'pushState' : 'replaceState'](null, '', hash)
+  if (hash !== location.hash) history[push ? 'pushState' : 'replaceState'](history.state, '', hash)
   draw({ toTop })
 }
 const patch = (p) => go({ ...state, ...p })

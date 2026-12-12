@@ -36,6 +36,9 @@ Serve a stand-in at the same root-relative path the page loads (`/sdk/publisher.
     ],
     // ...one entry per (model, query) your tiles.js declares
   };
+  const copy = (v) => JSON.parse(JSON.stringify(v)); // the real store is a JSON copy
+  let givens = {};
+  let listeners = [];
   const DELAY_MS = 40; // > 0 on purpose: mimic the real async round-trip
 
   function resolve(modelPath, malloy) {
@@ -52,6 +55,33 @@ Serve a stand-in at the same root-relative path the page loads (`/sdk/publisher.
     // via <malloy-render>, make this fixture a real envelope or that tile breaks.
     queryFull: (m, q) => resolve(m, q).then((rows) => ({ data: rows })),
     setToken() {},
+    // `on`/`emit` do nothing, since nothing embeds the page under test, but `on` throws for
+    // a name outside `app.*`, as the real one does. The givens store approximates the real
+    // page's (merge, `null` deletes, notify on change only, copies on set, read and notify).
+    on: (type) => {
+      if (!String(type).startsWith("app.")) throw new TypeError(`Publisher.on: ${type} is not an app.* type`);
+      return () => {};
+    },
+    emit: () => false,
+    get givens() {
+      return copy(givens);
+    },
+    setGivens(patch) {
+      const next = Object.assign(Object.create(null), givens); // no prototype, so a given named `__proto__` stays an own key
+      for (const [k, v] of Object.entries(patch)) {
+        if (v === null) delete next[k];
+        else if (v !== undefined) next[k] = copy(v);
+      }
+      if (JSON.stringify(next) === JSON.stringify(givens)) return;
+      givens = next;
+      listeners.slice().forEach((fn) => fn(copy(givens)));
+    },
+    onGivensChange(fn) {
+      listeners.push(fn);
+      return () => {
+        listeners = listeners.filter((l) => l !== fn);
+      };
+    },
   };
 })();
 ```

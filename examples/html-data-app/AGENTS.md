@@ -63,18 +63,26 @@ It adds one global, `window.Publisher`:
   row objects, for driving your own charts and tables.
 - `Publisher.queryFull(modelPath, malloy, opts?)` returns the full Malloy result
   envelope, for handing to a `<malloy-render>` element.
-- `Publisher.embed(selector, { src, token?, height?, allow? })` mounts a
-  sandboxed, auto-resizing iframe and returns `{ iframe, destroy() }`.
-- `Publisher.context` is `{ environment, package }`, inferred from the page URL.
+- `Publisher.embed(selector, { src, getToken?, height?, allow? })` mounts a
+  sandboxed, auto-resizing iframe and returns `{ iframe, destroy(), send(type, payload),
+  on(type, fn) }`.
+- `Publisher.context` is `{ environment, package }`, inferred from the page URL
+  (else taken from the context Publisher injects into the page).
+- `Publisher.on`, `emit`, `givens`, `setGivens` and `onGivensChange` are the page's side
+  of the host bus. `on` takes `app.*` (a host's givens arrive through `onGivensChange`), `emit` takes `app.*` (anything else
+  throws a `TypeError`) and returns `false` when no host can hear it; the givens store
+  (`setGivens`, `givens`, `onGivensChange`) works with or without a host.
 - `Publisher.setToken(token | null)` sets a bearer token used by all later
   queries on the page; `null` reverts to cookies.
 
 `modelPath` is the model FILE path within the package (`"subscriptions.malloy"`),
 with `/` separators. It is not the source name. `opts` may carry `sourceName`,
 `queryName`, and `environment` / `package` (only for pages served outside
-`/environments/<env>/packages/<pkg>/`). The runtime does not pass per-query
-[givens](../../docs/givens.md) values — model-declared given *defaults* still
-apply.
+`/environments/<env>/packages/<pkg>/`), and `givens` (a `{ name: value }` map
+bound as [givens](../../docs/givens.md) for that query; model-declared given
+*defaults* still apply to any given not passed). Givens held with
+`Publisher.setGivens` ride only on queries to this package, so every model the
+page queries must declare each given it holds.
 
 ## Query patterns
 
@@ -164,8 +172,8 @@ Omit `height` and the frame auto-sizes: the embedded page measures its own conte
 and posts its height; the host accepts that message only from the iframe it
 created. The page only has to load `/sdk/publisher.js`. Same-origin embeds
 authenticate with the browser's cookies; for a cross-origin embed, mint a
-short-lived signed token server-side and pass it as `token` (the embedded page
-authenticates with it). Never put a long-lived or admin token in client HTML. See
+short-lived signed token server-side and return it from `getToken` (the runtime hands
+it to the page and uses it for the page's queries). Never put a long-lived or admin token in client HTML. See
 `public/embed-test.html` for a live demo.
 
 ## Live reload
