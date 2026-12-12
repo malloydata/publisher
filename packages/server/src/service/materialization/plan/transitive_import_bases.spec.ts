@@ -160,6 +160,48 @@ describe("a persisted view over a stored base several files away", () => {
    });
 });
 
+describe("a persisted view on a source with its own table, over a base files away", () => {
+   const files = (sBody: string) => {
+      const f = chain(2, "#(materialize)");
+      delete f["m.malloy"];
+      f["f2.malloy"] = f["f2.malloy"]!.replace(
+         "dimension: c2 is cat }",
+         "dimension: c2 is cat; primary_key: cat }",
+      );
+      f["m.malloy"] = `##! experimental { persistence }
+import { o2 } from "f2.malloy"
+#(materialize) name="tr_s"
+source: s is ${sBody} extend {
+  #(materialize) name="tr_v"
+  view: v is { group_by: cat; aggregate: t is amt.sum() }
+}
+`;
+      return f;
+   };
+
+   it("builds over its own table: what beneath it the chain reaches is never read", async () => {
+      expect(await outcome(files("o2 -> { select: cat, amt }"))).toEqual({
+         planned: true,
+         over: ["s"],
+         refused: [],
+      });
+   });
+
+   it("still refuses one that joins a #(materialize) base files away", async () => {
+      expect(
+         await outcome(
+            files(`duckdb.sql("SELECT 'a' AS cat, 1.5 AS amt") extend {
+  join_one: j is o2 with cat
+}`),
+         ),
+      ).toEqual({
+         planned: false,
+         over: null,
+         refused: ["upstream_table_unusable"],
+      });
+   });
+});
+
 describe("the pass-through copies between a model and a #@ persist base's file", () => {
    // Malloy refuses an import cycle, so the walk's guard is checked on the
    // text alone: `b` and `x` import each other.

@@ -498,9 +498,13 @@ export function storedMaterializeUpstreams(
    // further file's import (`m` imports `b`, whose source extends `a`'s):
    // this compile holds no declaration of it to build over, so the
    // downstream cannot be built from its table, and never recomputes it.
+   // A root with its own table is built over that table, so what its own
+   // chain reaches beneath it is never read; its joins still are.
+   const own = (root as { sourceID?: unknown } | undefined)?.sourceID;
+   const ownTable = typeof own === "string" && ids.includes(own);
    const unseen = [
       ...transitiveReach(
-         reachableSourceIDs([root], modelDef),
+         reachableSourceIDs(ownTable ? joinsOf(root) : [root], modelDef),
          materialized?.crossFileReach,
          blocked,
       ),
@@ -518,9 +522,7 @@ export function storedMaterializeUpstreams(
    if (ids.length === 0) return undefined;
    // The root's own table when it has one (an extension table chains on
    // its parent's), else the sources it extends or joins that have one.
-   const own = (root as { sourceID?: unknown } | undefined)?.sourceID;
-   if (typeof own === "string" && ids.includes(own))
-      ids.splice(0, ids.length, own);
+   if (ownTable) ids.splice(0, ids.length, own);
    const nameOf = (id: string) => parseSourceID(id)?.name ?? id;
    const bases: StoredMaterializeBase[] = [];
    for (const id of ids.sort()) {
@@ -563,6 +565,16 @@ export function storedMaterializeUpstreams(
       };
    }
    return bases;
+}
+
+/** The joins a source declares or inherits, each a source of its own. */
+function joinsOf(source: unknown): unknown[] {
+   const fields = (source as { fields?: unknown } | undefined)?.fields;
+   return Array.isArray(fields)
+      ? fields.filter(
+           (f) => typeof (f as { join?: unknown } | null)?.join === "string",
+        )
+      : [];
 }
 
 /**
