@@ -6,9 +6,10 @@ query's time, how often it runs, what answered it and its shape). Score asks
 simulate.py's own forecast (`simulate.score`) what the Candidate's stored
 tables would do to each query, and turns that into verdicts.
 
-A Candidate here is a set of stored tables (today a simulate "option"); its
-`diff` holds them as JSON (`candidate_of`), and its `aims` are the queries
-it is meant to speed up. The baseline is the same forecast with no table.
+A Candidate here is a set of stored tables (today a simulate "option"), in
+its `tables` (`candidate_of`), and its `aims` are the queries it is meant to
+speed up. The baseline is the same forecast with no table. The Scorecard
+names the Candidate in `candidate_id`: it has no Measurement of its own.
 
 STATUS of a query, best first (STATUSES), and its `score`:
 
@@ -45,14 +46,16 @@ UNDECIDED = "undecided"
 
 def candidate_of(option: dict[str, Any], base_subject_id: str, aims: list[str] | None = None) -> values.Candidate:
     """A Candidate from one simulate option (options.json `options[]`): its tables."""
-    return values.Candidate(base_subject_id=base_subject_id,
-                            diff=json.dumps({"tables": option.get("tables") or []}, sort_keys=True, indent=1),
+    return values.Candidate(base_subject_id=base_subject_id, diff="", tables=list(option.get("tables") or []),
                             aims=sorted(aims or []), title=str(option.get("option") or "option"))
 
 
 def tables_of(c: values.Candidate | None) -> list[dict[str, Any]]:
     if c is None:
         return []
+    if c.tables:
+        return c.tables
+    # A candidate stored before Candidate had `tables` kept them as JSON in its diff.
     try:
         return json.loads(c.diff)["tables"]
     except (ValueError, KeyError, TypeError):
@@ -108,6 +111,6 @@ def score(base: values.Measurement, workload: values.Workload, obj: dict[str, An
               "build_within_budget": build_ok, "cost_within_budget": cost_ok,
               "candidate_id": candidate.id if candidate else None}
     return values.Scorecard(
-        instrument=INSTRUMENT, measurement_id=base.id, key_id=candidate.id if candidate else "",
+        instrument=INSTRUMENT, measurement_id=base.id, key_id="", candidate_id=candidate.id if candidate else "",
         workload_id=workload.id, workload_version=workload.version, subject_id=base.subject_id,
         search_mode=base.search_mode, statuses=list(STATUSES), items=verdicts, totals=totals, at=ledger.now())

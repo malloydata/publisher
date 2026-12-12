@@ -29,13 +29,16 @@ def make_id(prefix: str, content: dict[str, Any], parents: list[str]) -> str:
 class Value:
     PREFIX: ClassVar[str] = ""
     NOT_CONTENT: ClassVar[tuple[str, ...]] = ()
+    # Fields added after values were stored: left out of the id while empty,
+    # so a value stored before the field existed keeps its id.
+    LATER: ClassVar[tuple[str, ...]] = ()
 
     def parents(self) -> list[str]:
         return []
 
     def content(self) -> dict[str, Any]:
         return {f.name: getattr(self, f.name) for f in dataclasses.fields(self)  # type: ignore[arg-type]
-                if f.name not in self.NOT_CONTENT}
+                if f.name not in self.NOT_CONTENT and not (f.name in self.LATER and not getattr(self, f.name))}
 
     @property
     def id(self) -> str:
@@ -111,9 +114,14 @@ class Scorecard(Value):
     """A verdict per item and the totals. `statuses` lists the instrument's
     statuses best first, which is all Compare needs to rank two of them; an
     item Score cannot judge is `undecided`, outside that order. Each verdict's
-    `score` is a number where higher is better, or None."""
+    `score` is a number where higher is better, or None.
+
+    `candidate_id` names the Candidate a Scorecard scores when it has no
+    Measurement of its own (the simulation forecasts a Candidate's tables
+    over the base replay's Measurement); empty otherwise."""
     PREFIX: ClassVar[str] = "sc"
     NOT_CONTENT: ClassVar[tuple[str, ...]] = ("at",)
+    LATER: ClassVar[tuple[str, ...]] = ("candidate_id",)
     instrument: str
     measurement_id: str
     key_id: str
@@ -125,9 +133,10 @@ class Scorecard(Value):
     items: list[dict[str, Any]]
     totals: dict[str, Any]
     at: str = ""
+    candidate_id: str = ""
 
     def parents(self) -> list[str]:
-        return [self.measurement_id, self.key_id]
+        return [self.measurement_id, self.key_id] + ([self.candidate_id] if self.candidate_id else [])
 
 
 @dataclasses.dataclass(frozen=True)
@@ -157,12 +166,17 @@ class Finding(Value):
 class Candidate(Value):
     """One change to the model: its diff, the items it aims at, and the
     subject it applies to. Applied, it is a new Subject. Stub: this slice
-    records one from a diff a person made; Propose is not built."""
+    records one from a diff a person made; Propose is not built.
+
+    `tables` are the stored tables a latency Candidate adds (a simulate
+    option's `tables`), which the simulation forecasts; empty for a diff."""
     PREFIX: ClassVar[str] = "cd"
+    LATER: ClassVar[tuple[str, ...]] = ("tables",)
     base_subject_id: str
     diff: str
     aims: list[str]
     title: str = ""
+    tables: list[dict[str, Any]] = dataclasses.field(default_factory=list)
 
     def parents(self) -> list[str]:
         return [self.base_subject_id]

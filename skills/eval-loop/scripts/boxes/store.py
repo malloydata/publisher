@@ -136,7 +136,8 @@ class Store:
         t = sc.totals
         self.put("scorecard", sc.id, [{
             "scorecard_id": sc.id, "target": self.target, "measurement_id": sc.measurement_id,
-            "key_id": sc.key_id, "workload_id": sc.workload_id, "workload_version": sc.workload_version,
+            "key_id": sc.key_id, "candidate_id": sc.candidate_id, "workload_id": sc.workload_id,
+            "workload_version": sc.workload_version,
             "subject_id": sc.subject_id, "instrument": sc.instrument, "search_mode": sc.search_mode,
             "statuses_json": j(sc.statuses), "totals_json": j(t), "items": t.get("items"),
             "ready": t.get("ready"), "shaky": t.get("shaky"), "miss": t.get("miss"),
@@ -162,8 +163,10 @@ class Store:
 
     def write_candidate(self, c: values.Candidate) -> str:
         diff = c.diff
-        self.put("candidate", c.id, [{"candidate_id": c.id, "target": self.target, "kind": "quality",
-                                      "title": c.title, "base_subject_id": c.base_subject_id}])
+        self.put("candidate", c.id, [{"candidate_id": c.id, "target": self.target,
+                                      "kind": "latency" if c.tables else "quality", "title": c.title,
+                                      "base_subject_id": c.base_subject_id,
+                                      "tables_json": j(c.tables) if c.tables else ""}])
         self.put("candidate_target", c.id, [{"candidate_id": c.id, "target": self.target, "qid": q}
                                             for q in c.aims])
         self.put("model_edit", c.id, [{
@@ -259,13 +262,14 @@ class Store:
             instrument=r["instrument"], measurement_id=r["measurement_id"], key_id=r["key_id"],
             workload_id=r["workload_id"], workload_version=r["workload_version"], subject_id=r["subject_id"],
             search_mode=r["search_mode"], statuses=json.loads(r["statuses_json"]), items=items,
-            totals=json.loads(r["totals_json"]), at=r["at"])
+            totals=json.loads(r["totals_json"]), at=r["at"], candidate_id=r.get("candidate_id") or "")
 
     def candidate(self, cid: str) -> values.Candidate:
         r = self.one("candidate", "candidate", candidate_id=cid)
         e = self.one("model_edit", "candidate diff", edit_id=cid)
         aims = [x["qid"] for x in self.rows("candidate_target", candidate_id=cid)]
-        return values.Candidate(base_subject_id=r["base_subject_id"], diff=e["diff"], aims=aims, title=r["title"])
+        return values.Candidate(base_subject_id=r["base_subject_id"], diff=e["diff"], aims=aims, title=r["title"],
+                                tables=json.loads(r["tables_json"]) if r.get("tables_json") else [])
 
     def comparison(self, cid: str) -> values.Comparison:
         r = self.one("comparison", "comparison", comparison_id=cid)
@@ -294,7 +298,8 @@ class Store:
     def write_box_scorecard(self, sc: values.Scorecard) -> str:
         self.put("scorecard", sc.id, [{
             "scorecard_id": sc.id, "target": self.target, "measurement_id": sc.measurement_id,
-            "key_id": sc.key_id, "workload_id": sc.workload_id, "workload_version": sc.workload_version,
+            "key_id": sc.key_id, "candidate_id": sc.candidate_id, "workload_id": sc.workload_id,
+            "workload_version": sc.workload_version,
             "subject_id": sc.subject_id, "instrument": sc.instrument, "search_mode": sc.search_mode,
             "statuses_json": j(sc.statuses), "totals_json": j(sc.totals), "items": sc.totals.get("items"),
             "undecided": sc.totals.get("undecided"), "at": sc.at}])
@@ -310,7 +315,7 @@ class Store:
             instrument=r["instrument"], measurement_id=r["measurement_id"], key_id=r["key_id"],
             workload_id=r["workload_id"], workload_version=r["workload_version"], subject_id=r["subject_id"],
             search_mode=r["search_mode"], statuses=json.loads(r["statuses_json"]), items=items,
-            totals=json.loads(r["totals_json"]), at=r["at"])
+            totals=json.loads(r["totals_json"]), at=r["at"], candidate_id=r.get("candidate_id") or "")
 
     def findings(self, scorecard_id: str) -> list[values.Finding]:
         """The Findings Diagnose stored for a Scorecard, in the order it wrote them. Empty when it has not run."""

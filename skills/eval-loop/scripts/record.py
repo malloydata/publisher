@@ -731,7 +731,10 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         # and the conductor's reason (`--why`).
         ("gates", "varchar", V), ("why", "varchar", V),
         # A Candidate the boxes recorded: the Subject it applies to.
-        ("base_subject_id", "varchar", V)]),
+        ("base_subject_id", "varchar", V),
+        # A latency Candidate the boxes recorded: the stored tables it adds
+        # (a simulate option's `tables`), as JSON. Empty for a diff.
+        ("tables_json", "varchar", V)]),
     # `beside_confirm`: the baseline replayed beside a confirm replay on the
     # same host, which that confirm (`paired_with`) is compared with.
     "candidate_run": (("candidate_id", "run_id"), [
@@ -1027,7 +1030,10 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         ("subject_id", "varchar", V), ("instrument", "varchar", BOX_INSTRUMENTS),
         ("search_mode", "varchar", V), ("statuses_json", "varchar", V), ("totals_json", "varchar", V),
         ("items", "integer", V), ("ready", "integer", V), ("shaky", "integer", V), ("miss", "integer", V),
-        ("undecided", "integer", V), ("recall_exact", "double", V), ("at", "timestamp", V)]),
+        ("undecided", "integer", V), ("recall_exact", "double", V), ("at", "timestamp", V),
+        # The Candidate it scores, when it has no Measurement of its own (the
+        # simulation). A row stored before this column kept it in key_id.
+        ("candidate_id", "varchar", V)]),
     # The search check's verdict on one item (boxes/score_search.py): its
     # status, its exact recall (`score`), and its needs by route. The needs
     # themselves are retrieval_need rows with this scorecard_id.

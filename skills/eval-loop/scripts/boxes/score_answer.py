@@ -171,4 +171,4 @@ def scorecard_of(st: Any, r: dict[str, Any]) -> values.Scorecard:
         instrument=r["instrument"], measurement_id=r["measurement_id"], key_id=r["key_id"],
         workload_id=r["workload_id"], workload_version=r["workload_version"], subject_id=r["subject_id"],
         search_mode=r["search_mode"], statuses=json.loads(r["statuses_json"]), items=items,
-        totals=json.loads(r["totals_json"]), at=r["at"])
+        totals=json.loads(r["totals_json"]), at=r["at"], candidate_id=r.get("candidate_id") or "")
