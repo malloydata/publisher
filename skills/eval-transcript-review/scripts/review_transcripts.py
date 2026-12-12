@@ -61,10 +61,14 @@ sys.path.insert(0, str(SKILLS / "eval-loop" / "scripts"))
 sys.path.insert(0, str(SKILLS / "eval-answer" / "scripts"))
 import transcript_facts  # noqa: E402
 from agent_harness import AgentResult  # noqa: E402
+from boxes import diagnose_rules  # noqa: E402
 
 DEFAULT_RUBRIC = HERE.parent / "rubric.md"
 RESULTS = ("pass", "fail", "na")
-OWNERS = ("model", "package-skill", "retrieval", "agent-skill", "dataset", "platform")
+# Diagnose's owners of a quality finding (boxes/diagnose_rules.py), and the
+# review's own `platform`: a tool or the host failed, reported and never a
+# finding.
+OWNERS = (*diagnose_rules.OWNERS_BY_KIND["quality"], "platform")
 # A rendered call result is cut here in the prompt; the reviewer reads the
 # whole transcript file when it needs more.
 RESULT_CAP = 1500
