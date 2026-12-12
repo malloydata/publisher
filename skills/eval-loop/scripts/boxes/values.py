@@ -15,7 +15,10 @@ from typing import Any, ClassVar
 
 # The fields of a workload item that a box other than Score may read. Anything
 # else on a case (expectedEntities, coverage, a golden) is a golden.
-ITEM_FIELDS = ("qid", "question", "split", "tags", "scope", "scopes", "givens", "filter_params", "context")
+# `searchesFrom` is not on a case: the search check sets it to where an item's
+# searches came from ("run": an answerer sent them; "set": the set's own).
+ITEM_FIELDS = ("qid", "question", "split", "tags", "scope", "scopes", "givens", "filter_params", "context",
+               "searchesFrom")
 TARGET_FIELDS = ("target_type", "search_text", "example_values", "tags")
 # The part of an item's `context` Measure may see: the earlier questions a
 # follow-up depends on, which the answer run puts to the answerer first

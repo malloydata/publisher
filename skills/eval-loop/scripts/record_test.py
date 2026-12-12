@@ -1338,6 +1338,9 @@ class SearchFirstTest(Base):
         sr = self.state()["search"]
         self.assertEqual(set(sr["from"].values()), {"run"})
         self.assertEqual(self.sent[0]["search_targets"], [{"target_type": "measure", "search_text": "total q0"}])
+        # The region was never asked for, by the answerer's own searches: the agent's skills own it.
+        self.assertEqual({(r["cause"], r["owner"]) for r in self.rows("opt_finding__")},
+                         {("never asked", "agent-skill")})
         self.assertIn("the base's search check is measured", self.refused("measure", "--search"))
 
         # An edit that loses what search found: dropped for free, no answer run.

@@ -76,5 +76,31 @@ class Findings(unittest.TestCase):
                                                    "dimension:customers:customer_id"))
 
 
+class NeverAskedOwner(unittest.TestCase):
+    """A need nobody searched for: who fixes it follows where the searches came from."""
+
+    def never_asked(self, searches_from):
+        cases = [{"qid": "a", "question": "Who spent most?", "split": "dev",
+                  "expectedEntities": {"required": [SPEND]},
+                  "searchTargets": [{"target_type": "dimension", "search_text": "customer name"}]}]
+        with tempfile.TemporaryDirectory() as t:
+            d = pathlib.Path(t)
+            (d / "cases.jsonl").write_text("".join(json.dumps(c) + "\n" for c in cases))
+            (d / "set.json").write_text("{}")
+            w = pin.workload(d)
+            items = [{**it, "searchesFrom": searches_from} if searches_from else it for it in w.items]
+            m = measure_search.measure(items, fixtures.SUBJECT, w.id,
+                                       lambda args: fixtures.response(fixtures.SALES, text="x"))
+            sc = score_search.score(m, score_search.goldens(d, w.id), w)
+        return [(f.cause, f.code, f.owner) for f in diagnose_search.diagnose(sc, m)]
+
+    def test_searches_an_answerer_sent_make_it_the_agents_skills(self):
+        self.assertEqual(self.never_asked("run"), [("never asked", "NEVER-ASKED", "agent-skill")])
+
+    def test_searches_authored_in_the_set_make_it_the_sets(self):
+        self.assertEqual(self.never_asked("set"), [("never asked", "NEVER-ASKED", "dataset")])
+        self.assertEqual(self.never_asked(None), [("never asked", "NEVER-ASKED", "dataset")])
+
+
 if __name__ == "__main__":
     unittest.main()

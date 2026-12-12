@@ -66,6 +66,18 @@ ANSWER_OWNER = {"never_asked": "agent-skill", "no_coverage": "model", "not_decli
                 "not_returned": "", "coverage_unknown": "", "delivered_wrong": "", "no_entities": ""}
 
 
+# Who owns a need the search check's searches never asked for, by where
+# those searches came from (boxes/chain.searched_workload): an answerer's own
+# searches in a run mean the agent did not ask (its skills); searches
+# authored in the set mean the set is missing one (dataset).
+NEVER_ASKED_OWNER = {"run": "agent-skill", "set": "dataset"}
+
+
+def never_asked_owner(searches_from: str | None) -> str:
+    """The owner of a search check's "never asked" need; a workload that does not say is the set's."""
+    return NEVER_ASKED_OWNER.get(searches_from or "set", "dataset")
+
+
 def answer_owner(cause: str | None) -> str:
     """The owner of what Score says happened to a case; "" when no rule names one."""
     return ANSWER_OWNER.get(cause or "", "")

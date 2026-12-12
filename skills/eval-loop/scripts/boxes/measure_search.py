@@ -142,7 +142,9 @@ def measure(items: list[dict[str, Any]], subject: values.Subject, workload_id: s
         args = request_for(it, scope)
         payload, error, latency = ask(args, send)
         out.append({"qid": it["qid"], "request": args, "event": call_event(it["qid"], args, payload, error),
-                    "latency_s": latency, "error": error})
+                    "latency_s": latency, "error": error,
+                    # Whose searches these are (the search check's items say), for Diagnose's owner.
+                    **({"searches_from": it["searchesFrom"]} if it.get("searchesFrom") else {})})
         if progress:
             progress(n, len(items))
     return values.Measurement(

@@ -12,16 +12,18 @@ Finding. The code and owner are eval-diagnose's (its SKILL.md tables):
 
   cause                         code           owner
   not returned                  NOT-RETURNED   model     a search of its kind was sent
-  never asked                   NEVER-ASKED    dataset   the workload sends no search of its kind
+  never asked                   NEVER-ASKED    (below)   the workload sends no search of its kind
   only under a sibling source   AMBIGUOUS      model     the same name came back on another source
   only named in a description   NOT-RETURNED   model     no search returned it as a field
   first hit not needed          LOW-RANK       model     it came back below a field not needed
   a not-found target returned   (none)         model     the question asks for what the model
   something                                              lacks, and look-alikes came back
 
-`never asked` is `dataset` because in the search check the searches are the
-workload's own stored targets, not an agent's. No eval-diagnose code fits
-the last cause, so it has none.
+`never asked` is owned by whoever chose the searches
+(diagnose_rules.never_asked_owner): `agent-skill` when they are what an
+answerer sent in a run, so the agent did not ask; `dataset` when they were
+authored in the set. No eval-diagnose code fits the last cause, so it has
+none.
 
 Per item a Finding says which searches could return the field, the first
 hits each returned in its place, and the same field on another source (the
@@ -45,6 +47,7 @@ from __future__ import annotations
 from typing import Any
 
 from boxes import values
+from boxes.diagnose_rules import never_asked_owner
 
 from score_retrieval import KINDS_BY_TARGET, split_entity, target_hits  # noqa: E402
 
@@ -53,7 +56,7 @@ FIRST_HITS = 3
 # Cause -> (eval-diagnose code, owner), in the order Findings of equal size are listed.
 CAUSES = {
     "not returned": ("NOT-RETURNED", "model"),
-    "never asked": ("NEVER-ASKED", "dataset"),
+    "never asked": ("NEVER-ASKED", "dataset"),  # the set's; diagnose_rules.never_asked_owner for a run's
     "only under a sibling source": ("AMBIGUOUS", "model"),
     "only named in a description": ("NOT-RETURNED", "model"),
     "first hit not needed": ("LOW-RANK", "model"),
@@ -205,19 +208,20 @@ def diagnose(sc: values.Scorecard, m: values.Measurement, at: str = "",
     if sc.measurement_id != m.id:
         raise ValueError(f"Refused: scorecard {sc.id} scored measurement {sc.measurement_id}, not {m.id}.")
     by_qid = {it["qid"]: it for it in m.items}
-    groups: dict[tuple[str, str], list[dict[str, Any]]] = {}
+    groups: dict[tuple[str, str, str], list[dict[str, Any]]] = {}
     for v in sc.items:
         if v["status"] not in ("miss", "shaky"):
             continue
         item = by_qid.get(v["qid"]) or {"qid": v["qid"]}
         for cause, need, evidence in causes(v, item):
-            groups.setdefault((need, cause), []).append({"qid": v["qid"], "status": v["status"], **evidence})
+            owner = never_asked_owner(item.get("searches_from")) if cause == "never asked" else CAUSES[cause][1]
+            groups.setdefault((need, cause, owner), []).append({"qid": v["qid"], "status": v["status"], **evidence})
     order = list(CAUSES)
-    keys = sorted(groups, key=lambda k: (-len(groups[k]), order.index(k[1]), k[0]))
+    keys = sorted(groups, key=lambda k: (-len(groups[k]), order.index(k[1]), k[0], k[2]))
     return [values.Finding(instrument=INSTRUMENT, scorecard_id=sc.id, measurement_id=m.id,
-                           need=need or NO_FIELD, cause=cause, code=CAUSES[cause][0], owner=CAUSES[cause][1],
-                           items=groups[(need, cause)], model=model_facts(need, m, fields), at=at)
-            for need, cause in keys]
+                           need=need or NO_FIELD, cause=cause, code=CAUSES[cause][0], owner=owner,
+                           items=groups[(need, cause, owner)], model=model_facts(need, m, fields), at=at)
+            for need, cause, owner in keys]
 
 
 def lines(f: values.Finding) -> list[str]:
