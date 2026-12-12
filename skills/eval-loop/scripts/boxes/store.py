@@ -234,7 +234,8 @@ class Store:
                   "missed_needs": json.loads(v["missed_needs_json"]),
                   "weaker_needs": json.loads(v["weaker_needs_json"]),
                   "need_rows": needs.get(v["qid"], []), "recall": v["recall"],
-                  "targets": json.loads(v.get("targets_json") or "[]")}
+                  # A verdict stored before targets_json existed has no `targets`, so its Scorecard keeps its id.
+                  **({"targets": json.loads(v["targets_json"])} if v.get("targets_json") else {})}
                  for v in self.rows("search_verdict", scorecard_id=sid)]
         return values.Scorecard(
             instrument=r["instrument"], measurement_id=r["measurement_id"], key_id=r["key_id"],
