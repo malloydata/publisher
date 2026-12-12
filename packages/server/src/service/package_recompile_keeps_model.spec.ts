@@ -30,7 +30,10 @@ import { unrecordedAudit } from "./access_record";
 import { Environment } from "./environment";
 import { parsePackageName } from "./identity";
 import { MODEL_RECOMPILE_FAILED, type Package } from "./package";
-import { withPackageLoadDeadline } from "./package_load_deadline";
+import {
+   packageLoadSignal,
+   withPackageLoadDeadline,
+} from "./package_load_deadline";
 
 const MODEL = `##! experimental.persistence
 #(materialize) name="gone_summary"
@@ -228,6 +231,38 @@ describe("a reload whose recompile fails for a file that compiled before", () =>
          }
          expect(recompileWarnings()).toEqual([]);
          expect(env.getStaleCompileErrors().get("pkg")).toBeUndefined();
+      });
+
+      it("reads upstreams for a reload outside its cancel, so a cancel withdraws nothing unobserved", async () => {
+         const disconnect = new AbortController();
+         const signals: (AbortSignal | undefined)[] = [];
+         const proto = Object.getPrototypeOf(pkg) as {
+            withdrawChangedUpstreams: (...args: unknown[]) => Promise<unknown>;
+         };
+         const original = proto.withdrawChangedUpstreams;
+         const withdraws = spyOn(
+            proto,
+            "withdrawChangedUpstreams",
+         ).mockImplementation(async function (
+            this: unknown,
+            ...args: unknown[]
+         ) {
+            signals.push(packageLoadSignal());
+            return original.apply(this, args);
+         });
+         try {
+            await withPackageLoadDeadline(
+               "pkg",
+               () => pkg.reloadAllModels({}),
+               {
+                  disconnect: disconnect.signal,
+               },
+            );
+         } finally {
+            withdraws.mockRestore();
+         }
+         expect(signals.length).toBeGreaterThan(0);
+         expect(signals.every((signal) => signal === undefined)).toBe(true);
       });
 
       it("keeps a withdrawal held when a reload is cancelled after it withdrew and before it installs", async () => {

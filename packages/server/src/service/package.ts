@@ -6,6 +6,7 @@ import {
    enterLoadPhase,
    logLoadFailure,
    noteLoadFailure,
+   outsideLoadSignal,
    packageLoadSignal,
    throwIfLoadAborted,
    waitUnlessAborted,
@@ -4726,7 +4727,9 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          if (options.refuseTransientlyUnread) {
             refuseTransientlyUnread(observed, options.refuseTransientlyUnread);
          }
-         await this.rereadWithdrawnUpstreams();
+         // Outside the load's signal: a cancel must not fail the reread and
+         // read as an upstream it could not read.
+         await outsideLoadSignal(() => this.rereadWithdrawnUpstreams());
          // A reread can find an unread upstream changed and withdraw its
          // stored tables; a rebind cancelled here holds that, as a reload does.
          try {
@@ -4845,16 +4848,19 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       // survived (it kept no file itself) is read again in full: it is
       // released only once every file compiles and that read succeeds.
       const kept = this.keepLastGoodModels(nextModels, outcome.fileDigests);
-      const withdrawn =
+      // Outside the load's signal: a cancel must not fail these reads and
+      // withdraw a source with no change observed.
+      const withdrawn = await outsideLoadSignal(() =>
          kept.length > 0
-            ? await this.withdrawChangedUpstreams({
+            ? this.withdrawChangedUpstreams({
                  modelPaths: kept.map((k) => k.modelPath),
               })
-            : await this.withdrawChangedUpstreams(
+            : this.withdrawChangedUpstreams(
                  this.mz.plan.holdingWithdrawn
                     ? {}
                     : { onlyUnread: true, keepUnread: true },
-              );
+              ),
+      );
       // Discover before installing, then install models and reports in one
       // synchronous step: a query must never see one without the other.
       // A reload that stops before it installs (a cancel, a failed discovery)
@@ -5113,10 +5119,12 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       // Busy is a refresh that could not read: an upstream it cannot read
       // keeps its stored tables serving (keepUnread), so the busy database
       // is not handed every stored source's queries.
-      const withdrawn = await this.withdrawChangedUpstreams({
-         modelPaths: kept.map((k) => k.modelPath),
-         keepUnread: true,
-      });
+      const withdrawn = await outsideLoadSignal(() =>
+         this.withdrawChangedUpstreams({
+            modelPaths: kept.map((k) => k.modelPath),
+            keepUnread: true,
+         }),
+      );
       // The withdrawal above stands (it protects what serves), held; a
       // reload cancelled by now keeps nothing and binds nothing.
       try {
