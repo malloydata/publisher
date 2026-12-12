@@ -1,6 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import type { VersionContractStore } from "../storage/DatabaseInterface";
 import { codesOfLines } from "./annotation_reader";
 import { initFailedLine, redactSecrets } from "../redaction";
 import { localPackageFingerprint } from "./configured_publish_retry";
@@ -106,6 +107,7 @@ import { refuseUnderSimulation } from "./simulation";
 import { VersionStore } from "./versions/version_store";
 import { runStoreBindingResolverFor } from "./versions/materialization_scope";
 import { keptTablesResolverFor } from "./materialization";
+import { trackBackgroundWork } from "./background_work";
 import type { PackageMemoryGovernor } from "./package_memory_governor";
 import { SERVER_VERSION } from "../version";
 import { destinationSessionsReady } from "./destination_sessions";
@@ -775,6 +777,14 @@ export class EnvironmentStore
       for (const env of this.environments.values()) {
          env.setMemoryGovernor(governor);
       }
+   }
+
+   /**
+    * Package loads running now, across every environment, a deleted one's
+    * included (see Environment.packageLoadsRunning).
+    */
+   public packageLoadsInFlight(): number {
+      return Environment.packageLoadsRunning();
    }
 
    /**
@@ -1743,6 +1753,11 @@ export class EnvironmentStore
       );
       this.attachHooks(environment, VERSION_HOOKS);
       environment.bindVersions(repository, environmentId, {
+         // A standalone server keeps its versions' input contracts in its
+         // own store (docs/inputs.md, §2).
+         ...(versionContractStoreOf(repository)
+            ? { contracts: versionContractStoreOf(repository) }
+            : {}),
          downloaderFor: (packageName, location) => (stagingPath) =>
             this.downloadPackageInto(
                environmentName,
@@ -2703,6 +2718,17 @@ export class EnvironmentStore
       if (unrecoverable.length > 0) {
          status.unrecoverable = unrecoverable;
       }
+      // The binding check's findings (docs/inputs.md, §4): reported only.
+      // Absent, not empty, when every checked version matches its contract.
+      const inputFindings = [...this.environments].flatMap(
+         ([environmentName, environment]) =>
+            environment
+               .inputFindingsForStatus()
+               .map((v) => ({ environment: environmentName, ...v })),
+      );
+      if (inputFindings.length > 0) {
+         status.inputFindings = inputFindings;
+      }
       // The one place a /status poller learns the server found no config.
       if (this.unconfiguredNotice && status.environments.length === 0) {
          status.emptyReason = this.unconfiguredNotice;
@@ -2885,7 +2911,16 @@ export class EnvironmentStore
     * load, and `request`, a failed request, otherwise. A read that loads or
     * reloads from config passes its own.
     */
-   public async addEnvironment(
+   public addEnvironment(
+      ...args: Parameters<EnvironmentStore["addEnvironmentUncounted"]>
+   ): ReturnType<EnvironmentStore["addEnvironmentUncounted"]> {
+      // Counted for the memory governor: its packages download and load
+      // before the environment joins the map packageLoadsInFlight reads.
+      return trackBackgroundWork(() => this.addEnvironmentUncounted(...args));
+   }
+
+   /** {@link addEnvironment}'s body. */
+   private async addEnvironmentUncounted(
       environment: ApiEnvironment,
       skipInitialization: boolean = false,
       {
@@ -3552,4 +3587,16 @@ export class EnvironmentStore
          );
       }
    }
+}
+
+/** `repository`'s version contract store, when it keeps one. */
+function versionContractStoreOf(
+   repository: Partial<VersionContractStore>,
+): VersionContractStore | undefined {
+   return repository.getVersionContract &&
+      repository.putCapturedVersionContract &&
+      repository.setVersionContractLocation &&
+      repository.deleteVersionContract
+      ? (repository as VersionContractStore)
+      : undefined;
 }

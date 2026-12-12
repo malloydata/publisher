@@ -22,6 +22,7 @@ import { dropWorkloadLog } from "./0018_drop_workload_log";
 import { versionsRestoreStatus } from "./0019_versions_restore_status";
 import { materializationLeases } from "./0020_materialization_leases";
 import { incrementalLedgerMarkRule } from "./0021_incremental_ledger_mark_rule";
+import { versionContracts } from "./0022_version_contracts";
 import type { Migration } from "./migration";
 
 /**
@@ -53,4 +54,5 @@ export const MIGRATIONS: readonly Migration[] = [
    versionsRestoreStatus,
    materializationLeases,
    incrementalLedgerMarkRule,
+   versionContracts,
 ];
