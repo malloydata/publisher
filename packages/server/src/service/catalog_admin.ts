@@ -43,7 +43,11 @@ import {
    tablePartitionKeys,
 } from "./dialects/ducklake_catalog";
 import { destinationOverlaps } from "./destination_overlap";
-import { applySessionResourceLimits, escapeSQL } from "./duckdb_session_setup";
+import {
+   applySessionResourceLimits,
+   escapeSQL,
+   installAndLoadExtension,
+} from "./duckdb_session_setup";
 import type { LoadedEnvironmentsReader } from "./environment_ports";
 import {
    connectionStringWithApplicationName,
@@ -2226,7 +2230,8 @@ export class CatalogAdmin {
          createIsolatedBuildSession("admin_catalogs");
       try {
          await applySessionResourceLimits(session, { tempDirectory: workDir });
-         await session.runSQL("INSTALL postgres; LOAD postgres;");
+         // Not a bare INSTALL: DuckDB 2.0 refuses one over a copy baked from another repository.
+         await installAndLoadExtension(session, "postgres");
          const { path, secret } = await createPgAttachSecret(
             session,
             "admin_pg",
