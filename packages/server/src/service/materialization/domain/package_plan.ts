@@ -16,6 +16,7 @@
 
 import type { components } from "../../../api";
 import type { IncrementalDeclaration } from "./incremental";
+import type { OmissionDetail } from "./omitted_sources";
 import type { MaterializePlan, TablePlan, TableOrigin } from "./table_plans";
 import type { BuildPlan } from "./types";
 import type { TargetContainer } from "./target_containers";
@@ -222,6 +223,13 @@ export interface PackagePlan<Finding = unknown> {
     * where it reads the clock.
     */
    asOfBuild?: Record<string, AsOfBuildSource>;
+   /**
+    * What each of `plan.omittedSources` and `plan.omittedFiles` says beyond
+    * its code, by its sourceID or file: the model, the source a query names
+    * and the compiler's reason, which its package warning names and the
+    * wire plan never carries. Absent or empty: none.
+    */
+   omissionDetails?: Record<string, OmissionDetail>;
    /** See `CompiledBuildPlan.accessReads`. */
    accessReads?: readonly string[];
    /** See `CompiledBuildPlan.missingContainers`. */

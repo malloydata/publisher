@@ -559,13 +559,14 @@ const scenarios: HiddenScenario[] = [
             }
          });
 
-         it("re-roots every source but the include-narrowed one, which fails closed", async () => {
-            // `narrowed`'s base is `parent include { … }`, so no ancestor block is
-            // kept; its re-root would lose the parent's fields, and it is left as
-            // written (it reads the parent's re-root by name).
-            expect(await get().servedCopyProblems()).toEqual([
-               { reason: "fields_not_carried", sourceName: "narrowed" },
-            ]);
+         it("re-roots every source but the include-narrowed one, left as written", async () => {
+            // `narrowed`'s declaration is `parent include { … }`: it reads the
+            // parent's re-root by name (its parent is read from the parse
+            // tree), so it is left as written, never re-rooted on its own
+            // table, which would lose the parent's fields. No ancestor block
+            // is kept across an `include`, so it is not tried first and
+            // reported as failing (`fields_not_carried`).
+            expect(await get().servedCopyProblems()).toEqual([]);
          });
 
          it("stores the extension's selectable hidden fields, and never a field private on its parent", async () => {

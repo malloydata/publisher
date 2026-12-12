@@ -78,7 +78,12 @@
  * re-proves with) and each field they read is a grain dimension. Else it is
  * skipped `ROW_LEVEL_GATE`, with a detail that never names the gate. `govern()`
  * then grafts the gates on the variant's own scope; a denial there is a defect,
- * not a routing outcome. A join branch answers past a gate only over a rollup
+ * not a routing outcome, so the query is governed and answered live, and the
+ * skip reported (`rollup_access_unproven`, model_serving.ts). `govern()` reads
+ * a database rollup's table as a leaf: it does not walk into the build query
+ * the run never executes (`storedTableReads`), whose base's inherited `where:`
+ * the plan proved in the base's own file (plan/rollup_inherited_where.ts).
+ * A join branch answers past a gate only over a rollup
  * of an ungated joined source, its gate reading the query source's own plain
  * columns (`joinGateDecline`), redeclared in its declaring file with its gates
  * (`compileJoinGated`) and proven by `joinGraft`.
@@ -98,6 +103,7 @@ import type {
 } from "./rollup_variant_text";
 import { ROLLUP_AUTHOR_COPY_SUFFIX } from "../../variant_copy";
 import { VariantCompileCache } from "./variant_compile_cache";
+import { RefinementChains } from "./refinement_chains";
 import { requireUnique, verdictOf, type KeyVerdict } from "../domain/key_check";
 import {
    primaryKeyOf,
@@ -113,6 +119,10 @@ import type {
 } from "@malloydata/malloy";
 import * as path from "path";
 import { logger } from "../../../logger";
+import {
+   keepsAccess,
+   type DocumentLocationLike,
+} from "../../filter_binding_guard";
 import { fileURLToPath, pathToFileURL } from "url";
 import { EMPTY_BUILD_MANIFEST } from "@malloydata/malloy";
 import type { ModelConnectionInput } from "../../model_runtime";
@@ -150,6 +160,7 @@ import { compiledTextsOf } from "../../../utils";
 import {
    generateRollupBuildFile,
    packageRelativeSourceID,
+   liftsHiddenFields,
    readsBuildCopy,
    rollupBuildCopyName,
    rollupBuildCopyText,
@@ -157,7 +168,7 @@ import {
    viewNoteTexts,
 } from "../text/read_text";
 import { type RollupVariantPlan } from "../domain/table_plans";
-import { grainPathOf } from "../domain/rollup_grain";
+import { grainColumnOf, grainPathOf } from "../domain/rollup_grain";
 import {
    annotatedJoinedOutput,
    carryJoinedFieldAnnotations,
@@ -260,6 +271,14 @@ interface RollupVariantHost {
    rollupGateEnforcedAtRead(plan: RollupVariantPlan): boolean;
 }
 
+/** {@link RollupVariantServe.setContext}'s package-wide lookups, by `sourceID`. */
+interface RollupDeclarationLookups {
+   /** A declaration, from whichever package model holds it. */
+   declarationOf?: (sourceID: string) => unknown;
+   /** The compiled model a declaration's rollups are planned in. */
+   declaringModelOf?: (sourceID: string) => unknown;
+}
+
 /** A rollup's answer, for the router. */
 interface RollupAnswer {
    runnable: QueryMaterializer;
@@ -287,6 +306,14 @@ interface RollupAnswer {
     * that answers reads its entry under that key too.
     */
    keyedTable?: KeyedTable;
+   /**
+    * For a database rollup read through the build manifest: where its build
+    * query was written, as the variant compiled it ({@link storedBuildQueryAt}).
+    * The run reads that query's table, never the query, so `govern()` treats
+    * it as a leaf (`FreshnessContext.storedTableReads`): the plan proved the
+    * base's inherited `where:` once, in the base's own file.
+    */
+   storedTableReads?: readonly DocumentLocationLike[];
    /**
     * Where `govern()` grafts the run target's gates on the variant: set
     * for every base variant, and for a join branch answered past an
@@ -350,13 +377,51 @@ export class RollupVariantServe {
       statics?: ReadonlyMap<string, RollupStatics>;
    };
 
+   /**
+    * A declaration from whichever package model holds it, and the model its
+    * rollups are planned in, by `sourceID`: how a base this model reaches
+    * only across files (a curated `index.malloy`) is found and planned.
+    */
+   private lookups: RollupDeclarationLookups = {};
+
    constructor(private readonly host: RollupVariantHost) {}
 
-   setContext(packagePath: string, packageConfig: ModelConnectionInput): void {
+   setContext(
+      packagePath: string,
+      packageConfig: ModelConnectionInput,
+      lookups: RollupDeclarationLookups = {},
+   ): void {
       this.packagePath = packagePath;
       this.packageConfig = packageConfig;
+      this.lookups = lookups;
       this.planMemo = undefined;
       this.invalidate();
+   }
+
+   /**
+    * Which sources each source of this model refines, across files: the
+    * chain the served copy's reach and the serve verdict read too.
+    */
+   private chains(): RefinementChains {
+      return RefinementChains.of(
+         SourceMap.of(this.host.modelDef()),
+         this.packagePath,
+         this.lookups.declarationOf,
+         this.lookups.declaringModelOf,
+      );
+   }
+
+   /**
+    * `sourceID` and the sources it refines, nearest first, across files:
+    * the chain this leg tries rollups along ({@link RefinementChains}).
+    */
+   refinementChain(sourceID: string): readonly string[] {
+      return this.chains().chain(sourceID);
+   }
+
+   /** A rollup's base declaration: this model's, else its declaring model's. */
+   private baseDefOf(plan: RollupVariantPlan): unknown {
+      return this.chains().node(plan.baseSourceID)?.def;
    }
 
    invalidate(): void {
@@ -380,6 +445,26 @@ export class RollupVariantServe {
                   packageRelativeSourceID(packagePath, id),
             });
             if (plans.length > 0) byBase.set(node.sourceID, plans);
+         }
+         // A base a source this model names refines across files, which
+         // this model's compile holds no node for: planned in the model
+         // that declares it, as the package's build plan plans it.
+         const chains = this.chains();
+         for (const node of map.nodes()) {
+            if (node.name === undefined) continue;
+            for (const id of chains.chain(node.sourceID).slice(1)) {
+               if (map.node(id) || byBase.has(id)) continue;
+               const declaring = SourceMap.of(
+                  this.lookups.declaringModelOf?.(id),
+               );
+               const base = declaring.node(id);
+               if (!base) continue;
+               const { plans } = this.host.planSourceRollups(declaring, base, {
+                  packageRelativeSourceID: (sid) =>
+                     packageRelativeSourceID(packagePath, sid),
+               });
+               if (plans.length > 0) byBase.set(id, plans);
+            }
          }
       }
       const built: NonNullable<typeof this.planMemo> = {
@@ -562,8 +647,8 @@ export class RollupVariantServe {
             ? verdict.decline
             : plans.length > 0
               ? boundArgumentsDecline(
-                   [struct, ...chainBelow(modelDef, sourceID, plans[0])],
-                   SourceMap.of(modelDef).node(plans[0].baseSourceID)?.def,
+                   [struct, ...chainBelow(this.chains(), sourceID, plans[0])],
+                   this.baseDefOf(plans[0]),
                    plans[0].baseSourceName,
                 )
               : undefined;
@@ -620,8 +705,7 @@ export class RollupVariantServe {
          if (zoned) {
             const zone = zoneDecline(
                branch.plan,
-               SourceMap.of(this.host.modelDef()).node(branch.plan.baseSourceID)
-                  ?.def as object | undefined,
+               this.baseDefOf(branch.plan) as object | undefined,
                usage === undefined
                   ? undefined
                   : usage
@@ -678,9 +762,10 @@ export class RollupVariantServe {
    /**
     * The rollups that can answer a query on `sourceID`: its own, or
     * those of the nearest source it extends or renames, through `extend` and
-    * rename hops only, among the model's own declarations (a caller's
-    * `source:` in the query text is never one). A query-shaped hop starts new
-    * rows, so it ends the walk.
+    * rename hops only, across the package's files ({@link RefinementChains}:
+    * a curated `index.malloy` that names only an extension still reaches
+    * its base), never a caller's `source:` in the query text. A query-shaped
+    * hop starts new rows, so it ends the walk.
     */
    private rollupTarget(sourceID: string):
       | {
@@ -691,10 +776,10 @@ export class RollupVariantServe {
       const byBase = this.plansByBase();
       const own = byBase.get(sourceID);
       if (own && own.length > 0) return { plans: own };
-      const map = SourceMap.of(this.host.modelDef());
-      for (const baseID of map.refinementChain(sourceID).slice(1)) {
+      const chains = this.chains();
+      for (const baseID of chains.chain(sourceID).slice(1)) {
          const plans = byBase.get(baseID);
-         const baseNode = map.node(baseID);
+         const baseNode = chains.node(baseID);
          if (plans && plans.length > 0 && baseNode) {
             return { plans, extension: { baseDef: baseNode.def } };
          }
@@ -1094,6 +1179,7 @@ export class RollupVariantServe {
             ? { databaseTableId: table.sourceEntityId }
             : {}),
          ...(table.keyedTable ? { keyedTable: table.keyedTable } : {}),
+         ...storedTableReadsOf(plan, variant.modelDef),
          ...(await this.joinGraft(q, runnable, variant)),
       };
    }
@@ -1137,6 +1223,29 @@ export class RollupVariantServe {
       };
    }
 
+   /**
+    * A gate that reads a stored column no read gives live's values (the
+    * bind's, or the read plan's) could not be grafted on the variant: the
+    * query answers live rather than being denied.
+    */
+   private assertGateReadsServed(
+      plan: RollupVariantPlan,
+      query: RollupQuery,
+      table: Parameters<RollupVariantServe["leftOutColumns"]>[1],
+   ): void {
+      if (!query.gates) return;
+      const unread = gateReadsLeftOut(
+         query.gates,
+         this.leftOutColumns(plan, table),
+      );
+      if (unread) {
+         throw new LegDecline(
+            "rollup_missing_field",
+            `the stored rollup cannot answer with live's columns: a gate reads \`${unread}\`, which its table no longer serves`,
+         );
+      }
+   }
+
    private async attemptOne(
       plan: RollupVariantPlan,
       query: RollupQuery,
@@ -1171,8 +1280,7 @@ export class RollupVariantServe {
          );
       }
       const measures = new Set(plan.rollupMeasures.map((m) => m.name));
-      // An extension's dimensions over the grain alone are re-declared on the
-      // variant, and read as grain dimensions here.
+      // An extension's dimensions over the grain: redeclared, read as grain.
       const dimensions = query.extension
          ? extensionDimensions(query.extension, plan, measures)
          : [];
@@ -1207,21 +1315,7 @@ export class RollupVariantServe {
       if (!table) {
          throw this.noFreshTable(plan, args.pinned);
       }
-      // A gate that reads a stored column no read gives live's values (the
-      // bind's, or the read plan's) could not be grafted on the variant: the
-      // query answers live rather than being denied.
-      if (query.gates) {
-         const unread = gateReadsLeftOut(
-            query.gates,
-            this.leftOutColumns(plan, table),
-         );
-         if (unread) {
-            throw new LegDecline(
-               "rollup_missing_field",
-               `the stored rollup cannot answer with live's columns: a gate reads \`${unread}\`, which its table no longer serves`,
-            );
-         }
-      }
+      this.assertGateReadsServed(plan, query, table);
       const variant = await this.compiledVariant(
          plan,
          {
@@ -1254,6 +1348,7 @@ export class RollupVariantServe {
             "the query does not compile against the rollup",
          );
       }
+      checkVariantAccess(query.struct, variant, localName);
       const runnable = variant.materializer.loadRestrictedQuery(
          args.queryString,
       );
@@ -1319,6 +1414,9 @@ export class RollupVariantServe {
             ? {
                  databaseTablePath: databaseTable,
                  databaseTableId: table.sourceEntityId,
+                 // Its SQL reads the table (checked above), so the build
+                 // query is never run.
+                 ...storedTableReadsOf(plan, variant.modelDef),
               }
             : {}),
          ...(!table.virtualMap && table.keyedTable
@@ -1651,7 +1749,7 @@ export class RollupVariantServe {
             ? storedRollupReads(
                  plan,
                  table.binding,
-                 this.host.modelDef(),
+                 this.baseDefOf(plan),
                  declaredRollupColumns(this.host.catalog(), table.binding),
               ).leftOut
             : []),
@@ -1669,7 +1767,7 @@ export class RollupVariantServe {
       return storedRollupReads(
          plan,
          table.binding,
-         this.host.modelDef(),
+         this.baseDefOf(plan),
          declaredRollupColumns(this.host.catalog(), table.binding),
       ).refusal;
    }
@@ -1690,7 +1788,7 @@ export class RollupVariantServe {
          ? storedRollupReads(
               plan,
               table.binding,
-              this.host.modelDef(),
+              this.baseDefOf(plan),
               declaredRollupColumns(this.host.catalog(), table.binding),
            )
          : undefined;
@@ -1763,7 +1861,7 @@ export class RollupVariantServe {
                (await authorFiles.readIfAny(baseURL.href)) ??
                "",
             plan,
-            (plan.privateGrain ?? []).length > 0,
+            liftsHiddenFields(plan),
          );
          if (!("copy" in made)) return { error: made.reason };
          overlay.set(
@@ -1781,8 +1879,9 @@ export class RollupVariantServe {
       }
       // A column the bind left out is not declared, so a query reading it
       // does not compile against the rollup.
-      const read = withoutLeftOut(plan, this.host.modelDef(), table.leftOut);
-      const declaration = `${databaseRollupSource(read.plan, this.host.modelDef(), servedName, relativeImport(queryModelURL, companion.href), read.dropped)}
+      const baseDef = this.baseDefOf(plan);
+      const read = withoutLeftOut(plan, baseDef, table.leftOut);
+      const declaration = `${databaseRollupSource(read.plan, baseDef, servedName, relativeImport(queryModelURL, companion.href), read.dropped)}
 ${sourceOverRollup(read.plan, use, servedName, "")}`;
       const modelText = queryModelText(
          this.host.modelDef(),
@@ -1846,7 +1945,8 @@ ${sourceOverRollup(read.plan, use, servedName, "")}`;
       const servedName = servedNameOf(plan);
       // A column the bind left out is not declared, so a query reading it
       // does not compile against the rollup.
-      const read = withoutLeftOut(plan, modelDef, ctx.leftOut);
+      const baseDef = this.baseDefOf(plan);
+      const read = withoutLeftOut(plan, baseDef, ctx.leftOut);
       return compileDeclaringFileVariant({
          packagePath: ctx.packagePath,
          modelPath: ctx.modelPath,
@@ -1866,7 +1966,7 @@ ${sourceOverRollup(read.plan, use, servedName, "")}`;
          // declared an inherited gate.
          alsoExported: [servedName, parentAlias(plan)],
          declare: async (variant) => {
-            const rollup = await databaseRollupInOverlay(plan, read, modelDef, {
+            const rollup = await databaseRollupInOverlay(plan, read, baseDef, {
                servedName,
                declaringURL: variant.declaringURL,
                copyName: variant.copyName,
@@ -1923,6 +2023,7 @@ ${gateText}${overRollup}`;
       const modelDef = this.host.modelDef() as ModelDef | undefined;
       if (!modelDef) return { error: "no model" };
       const servedName = servedNameOf(plan);
+      const baseDef = this.baseDefOf(plan);
       const base = parseSourceID(plan.baseSourceID);
       const companion = base ? rollupCompanionURLOf(base.url) : undefined;
       // The views the variant declares: the query's, and each a refinement
@@ -1955,7 +2056,7 @@ ${gateText}${overRollup}`;
             // A stored column the bind left out, or no read gives live's
             // values, is not declared, so a query reading it does not
             // compile against the rollup.
-            const read = withoutLeftOut(plan, modelDef, [
+            const read = withoutLeftOut(plan, baseDef, [
                ...(table.leftOut ?? []),
                ...(ctx.reads?.leftOut ?? []),
             ]);
@@ -1978,7 +2079,7 @@ ${gateText}${overRollup}`;
                   table.binding,
                   ctx.reads,
                   servedName,
-                  modelDef,
+                  baseDef,
                   read.dropped,
                );
                return `${stored}
@@ -2005,7 +2106,7 @@ ${gates}${over}`;
                const made = rollupBuildCopyText(
                   (await authorText(pathToFileURL(baseFile))) ?? "",
                   plan,
-                  (plan.privateGrain ?? []).length > 0,
+                  liftsHiddenFields(plan),
                );
                if (!("copy" in made)) return { error: made.reason };
                addFile(
@@ -2018,7 +2119,7 @@ ${gates}${over}`;
                   made.copy,
                );
             }
-            return `${databaseRollupSource(read.plan, modelDef, servedName, relativeImport(declaringURL, companion.href), read.dropped)}
+            return `${databaseRollupSource(read.plan, baseDef, servedName, relativeImport(declaringURL, companion.href), read.dropped)}
 ${gates}${over}`;
          },
       });
@@ -2068,6 +2169,54 @@ ${gates}${over}`;
 }
 
 /**
+ * Where `plan`'s build query was written, as `variantDef` compiled it: the
+ * query of a source in it written in the rollup's companion (the generated
+ * file beside its base's declaring file that holds the build source, alone).
+ * Undefined when none is found; the inherited-filter walk then descends into
+ * the build query as it does into any other.
+ */
+export function storedBuildQueryAt(
+   plan: Pick<RollupVariantPlan, "baseSourceID">,
+   variantDef: ModelDef | undefined,
+): DocumentLocationLike | undefined {
+   const declared = parseSourceID(plan.baseSourceID);
+   const companion = declared ? rollupCompanionURLOf(declared.url) : undefined;
+   if (!companion || !variantDef) return undefined;
+   const sameFile = (url: string): boolean => {
+      try {
+         return fileURLToPath(url) === fileURLToPath(companion);
+      } catch {
+         return false;
+      }
+   };
+   for (const value of Object.values(variantDef.contents ?? {})) {
+      const at = (
+         value as {
+            type?: string;
+            query?: { location?: DocumentLocationLike };
+         }
+      ).query?.location;
+      if (
+         (value as { type?: string }).type === "query_source" &&
+         at &&
+         sameFile(at.url)
+      ) {
+         return at;
+      }
+   }
+   return undefined;
+}
+
+/** {@link RollupAnswer.storedTableReads}, when its build query is found. */
+function storedTableReadsOf(
+   plan: Pick<RollupVariantPlan, "baseSourceID">,
+   variantDef: ModelDef | undefined,
+): { storedTableReads?: readonly DocumentLocationLike[] } {
+   const at = storedBuildQueryAt(plan, variantDef);
+   return at ? { storedTableReads: [at] } : {};
+}
+
+/**
  * A database rollup's declaration in a declaring-file overlay: its build
  * source imported from the companion beside its base's declaring file (added
  * to the overlay, generated over the copy of that file when it is the
@@ -2078,7 +2227,8 @@ async function databaseRollupInOverlay(
    plan: RollupVariantPlan,
    /** The plan as read: its left-out columns dropped (`withoutLeftOut`). */
    read: { plan: RollupVariantPlan; dropped: readonly string[] },
-   modelDef: ModelDef,
+   /** The rollup's base declaration, wherever the package declares it. */
+   baseDef: unknown,
    ctx: {
       servedName: string;
       declaringURL: URL;
@@ -2109,7 +2259,7 @@ async function databaseRollupInOverlay(
       const made = rollupBuildCopyText(
          (await authorText(pathToFileURL(baseFile))) ?? "",
          plan,
-         (plan.privateGrain ?? []).length > 0,
+         liftsHiddenFields(plan),
       );
       if (!("copy" in made)) return { error: made.reason };
       addFile(
@@ -2124,7 +2274,7 @@ async function databaseRollupInOverlay(
    }
    return databaseRollupSource(
       read.plan,
-      modelDef,
+      baseDef,
       ctx.servedName,
       relativeImport(declaringURL, companion.href),
       read.dropped,
@@ -2172,14 +2322,38 @@ function pipelineSignature(pipeline: unknown): string {
  * through (`rollupTarget`).
  */
 function chainBelow(
-   modelDef: unknown,
+   chains: RefinementChains,
    sourceID: string,
    plan: RollupVariantPlan,
 ): unknown[] {
-   const map = SourceMap.of(modelDef);
-   const chain = map.refinementChain(sourceID);
+   const chain = chains.chain(sourceID);
    const at = chain.indexOf(plan.baseSourceID);
-   return (at < 0 ? chain : chain.slice(0, at)).map((id) => map.node(id)?.def);
+   return (at < 0 ? chain : chain.slice(0, at)).map(
+      (id) => chains.node(id)?.def,
+   );
+}
+
+/**
+ * The variant shows each field exactly as hidden as the queried source does
+ * (`keepsAccess`): the variant text restates the access an `include` sets on
+ * the way from the base (rollup_variant_text.ts, `internalPartials`), so a
+ * field the source hides is never read through its rollup. Else
+ * `MISSING_FIELD`, and the query answers live.
+ */
+function checkVariantAccess(
+   struct: object,
+   variant: CompiledVariant,
+   localName: string,
+): void {
+   const declared = (
+      variant.modelDef as { contents?: Record<string, unknown> } | undefined
+   )?.contents?.[localName];
+   if (!keepsAccess(struct, declared)) {
+      throw new LegDecline(
+         "rollup_missing_field",
+         "the rollup could not show the query's source's fields with the access the source gives them",
+      );
+   }
 }
 
 /** A name as a decline message shows it, in backticks. */
@@ -2595,7 +2769,8 @@ function servedNameOf(plan: RollupVariantPlan): string {
 
 function withoutLeftOut(
    plan: RollupVariantPlan,
-   modelDef: unknown,
+   /** The rollup's base declaration, wherever the package declares it. */
+   baseDef: unknown,
    leftOut: readonly string[] | undefined,
 ): { plan: RollupVariantPlan; dropped: string[] } {
    if (!leftOut?.length) return { plan, dropped: [] };
@@ -2607,7 +2782,7 @@ function withoutLeftOut(
    // Every partial of a measure not declared is dropped too: no longer one
    // of the rollup's internal columns, it would otherwise be public.
    const dropped = [
-      ...grainColumns(plan, modelDef)
+      ...grainColumns(plan, baseDef)
          .map((g) => g.name)
          .filter(gone),
       ...plan.rollupMeasures
@@ -2618,6 +2793,11 @@ function withoutLeftOut(
       plan: {
          ...plan,
          rollupMeasures: kept,
+         // A left-out grain column is not declared, so no access list the
+         // variant emits may name it (`private: big_id` would not compile).
+         grainDimensions: plan.grainDimensions.filter(
+            (g) => !gone(grainColumnOf(g)),
+         ),
          ...(plan.internalGrain
             ? { internalGrain: plan.internalGrain.filter((g) => !gone(g)) }
             : {}),
@@ -2676,14 +2856,15 @@ function rollupSourceID(plan: RollupVariantPlan): string | undefined {
 function storedRollupReads(
    plan: RollupVariantPlan,
    binding: Pick<Binding, "schema" | "nativeSchema">,
-   modelDef: unknown,
+   /** The rollup's base declaration, wherever the package declares it. */
+   baseDef: unknown,
    /**
     * The columns the rollup's build source declares, by name: the type each
     * stored column must serve as (`boundTableTypeFindings` reads the same).
     */
    declared: ReadonlyMap<string, string>,
 ): StoredRollupReads {
-   const base = SourceMap.of(modelDef).node(plan.baseSourceID)?.def as
+   const base = baseDef as
       | {
            dialect?: unknown;
            fields?: { name?: unknown; as?: unknown; type?: unknown }[];
@@ -2694,7 +2875,7 @@ function storedRollupReads(
    );
    // Matched as the served copy matches, by a unique case fold too: a
    // warehouse that folded the build's quoted aliases.
-   const grain = grainColumns(plan, modelDef);
+   const grain = grainColumns(plan, baseDef);
    const stored = new Map(
       canonicalStoredSchema(binding.schema, [
          ...grain.map((g) => g.name),

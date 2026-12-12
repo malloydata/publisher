@@ -242,14 +242,14 @@ function emitRollupBuildSource(plan: RollupVariantPlan): string {
             `    ${identifier(p.column)} is ${emitMeasureExpr(p.leaf.expr)}`,
       )
       .join("\n");
-   // A grain an `internal` gate field is in reads it through
-   // `include { public: * }`, which lifts the fields the base hides from a
-   // query; the SQL, and so the table's address, is the same.
+   // An `internal` grain dimension (a gate field), or an `internal` field a
+   // partial reads, is read through `include { public: * }`, which lifts the
+   // fields the base hides from a query; the SQL, and so the table's
+   // address, is the same.
    const base = identifier(rollupBaseAlias(plan.baseDeclaredName));
-   const from =
-      (plan.internalGrain ?? []).length > 0
-         ? `${base} include { public: * }`
-         : base;
+   const from = liftsInternalFields(plan)
+      ? `${base} include { public: * }`
+      : base;
    return `${persistLine(plan)}
 source: ${identifier(plan.rollupSourceName)} is ${from} -> {
   group_by:
@@ -285,14 +285,43 @@ export function rollupStoredBaseCopyName(
    return `${importPath}.${baseDeclaredName}.rollup-stored-base.malloy`;
 }
 
-/** Whether a rollup's base is read from its build copy. */
-export function readsBuildCopy(
-   plan: Pick<RollupVariantPlan, "readTimeTerms" | "privateGrain">,
+/**
+ * Whether a rollup's build reads a field its base declares `internal` (a
+ * grain dimension, or a field a partial reads), and so reads the base
+ * through `include { public: * }`.
+ */
+export function liftsInternalFields(
+   plan: Pick<RollupVariantPlan, "internalGrain" | "internalPartialReads">,
 ): boolean {
    return (
-      (plan.readTimeTerms ?? []).length > 0 ||
-      (plan.privateGrain ?? []).length > 0
+      (plan.internalGrain ?? []).length > 0 ||
+      (plan.internalPartialReads ?? []).length > 0
    );
+}
+
+/**
+ * Whether a rollup's build reads a field `private` on its base (a grain
+ * dimension, or a field a partial reads), and so reads the base from a
+ * build copy whose access modifiers are lifted ({@link rollupBuildCopyText}'s
+ * `lift`).
+ */
+export function liftsHiddenFields(
+   plan: Pick<RollupVariantPlan, "privateGrain" | "privatePartialReads">,
+): boolean {
+   return (
+      (plan.privateGrain ?? []).length > 0 ||
+      (plan.privatePartialReads ?? []).length > 0
+   );
+}
+
+/** Whether a rollup's base is read from its build copy. */
+export function readsBuildCopy(
+   plan: Pick<
+      RollupVariantPlan,
+      "readTimeTerms" | "privateGrain" | "privatePartialReads"
+   >,
+): boolean {
+   return (plan.readTimeTerms ?? []).length > 0 || liftsHiddenFields(plan);
 }
 
 /**
@@ -302,7 +331,8 @@ export function readsBuildCopy(
  * termSpans}) and, with `lift`, its own access modifiers lifted and its
  * declaration wrapped in `include { public: * }` under the flag that needs
  * (as a `#(materialize)` build copy lifts them), and those of the sources
- * it extends that declare a private grain dimension (`liftedAncestors`).
+ * it extends that declare a private grain dimension, or a private field a
+ * partial reads (`liftedAncestors`).
  * Made the same by the plan's
  * companion and the serving variant, so the build source's SQL, and so its
  * table, is one. Or why it cannot be made.
@@ -400,9 +430,10 @@ export function generateRollupBuildFile(
             `import { ${identifier(rollupBaseAlias(base))} is ${identifier(base)} } from ${doubleQuotedString(copied.has(base) ? rollupBuildCopyName(importPath, base) : storedBases.has(base) ? rollupStoredBaseCopyName(importPath, base) : importPath)}`,
       )
       .join("\n");
-   // `include { public: * }` (an internal gate field in a grain) needs the
-   // access-modifier flag; the SQL, and so every table's address, is the same.
-   const flags = plans.some((p) => (p.internalGrain ?? []).length > 0)
+   // `include { public: * }` (an internal field in a grain or a partial)
+   // needs the access-modifier flag; the SQL, and so every table's address,
+   // is the same.
+   const flags = plans.some(liftsInternalFields)
       ? "##! experimental { access_modifiers persistence }"
       : "##! experimental.persistence";
    return `${flags}

@@ -31,6 +31,7 @@
 import { mkSourceID, parseSourceID } from "../source_identity";
 import type { SimulatedBuild } from "./simulated_build";
 import { packageRelativeSourceID } from "./text/read_text";
+import { malloyParserUnavailable } from "../malloy_adapter/parse_tree";
 import * as path from "path";
 import { fileURLToPath } from "url";
 import {
@@ -69,7 +70,8 @@ import type { PlannedExtract } from "./domain/extract_generation";
 import { type Snapshot } from "./domain/binding";
 import { type ServeVerdict } from "./serve/serve_verdict";
 import * as warnings from "./package_warnings";
-import type { IncrementalCheckState } from "./package_warnings";
+import type { IncrementalCheckState, UnprovenAnswer } from "./package_warnings";
+import type { UnprovenAnswerReport } from "./domain/leg_decline";
 import type { IncrementalCheckFinding } from "./domain/incremental";
 import { PlanLifecycle } from "./plan_lifecycle";
 import type {
@@ -159,6 +161,9 @@ export interface PackageMaterializationOwner {
 /** How long a `/status` digest is reused while what it reads stands. */
 const DIGEST_TTL_MS = 5_000;
 
+/** At most this many unproven answers are kept for the package's warnings. */
+const MAX_UNPROVEN_ANSWERS = 50;
+
 /** The facade as `Package.materialization()` hands it out: without the plan's state. */
 export type PackageMaterializationView = Omit<PackageMaterialization, "plan">;
 
@@ -187,6 +192,16 @@ export class PackageMaterialization {
    private incrementalChecks = new Map<string, IncrementalCheckState>();
    /** See {@link setUnprovenGenerations}. */
    private unprovenGenerations: readonly UnprovenGeneration[] = [];
+   /**
+    * Each stored answer governance refused while it allowed live's
+    * ({@link noteUnprovenAnswer}), by model, leg and source, until the
+    * package's models are wired again (a reload). In memory.
+    */
+   private unprovenAnswers = new Map<string, UnprovenAnswer>();
+   /** Reports {@link noteUnprovenAnswer} dropped past the cap since the last wiring. */
+   private droppedUnprovenAnswers = 0;
+   /** Bumped each time {@link unprovenAnswers} changes: see {@link statusRevision}. */
+   private unprovenRevision = 0;
    /**
     * A host owns this version's binding: a manifest it named bound, or its
     * instructed run committed (see Environment.isHostOwned). Never cleared:
@@ -525,14 +540,79 @@ export class PackageMaterialization {
       return this.binding.getFreshCompilerManifest(now);
    }
 
-   /** Point every model's policy at this package's snapshot; idempotent. */
+   /**
+    * Point every model's policy at this package's snapshot. Called once per
+    * set of models the package installs: at load, and by `reloadAllModels`
+    * whenever it recompiles them (a reload, or a bind of new tables). The
+    * unproven answers reported are for the models being replaced, so the
+    * list starts empty; a bind that recompiles nothing never calls this.
+    */
    wireServingResolvers(): void {
+      if (this.droppedUnprovenAnswers > 0) {
+         logger.warn(
+            "Unproven stored answers went unreported past the per-reload cap",
+            {
+               packageName: this.owner.packageName(),
+               cap: MAX_UNPROVEN_ANSWERS,
+               dropped: this.droppedUnprovenAnswers,
+            },
+         );
+      }
+      if (this.unprovenAnswers.size > 0) this.unprovenRevision++;
+      this.unprovenAnswers.clear();
+      this.droppedUnprovenAnswers = 0;
       this.owner.modelPolicy().setServingResolvers({
          snapshot: () => this.binding.servedSnapshot(),
          preaggregateEntityIds: () => this.getPreaggregateEntityIds(),
          materializedTables: () => this.verdicts.tableCatalog(),
          reportIncompatible: (handles) => this.binding.onIncompatible(handles),
+         reportUnprovenAnswer: (modelPath, report, from) =>
+            this.noteUnprovenAnswer(modelPath, report, from),
       });
+   }
+
+   /**
+    * A query on `modelPath` whose stored answer governance refused while it
+    * allowed live's: kept, at most {@link MAX_UNPROVEN_ANSWERS}, for the
+    * `materialization-answer-unproven` warning. A report from a model no
+    * longer in service (`from`, a query that began before a reload replaced
+    * it and finished after) is not kept: the list is for the models
+    * installed now, and a model kept across the reload still reports.
+    */
+   private noteUnprovenAnswer(
+      modelPath: string,
+      report: UnprovenAnswerReport,
+      from: object,
+   ): void {
+      if (this.owner.models().get(modelPath) !== from) return;
+      const key = JSON.stringify([modelPath, report.leg, report.sourceName]);
+      if (this.unprovenAnswers.has(key)) return;
+      if (this.unprovenAnswers.size >= MAX_UNPROVEN_ANSWERS) {
+         // Counted, and logged at the first drop and again when the models
+         // are wired next, with the total.
+         this.droppedUnprovenAnswers++;
+         if (this.droppedUnprovenAnswers === 1) {
+            logger.warn(
+               "Unproven stored answers reached the per-reload cap; further ones are not reported on /status",
+               {
+                  packageName: this.owner.packageName(),
+                  cap: MAX_UNPROVEN_ANSWERS,
+               },
+            );
+         }
+         return;
+      }
+      this.unprovenAnswers.set(key, { modelPath, ...report });
+      this.unprovenRevision++;
+   }
+
+   /**
+    * Changes whenever a warning this package reports changes after load
+    * without a settled operation (an unproven stored answer a query
+    * reported), so the `/status` snapshot knows its capture is out of date.
+    */
+   statusRevision(): number {
+      return this.unprovenRevision;
    }
 
    /**
@@ -1108,10 +1188,13 @@ export class PackageMaterialization {
          ...this.simulationManifestWarnings(),
          ...this.incrementalCheckWarnings(),
          ...this.unprovenGenerationWarnings(),
+         ...warnings.unprovenAnswerWarnings([...this.unprovenAnswers.values()]),
+         ...warnings.parserUnavailableWarnings(malloyParserUnavailable()),
          ...this.keptTableWarnings(),
          ...this.annotationFindingWarnings(),
          ...nearMisses,
          ...this.persistRefusalWarnings(),
+         ...this.companionFailureWarnings(),
          ...this.asOfBuildWarnings(),
          // One verdict pass: unreachable, and the deployment facts.
          ...this.verdictWarnings(),
@@ -1213,6 +1296,24 @@ export class PackageMaterialization {
          },
          only,
       );
+   }
+
+   /**
+    * See package_warnings.ts, `companionFailureWarnings`: each message
+    * caller-visible, since a compiler's reason can quote a path.
+    */
+   private companionFailureWarnings(): ApiPackageWarning[] {
+      const packagePath = this.owner.packagePath();
+      return warnings
+         .companionFailureWarnings(
+            this.plan.buildPlan,
+            this.plan.omissionDetails,
+            packagePath,
+         )
+         .map((w) => ({
+            ...w,
+            message: callerVisibleText(w.message, packagePath),
+         }));
    }
 
    /** See package_warnings.ts, `asOfBuildWarnings`. */

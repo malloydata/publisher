@@ -34,6 +34,8 @@ import {
    isClassificationLine,
    readCarries,
    readClassification,
+   readCompiledSourceClassifications,
+   readDeclaredClassification,
    readSourceClassifications,
 } from "./classification";
 import { classificationLeaks } from "./classification_report";
@@ -148,6 +150,12 @@ source: visits is duckdb.sql("select 1 as id, 1 as person_id") extend {
   dimension: who is person.masked
   dimension: where_from is concat(person.state_code, '!')
 }
+
+source: regions is people -> {
+  group_by:
+    #(classification) "phi.region"
+    state_code
+}
 `;
    let chart: Map<
       string,
@@ -156,9 +164,10 @@ source: visits is duckdb.sql("select 1 as id, 1 as person_id") extend {
          : never
    >;
    let visits: typeof chart;
+   let md: ModelDef;
    beforeAll(async () => {
       const { modelDefs } = await compileModelFiles({ "m.malloy": MODEL });
-      const md = modelDefs["m.malloy"] as ModelDef;
+      md = modelDefs["m.malloy"] as ModelDef;
       const fieldsOf = (name: string) =>
          (md.contents[name] as { fields?: unknown[] }).fields as never;
       chart = readSourceClassifications(fieldsOf("chart"));
@@ -169,6 +178,35 @@ source: visits is duckdb.sql("select 1 as id, 1 as person_id") extend {
       expect(chart.get("ssn_renamed")?.declared).toEqual([
          "phi.direct_identifier",
       ]);
+   });
+
+   it("reads a class an output declares over the one it inherits as its own, not as a second note", () => {
+      const output = readCompiledSourceClassifications(
+         md.contents.regions as Parameters<
+            typeof readCompiledSourceClassifications
+         >[0],
+      ).get("state_code");
+      expect(output).toMatchObject({
+         declared: ["phi.region"],
+         classifications: ["phi.region"],
+         dropped: ["phi.quasi_identifier"],
+      });
+      expect(output?.malformed).toBeUndefined();
+   });
+
+   it("reads a class declared at any depth of an inherits chain, and stops on a cycle", () => {
+      // 100 levels: past the old 64-hop cap, which read no class at all.
+      let chain: AnnotationsDef = {
+         notes: [{ text: '#(classification) "geo"\n' }],
+      } as AnnotationsDef;
+      for (let i = 0; i < 100; i++)
+         chain = { inherits: chain } as AnnotationsDef;
+      expect(readDeclaredClassification(chain).values).toEqual(["geo"]);
+      const loop = { inherits: undefined } as AnnotationsDef;
+      (loop as { inherits?: AnnotationsDef }).inherits = {
+         inherits: loop,
+      } as AnnotationsDef;
+      expect(readDeclaredClassification(loop).values).toEqual([]);
    });
 
    it("infers through a copy, a function, an intermediate, and an aggregate", () => {

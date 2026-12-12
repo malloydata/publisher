@@ -80,7 +80,6 @@ import {
 import { storedMalloyTypeFor } from "../stored_column_types";
 import {
    buildServedCopy,
-   declaredBaseName,
    type InlinedJoin,
    type PairReroot,
    type Reroot,
@@ -95,9 +94,11 @@ import { offsetOf } from "../text/malloy_lexer";
 import {
    confirmedAncestors,
    keptAncestorChainOrDeclared,
+   type DeclaringModelLookup,
 } from "../text/kept_ancestors";
+import { declaredParentID, declaredParentIn } from "../text/declared_parent";
 import { classificationFindingsBySource } from "../../classification_findings";
-import { readSourceClassifications, type IrField } from "../../classification";
+import { readCompiledSourceClassifications } from "../../classification";
 import { LegDecline, type ServedCopyDeclineCode } from "../domain/leg_decline";
 import { compiledTextReader } from "../../../utils";
 import type {
@@ -128,6 +129,7 @@ import {
    ZONED_TRUNCATION_REASON,
 } from "./served_copy_checks";
 import { reportQueryWalk } from "./query_walks";
+import { RefinementChains } from "./refinement_chains";
 import { carryJoinedAnnotationsByName } from "../../governance/ir/joined_field_output";
 import type { ScopeLane } from "./scope_facts";
 import { compileStarted } from "./compile_timing";
@@ -384,6 +386,8 @@ export class ServedCopyServe {
    private materializePlans: Readonly<Record<string, MaterializePlan>> = {};
    /** A declaration's definition from the package model that holds it. */
    private declarationOf?: (sourceID: string) => unknown;
+   /** The compiled model of the file declaring a source, by `sourceID`. */
+   private declaringModelOf?: DeclaringModelLookup;
    /** The compiled copy per pair-table block, and the compiles in flight. */
    private readonly lanes = new CompiledCopyLanes<Compiled>(
       (key, generation, bindings, lane, asOfMs) =>
@@ -401,11 +405,13 @@ export class ServedCopyServe {
       packageConfig: ModelConnectionInput,
       materializePlans: Readonly<Record<string, MaterializePlan>> = {},
       declarationOf?: (sourceID: string) => unknown,
+      declaringModelOf?: DeclaringModelLookup,
    ): void {
       this.packagePath = packagePath;
       this.packageConfig = packageConfig;
       this.materializePlans = materializePlans;
       this.declarationOf = declarationOf;
+      this.declaringModelOf = declaringModelOf;
       this.invalidate();
    }
 
@@ -590,6 +596,21 @@ export class ServedCopyServe {
          ...(compiled?.optOutIDs ?? []),
          ...(compiled?.unsafeIDs ?? []),
       ]);
+   }
+
+   /**
+    * The chain `checkOptOut` walks for a query on the author's source
+    * `sourceID`: its chain in the compiled copy, where a re-rooted source
+    * reads its table and no longer reaches what it was built from (an
+    * opted-out input among them). Undefined before the first compile, or
+    * when the copy does not hold the source.
+    */
+   servedChainOf(sourceID: string): readonly string[] | undefined {
+      const compiled = this.lanes.judged(0);
+      if (!compiled?.modelDef) return undefined;
+      const map = SourceMap.of(compiled.modelDef);
+      const node = map.node(sourceID);
+      return node ? map.chainOf(node.def) : undefined;
    }
 
    /**
@@ -1289,7 +1310,7 @@ export class ServedCopyServe {
             new Map(binding.schema.map((c) => [c.name, c.type])),
             map,
             [...reservedNames, ...plan.columns.map((c) => c.column)],
-            readSourceClassifications(def.fields as IrField[] | undefined),
+            readCompiledSourceClassifications(def),
             lane,
             (field, column) =>
                bigIntegerReadOf(
@@ -1555,6 +1576,12 @@ export class ServedCopyServe {
          map.model(),
          compiledTextReader(map.model(), this.packagePath),
       );
+      const chains = RefinementChains.of(
+         map,
+         this.packagePath,
+         this.declarationOf,
+         this.declaringModelOf,
+      );
       for (const node of map.nodes()) {
          if (node.name === undefined) continue;
          const url = (node.def as { location?: { url?: unknown } }).location
@@ -1572,8 +1599,14 @@ export class ServedCopyServe {
                at,
                (u) => lift.fileText(u),
                this.declarationOf,
+               this.declaringModelOf,
             );
-         const chain = chainOf(node.sourceID, url);
+         // The sources it refines, across files: the chain the rollup leg
+         // and the serve verdict read too.
+         const chain = chains
+            .chain(node.sourceID)
+            .slice(1)
+            .map((sourceID) => ({ sourceID }));
          for (const a of chain) add(a.sourceID);
          // The source the chain's first query stage reads (`d is q -> { … }`),
          // and the ancestors of it this model holds: what `d` reads of `q`
@@ -1655,6 +1688,7 @@ export class ServedCopyServe {
             reroot.url,
             fileText,
             this.declarationOf,
+            this.declaringModelOf,
          ),
       );
       const needed =
@@ -1791,9 +1825,10 @@ export class ServedCopyServe {
       // table: a `#(materialize)` source with its own table, whose
       // re-root keeps its ancestors' blocks in its file (`keptBlocks`), so it
       // loses nothing it inherits from them.
-      // The chain comes from the source map; the declaration's own text,
-      // `<name> is <base> extend …`, answers too, for a chain the compiled
-      // model does not record.
+      // The chain comes from the source map; the parent the declaration
+      // names (`<name> is <base>`, with any `extend` or `include`), read from
+      // its file's parse tree, answers too, for a chain the compiled model
+      // does not record.
       const rerootedIDs = new Set(candidates.map((c) => c.reroot.sourceID));
       const rerootedNames = new Set(candidates.map((c) => c.reroot.sourceName));
       const throughBase: NonNullable<Compiled["throughBase"]>[number][] = [];
@@ -1808,19 +1843,44 @@ export class ServedCopyServe {
       const readsRerootedBase = (c: (typeof candidates)[number]) => {
          const node = map.node(c.reroot.sourceID);
          const chain = node ? map.chainOf(node.def) : [];
-         const text = lift.fileText(c.reroot.url);
+         // The parent, resolved in the declaring file's own compile, is
+         // compared by `sourceID`: another file's namesake is not it. Only
+         // a parent that cannot be resolved is matched by name, which can
+         // only leave the source as written (answered live).
+         const fileText = (u: string) => lift.fileText(u);
+         const declaringModels = [
+            this.declaringModelOf?.(c.reroot.sourceID),
+            map.model(),
+         ];
+         const parentID = declaredParentID(
+            c.reroot.sourceID,
+            fileText,
+            declaringModels,
+         )?.sourceID;
+         // The name alone, as the load worker recorded it: the file is
+         // parsed here only when no compiled model of it carries a record.
          const base =
-            text === undefined
-               ? undefined
-               : declaredBaseName(text, c.reroot.range);
+            parentID === undefined
+               ? declaredParentIn(
+                    c.reroot.url,
+                    c.reroot.sourceName,
+                    fileText,
+                    declaringModels,
+                 )?.name
+               : undefined;
          const reads =
             refinesRerootedSource(c.reroot.sourceID) ||
+            (parentID !== undefined && rerootedIDs.has(parentID)) ||
             (base !== undefined && rerootedNames.has(base));
          if (reads) {
+            const ancestors = chain.slice(1);
             throughBase.push({
                sourceID: c.reroot.sourceID,
                sourceName: c.reroot.sourceName,
-               chain: chain.slice(1),
+               chain:
+                  parentID === undefined || ancestors.includes(parentID)
+                     ? ancestors
+                     : [...ancestors, parentID],
                ...(base !== undefined ? { baseName: base } : {}),
             });
          }
@@ -2667,9 +2727,12 @@ export function columnLeftOutDecline(
  * field's class, say) would show here as a `#(carries)` leak or an
  * unclassified field the compile of record does not have; such a source is
  * never served from the copy (the bind guard's `classificationNotKept`), and
- * a `classification_not_kept` problem names each finding. A fail-closed
- * backstop: Publisher's re-roots keep every class, so nothing reaches it
- * unless one stops doing so. Returns those sources' `sourceID`s.
+ * a `classification_not_kept` problem names each finding, with its
+ * `sourceID`, so the serve verdict names it too. A fail-closed backstop:
+ * Publisher's re-roots keep every class (a query source's outputs by
+ * lineage through its query, `readCompiledSourceClassifications`), so
+ * nothing reaches it unless one stops doing so. Returns those sources'
+ * `sourceID`s.
  */
 export function classificationCeiling(
    modelPath: string,
@@ -2688,6 +2751,7 @@ export function classificationCeiling(
       if (id) unsafe.add(id);
       problems.push({
          sourceName: source,
+         ...(id ? { sourceID: id } : {}),
          reason: "classification_not_kept",
          leaks,
          coverage,

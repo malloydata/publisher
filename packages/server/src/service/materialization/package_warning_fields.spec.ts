@@ -10,7 +10,9 @@ import { describe, expect, it } from "bun:test";
 import {
    asOfBuildWarnings,
    dataInliningWarnings,
+   parserUnavailableWarnings,
    PERSIST_READS_CURRENT_TIME_CODE,
+   unprovenAnswerWarnings,
    verdictWarnings,
 } from "./package_warnings";
 import type { BuildPlan } from "./domain/types";
@@ -31,6 +33,32 @@ describe("a materialization warning's reason", () => {
       expect(w).toMatchObject({
          code: "materialization-connection-cannot-hold-table",
          reason: "connection_cannot_hold_table",
+      });
+   });
+});
+
+describe("an unproven stored answer's warning", () => {
+   it("carries the leg's decline code as its reason, as the path report names it", () => {
+      const warnings = unprovenAnswerWarnings(
+         (["rollup", "view", "query", "served"] as const).map((leg) => ({
+            modelPath: "m.malloy",
+            leg,
+            sourceName: "orders",
+         })),
+      );
+      expect(warnings.map((w) => [w.code, w.reason])).toEqual([
+         ["materialization-answer-unproven", "rollup_access_unproven"],
+         ["materialization-answer-unproven", "view_access_unproven"],
+         ["materialization-answer-unproven", "query_access_unproven"],
+         ["materialization-answer-unproven", "served_copy_access_unproven"],
+      ]);
+   });
+
+   it("is parser_unavailable when Malloy's parser cannot be loaded", () => {
+      const [w] = parserUnavailableWarnings(new Error("gone"));
+      expect(w).toMatchObject({
+         code: "materialization-answer-unproven",
+         reason: "parser_unavailable",
       });
    });
 });

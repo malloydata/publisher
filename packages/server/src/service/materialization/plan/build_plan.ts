@@ -106,6 +106,7 @@ import { isAuthorizeAttributedToEntryPoint } from "./materialization_eligibility
 
 import {
    companionOmissions,
+   companionProblemOf,
    GeneratedFiles,
    type CompanionFailure,
    type SynthesizedRuntimeFactory,
@@ -188,9 +189,15 @@ import {
 } from "./persist_plan";
 import {
    rollupGateEnforcedAtRead,
+   rollupInheritedWhereRefusal,
    rollupReadsGivenRefusal,
    rollupRefusalFinding,
 } from "./rollup_plan";
+import {
+   packageFileCompiler,
+   unprovenInheritedWhere,
+   type UnprovenInheritedWhere,
+} from "./rollup_inherited_where";
 import {
    resolveConnectionTypes,
    resolveRemoteConnectionTypes,
@@ -288,6 +295,7 @@ import {
 } from "./plan_layers";
 import {
    finalizeOmissions,
+   omissionDetailsOf,
    omittedByID,
    type Omission,
    type OmittedSourceReason,
@@ -624,7 +632,18 @@ function addCompanionOutcome(
    failed?: { failure: CompanionFailure | undefined; modelPath: string },
 ): void {
    for (const finding of findings) addAnnotationFinding(parts, finding);
-   parts.omittedSources.push(...(omitted ?? []));
+   // What each omission's package warning names: the model, and the
+   // compiler's reason when Malloy reported one.
+   const problem = failed?.failure
+      ? companionProblemOf(failed.failure.error)
+      : undefined;
+   parts.omittedSources.push(
+      ...(omitted ?? []).map((entry) => ({
+         ...entry,
+         ...(failed ? { modelPath: failed.modelPath } : {}),
+         ...(problem !== undefined ? { problem } : {}),
+      })),
+   );
    if (failed?.failure)
       reportCompanionFailure(failed.failure, failed.modelPath);
 }
@@ -652,6 +671,69 @@ function withoutGivenReadingTargets<
          targets: c.targets.filter((t) => !t.readsGivens),
       })),
    };
+}
+
+/**
+ * `all` without each source `refuse` refuses (it records why), and without
+ * a target left with no source.
+ */
+function withoutTargetsOf<
+   T extends {
+      connections: {
+         targets: { sources: PersistSource[] }[];
+      }[];
+   },
+>(all: T, refuse: (source: PersistSource) => boolean): T {
+   return {
+      ...all,
+      connections: all.connections.map((c) => ({
+         ...c,
+         targets: c.targets
+            .map((t) => ({
+               ...t,
+               sources: t.sources.filter((s) => !refuse(s)),
+            }))
+            .filter((t) => t.sources.length > 0),
+      })),
+   };
+}
+
+/**
+ * Each planned rollup's base whose inherited `where:` the plan cannot prove
+ * in the compile of the file that declares it (`args.modelDef`: a rollup is
+ * planned only in its base's model), by the base's `sourceID`, with why
+ * (rollup_inherited_where.ts). The package's other files are compiled as
+ * the proof asks for them.
+ */
+async function unprovenRollupBases(
+   plans: readonly { baseSourceID: string }[],
+   args: {
+      packagePath: string;
+      getRuntime: SynthesizedRuntimeFactory;
+      modelDef: unknown;
+   },
+): Promise<Map<string, UnprovenInheritedWhere>> {
+   const unproven = new Map<string, UnprovenInheritedWhere>();
+   const files = GeneratedFiles.over(args.getRuntime);
+   // Each file compiled once, whichever base's proof asks for it first.
+   const compiled = new Map<string, Promise<ModelDef>>();
+   const compileFile = packageFileCompiler(args.packagePath, (url) => {
+      let def = compiled.get(url.href);
+      if (!def) {
+         def = files.compile(url).then((c) => modelDefOf(c.model));
+         compiled.set(url.href, def);
+      }
+      return def;
+   });
+   for (const baseSourceID of new Set(plans.map((p) => p.baseSourceID))) {
+      const why = await unprovenInheritedWhere(
+         baseSourceID,
+         args.modelDef as ModelDef,
+         compileFile,
+      );
+      if (why) unproven.set(baseSourceID, why);
+   }
+   return unproven;
 }
 
 /** The gate classification's deps over `model`'s givens, for `modelPath`. */
@@ -910,18 +992,36 @@ async function collectGeneratedRollups(
    const planByName = new Map(
       generated.plans.map((p) => [p.rollupSourceName, p]),
    );
-   const targets = withoutGivenReadingTargets(
-      await generated.runtime.getBuildTargets(generated.model),
+   // A query reads a rollup's table, never its build over the base, so the
+   // base's inherited `where:` is proven here, once, in its own file.
+   const unproven = await unprovenRollupBases(generated.plans, args);
+   const targets = withoutTargetsOf(
+      withoutGivenReadingTargets(
+         await generated.runtime.getBuildTargets(generated.model),
+         (source) => {
+            const plan = planByName.get(source.name);
+            if (!plan) return;
+            addAnnotationFinding(
+               parts,
+               rollupRefusalFinding(
+                  rollupReadsGivenRefusal(plan, source),
+                  args.modelPath,
+               ),
+            );
+         },
+      ),
       (source) => {
          const plan = planByName.get(source.name);
-         if (!plan) return;
+         const why = plan && unproven.get(plan.baseSourceID);
+         if (!plan || !why) return false;
          addAnnotationFinding(
             parts,
             rollupRefusalFinding(
-               rollupReadsGivenRefusal(plan, source),
+               rollupInheritedWhereRefusal(plan, source, why.reason),
                args.modelPath,
             ),
          );
+         return true;
       },
    );
    const kept: { source: PersistSource; plan: RollupPlan }[] = [];
@@ -1700,9 +1800,16 @@ async function collectPersistLeg(
          compiled = await GeneratedFiles.over(args.getRuntime).compile(
             new URL(file.href),
          );
-      } catch {
+      } catch (error) {
+         const problem = companionProblemOf(error);
          parts.omittedSources.push(
-            ...omittedByID(file.sourceIDs, "persist_companion_failed"),
+            ...omittedByID(file.sourceIDs, "persist_companion_failed").map(
+               (entry) => ({
+                  ...entry,
+                  modelPath,
+                  ...(problem !== undefined ? { problem } : {}),
+               }),
+            ),
          );
          continue;
       }
@@ -2077,7 +2184,9 @@ async function planPersistFile(
       const author = persistSourceOf(file.model, s.sourceID);
       if (!author) {
          parts.omittedSources.push(
-            ...omittedByID([s.sourceID], "persist_companion_failed"),
+            ...omittedByID([s.sourceID], "persist_companion_failed").map(
+               (entry) => ({ ...entry, modelPath: file.modelPath }),
+            ),
          );
          continue;
       }
@@ -2104,7 +2213,9 @@ async function planPersistFile(
    });
    if (omitted.size > 0) {
       parts.omittedSources.push(
-         ...omittedByID(omitted.keys(), "persist_companion_failed"),
+         ...omittedByID(omitted.keys(), "persist_companion_failed").map(
+            (entry) => ({ ...entry, modelPath: file.modelPath }),
+         ),
       );
       reportPlanDiagnostic(
          "warn",
@@ -3328,8 +3439,12 @@ export function derivePackagePlan(
    );
    const asOfBuild = asOfBuildOf(refusedPlan, compiled.tables);
    const plan = withAsOfBuild(refusedPlan, asOfBuild);
+   const omissionDetails = plan
+      ? omissionDetailsOf(compiled.omittedSources, plan)
+      : {};
    return {
       plan,
+      ...(Object.keys(omissionDetails).length > 0 ? { omissionDetails } : {}),
       tables: tablePlanDataOf(compiled.tables),
       builds: compiled.builds,
       connectionDigests: compiled.connectionDigests,

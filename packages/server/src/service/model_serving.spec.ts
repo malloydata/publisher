@@ -366,6 +366,203 @@ describe("the query pipeline over a fake leg list", () => {
       }
    });
 
+   it("govern: a routed answer governance refuses while live is allowed is answered live, with the skip recorded, counted and reported", async () => {
+      const harness = await startMetricsHarness();
+      resetMaterializationTelemetryForTesting();
+      try {
+         const fake = host([]);
+         const reports: unknown[] = [];
+         const routedOnly = {
+            ...(fake.host.governor as object),
+            govern: async (_r: unknown, target: { runnable: unknown }) => {
+               if (target.runnable !== prepared.liveRunnable) {
+                  throw AccessDeniedError.forSource("orders");
+               }
+               return {
+                  runnable: target.runnable,
+                  decision: { grafts: [], enforced: [] },
+               };
+            },
+         };
+         const s = stages({
+            ...fake.host,
+            governor: routedOnly,
+            reportUnprovenAnswer: (r: unknown) => reports.push(r),
+         } as unknown as ModelServingHost);
+         const routedAnswer: Answer = {
+            leg: "rollup",
+            considered: [
+               { kind: "view", outcome: "skipped", reason: "not_applicable" },
+               { kind: "rollup", outcome: "used" },
+            ],
+            answer: answer({ rollupMember: "orders__rollup_0" }),
+            pastEntryPointGate: true,
+            runFailed: false,
+            databaseRead: new Set(),
+         };
+         const governed = (await s.govern(
+            ctxOf({ query: undefined, sourceName: "orders", queryName: "v" }),
+            admitted,
+            prepared,
+            routedAnswer,
+         )) as unknown as { runnable: unknown; answer: Answer };
+         expect(governed.runnable).toBe(prepared.liveRunnable);
+         expect(governed.answer.leg).toBe("live");
+         expect(governed.answer.considered).toEqual([
+            { kind: "view", outcome: "skipped", reason: "not_applicable" },
+            {
+               kind: "rollup",
+               outcome: "skipped",
+               reason: "does_not_answer",
+               code: "rollup_access_unproven",
+               members: {
+                  orders__rollup_0: { code: "rollup_access_unproven" },
+               },
+            },
+         ]);
+         expect(reports).toEqual([{ leg: "rollup", sourceName: "orders" }]);
+         expect(
+            await harness.collectAttributes(
+               "publisher_query_answer_unproven_total",
+            ),
+         ).toEqual([{ leg: "rollup" }]);
+         // Not a denial: the query was answered.
+         expect(
+            await harness.collectAttributes("publisher_query_route_total"),
+         ).toEqual([]);
+      } finally {
+         resetMaterializationTelemetryForTesting();
+         await harness.shutdown();
+      }
+   });
+
+   it("govern: the unproven-answer report names the source as the caller queried it, never the compiled name", async () => {
+      const fake = host([]);
+      const reports: unknown[] = [];
+      // Under a renamed export (`import { orders is internal_orders }`) the
+      // compiled run target can carry the declared name the package does
+      // not publish.
+      const s = stages({
+         ...fake.host,
+         governor: {
+            ...(fake.host.governor as object),
+            resolveAuthorizeSourceFromRunnable: async () => "internal_orders",
+            govern: async (_r: unknown, target: { runnable: unknown }) => {
+               if (target.runnable !== prepared.liveRunnable) {
+                  throw AccessDeniedError.forSource("orders");
+               }
+               return {
+                  runnable: target.runnable,
+                  decision: { grafts: [], enforced: [] },
+               };
+            },
+         },
+         reportUnprovenAnswer: (r: unknown) => reports.push(r),
+      } as unknown as ModelServingHost);
+      const routedAnswer = (): Answer => ({
+         leg: "rollup",
+         considered: [{ kind: "rollup", outcome: "used" }],
+         answer: answer({ rollupMember: "orders__rollup_0" }),
+         pastEntryPointGate: false,
+         runFailed: false,
+         databaseRead: new Set(),
+      });
+      for (const request of [
+         { query: "run: orders -> { aggregate: n }" },
+         { query: undefined, sourceName: "orders", queryName: "by_day" },
+      ]) {
+         await s.govern(ctxOf(request), admitted, prepared, routedAnswer());
+      }
+      expect(reports).toEqual([
+         { leg: "rollup", sourceName: "orders" },
+         { leg: "rollup", sourceName: "orders" },
+      ]);
+   });
+
+   it("govern: a bypass request whose routed answer is unproven, answered live, writes one bypass audit line", async () => {
+      const fake = host([]);
+      const auditLines: unknown[] = [];
+      // As the real governor does: the bind writes the bypass audit line
+      // first, unless the request says it was written, then proves the
+      // inherited filters, which refuses the routed compile here.
+      const s = stages({
+         ...fake.host,
+         governor: {
+            ...(fake.host.governor as object),
+            govern: async (
+               r: { bypassAuthorize?: boolean; bypassAlreadyNoted?: boolean },
+               target: { runnable: unknown },
+            ) => {
+               if (r.bypassAuthorize && !r.bypassAlreadyNoted) {
+                  auditLines.push(target.runnable);
+               }
+               if (target.runnable !== prepared.liveRunnable) {
+                  throw AccessDeniedError.forSource("orders");
+               }
+               return {
+                  runnable: target.runnable,
+                  decision: { grafts: [], enforced: [] },
+               };
+            },
+         },
+      } as unknown as ModelServingHost);
+      const routedAnswer: Answer = {
+         leg: "rollup",
+         considered: [{ kind: "rollup", outcome: "used" }],
+         answer: answer({ rollupMember: "orders__rollup_0" }),
+         pastEntryPointGate: false,
+         runFailed: false,
+         databaseRead: new Set(),
+      };
+      const governed = (await s.govern(
+         {
+            ...ctxOf({
+               query: undefined,
+               sourceName: "orders",
+               queryName: "v",
+            }),
+            privileges: { ...NO_PRIVILEGES, bypassAuthorize: true },
+         },
+         admitted,
+         prepared,
+         routedAnswer,
+      )) as unknown as { answer: Answer };
+      expect(governed.answer.leg).toBe("live");
+      expect(auditLines).toHaveLength(1);
+   });
+
+   it("govern: a routed answer live refuses too is refused with live's own refusal", async () => {
+      const fake = host([]);
+      const liveDenial = AccessDeniedError.forSource("orders");
+      const s = stages({
+         ...fake.host,
+         governor: {
+            ...(fake.host.governor as object),
+            govern: async (_r: unknown, target: { runnable: unknown }) => {
+               throw target.runnable === prepared.liveRunnable
+                  ? liveDenial
+                  : new AccessDeniedError("the routed compile's own words");
+            },
+         },
+      } as unknown as ModelServingHost);
+      const routedAnswer: Answer = {
+         leg: "served",
+         considered: [{ kind: "served", outcome: "used" }],
+         answer: answer(),
+         pastEntryPointGate: false,
+         runFailed: false,
+         databaseRead: new Set(),
+      };
+      await expect(
+         s.govern(
+            ctxOf({ query: undefined, sourceName: "orders", queryName: "v" }),
+            admitted,
+            prepared,
+            routedAnswer,
+         ),
+      ).rejects.toBe(liveDenial);
+   });
+
    it("span: names how a query was served as the metrics do, with what it was measured on", () => {
       expect(
          querySpanAttributes({

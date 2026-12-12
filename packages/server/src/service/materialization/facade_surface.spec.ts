@@ -130,6 +130,7 @@ const FACADE_SURFACE = [
    "simulationManifestWarnings",
    "snapshot",
    "snapshotOver",
+   "statusRevision",
    "unprovenGenerationWarnings",
    "verdictWarnings",
    "verdicts",

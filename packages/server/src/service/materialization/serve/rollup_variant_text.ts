@@ -18,7 +18,8 @@ import { ownModelNoteObjects } from "../../annotations";
 import { doubleQuotedString, identifier } from "../../malloy_text";
 import { experimentalFlagKeys } from "../../motly";
 import type { Binding } from "../domain/binding";
-import { grainColumnOf } from "../domain/rollup_grain";
+import { grainColumnOf, grainPathOf } from "../domain/rollup_grain";
+import { hiddenAccess } from "../../governance/ir/compiled_model";
 import type {
    RollupPathColumn,
    RollupVariantPlan,
@@ -26,7 +27,6 @@ import type {
 import { fieldNotes, noteSource } from "../text/field_notes";
 import { TIMEFRAMES } from "../text/inlined_join_text";
 import { emitMeasureExpr } from "../text/read_text";
-import { SourceMap } from "../text/source_map";
 import { authorNameImports, type AuthorImportOptions } from "./author_imports";
 import { storedTypedSource } from "./stored_typed_source";
 
@@ -37,7 +37,8 @@ import { storedTypedSource } from "./stored_typed_source";
  */
 export function databaseRollupSource(
    plan: RollupVariantPlan,
-   modelDef: unknown,
+   /** The rollup's base declaration, wherever the package declares it. */
+   baseDef: unknown,
    servedName: string,
    from: string | undefined,
    /** Stored columns the served source drops ({@link withoutLeftOut}). */
@@ -49,7 +50,7 @@ export function databaseRollupSource(
          ? ` include { *; except: ${dropped.map((g) => identifier(g)).join(", ")} }`
          : "";
    return `import { ${identifier(built)} is ${identifier(plan.rollupSourceName)} } from ${doubleQuotedString(from ?? "")}
-source: ${identifier(servedName)} is ${identifier(built)}${except} extend {${rollupStatements(plan, modelDef)}
+source: ${identifier(servedName)} is ${identifier(built)}${except} extend {${rollupStatements(plan, baseDef)}
 }`;
 }
 
@@ -67,7 +68,8 @@ export function storedRollupDeclaration(
    binding: Binding,
    reads: StoredRollupReads,
    servedName: string,
-   modelDef: unknown,
+   /** The rollup's base declaration, wherever the package declares it. */
+   baseDef: unknown,
    /** Stored columns not declared ({@link withoutLeftOut}). */
    dropped: readonly string[] = [],
 ): string {
@@ -85,7 +87,7 @@ export function storedRollupDeclaration(
       stored: servedName,
    });
    // malloy-text: storedTypedSource's text; rollupStatements re-emits the grammar's parse through malloy_text
-   return `${typeText} extend {${timeframes}${rollupStatements(plan, modelDef)}
+   return `${typeText} extend {${timeframes}${rollupStatements(plan, baseDef)}
 }`;
 }
 
@@ -110,7 +112,7 @@ export function sourceOverRollup(
    if (use.kind === "base") {
       // malloy-text: variantAdditions emits names through identifier, and the author's own notes, expressions and view definitions (marked there)
       const extension = additions;
-      return `source: ${identifier(use.localName)} is ${identifier(servedName)}${internalPartials(plan)}${pathRecords(plan)}${reappliedTerms(plan)}${extension}`;
+      return `source: ${identifier(use.localName)} is ${identifier(servedName)}${internalPartials(plan, use.struct)}${pathRecords(plan)}${reappliedTerms(plan)}${extension}`;
    }
    const { join } = use.branch;
    const keyword = use.branch.relationship === "one" ? "join_one" : "join_many";
@@ -129,8 +131,8 @@ source: ${identifier(use.localName)} is ${identifier(parentAlias(plan))}${kept} 
  * a measure's notes are its own, kept on the result column, so a query's
  * result carries what live's does.
  */
-function rollupStatements(plan: RollupVariantPlan, modelDef: unknown): string {
-   const notes = baseFieldNotes(plan, modelDef);
+function rollupStatements(plan: RollupVariantPlan, baseDef: unknown): string {
+   const notes = baseFieldNotes(baseDef);
    // malloy-text: the author's own notes, then each merged measure re-emitted from the grammar's parse through malloy_text
    const measures = plan.rollupMeasures
       .map(
@@ -145,11 +147,8 @@ function rollupStatements(plan: RollupVariantPlan, modelDef: unknown): string {
 }
 
 /** The base's fields' annotation lines, by name. */
-function baseFieldNotes(
-   plan: RollupVariantPlan,
-   modelDef: unknown,
-): Map<string, string[]> {
-   const base = SourceMap.of(modelDef).node(plan.baseSourceID)?.def as
+function baseFieldNotes(baseDef: unknown): Map<string, string[]> {
+   const base = baseDef as
       | { fields?: { name?: unknown; as?: unknown }[] }
       | undefined;
    return new Map(
@@ -158,25 +157,89 @@ function baseFieldNotes(
 }
 
 /**
- * ` include { internal: … public: * }`: the partial columns, readable by the
- * merged measures and by no query, so a caller cannot aggregate them; and an
- * `internal` grain dimension a gate reads, redeclared with the author's
- * modifier, readable by the grafted gate and by no query, as on live.
+ * ` include { internal: … private: … public: * }`: the partial columns,
+ * readable by the merged measures and by no query, so a caller cannot
+ * aggregate them; each grain dimension and stored measure with the access the
+ * author gives it, readable by the grafted gate and by no query, as on live.
+ * That access is the base's (`internalGrain`, `privateGrain`), and, for a
+ * query on a source that refines the base (`struct`), that source's own, from
+ * its compiled definition: an `include { private: … }` hides a base field,
+ * and one it leaves out entirely is read as private, so the variant never
+ * shows a field the queried source does not.
  */
-function internalPartials(plan: RollupVariantPlan): string {
-   const hidden = [
-      ...plan.rollupMeasures.flatMap((m) => m.partials.map((p) => p.column)),
-      ...(plan.internalGrain ?? []),
-      // A path grain's stored column (`account__region`): read through the
-      // join's record, as live reads the path, and by no query by its name.
-      ...storedPathColumns(plan),
-   ]
-      .map((n) => identifier(n))
-      .join(", ");
-   const priv = (plan.privateGrain ?? []).map((n) => identifier(n)).join(", ");
+function internalPartials(plan: RollupVariantPlan, struct?: object): string {
+   const access = new Map<string, "internal" | "private">();
+   const hide = (name: string, how: "internal" | "private") => {
+      if (access.get(name) !== "private") access.set(name, how);
+   };
+   for (const m of plan.rollupMeasures) {
+      for (const p of m.partials) hide(p.column, "internal");
+   }
+   for (const g of plan.internalGrain ?? []) hide(g, "internal");
+   // A path grain's stored column (`account__region`): read through the
+   // join's record, as live reads the path, and by no query by its name.
+   for (const c of storedPathColumns(plan)) hide(c, "internal");
+   for (const g of plan.privateGrain ?? []) hide(g, "private");
+   if (struct) {
+      const queried = queriedSourceAccess(struct);
+      const shown = [
+         ...plan.grainDimensions.filter((g) => !grainPathOf(g)),
+         ...plan.rollupMeasures.map((m) => m.name),
+      ];
+      for (const name of shown) {
+         const how = queried.has(name) ? queried.get(name) : "private";
+         if (how) hide(name, how);
+      }
+   }
+   // A measure's partials are at least as hidden as the measure: a private
+   // measure's `total__partial` is private too, as `keepsAccess` requires.
+   for (const m of plan.rollupMeasures) {
+      if (access.get(m.name) !== "private") continue;
+      for (const p of m.partials) hide(p.column, "private");
+   }
+   // So is a partial whose name starts with a private field's
+   // (`foo__bar__partial` beside a private `foo`): `keepsAccess` reads a
+   // generated column as that field's stored column.
+   if (struct) {
+      const privateFields = [...queriedSourceAccess(struct)]
+         .filter(([, how]) => how === "private")
+         .map(([name]) => name);
+      for (const m of plan.rollupMeasures) {
+         for (const p of m.partials) {
+            if (privateFields.some((f) => p.column.startsWith(`${f}__`))) {
+               hide(p.column, "private");
+            }
+         }
+      }
+   }
+   const list = (how: "internal" | "private") =>
+      [...access]
+         .filter(([, h]) => h === how)
+         .map(([n]) => identifier(n))
+         .join(", ");
+   const hidden = list("internal");
+   const priv = list("private");
    // None left (every measure's partials left out of a stored rollup).
    if (!hidden && !priv) return "";
    return ` include {${hidden ? ` internal: ${hidden}` : ""}${priv ? ` private: ${priv}` : ""} public: * }`;
+}
+
+/** Each field of a compiled source by name, with its access when hidden. */
+function queriedSourceAccess(
+   struct: object,
+): Map<string, "internal" | "private" | undefined> {
+   const fields = (struct as { fields?: unknown }).fields;
+   const out = new Map<string, "internal" | "private" | undefined>();
+   if (!Array.isArray(fields)) return out;
+   for (const f of fields as {
+      name?: unknown;
+      as?: unknown;
+      accessModifier?: unknown;
+   }[]) {
+      const name = typeof f.as === "string" ? f.as : f.name;
+      if (typeof name === "string") out.set(name, hiddenAccess(f));
+   }
+   return out;
 }
 
 /** The stored columns of the plan's path grains (`account__region`). */
@@ -250,9 +313,10 @@ function reappliedTerms(plan: RollupVariantPlan): string {
  */
 export function grainColumns(
    plan: RollupVariantPlan,
-   modelDef: unknown,
+   /** The rollup's base declaration, wherever the package declares it. */
+   baseDef: unknown,
 ): { name: string; timeframe?: string; notes: string[] }[] {
-   const base = SourceMap.of(modelDef).node(plan.baseSourceID)?.def as
+   const base = baseDef as
       | { fields?: { name?: unknown; as?: unknown; timeframe?: unknown }[] }
       | undefined;
    const timeframes = new Map<string, string>();
@@ -261,7 +325,7 @@ export function grainColumns(
          timeframes.set(String(f.as ?? f.name), f.timeframe);
       }
    }
-   const notes = baseFieldNotes(plan, modelDef);
+   const notes = baseFieldNotes(baseDef);
    // A path grain is stored under its column's name, with the joined
    // dimension's timeframe; a record's field carries no notes.
    for (const p of plan.pathColumns ?? []) {

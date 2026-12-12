@@ -40,6 +40,7 @@ import type {
    VirtualMap,
 } from "@malloydata/malloy";
 import type { GraftScope } from "../../gate_classification";
+import type { DocumentLocationLike } from "../../filter_binding_guard";
 import { isRuntimeGivenError } from "../../governance/givens";
 import type { ConsideredVariant } from "../../query_router";
 import {
@@ -51,6 +52,8 @@ import {
 import type { BuildManifest } from "../domain/types";
 import type { TableRead } from "../domain/gate_policy";
 import { assertSameCompositeMember } from "./composite_member";
+import type { LegDecline, UnprovenAnswerReport } from "../domain/leg_decline";
+export type { UnprovenAnswerReport };
 import type { RollupVariantServe } from "./rollup_variants";
 import type { ServedCopyServe } from "./served_copy_serve";
 import type { PersistedViewServe, ViewTable } from "./view_variants";
@@ -117,6 +120,13 @@ export interface LegAnswer {
    readonly rollupMember?: string;
    /** For a rollup answer: the `sourceID` of the source that declares it. */
    readonly rollupBaseSourceID?: string;
+   /**
+    * Where each query this answer reads as a stored table was written (a
+    * rollup's build query, which the run's build manifest substitutes):
+    * `govern()` does not walk into one. Set only by a leg whose compiled SQL
+    * reads that table.
+    */
+   readonly storedTableReads?: readonly DocumentLocationLike[];
    /**
     * A database table the answer reads that Malloy files under a key not its
     * address (sources of one build placed in two tables): the run's manifest
@@ -302,6 +312,9 @@ function rollupLeg(rollups: RollupVariantServe): Leg {
             graftScope: answer.graftScope,
             rollupMember: answer.rollupSourceName,
             rollupBaseSourceID: answer.rollupBaseSourceID,
+            ...(answer.storedTableReads
+               ? { storedTableReads: answer.storedTableReads }
+               : {}),
             ...(answer.keyedTable ? { keyedTable: answer.keyedTable } : {}),
          };
       },
@@ -342,6 +355,51 @@ function servedLeg(servedCopy: ServedCopyServe): Leg {
 /** The same answer after its stored run failed and the live retry ran. */
 export function liveFallbackAnswer(answer: RoutedAnswer): Answer {
    return Object.freeze({ ...answer, runFailed: true });
+}
+
+/**
+ * The decline code a leg's answer is skipped with when `govern()` refused it
+ * while it allowed live's: `<leg>_access_unproven`, the served copy's
+ * `served_copy_access_unproven`.
+ */
+export const ACCESS_UNPROVEN_DECLINE = {
+   rollup: "rollup_access_unproven",
+   view: "view_access_unproven",
+   query: "query_access_unproven",
+   served: "served_copy_access_unproven",
+} as const satisfies Record<LegKind, LegDecline["code"]>;
+
+/**
+ * The live answer to a query whose routed answer `govern()` refused while it
+ * allowed live's: the leg that answered is recorded skipped
+ * (`<leg>_access_unproven`, and for a rollup, that rollup's own decline; for
+ * the served copy, the tables it read, so a database `#@ persist` table it
+ * answered from is named), so the path report and the route metrics say a
+ * stored table could have answered and why it did not.
+ */
+export function unprovenAnswer(answer: RoutedAnswer): Answer {
+   const code = ACCESS_UNPROVEN_DECLINE[answer.leg];
+   const member = answer.answer.rollupMember;
+   const tableIds =
+      answer.leg === "served"
+         ? (answer.answer.tablesRead ?? []).map((b) => b.virtualHandle)
+         : [];
+   return Object.freeze({
+      leg: "live" as const,
+      considered: answer.considered.map((c) =>
+         c.kind === answer.leg && c.outcome === "used"
+            ? {
+                 kind: c.kind,
+                 outcome: "skipped" as const,
+                 reason: "does_not_answer" as const,
+                 code,
+                 ...(member ? { members: { [member]: { code } } } : {}),
+                 ...(tableIds.length > 0 ? { tableIds } : {}),
+              }
+            : c,
+      ),
+      databaseRead: new Set<string>(),
+   });
 }
 
 /** The answer with the manifest entries its answering run read. */

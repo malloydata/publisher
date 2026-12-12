@@ -53,6 +53,8 @@ import {
 } from "./serve/serve_verdict";
 import type { ServedCopyProblem } from "./serve/served_copy_types";
 import { byActionability } from "./domain/source_decline";
+import { optsOutOfPersist } from "./serve/bindings";
+import type { DerivedSourceDef } from "./text/author_model";
 import { previewNativeSchema } from "./stored_column_types";
 import { reachableSourceIDs, SourceMap } from "./text/source_map";
 import { ownLevelNotes, type AnnotationsDef } from "../annotations";
@@ -109,10 +111,16 @@ interface LiveVerdicts {
 
 /** Each entry point a caller may query, and what it reads. */
 interface EntryPointIndex {
-   /** Each entry point: the sourceIDs it reads, and whether a row-level gate sits on it. */
-   roots: { gated: boolean; ids: Set<string> }[];
+   /**
+    * Each entry point: the sourceIDs it reads, the ones a query on it can
+    * read a rollup of (`rollupIds`), and whether a row-level gate sits on
+    * it.
+    */
+   roots: { gated: boolean; ids: Set<string>; rollupIds: Set<string> }[];
    /** Every sourceID an entry point reads; undefined when the package curates nothing. */
    reached: Set<string> | undefined;
+   /** Every sourceID a query on an entry point can read a rollup of; as `reached`. */
+   rollupReached: Set<string> | undefined;
 }
 
 export class ServeVerdicts {
@@ -290,12 +298,16 @@ export class ServeVerdicts {
             : [...ids].some((id) => sourceIDNamed(id, sourceName));
       const verdicts = computeServeVerdicts({
          plan: buildPlan,
-         reachable: (sourceID, sourceName) =>
+         reachable: (sourceID, sourceName, rollup) =>
             index?.reached === undefined ||
-            reads(index.reached, sourceID, sourceName),
-         gated: (sourceID, sourceName) => {
+            reads(
+               (rollup ? index.rollupReached : index.reached) ?? new Set(),
+               sourceID,
+               sourceName,
+            ),
+         gated: (sourceID, sourceName, _modelPath, rollup) => {
             const reaching = (index?.roots ?? []).filter((root) =>
-               reads(root.ids, sourceID, sourceName),
+               reads(rollup ? root.rollupIds : root.ids, sourceID, sourceName),
             );
             return reaching.length > 0 && reaching.every((root) => root.gated);
          },
@@ -566,6 +578,7 @@ export class ServeVerdicts {
                gateDeclined: preview.gateDeclined,
                gateDeclinesSource: preview.gateDeclinesSource,
                chainDeclined: preview.chainDeclined,
+               servedChainOf: preview.servedChainOf,
                problems: preview.problems,
             });
          }
@@ -684,6 +697,19 @@ export class ServeVerdicts {
             }
             return ids;
          };
+         // What the rollup leg tries for a query on a source: the rollups
+         // of each source it refines, across files, and of each source it
+         // joins, by the router's own chain (`RefinementChains`). A source
+         // reached only as a query's input is not one: its rows are not the
+         // query's.
+         const map = SourceMap.of(modelDef);
+         const rollupIdsOf = (sourceID: unknown): Set<string> =>
+            typeof sourceID === "string"
+               ? new Set([
+                    ...(model.refinementChain?.(sourceID) ?? [sourceID]),
+                    ...map.joinsOf(sourceID).flatMap((j) => j.sourceID ?? []),
+                 ])
+               : new Set();
          for (const name of names) {
             const entry = modelDef.contents?.[name];
             if (!entry || !isSourceDef(entry)) continue;
@@ -695,6 +721,7 @@ export class ServeVerdicts {
                      modelDef,
                   ),
                ),
+               rollupIds: rollupIdsOf(entry.sourceID),
             });
          }
          // A published named query reads its source, and whatever its
@@ -722,6 +749,7 @@ export class ServeVerdicts {
             roots.push({
                gated: !!source && gated(source),
                ids: withDeclared(ids),
+               rollupIds: rollupIdsOf(source?.sourceID),
             });
          }
       }
@@ -729,7 +757,11 @@ export class ServeVerdicts {
          surface === undefined
             ? undefined
             : new Set(roots.flatMap((root) => [...root.ids]));
-      return { roots, reached };
+      const rollupReached =
+         surface === undefined
+            ? undefined
+            : new Set(roots.flatMap((root) => [...root.rollupIds]));
+      return { roots, reached, rollupReached };
    }
 }
 
@@ -778,6 +810,7 @@ function servedCopyState(models: ReadonlyMap<string, Model>): {
          gateDeclinesSource: (name) =>
             model.servedCopyGateDeclinesSource?.(name) ?? false,
          chainDeclined: model.servedCopyChainDeclinedIDs?.() ?? new Set(),
+         servedChainOf: (sourceID) => model.servedCopyServedChainOf?.(sourceID),
          problems,
       });
       parts.push(
@@ -859,6 +892,14 @@ interface CompiledServedCopy {
     * `checkOptOut` reads them. Absent: none.
     */
    chainDeclined?: ReadonlySet<string>;
+   /**
+    * The chain the copy walks for a query on a source when it declines one
+    * for a source on it ({@link chainDeclined}): the copy's own, where a
+    * re-rooted source reads its table and no longer reaches what it was
+    * built from. Undefined (or absent) when the copy does not hold it: the
+    * author's chain is read instead.
+    */
+   servedChainOf?(sourceID: string): readonly string[] | undefined;
    /** What its `served-copy-not-served` warnings are read from. */
    problems: readonly ServedCopyProblem[];
 }
@@ -875,7 +916,10 @@ interface CompiledServedCopy {
  * (its own, and its whole copy's), most actionable first, then
  * `inherited_gate` whenever the copy re-roots it, or reads it through a
  * re-rooted base, but cannot graft its row-level gate (its queries are
- * answered live); with none of those, `through_base` (a refinement left as written
+ * answered live). A source the copy re-roots but declines every query on for
+ * a source on its chain (`chainDeclined`) is not read either: it is listed
+ * with that source's reason, `classification_not_kept`, or `opted_out` for
+ * one that opts out of persist. With none of those, `through_base` (a refinement left as written
  * by design, read through a re-rooted base that does not share its table)
  * or `not_rerooted` (no reason at all: a Publisher defect). When no model
  * holds it and none reads it, the declaring model is listed, `not_rerooted`.
@@ -890,6 +934,8 @@ export function servedCopyOutcomeOf(
    let serves = false;
    const notServedIn: NotServedIn[] = [];
    for (const copy of compiled) {
+      const map = SourceMap.of(copy.modelDef);
+      const node = map.node(sourceID);
       const sharesRerootedTable =
          copy.throughBase.has(sourceID) &&
          entity !== undefined &&
@@ -898,20 +944,26 @@ export function servedCopyOutcomeOf(
       // its own gate, or the re-rooted base's it is read through, cannot be
       // grafted on the copy.
       const gateDeclined = gateDeclinedIn(copy, sourceID);
+      // Declined at query time and answered live, as `checkOptOut` declines
+      // it: a source on its chain opts out of persist, or its served copy
+      // exposes a field the compile of record does not classify or carry.
+      const chainReasons = chainDeclinedReasons(copy, map, sourceID);
       if (
          !gateDeclined &&
+         chainReasons.length === 0 &&
          (copy.rerooted.has(sourceID) || sharesRerootedTable)
       ) {
          serves = true;
          continue;
       }
       const own = copy.problems.filter((p) => p.sourceID === sourceID);
-      const holds =
-         own.length > 0 ||
-         SourceMap.of(copy.modelDef).node(sourceID) !== undefined;
+      const holds = own.length > 0 || node !== undefined;
       if (!holds) continue;
       const whole = copy.problems.filter((p) => p.sourceID === undefined);
-      const reasons = byActionability([...own, ...whole].map((p) => p.reason));
+      const reasons = byActionability([
+         ...[...own, ...whole].map((p) => p.reason),
+         ...chainReasons,
+      ]);
       notServedIn.push({
          model: copy.modelPath,
          // A gate the copy cannot graft declines every query here, whatever
@@ -932,6 +984,49 @@ export function servedCopyOutcomeOf(
    }
    notServedIn.sort((a, b) => a.model.localeCompare(b.model));
    return { serves, notServedIn };
+}
+
+/**
+ * The chain `copy` walks for a query on `sourceID` when it declines one for
+ * a source on it (`checkOptOut`): the copy's own chain when it records one
+ * ({@link CompiledServedCopy.servedChainOf}), where a re-rooted source no
+ * longer reaches what it was built from, else the author's. Empty when
+ * neither holds the source.
+ */
+function declineChainOf(
+   copy: CompiledServedCopy,
+   map: SourceMap,
+   sourceID: string,
+): readonly string[] {
+   const served = copy.servedChainOf?.(sourceID);
+   if (served) return served;
+   const node = map.node(sourceID);
+   return node ? map.chainOf(node.def) : [];
+}
+
+/**
+ * Why `copy` declines every query on `sourceID` for a source on its chain
+ * (`chainDeclined`, as `checkOptOut` reads it, along {@link declineChainOf}):
+ * each chained source's own served-copy reasons (`classification_not_kept`),
+ * and `opted_out` for one that opts out of persist. Empty when none is
+ * declined.
+ */
+function chainDeclinedReasons(
+   copy: CompiledServedCopy,
+   map: SourceMap,
+   sourceID: string,
+): string[] {
+   if (!copy.chainDeclined?.size) return [];
+   const declined = declineChainOf(copy, map, sourceID).filter((id) =>
+      copy.chainDeclined?.has(id),
+   );
+   return declined.flatMap((id) => {
+      const chained = map.node(id)?.def as DerivedSourceDef | undefined;
+      return [
+         ...copy.problems.filter((p) => p.sourceID === id).map((p) => p.reason),
+         ...(chained && optsOutOfPersist(chained) ? ["opted_out"] : []),
+      ];
+   });
 }
 
 /**
@@ -963,7 +1058,11 @@ export function readThroughBaseIn(
       // Nor is one whose chain holds a source the copy declines every query
       // through (opted out of persist, or exposing an uncarried field), as
       // `checkOptOut` declines it.
-      if (map.chainOf(node.def).some((id) => copy.chainDeclined?.has(id))) {
+      if (
+         declineChainOf(copy, map, sourceID).some((id) =>
+            copy.chainDeclined?.has(id),
+         )
+      ) {
          continue;
       }
       for (let hops = 0; node && hops < 64; hops++) {

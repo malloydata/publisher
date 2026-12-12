@@ -11,7 +11,9 @@
  * - a rebind whose entries differ only in what a compile does not read
  *   (freshness, schemas) binds them without a package compile;
  * - whether a model governs access is answered by the load worker, and
- *   shipped with the model, so the main thread does not walk it.
+ *   shipped with the model, so the main thread does not walk it;
+ * - so is the parent each source a model file declares names, so the main
+ *   thread does not parse the file for it.
  *
  * Driven on real Packages in a real Environment, counting package compiles
  * at the load pool.
@@ -31,6 +33,7 @@ import { Environment } from "./environment";
 import type { FreshnessManifest } from "./materialization/domain/types";
 import { QueryPrivileges } from "./model_query_request";
 import { governsAccess } from "./governance/ir/array_query";
+import * as parseTree from "./malloy_adapter/parse_tree";
 import { Package } from "./package";
 
 const MODEL = `##! experimental.persistence
@@ -374,5 +377,49 @@ describe("a package compiles once per thing a compile reads", () => {
       expect(governsAccess(pkg.getModel("m.malloy")!.getModelDef())).toBe(
          false,
       );
+   });
+
+   it("ships each model file's declared parents with the model, and parses none on the main thread", async () => {
+      writePackageFiles(versionPath, {
+         "ev.csv": "a,b\n1,2\n",
+         "base.malloy": `source: ev is duckdb.table('ev.csv')`,
+         "ext.malloy": `import "base.malloy"
+source: e is ev extend { measure: c is count() }`,
+      });
+      const parses = spyOn(parseTree, "parseFile");
+      try {
+         const pkg = await loadVersion(null);
+         const outcome = (await compiles.mock.results[0].value) as {
+            models: { modelPath: string; declaredParents?: unknown }[];
+         };
+         const shipped = Object.fromEntries(
+            outcome.models.map((m) => [m.modelPath, m.declaredParents]),
+         );
+         expect(shipped).toEqual({
+            "m.malloy": [
+               ["base", null],
+               ["summary", null],
+            ],
+            "base.malloy": [["ev", null]],
+            "ext.malloy": [
+               ["e", { name: "ev", hop: "extend", arguments: false }],
+            ],
+         });
+         // The load read each source's chain across files (prepareServedCopy):
+         // `e` reaches `ev`, which ext.malloy's compile records no edge to,
+         // from what the worker shipped, with no parse here.
+         const ext = pkg.getModel("ext.malloy")!;
+         const contents = ext.getModelDef()!.contents as unknown as Record<
+            "e" | "ev",
+            { sourceID: string }
+         >;
+         expect(ext.refinementChain(contents.e.sourceID)).toEqual([
+            contents.e.sourceID,
+            contents.ev.sourceID,
+         ]);
+         expect(parses).not.toHaveBeenCalled();
+      } finally {
+         parses.mockRestore();
+      }
    });
 });

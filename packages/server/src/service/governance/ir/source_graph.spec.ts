@@ -236,11 +236,43 @@ source: renamed is base extend { rename: bee is b }
       expect(sourceDelta(def("base"), def("base"))).toEqual({
          addsFilter: false,
          changed: [],
+         hidden: [],
          added: [],
       });
       // A rename takes the field away under its old name, and adds it anew.
       const renamed = sourceDelta(def("renamed"), def("base"));
       expect(renamed.added.length).toBe(1);
+   });
+
+   it("reads an include's more hidden fields apart from what it redefines", async () => {
+      const m = await compile(
+         {
+            "m.malloy": `##! experimental.access_modifiers
+source: base is duckdb.sql("SELECT 1 AS a, 'x' AS b") extend {
+  measure: n is count()
+}
+source: incl is base include { public: a; internal: n; private: * }
+source: incl_ext is base include { public: a, n; private: * } extend {
+  dimension: la is a + 1
+}
+`,
+         },
+         "m.malloy",
+      );
+      const delta = sourceDelta(m.contents.incl, m.contents.base);
+      expect(delta.changed).toEqual([]);
+      expect(
+         [...delta.hidden].sort((x, y) => x.name.localeCompare(y.name)),
+      ).toEqual([
+         { name: "b", access: "private" },
+         { name: "n", access: "internal" },
+      ]);
+      const ext = sourceDelta(m.contents.incl_ext, m.contents.base);
+      expect(ext.changed).toEqual([]);
+      expect(ext.hidden).toEqual([{ name: "b", access: "private" }]);
+      expect(ext.added.map((f) => (f as { name: string }).name)).toEqual([
+         "la",
+      ]);
    });
 
    it("reads nothing it cannot: a path through a join, or no record", () => {

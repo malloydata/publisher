@@ -41,6 +41,15 @@ import {
    isRollupOrigin,
    type MaterializePlan,
 } from "./domain/table_plans";
+import { mkSourceID, parseSourceID } from "../source_identity";
+import { authorModelPath } from "./domain/table_name";
+import { ACCESS_UNPROVEN_DECLINE } from "./serve/leg";
+import type { Leg } from "./domain/vocabulary";
+import {
+   COMPANION_FAILED_REASONS,
+   type OmissionDetail,
+} from "./domain/omitted_sources";
+import { packageRelativeSourceID } from "./text/read_text";
 import type {
    BuildPlan,
    FreshnessManifest,
@@ -601,6 +610,91 @@ export function persistRefusalWarnings(
    });
 }
 
+/** The code on the warning for a source a failed companion left out of the plan. */
+export const COMPANION_FAILED_CODE = "materialization-companion-failed";
+
+/** What a companion-failure warning calls a source of each omission code. */
+const COMPANION_SOURCE_KIND: Readonly<Record<string, string>> = {
+   rollup_companion_failed: "#(rollup) rollup",
+   rollup_companion_blanking_failed: "#(rollup) rollup",
+   materialize_companion_failed: "#(materialize) source",
+   persisted_view_companion_failed: "persisted view or query",
+   persist_companion_failed: "#@ persist source",
+};
+
+/**
+ * One `materialization-companion-failed` warning per source (or file) the
+ * plan left out because its generated companion did not plan or compile
+ * (`plan.omittedSources` and `plan.omittedFiles`, each `*_companion_failed`
+ * code): it is not built, its queries are answered live, and the message
+ * names it and the compiler's own reason, where Malloy gave one
+ * ({@link OmissionDetail}). `subject` the source a query names (a rollup's
+ * base), `reason` the omission's code. Every one is a Publisher bug: the
+ * companion's text is generated. Paths in `sourceID`s are made
+ * package-relative against `packagePath`; the caller makes the message
+ * caller-visible.
+ */
+export function companionFailureWarnings(
+   plan: BuildPlan | null,
+   details: Readonly<Record<string, OmissionDetail>>,
+   packagePath: string,
+): ApiPackageWarning[] {
+   const relative = (fileURL: string): string => {
+      const at = packageRelativeSourceID(packagePath, mkSourceID("x", fileURL));
+      // A companion is written beside its model (`m.malloy.preaggregate.malloy`):
+      // strip only that terminal suffix, so `a.malloy.d/m.malloy` keeps its directory.
+      return authorModelPath(at.slice(2));
+   };
+   const warn = (
+      key: string,
+      reason: string,
+      name: string | undefined,
+      fileURL: string,
+   ): ApiPackageWarning => {
+      const detail = details[key] ?? {};
+      const model = detail.modelPath ?? relative(fileURL);
+      const kind = COMPANION_SOURCE_KIND[reason] ?? "source";
+      const what =
+         name !== undefined
+            ? `The ${kind} \`${name}\``
+            : `Every ${kind} \`${model}\` declares`;
+      const why =
+         reason === "rollup_companion_blanking_failed"
+            ? "a `#@` line of the model's files could not be set aside for its build"
+            : `its generated build did not compile${detail.problem ? `: ${detail.problem}` : ""}`;
+      const subject = detail.subject ?? name;
+      return {
+         model,
+         ...(subject !== undefined ? { subject } : {}),
+         code: COMPANION_FAILED_CODE,
+         reason,
+         severity: "warn",
+         message:
+            `${what} is left out of the build plan, so ${name !== undefined ? "it is" : "they are"} not built ` +
+            `and ${name !== undefined ? "its" : "their"} queries are answered live: ${why}. ` +
+            "This is a Publisher bug; please report it.",
+      };
+   };
+   const out: ApiPackageWarning[] = [];
+   for (const entry of plan?.omittedSources ?? []) {
+      if (!COMPANION_FAILED_REASONS.has(entry.reason)) continue;
+      const at = parseSourceID(entry.sourceID);
+      out.push(
+         warn(
+            entry.sourceID,
+            entry.reason,
+            at?.name,
+            at?.url ?? entry.sourceID,
+         ),
+      );
+   }
+   for (const entry of plan?.omittedFiles ?? []) {
+      if (!COMPANION_FAILED_REASONS.has(entry.reason)) continue;
+      out.push(warn(entry.file, entry.reason, undefined, entry.file));
+   }
+   return out;
+}
+
 /**
  * A stored table as its author names it: a persisted view as
  * `<source> -> <view>`, a persisted query by its name, else the source,
@@ -701,6 +795,73 @@ export function asOfBuildWarnings(
             `it at query time.`,
       };
    });
+}
+
+/** The code on the warning for a stored answer governance could not prove. */
+export const ANSWER_UNPROVEN_CODE = "materialization-answer-unproven";
+
+/** A stored answer governance refused while it allowed live's, on one model. */
+export interface UnprovenAnswer {
+   readonly modelPath: string;
+   /** The leg that answered: `rollup`, `served`, `view` or `query`. */
+   readonly leg: Leg;
+   /** The source as the caller queried it, never a declared name the package does not publish. */
+   readonly sourceName: string;
+}
+
+const UNPROVEN_LEG_TEXT: Record<string, string> = {
+   rollup: "a rollup",
+   served: "a materialized table",
+   view: "a persisted view",
+   query: "a persisted query",
+};
+
+/**
+ * One warning per model, leg and source on which governance refused a stored
+ * answer while it allowed the live one (`materialization-answer-unproven`):
+ * the query was answered live, so nothing was refused or wrong, but a table
+ * that should serve did not. Never expected: a Publisher defect.
+ */
+export function unprovenAnswerWarnings(
+   unproven: readonly UnprovenAnswer[],
+): ApiPackageWarning[] {
+   return unproven.map((u) => ({
+      model: u.modelPath,
+      subject: u.sourceName,
+      code: ANSWER_UNPROVEN_CODE,
+      // The leg's decline code, as the path report's `declineCode` names it.
+      reason: ACCESS_UNPROVEN_DECLINE[u.leg],
+      severity: "warn" as const,
+      message:
+         `A query on \`${u.sourceName}\` that ${UNPROVEN_LEG_TEXT[u.leg] ?? "a stored table"} answered was answered live instead: ` +
+         `the access checks could not prove the stored answer, though they allow the live one. ` +
+         `The rows are live's. This is a Publisher bug: please report it with the server log, ` +
+         `which names the check that refused.`,
+   }));
+}
+
+/**
+ * The package-wide `materialization-answer-unproven` warning for Malloy's
+ * parser failing to load (`unavailable`): no declaration's parent can be
+ * read, so a stored table reached through a refinement does not serve and
+ * its queries answer live. Never expected: a Publisher defect.
+ */
+export function parserUnavailableWarnings(
+   unavailable: Error | undefined,
+): ApiPackageWarning[] {
+   if (!unavailable) return [];
+   return [
+      {
+         code: ANSWER_UNPROVEN_CODE,
+         reason: "parser_unavailable",
+         severity: "warn",
+         message:
+            "Malloy's parser could not be loaded, so no source's declared parent can be read: " +
+            "a query a stored table would answer through a refinement (`extend`, `include`, a rename) " +
+            "is answered live, and the rows are live's. This is a Publisher bug: please report it " +
+            "with the server log, which has the error.",
+      },
+   ];
 }
 
 /**

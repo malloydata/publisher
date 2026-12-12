@@ -153,3 +153,99 @@ describe("R4: the served copy over #(materialize) answers equal to live", () => 
       expect(path?.considered.map((c) => c.outcome)).toEqual(["used"]);
    });
 });
+
+// A query-shaped source whose outputs are classified only by lineage: `total`
+// reads `birds`, so the compile of record classes it "none". The served copy
+// must read the same classes, from the query, or it finds an unclassified
+// field the compile of record does not and declines the source.
+const lineageModel = `source: obs is duckdb.table('ev') extend {
+  dimension: #(classification) "none"
+    checklist_id is id
+  measure: #(classification) "none"
+    birds is amt.sum()
+}
+
+#(materialize)
+source: checklists is obs -> { group_by: checklist_id; aggregate: total is birds }
+`;
+
+describe("R4: a query-shaped #(materialize) whose outputs are classified by lineage", () => {
+   let fixture: R4Fixture;
+   beforeAll(async () => {
+      fixture = await buildScenario({
+         files: { "m.malloy": lineageModel },
+         seedSql,
+         materialize: true,
+      });
+   });
+   afterAll(async () => {
+      await disposeScenarios();
+   });
+
+   it("leaves no problem on the served copy", async () => {
+      expect(await fixture.servedCopyProblems()).toEqual([]);
+   });
+
+   it("is answered from its table", async () => {
+      const run = await fixture.run({
+         name: "lineage-classified outputs",
+         malloy:
+            "run: checklists -> { aggregate: n is count(), t is total.sum() }",
+      });
+      expect(run.servedVia).toBe("served_copy");
+      expect(run.servedFrom).toBe("database");
+      expect(rowDifference(run.live, run.served)).toBeUndefined();
+   });
+});
+
+// Each output of a stored query source carries one class, as live reads it:
+// `region_name` declares its own over the one it inherits from `obs`, and
+// `total` takes `birds`'s by lineage. Two notes on one column are malformed,
+// and none is unclassified; either way the copy would not classify as live.
+const ownClassModel = (head: string) => `${head}
+source: obs is duckdb.table('ev') extend {
+  dimension: #(classification) "geo"
+    region_name is region
+  measure: #(classification) "none"
+    birds is amt.sum()
+}
+
+${head.includes("persistence") ? '#@ persist name="regions"' : "#(materialize)"}
+source: regions is obs -> {
+  group_by:
+    #(classification) "geo.coarse"
+    region_name
+  aggregate: total is birds
+}
+`;
+
+for (const [label, head, materialize] of [
+   ["#@ persist", "##! experimental { persistence }", false],
+   ["#(materialize)", "", true],
+] as const) {
+   describe(`R4: a ${label} query source whose output declares its own class over an inherited one`, () => {
+      let fixture: R4Fixture;
+      beforeAll(async () => {
+         fixture = await buildScenario({
+            files: { "m.malloy": ownClassModel(head) },
+            seedSql,
+            materialize,
+         });
+      });
+      afterAll(async () => {
+         await disposeScenarios();
+      });
+
+      it("is answered from its table, with no problem on the served copy", async () => {
+         expect(await fixture.servedCopyProblems()).toEqual([]);
+         const run = await fixture.run({
+            name: "own class over an inherited one",
+            malloy:
+               "run: regions -> { group_by: region_name; aggregate: t is total.sum() }",
+         });
+         expect(run.servedVia).toBe("served_copy");
+         expect(run.servedFrom).toBe("database");
+         expect(rowDifference(run.live, run.served)).toBeUndefined();
+      });
+   });
+}

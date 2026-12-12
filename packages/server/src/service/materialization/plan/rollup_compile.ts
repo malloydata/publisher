@@ -69,6 +69,7 @@ import {
    generateRollupBuildFile,
    packageRelativeSourceID,
    ROLLUP_COMPANION_SUFFIX,
+   liftsHiddenFields,
    readsBuildCopy,
    rollupBuildCopyName,
    rollupBuildCopyText,
@@ -98,6 +99,7 @@ import { persistOwnerAlongChain } from "./persist_plan";
 import { plannedSources } from "./addressing";
 import { SourceMap } from "../text/source_map";
 import type { Omission } from "../domain/omitted_sources";
+import type { TermUse } from "../domain/read_time_terms";
 import {
    type GrainJoinKeyCheck,
    type OverStoredBase,
@@ -272,13 +274,25 @@ function rollupBuildCopies(
    }
    for (const of of bases.values()) {
       const first = of[0] as RollupVariantPlan;
+      // One copy serves every plan of the base, so it lifts each ancestor
+      // statement any of them lifts (each plan's own are only those its
+      // grain and partials need), once, in file order.
+      const lifted = new Map<string, TermUse>();
+      for (const at of of.flatMap((p) => p.liftedAncestors ?? [])) {
+         lifted.set(`${at.range.start.line}:${at.range.start.character}`, at);
+      }
+      const liftedAncestors = [...lifted.values()].sort(
+         (a, b) =>
+            a.range.start.line - b.range.start.line ||
+            a.range.start.character - b.range.start.character,
+      );
       const made =
          text === undefined
             ? { reason: "its file could not be read" }
             : rollupBuildCopyText(
                  text,
-                 first,
-                 of.some((p) => (p.privateGrain ?? []).length > 0),
+                 { ...first, liftedAncestors },
+                 of.some(liftsHiddenFields),
               );
       if ("copy" in made) {
          const name = rollupBuildCopyName(
@@ -322,7 +336,8 @@ function rollupBuildCopies(
  *  - a base read through a build copy ({@link readsBuildCopy}): a
  *    given-reading term the base re-applies at read (`reads_given` on the
  *    base's rows, refused as `inherited_where_with_given`) or a private
- *    grain dimension (`hidden_field`), which the base's table cannot serve
+ *    grain dimension or field a partial reads (`hidden_field`), which the
+ *    base's table cannot serve
  *    a rollup grouped from it exactly.
  *
  * A rollup over a base no persisted source is under is not a downstream,
@@ -348,10 +363,14 @@ function strictRollupRefusals(
             `cannot be grouped from exactly, and a rollup is never built by ` +
             `recomputing its base from raw`;
          reason = "inherited_where_with_given";
-      } else if ((plan.privateGrain ?? []).length > 0) {
+      } else if (liftsHiddenFields(plan)) {
+         const grain = plan.privateGrain ?? [];
+         const reads = plan.privatePartialReads ?? [];
          why =
-            `its grain reads ${plan.privateGrain!.map((g) => `'${g}'`).join(", ")}, ` +
-            `which its upstream '${upstreams[0].name}' keeps private, so ` +
+            (grain.length > 0
+               ? `its grain reads ${grain.map((g) => `'${g}'`).join(", ")}`
+               : `its measures read ${reads.map((g) => `'${g}'`).join(", ")}`) +
+            `, which its upstream '${upstreams[0].name}' keeps private, so ` +
             `its table cannot be grouped from exactly, and a rollup is never ` +
             `built by recomputing its base from raw`;
          reason = "hidden_field";
@@ -412,6 +431,17 @@ export async function tryCompileRollupCompanion(args: {
    let refused: RollupRefusal[] = [];
    // Named once planned; until then a failure cannot name them.
    let plannedNames: string[] | undefined;
+   // Each planned rollup's base, the source its warning names.
+   const bases = new Map<string, string>();
+   const withBases = (omitted: Omission[]): Omission[] =>
+      omitted.map((entry) => {
+         const name =
+            "sourceID" in entry
+               ? parseSourceID(entry.sourceID)?.name
+               : undefined;
+         const base = name === undefined ? undefined : bases.get(name);
+         return base === undefined ? entry : { ...entry, subject: base };
+      });
    try {
       const planned = planModelRollups(
          SourceMap.of(args.modelDef),
@@ -423,6 +453,9 @@ export async function tryCompileRollupCompanion(args: {
       );
       refused = planned.refused;
       plannedNames = planned.plans.map((p) => p.rollupSourceName);
+      for (const p of planned.plans) {
+         bases.set(p.rollupSourceName, p.baseSourceName);
+      }
       if (planned.plans.length === 0) return { refused };
       const url = rollupCompanionURL(args.packagePath, args.modelPath);
       const files = GeneratedFiles.over(args.getRuntime);
@@ -465,10 +498,12 @@ export async function tryCompileRollupCompanion(args: {
                kind: "rollup_blanking",
                error: "a `#@` line of the author's files could not be set aside",
             },
-            omitted: companionOmissions("rollup_blanking", {
-               file: companionHref,
-               names: plannedNames,
-            }),
+            omitted: withBases(
+               companionOmissions("rollup_blanking", {
+                  file: companionHref,
+                  names: plannedNames,
+               }),
+            ),
          };
       }
       overlay.set(url.href, text);
@@ -514,10 +549,12 @@ export async function tryCompileRollupCompanion(args: {
       return {
          refused,
          failure: companionFailure("rollup", error),
-         omitted: companionOmissions("rollup", {
-            file: companionHref,
-            names: plannedNames,
-         }),
+         omitted: withBases(
+            companionOmissions("rollup", {
+               file: companionHref,
+               names: plannedNames,
+            }),
+         ),
       };
    }
 }

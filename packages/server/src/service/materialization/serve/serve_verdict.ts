@@ -138,7 +138,10 @@ export interface NotServedIn {
     * Every `served-copy-not-served` reason for the source in that model (on
     * the source, or on the model's whole copy), most actionable first, then
     * `inherited_gate` whenever a row-level gate the copy cannot graft
-    * declines its queries here (they are answered live). With neither,
+    * declines its queries here (they are answered live). A source the copy
+    * re-roots but declines every query on for a source on its chain lists
+    * that source's reason (`classification_not_kept`), or `opted_out` for one
+    * that opts out of persist. With none of those,
     * `through_base` alone (a refinement left as written by design, read through the
     * re-rooted source it refines) or `not_rerooted` alone (no reason at all:
     * a Publisher defect).
@@ -241,9 +244,16 @@ export interface ServeVerdictFacts {
    plan: BuildPlan | null;
    /**
     * Whether some query on the published surface can read this source. A
-    * rollup asks about its base, by name: no sourceID of the base is planned.
+    * rollup asks about its base, by name: no sourceID of the base is planned;
+    * `rollup` says so, and a base counts as read only where the rollup leg
+    * would try its rollups (a source refining it across files, or joining
+    * it), not wherever its rows are read.
     */
-   reachable(sourceID: string | undefined, sourceName: string): boolean;
+   reachable(
+      sourceID: string | undefined,
+      sourceName: string,
+      rollup?: boolean,
+   ): boolean;
    /**
     * Whether every published entry point that reads this source carries a
     * row-level gate, so the router skips the tier for every query that could
@@ -253,6 +263,8 @@ export interface ServeVerdictFacts {
       sourceID: string | undefined,
       sourceName: string,
       modelPath?: string,
+      /** A rollup's base, read as {@link reachable} reads it. */
+      rollup?: boolean,
    ): boolean;
    /**
     * Whether a query let past a gated entry point may be answered from this
@@ -436,7 +448,10 @@ function verdictFor(
    const readID = rollupBase ? undefined : view ? view.sourceID : sourceID;
    // A named query over an inline run target has no source to reach it by.
    const inlineQuery = view?.queryName !== undefined && !view.sourceID;
-   if (!inlineQuery && !facts.reachable(readID, readName)) {
+   if (
+      !inlineQuery &&
+      !facts.reachable(readID, readName, rollupBase !== undefined)
+   ) {
       return live(
          "unreachable",
          `${subject} is materialized, but no source on the package's published ` +
@@ -456,7 +471,7 @@ function verdictFor(
    // policy keeps the gate on it, as the router asks it.
    if (
       !facts.keepsGate(sourceID) &&
-      facts.gated(readID, readName, source.modelPath)
+      facts.gated(readID, readName, source.modelPath, rollupBase !== undefined)
    ) {
       return live(
          "row_level_gate",

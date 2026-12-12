@@ -24,8 +24,9 @@
  * Pure.
  */
 
-import { mkSourceID, parseSourceID } from "../../source_identity";
+import { parseSourceID } from "../../source_identity";
 import { declarationSpans, declaredBaseName } from "./declaration_text";
+import { declaredParentID } from "./declared_parent";
 import { lexAll, statementStarts, type Token } from "../../malloy_lexer_core";
 import { doubleQuotedString, identifier } from "../../malloy_text";
 import { offsetOf } from "./malloy_lexer";
@@ -139,6 +140,16 @@ function locatedIn(def: unknown, url: string): KeptRange | undefined {
       : undefined;
 }
 
+/** How an ancestor walk reads each hop. */
+export interface AncestorWalkOptions {
+   /**
+    * Read each ancestor's renames (default). A caller that keeps only the
+    * ancestors' `sourceID`s, and rewrites no text, passes `false`: each
+    * rename read scans the whole model.
+    */
+   aliases?: boolean;
+}
+
 /** A {@link KeptAncestor} declared in the file at `url`. */
 interface LocatedAncestor extends KeptAncestor {
    url: string;
@@ -160,6 +171,7 @@ export function keptAncestorChain(
    sourceID: string,
    url: string,
    elsewhere?: DeclarationLookup,
+   options: AncestorWalkOptions = {},
 ): LocatedAncestor[] {
    const out: LocatedAncestor[] = [];
    let node = nodeIn(map, sourceID, elsewhere);
@@ -171,7 +183,10 @@ export function keptAncestorChain(
       const parentURL = declaringURLOf(parent?.def);
       const range = parentURL ? locatedIn(parent?.def, parentURL) : undefined;
       if (!parent || !parentURL || !range) break;
-      const aliases = plainRenamesOf(map, parent.sourceID, childURL);
+      const aliases =
+         options.aliases === false
+            ? []
+            : plainRenamesOf(map, parent.sourceID, childURL);
       out.push({
          sourceID: parent.sourceID,
          url: parentURL,
@@ -186,24 +201,28 @@ export function keptAncestorChain(
 
 /**
  * {@link keptAncestorChain}, and for a source the compiled model records no
- * base for, the base its declaration names in the text. Malloy records no
- * edge for an extension of a table-backed source, and the source map infers
- * one only when the extension holds every field of its base and the base is
- * declared where the compiled model shows the order: an `except:` drops a
- * field, so `no_region is orders extend { except: region }` gets no edge, and
- * a model that imports the extension's file but not its base's cannot order
- * the two (`ModelDef.imports` holds the model's own imports only), so the
- * base of `trips_2015 is trips extend { … }`, declared in a file the
- * extension's file imports, gets none in a file importing that one. Without
- * the edge a measure, view or join the base declares was lost from the
- * re-root (`fields_not_carried`). Its base is the source of the name the
- * declaration reads (`<name> is <base> extend …`), resolved in the declaring
- * file's own scope ({@link declaredBaseID}), when that is a table-backed
- * source on the same table and every field the source has that its own
- * statement does not declare is one of the base's. Each ancestor the walk
- * ends on is read the same way, so a chain whose links are all such
- * extensions is followed to its root. {@link confirmedAncestors} confirms
- * each step against the text as it does any other.
+ * base for, the parent its declaration names. Malloy records no edge for a
+ * refinement of a table-backed source (`extend`, `include`), and the source
+ * map infers one only when the extension holds every field of its base
+ * unchanged and the base is declared where the compiled model shows the
+ * order: an `include` changes its fields' access and an `except:` drops one,
+ * so neither gets an edge, and a model that imports the extension's file but
+ * not its base's cannot order the two (`ModelDef.imports` holds the model's
+ * own imports only). Without the edge a rollup on the base was never found
+ * for a query on the extension, and a measure, view or join the base
+ * declares was lost from a re-root (`fields_not_carried`).
+ *
+ * The parent is read from Malloy's parse tree of the declaring file
+ * (`<name> is <base>`, `… extend { … }`, `… include { … }` and both;
+ * {@link declaredParentID}) and resolved in that file's own compile
+ * (`declaringModelOf`, else this model when it is that file's), and taken
+ * when it is a table-backed source on the same table and every field the
+ * source has that its own statement does not declare is one of the
+ * parent's. A parent invoked with arguments (`base(k is 1)`) reads other
+ * rows and is not taken. Each ancestor the walk ends on is read the same
+ * way, so a chain whose links are all such refinements is followed to its
+ * root. {@link confirmedAncestors} confirms each step against the text
+ * before a re-root keeps a block, as it does any other.
  */
 export function keptAncestorChainOrDeclared(
    map: SourceMap,
@@ -211,20 +230,32 @@ export function keptAncestorChainOrDeclared(
    url: string,
    fileText: (url: string) => string | undefined,
    elsewhere?: DeclarationLookup,
+   declaringModelOf?: DeclaringModelLookup,
+   options: AncestorWalkOptions = {},
 ): LocatedAncestor[] {
    const out: LocatedAncestor[] = [];
    const seen = new Set([sourceID]);
    let tail = { sourceID, url };
    for (let hops = 0; hops < MAX_HOPS; hops++) {
-      const chain = keptAncestorChain(map, tail.sourceID, tail.url, elsewhere);
+      const chain = keptAncestorChain(
+         map,
+         tail.sourceID,
+         tail.url,
+         elsewhere,
+         options,
+      );
       out.push(...chain);
       tail = chain.at(-1) ?? tail;
       const node = nodeIn(map, tail.sourceID, elsewhere);
       // The walk stopped at a recorded hop it does not follow (a query, an
       // unresolved base): only a missing edge is read from the text.
       if (!node || node.base !== undefined) break;
-      const base = declaredTableBase(node.def, tail.url, fileText, (id) =>
-         nodeIn(map, id, elsewhere),
+      const base = declaredTableBase(
+         node,
+         tail.url,
+         fileText,
+         (id) => nodeIn(map, id, elsewhere),
+         [declaringModelOf?.(node.sourceID), map.model()],
       );
       for (const a of chain) seen.add(a.sourceID);
       if (!base || seen.has(base.sourceID)) break;
@@ -235,6 +266,12 @@ export function keptAncestorChainOrDeclared(
    return out;
 }
 
+/**
+ * The compiled model of the file that declares a source, by its `sourceID`:
+ * where a name its declaration reads is resolved.
+ */
+export type DeclaringModelLookup = (sourceID: string) => unknown;
+
 /** A table-backed source's compiled shape, as the declared-base check reads it. */
 interface TableDef {
    type?: unknown;
@@ -243,22 +280,21 @@ interface TableDef {
    fields?: unknown;
 }
 
-/** The declared base of a table-backed extension the model records none for. */
+/** The declared parent of a table-backed refinement the model records none for. */
 function declaredTableBase(
-   def: unknown,
+   node: SourceNode,
    url: string,
    fileText: (url: string) => string | undefined,
    nodeOf: (sourceID: string) => SourceNode | undefined,
+   declaringModels: readonly unknown[],
 ): LocatedAncestor | undefined {
-   const own = def as TableDef | undefined;
+   const own = node.def as TableDef | undefined;
    if (own?.type !== "table") return undefined;
-   const text = fileText(url);
-   const range = locatedIn(def, url);
-   if (text === undefined || !range) return undefined;
-   const name = declaredBaseName(text, range);
-   if (name === undefined) return undefined;
-   const parentID = declaredBaseID(name, url, text, fileText, nodeOf);
-   const parent = parentID ? nodeOf(parentID) : undefined;
+   const range = locatedIn(node.def, url);
+   if (!range || declaringURLOf(node.def) !== url) return undefined;
+   const declared = declaredParentID(node.sourceID, fileText, declaringModels);
+   if (!declared || declared.arguments) return undefined;
+   const parent = nodeOf(declared.sourceID);
    const base = parent?.def as TableDef | undefined;
    if (
       !parent ||
@@ -278,28 +314,6 @@ function declaredTableBase(
       return undefined;
    }
    return { sourceID: parent.sourceID, url: parentURL, range: parentRange };
-}
-
-/**
- * The sourceID `name` reads in the file at `url`, by that file's own scope
- * ({@link fileScope}), never the compiled model's namespace (the entry
- * file's, which may declare a namesake): the source it binds, named by the
- * file that declares it (`name@<file>`), so a name an import brings is
- * followed through any re-exports to its declaration, and a namesake a
- * whole-imported file declares and does not export is not it. Undefined when
- * the scope is not proven or the package declares no such source: it answers
- * live as before.
- */
-function declaredBaseID(
-   name: string,
-   url: string,
-   text: string,
-   fileText: (url: string) => string | undefined,
-   nodeOf: (sourceID: string) => SourceNode | undefined,
-): string | undefined {
-   const bound = fileScope(text, url, fileText)?.bindings.get(name);
-   const id = bound ? mkSourceID(bound.name, bound.file) : undefined;
-   return id !== undefined && nodeOf(id) !== undefined ? id : undefined;
 }
 
 function fieldList(def: TableDef): unknown[] {

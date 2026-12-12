@@ -64,7 +64,8 @@ import {
    tokenSet,
 } from "./annotation_reader";
 import type { components } from "../api";
-import { annotationTexts, type AnnotationsDef } from "./annotations";
+import { annotationValue } from "./malloy_text";
+import type { AnnotationsDef } from "./annotations";
 import {
    MAX_JOIN_PATHS,
    MAX_JOIN_RECURSION_DEPTH,
@@ -131,6 +132,89 @@ export function readClassification(
 }
 
 const MAX_CARRIES_HOPS = 64;
+
+/**
+ * The note texts of the nearest level of a field's annotation chain that
+ * holds a `#(classification)`: its own notes, else what it inherits (a
+ * `group_by: x` or `rename:` output inherits x's). Undefined when no level
+ * does.
+ */
+function nearestClassificationLevel(
+   annotations: AnnotationsDef | undefined,
+): string[] | undefined {
+   // No depth cap: a cap would silently drop a class declared past it. A
+   // cycle in a malformed IR stops at the first level seen twice.
+   const seen = new Set<AnnotationsDef>();
+   for (let node = annotations; node && !seen.has(node); node = node.inherits) {
+      seen.add(node);
+      const texts = ownTexts(node);
+      if (texts.some((t) => governanceRouteOf(t) === "classification"))
+         return texts;
+   }
+   return undefined;
+}
+
+/**
+ * {@link readClassification} of a field's annotation chain: the nearest
+ * level that declares a class decides, so a class written on an output
+ * replaces the one it inherits rather than adding a second.
+ */
+export function readDeclaredClassification(
+   annotations: AnnotationsDef | undefined,
+): { values: string[]; malformed?: string } {
+   return readClassification(nearestClassificationLevel(annotations));
+}
+
+/**
+ * The notes a stored copy's column carries for a field: `notes`, the
+ * field's own and inherited notes as written, with exactly one
+ * `#(classification)`, the set `classified` (its lineage) gives it. A
+ * declared class keeps the note of the nearest level that declares it, in
+ * its place; an inferred one is declared at the end, since the column has no
+ * expression to infer it from. A malformed declaration is left as written.
+ *
+ * With `carryCopiedClasses`, a plain copy (`passthrough`) that declares a
+ * class over the classes it copies carries both in that one note: live
+ * still counts the copied classes (a copy cannot de-identify anything), and
+ * a column has no expression left to count them from. An extract's copy
+ * asks for this, since it never answers live and nothing re-checks the
+ * live compile at query time.
+ */
+export function copiedColumnNotes(
+   notes: readonly string[],
+   annotations: AnnotationsDef | undefined,
+   classified: FieldClassification | undefined,
+   options: { carryCopiedClasses?: boolean } = {},
+): string[] {
+   if (classified?.malformed !== undefined) return [...notes];
+   const isClass = (t: string) => governanceRouteOf(t) === "classification";
+   const level = nearestClassificationLevel(annotations);
+   if (level && readClassification(level).malformed) return [...notes];
+   const copied =
+      options.carryCopiedClasses &&
+      classified?.passthrough &&
+      classified.dropped.length > 0
+         ? tokenSet([...classified.classifications, ...classified.dropped])
+         : undefined;
+   const classNote = (classes: readonly string[]) =>
+      `#(classification) [${classes.map(annotationValue).join(", ")}]`;
+   const trimmed = (t: string) => t.replace(/\n$/, "");
+   const declared = level?.find(isClass);
+   const own =
+      declared === undefined
+         ? undefined
+         : notes.find((n) => isClass(n) && trimmed(n) === trimmed(declared));
+   if (own !== undefined) {
+      const at = notes.indexOf(own);
+      return notes
+         .filter((n, i) => !isClass(n) || i === at)
+         .map((n) => (copied && n === own ? classNote(copied) : n));
+   }
+   const kept = notes.filter((n) => !isClass(n));
+   const classes = copied ?? classified?.classifications ?? [];
+   if (classes.length === 0) return kept;
+   return [...kept, classNote(classes)];
+}
 
 /**
  * The classes a source's `#(carries)` lists, read from the nearest
@@ -898,6 +982,26 @@ export function readSourceClassifications(
 }
 
 /**
+ * {@link readSourceClassifications} of one compiled source, its query
+ * included: a `->` query source's outputs read their classes through the
+ * query, as the compile of record reads them. Read a compiled source through
+ * this, so its query cannot be left out. A compiled query's outputs (a
+ * prepared `run:`'s result fields and its query) read the same way, with
+ * `modelDef` to look up the source the query names: a copy of its rows
+ * carries those classes, so it is classified as the query is live.
+ */
+export function readCompiledSourceClassifications(
+   def: { fields?: unknown; query?: unknown } | undefined,
+   modelDef?: ModelDef,
+): SourceLineage {
+   const fields = def?.fields as IrField[] | undefined;
+   const query = def?.query as IrQuery | undefined;
+   // Memoized per compiled source; a query named in a model is read once here.
+   if (!modelDef || !query) return readSourceClassifications(fields, query);
+   return walkSourceClassifications(fields, readQueryOutputs(query, modelDef));
+}
+
+/**
  * Whether a record or array has one value its parts are pieces of: built by an
  * expression, a part of such a value, or a query output read as one field (a
  * nest's outputs are each read on their own).
@@ -1056,8 +1160,7 @@ function walkSourceClassifications(
       const { field, owner, hidden, out } = entry;
       let ceilings = entry.ceilings;
       let ceilingUnresolved = entry.ceilingUnresolved;
-      const texts = annotationTexts(field.annotations);
-      const own = readClassification(texts);
+      const own = readDeclaredClassification(field.annotations);
       const outReads = out ? out.outputs.reads.get(out.rel) : undefined;
       // A part of a computed record carries no expression of its own: it returns a piece of the record.
       // A part of a record literal (`r is { a is x, b is y }`) is its own element, read beside the record.
@@ -1224,9 +1327,7 @@ function enclosingColumnClasses(
       const { field } = at;
       if (!isRecordField(field) || at.out || at.record !== undefined) break;
       if (field.e !== undefined) break;
-      const declared = readClassification(
-         annotationTexts(field.annotations),
-      ).values;
+      const declared = readDeclaredClassification(field.annotations).values;
       if (declared.length > 0) return declared;
    }
    return [];
@@ -1250,8 +1351,8 @@ interface QueryOutputs {
  * An output of a nest that cannot be read is absent and the caller treats it
  * as unresolved.
  */
-function readQueryOutputs(query: IrQuery): QueryOutputs {
-   const input = queryInput(undefined, query);
+function readQueryOutputs(query: IrQuery, modelDef?: ModelDef): QueryOutputs {
+   const input = queryInput(modelDef, query);
    const stages = query.pipeline ?? [];
    let base = input
       ? readSourceClassifications(input.fields, input.query)

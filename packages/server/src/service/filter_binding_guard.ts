@@ -45,7 +45,9 @@
  * condition skips the check only when PROVEN to read no field
  * ({@link conditionReadsNoField}) or PROVEN to be the executed struct's own
  * fresh filter ({@link isOwnFreshFilter}), including an inline `where:` of the
- * query that built an anonymous query-source base.
+ * query that built an anonymous query-source base. The walk does not descend
+ * into a query source the answer reads as a stored table
+ * ({@link FreshnessContext.storedTableReads}): its query never runs.
  */
 
 import { mkSourceID, parseSourceID, sourceNameIn } from "./source_identity";
@@ -1774,6 +1776,17 @@ function conditionReadsNoField(condition: FilterCondition): boolean {
  * no sibling compile exists for what it holds.
  */
 export interface FreshnessContext {
+   /**
+    * Where each query the answer reads as a stored table was written: a
+    * rollup's build query, whose table the build manifest substitutes, so the
+    * run never executes it. A query source whose own query was written at one
+    * of these is a leaf: the walk does not descend into its base or its
+    * stages, whose filters the plan proved once, in the base's own file.
+    * Set only by a leg whose compiled SQL reads that table; a query source
+    * written anywhere else, the same text compiled inline included, is walked
+    * as always.
+    */
+   storedTableReads?: readonly DocumentLocationLike[];
    callerText?: { url: string; fromLine: number };
    queryLocation?: DocumentLocationLike;
    // The span of the query that built a query source's base; set only on that base's descent.
@@ -1985,8 +1998,12 @@ export function assertInheritedSourceFiltersBind(
          );
       }
    }
-   // A query source's rows come from its base and stages, none of which are in `fields`.
-   if ((struct as { type?: string }).type === "query_source") {
+   // A query source's rows come from its base and stages, none of which are
+   // in `fields`; one read as a stored table reads neither.
+   if (
+      (struct as { type?: string }).type === "query_source" &&
+      !readAsStoredTable(struct, freshness)
+   ) {
       const base = resolveQuerySourceBase(struct, modelDef);
       if (!base) {
          throw new Error("a query source's base could not be resolved");
@@ -2003,6 +2020,21 @@ export function assertInheritedSourceFiltersBind(
       stageJoins(own?.pipeline).forEach((join) => descend(join, undefined));
    }
    stageJoins(pipeline).forEach((join) => descend(join, undefined));
+}
+
+/**
+ * Whether `struct`, a query source, is read as a stored table: its own query
+ * was written exactly where one of `freshness.storedTableReads` says.
+ */
+function readAsStoredTable(
+   struct: SourceDef,
+   freshness: FreshnessContext,
+): boolean {
+   const at = queryOf(struct)?.location;
+   return (
+      !!at &&
+      (freshness.storedTableReads ?? []).some((read) => sameLocation(read, at))
+   );
 }
 
 /**

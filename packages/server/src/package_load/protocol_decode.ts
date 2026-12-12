@@ -48,6 +48,18 @@ function kindOf(value: unknown): string {
    return typeof value;
 }
 
+/** A declared parent as the worker writes it: its name, hop and arguments flag. */
+function isDeclaredParent(value: unknown): boolean {
+   return (
+      isRecord(value) &&
+      typeof value.name === "string" &&
+      (value.hop === "rename" ||
+         value.hop === "extend" ||
+         value.hop === "include") &&
+      typeof value.arguments === "boolean"
+   );
+}
+
 type Expect = "string" | "number" | "boolean" | "object" | "array" | "string[]";
 
 function matches(value: unknown, expect: Expect): boolean {
@@ -93,6 +105,7 @@ const OPTIONAL_MODEL_FIELDS: ReadonlyArray<[keyof SerializedModel, Expect]> = [
    ["annotationFindings", "array"],
    ["authorSql", "object"],
    ["physicalTableReads", "array"],
+   ["declaredParents", "array"],
 ];
 
 /** The arrays a planned `SerializedModel.entities` carries. */
@@ -207,6 +220,20 @@ export function decodeSerializedModel(raw: unknown): SerializedModel {
          ) {
             throw new PackageLoadProtocolError(
                `${where} has a filterMap entry that is not a [sourceName, filters[]] pair`,
+            );
+         }
+      }
+   }
+   if (Array.isArray(raw.declaredParents)) {
+      for (const entry of raw.declaredParents) {
+         if (
+            !Array.isArray(entry) ||
+            entry.length !== 2 ||
+            typeof entry[0] !== "string" ||
+            !(entry[1] === null || isDeclaredParent(entry[1]))
+         ) {
+            throw new PackageLoadProtocolError(
+               `${where} has a declaredParents entry that is not a [sourceName, parent | null] pair`,
             );
          }
       }

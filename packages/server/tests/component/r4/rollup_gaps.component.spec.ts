@@ -341,11 +341,12 @@ describe("R4: rollup gaps closed (opportunity 13)", () => {
          );
       });
 
-      it("denies a join answer that reaches it past the leg's refusal (govern(), the second layer)", async () => {
+      it("never answers from the rollup a join answer that reaches it past the leg's refusal (govern(), the second layer): it is answered live", async () => {
          const { allowGivenTermJoinsForTests } = await import(
             "../../../src/service/materialization/serve/join_rollup"
          );
-         const { AccessDeniedError } = await import("../../../src/errors");
+         const query =
+            "run: cats -> { group_by: category; aggregate: t is scoped.total }";
          // The join branches are planned once per model: forget them, so
          // they are planned again under the seam (and after it).
          const forget = () => {
@@ -358,13 +359,20 @@ describe("R4: rollup gaps closed (opportunity 13)", () => {
          const restoreSeam = allowGivenTermJoinsForTests();
          forget();
          try {
+            fixture.setBindings([]);
+            const live = await fixture.runAsIs(query, { REGION: "east" });
             fixture.setBindings(fixture.bindings);
-            await expect(
-               fixture.runAsIs(
-                  "run: cats -> { group_by: category; aggregate: t is scoped.total }",
-                  { REGION: "east" },
-               ),
-            ).rejects.toThrow(AccessDeniedError);
+            const served = await fixture.runAsIs(query, { REGION: "east" });
+            expect(served.path?.servedBy?.kind).toBe("live");
+            expect(served.path?.considered).toContainEqual(
+               expect.objectContaining({
+                  kind: "rollup",
+                  outcome: "skipped",
+                  reason: "ACCESS_UNPROVEN",
+                  declineCode: "rollup_access_unproven",
+               }),
+            );
+            expect(rowDifference(live.rows, served.rows)).toBeUndefined();
          } finally {
             restoreSeam();
             forget();

@@ -259,6 +259,14 @@ export function annotationValue(value: string): string {
    return JSON.stringify(value);
 }
 
+/** A block note's opener, `#|` or `##|`, at the start of its text. */
+const BLOCK_OPENER = /^(##?)\|/;
+
+/** The note, as Malloy reads it back, is a block note (`#|…`, `##|…`). */
+export function isBlockNote(note: string): boolean {
+   return BLOCK_OPENER.test(note);
+}
+
 /**
  * A note as Malloy source, written at the start of a line, from its text as
  * Malloy reads it back (`Annotations.texts()`): a line note as it is,
@@ -272,7 +280,7 @@ export function annotationValue(value: string): string {
  * could close it, so it is written as it is.
  */
 export function noteSource(text: string): string {
-   const block = /^(##?)\|/.exec(text);
+   const block = BLOCK_OPENER.exec(text);
    if (!block) return text.replace(/\r?\n$/, "");
    const [opener, ...body] = text.replace(/\r\n/g, "\n").split("\n");
    const closer = block[1] === "##" ? "|##" : "|#";

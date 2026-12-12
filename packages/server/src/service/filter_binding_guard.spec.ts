@@ -24,6 +24,7 @@ import {
    fieldPathIdentical,
    MAX_JOIN_RECURSION_DEPTH,
 } from "./filter_binding_guard";
+import { materializationFixture } from "../test_helpers/materialization_fixture";
 
 /** A joined `SourceDef`-shaped test double one level deep — `join` is what
  *  `isJoined` duck-types on, `type: "table"` is what `isSourceDef` does. */
@@ -342,5 +343,89 @@ describe("filter_binding_guard — a row filter's writer in another file's compi
             (url) => (url === file ? fileCompile : undefined),
          ),
       ).toThrow(/declaring source could not be resolved/);
+   });
+});
+
+describe("an inherited where: on a base read through an inline include", () => {
+   // A rollup's build source lifts its base's internal fields as
+   // `base include { public: * } -> { ... }`. That inline refinement carries
+   // no sourceID, so the `where:` it inherits is proven against the base's
+   // own declaration, which the compile must hold.
+   const mz = materializationFixture();
+   const files = (queryModel: string) => ({
+      "m.malloy": queryModel,
+      "c.malloy": `##! experimental { access_modifiers }
+import { xb is x } from "b.malloy"
+source: q is xb include { public: * } -> { group_by: a; aggregate: n is count() }
+`,
+      "b.malloy": `##! experimental { access_modifiers }
+source: x is duckdb.sql("select 1 as a") include { internal: * } extend { where: a > 0 }
+`,
+   });
+   const q = async (queryModel: string) => {
+      const def = await mz.compile(files(queryModel));
+      return { def, q: def.contents["q"] as SourceDef };
+   };
+
+   it("refuses when the compile does not hold the base's declaration", async () => {
+      const { def, q: struct } = await q(`import { q } from "c.malloy"\n`);
+      expect(() => assertInheritedSourceFiltersBind(struct, def)).toThrow(
+         "could not be resolved",
+      );
+   });
+
+   it("proves it when the compile holds the base's declaration", async () => {
+      const { def, q: struct } = await q(
+         `import { q } from "c.malloy"\nimport { x_author is x } from "b.malloy"\n`,
+      );
+      expect(() => assertInheritedSourceFiltersBind(struct, def)).not.toThrow();
+   });
+});
+
+describe("a query source read as a stored table", () => {
+   // A rollup's answer reads its build source's table, which the build
+   // manifest substitutes for the build query: the run never executes that
+   // query, so the guard does not descend into it (the plan proved the base's
+   // inherited `where:` once, in the base's own file). Only that query, named
+   // by where it was written: any other query source, the same build text
+   // compiled inline included, is still walked and still refused.
+   const mz = materializationFixture();
+   const files = {
+      "m.malloy": `import { q, q_inline } from "c.malloy"\n`,
+      "c.malloy": `##! experimental { access_modifiers }
+import { xb is x } from "b.malloy"
+source: q is xb include { public: * } -> { group_by: a; aggregate: n is count() }
+source: q_inline is xb include { public: * } -> { group_by: a; aggregate: n is count() }
+`,
+      "b.malloy": `##! experimental { access_modifiers }
+source: x is duckdb.sql("select 1 as a") include { internal: * } extend { where: a > 0 }
+`,
+   };
+   const queryAt = (struct: SourceDef) =>
+      (struct as unknown as { query: { location: { url: string } } }).query
+         .location as never;
+
+   it("does not descend into the query the answer reads as a table", async () => {
+      const def = await mz.compile(files);
+      const q = def.contents["q"] as SourceDef;
+      expect(() =>
+         assertInheritedSourceFiltersBind(q, def, {
+            storedTableReads: [queryAt(q)],
+         }),
+      ).not.toThrow();
+   });
+
+   it("still walks, and refuses, a query source not read as a table", async () => {
+      const def = await mz.compile(files);
+      const q = def.contents["q"] as SourceDef;
+      const inline = def.contents["q_inline"] as SourceDef;
+      expect(() =>
+         assertInheritedSourceFiltersBind(inline, def, {
+            storedTableReads: [queryAt(q)],
+         }),
+      ).toThrow("could not be resolved");
+      expect(() => assertInheritedSourceFiltersBind(q, def)).toThrow(
+         "could not be resolved",
+      );
    });
 });

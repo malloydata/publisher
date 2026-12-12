@@ -24,9 +24,36 @@ type OmittedFile = components["schemas"]["OmittedFile"];
 /**
  * One omission as planning records it: a source by its sourceID, or, when the
  * failed planner could not name its sources, the file whose sources it would
- * have planned (`BuildPlan.omittedFiles`).
+ * have planned (`BuildPlan.omittedFiles`), with what its package warning
+ * says of it ({@link OmissionDetail}), which never reaches the wire plan.
  */
-export type Omission = OmittedSource | OmittedFile;
+export type Omission = (OmittedSource | OmittedFile) & OmissionDetail;
+
+/**
+ * What the package warning on an omission names beyond its sourceID and
+ * code: kept beside the plan, never on it.
+ */
+export interface OmissionDetail {
+   /**
+    * The compiler's own reason the companion did not compile: the first
+    * line of Malloy's first problem, never a thrown error's text (which
+    * could quote SQL or a value). Absent: no compiler problem was reported.
+    */
+   problem?: string;
+   /** The source a query names (a rollup's base). Absent: its own name. */
+   subject?: string;
+   /** The package-relative model that declares it. */
+   modelPath?: string;
+}
+
+/** The omission codes a companion that failed records: each is a warning. */
+export const COMPANION_FAILED_REASONS: ReadonlySet<string> = new Set([
+   "rollup_companion_failed",
+   "rollup_companion_blanking_failed",
+   "materialize_companion_failed",
+   "persisted_view_companion_failed",
+   "persist_companion_failed",
+] satisfies OmittedSourceReason[]);
 
 /**
  * The codes Publisher reports. The wire field is an open string, so a
@@ -111,4 +138,38 @@ export function finalizeOmissions(
       omittedSources: [...sources.values()].sort(byKey((e) => e.sourceID)),
       omittedFiles: [...files.values()].sort(byKey((e) => e.file)),
    };
+}
+
+/**
+ * The detail of each omission the final plan keeps, by its sourceID or file
+ * ({@link finalizeOmissions}): the first recorded entry's, as the reason is,
+ * and only where it has some.
+ */
+export function omissionDetailsOf(
+   recorded: readonly Omission[],
+   kept: {
+      omittedSources?: readonly OmittedSource[];
+      omittedFiles?: readonly OmittedFile[];
+   },
+): Record<string, OmissionDetail> {
+   const keys = new Set([
+      ...(kept.omittedSources ?? []).map((e) => e.sourceID),
+      ...(kept.omittedFiles ?? []).map((e) => e.file),
+   ]);
+   const details: Record<string, OmissionDetail> = {};
+   const seen = new Set<string>();
+   for (const entry of recorded) {
+      const key = "file" in entry ? entry.file : entry.sourceID;
+      if (!keys.has(key) || seen.has(key)) continue;
+      seen.add(key);
+      const detail: OmissionDetail = {
+         ...(entry.problem !== undefined ? { problem: entry.problem } : {}),
+         ...(entry.subject !== undefined ? { subject: entry.subject } : {}),
+         ...(entry.modelPath !== undefined
+            ? { modelPath: entry.modelPath }
+            : {}),
+      };
+      if (Object.keys(detail).length > 0) details[key] = detail;
+   }
+   return details;
 }

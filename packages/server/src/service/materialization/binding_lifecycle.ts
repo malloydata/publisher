@@ -92,6 +92,9 @@ import {
    incrementalEntriesOf,
 } from "./run/incremental_upstream";
 import { pairLeavesOf } from "./domain/table_plans";
+import { parseSourceID } from "../source_identity";
+import { overlayKey, overlayKeyOfPath } from "../overlay_key";
+import * as path from "path";
 import { HOST_COLLATIONS } from "./simulation_facts";
 import type {
    BuildManifest,
@@ -1867,6 +1870,57 @@ export class BindingLifecycle implements BoundTables {
    };
 
    /**
+    * The compiled model a declaration's rollups are planned in: the model of
+    * the file that declares it, as the package's build plan plans them
+    * (`planModelRollups`), else any model that holds it as a node of its
+    * own. The rollup leg plans a base its queried model reaches only across
+    * files (a curated `index.malloy`) here. One function for the package's
+    * life, as {@link declarationLookup} is.
+    */
+   readonly declaringModelLookup = (sourceID: string): unknown => {
+      const declaredIn = parseSourceID(sourceID)?.url;
+      if (declaredIn !== undefined) {
+         const declaring = this.modelDefsByFile().get(fileKeyOf(declaredIn));
+         if (declaring && SourceMap.of(declaring).node(sourceID)) {
+            return declaring;
+         }
+      }
+      for (const model of this.owner.models().values()) {
+         const modelDef = model.getModelDef();
+         if (SourceMap.of(modelDef).node(sourceID)) return modelDef;
+      }
+      return undefined;
+   };
+
+   /** Each package model's compiled definition, by its file's URL. */
+   private byFile:
+      | { models: Map<string, Model>; defs: Map<string, unknown> }
+      | undefined;
+
+   /**
+    * The package's models by file, built once per model set: a reload
+    * replaces the set, and the index with it.
+    */
+   private modelDefsByFile(): Map<string, unknown> {
+      const models = this.owner.models();
+      if (this.byFile?.models !== models) {
+         const defs = new Map<string, unknown>();
+         for (const [modelPath, model] of models) {
+            defs.set(
+               fileKeyOf(
+                  overlayKeyOfPath(
+                     path.join(this.owner.packagePath(), modelPath),
+                  ),
+               ),
+               model.getModelDef(),
+            );
+         }
+         this.byFile = { models, defs };
+      }
+      return this.byFile.defs;
+   }
+
+   /**
     * The served copy's bindings for the database `#(materialize)` and v1
     * `#@ persist` tables the bound build manifest holds, admitted by the
     * database tier's positive eligibility, keyed by content address.
@@ -2015,6 +2069,7 @@ export class BindingLifecycle implements BoundTables {
          this.owner.malloyConfig(),
          this.plan.materializePlans,
          this.declarationLookup,
+         this.declaringModelLookup,
       );
    }
 
@@ -2169,3 +2224,12 @@ const readStringCapabilitiesLogged: typeof refreshStringCapabilities = (
       onDryRunFallback: logDryRunFallback,
       host: HOST_COLLATIONS,
    });
+
+/** A file URL in one spelling, so two spellings of one file key alike. */
+function fileKeyOf(url: string): string {
+   try {
+      return overlayKey(url);
+   } catch {
+      return url;
+   }
+}

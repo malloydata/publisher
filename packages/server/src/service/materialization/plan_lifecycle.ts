@@ -33,6 +33,7 @@ import type {
    RefusalNotices,
    RefusedRollup,
 } from "./domain/package_plan";
+import type { OmissionDetail } from "./domain/omitted_sources";
 import { computeLoadPlan } from "./plan/build_plan_compile";
 import { withheldKeysOf } from "./plan/addressing";
 import { planStoresNothing } from "./plan/index_upstreams";
@@ -94,6 +95,8 @@ interface PlanRecord {
    rollupsKeepingGates: ReadonlySet<string>;
    refusedRollups: Record<string, RefusedRollup>;
    refusalNotices: RefusalNotices;
+   /** See PackagePlan.omissionDetails. */
+   omissionDetails: Readonly<Record<string, OmissionDetail>>;
    compilerKeys: Record<string, string>;
    annotationFindings: PackageAnnotationFinding[];
    /**
@@ -145,6 +148,7 @@ const EMPTY_RECORD: PlanRecord = {
    rollupsKeepingGates: new Set(),
    refusedRollups: {},
    refusalNotices: {},
+   omissionDetails: {},
    compilerKeys: {},
    annotationFindings: [],
    databaseSourceEligibility: undefined,
@@ -353,6 +357,10 @@ export class PlanLifecycle {
    get refusalNotices(): RefusalNotices {
       return this.serving().refusalNotices;
    }
+   /** See PackagePlan.omissionDetails. */
+   get omissionDetails(): Readonly<Record<string, OmissionDetail>> {
+      return this.serving().omissionDetails;
+   }
    /** See PackagePlan.compilerKeys. */
    get compilerKeys(): Record<string, string> {
       return this.serving().compilerKeys;
@@ -431,6 +439,9 @@ export class PlanLifecycle {
    }
    set refusedRollups(refusedRollups: Record<string, RefusedRollup>) {
       this.patch({ refusedRollups });
+   }
+   set omissionDetails(omissionDetails: Record<string, OmissionDetail>) {
+      this.patch({ omissionDetails });
    }
    set annotationFindings(annotationFindings: PackageAnnotationFinding[]) {
       this.patch({ annotationFindings });
@@ -618,6 +629,7 @@ export class PlanLifecycle {
          rollupsKeepingGates: new Set(outcome.rollupsKeepingGates),
          refusedRollups: outcome.refusedRollups,
          refusalNotices: outcome.refusalNotices,
+         omissionDetails: outcome.omissionDetails ?? {},
          compilerKeys: outcome.compilerKeys,
          annotationFindings: outcome.annotationFindings,
          databaseSourceEligibility: outcome.databaseSourceEligibility,

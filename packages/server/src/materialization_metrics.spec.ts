@@ -35,6 +35,7 @@ import {
    recordManifestBindDegraded,
    recordQueryRoute,
    recordQueryRouteDuration,
+   recordAnswerUnproven,
    recordScheduledFire,
    recordSchedulerFireSkipped,
    recordSharedAddressInstructions,
@@ -463,6 +464,7 @@ const EMISSIONS: Record<string, () => void> = {
    publisher_query_route_total: () =>
       recordQueryRoute("rollup", "used", "NONE"),
    publisher_query_route_duration_ms: () => recordQueryRouteDuration(1, "live"),
+   publisher_query_answer_unproven_total: () => recordAnswerUnproven("rollup"),
    publisher_materialization_key_check_total: () =>
       recordKeyCheck("parent", "not_unique"),
    publisher_materialization_incompatible_detected_total: () =>
@@ -597,6 +599,7 @@ describe("the routing and bind label vocabularies", () => {
          "COMPARISON_SEMANTICS",
          "STALE",
          "READ_FAILED",
+         "ACCESS_UNPROVEN",
       ]);
    });
 
@@ -1007,6 +1010,8 @@ const RUN_CHECK = "an incremental build's check, found by a run";
 const BOUND = "a warning on what is bound, found by a build or a bind";
 const PLAN_WARNING =
    "a planner's package warning, listed beside the findings, not one of them";
+const PLAN_OMISSION =
+   "a source a failed companion left out of the plan, warned of from the plan's omissions (the plan-findings metric counts the failure)";
 
 /**
  * The codes a producer writes that the annotation-findings metric never
@@ -1029,6 +1034,9 @@ const OTHER_WARNING_CODES: Readonly<Record<string, string>> = {
    "materialize-reads-current-time": BOUND,
    "rollup-join-one-key-repeated": BOUND,
    "gate-field-through-join-no-freshness": PLAN_WARNING,
+   "materialization-companion-failed": PLAN_OMISSION,
+   "materialization-answer-unproven":
+      "a query's stored answer governance refused, reported by the query, not an annotation",
    "materialization-plan-rederive-failed":
       "a re-derivation of the build plan a run asked for that failed",
 };

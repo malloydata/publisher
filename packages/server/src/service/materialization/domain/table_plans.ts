@@ -779,7 +779,23 @@ export interface RollupVariantPlan extends RollupPlan {
     */
    privateGrain?: string[];
    /**
-    * For a private grain dimension a source the base extends declares: the
+    * Fields the base declares `internal` (a column `include { internal: * }`
+    * hides, say) that a stored measure's partial reads: the build reads them
+    * through `include { public: * }`, as it reads an {@link internalGrain}
+    * dimension. Never stored, so the variant declares nothing for them.
+    * Absent: none.
+    */
+   internalPartialReads?: string[];
+   /**
+    * Fields `private` on the base, its own or declared by a source it
+    * extends in its file ({@link liftedAncestors}), that a stored measure's
+    * partial reads: the build reads them through its build copy's lift, as
+    * it reads a {@link privateGrain} dimension. Never stored. Absent: none.
+    */
+   privatePartialReads?: string[];
+   /**
+    * For a private grain dimension, or a private field a partial reads
+    * ({@link privatePartialReads}), that a source the base extends declares: the
     * statements of the sources it extends, down to that one, all in the
     * base's file, whose access modifiers its build copy lifts as well, so
     * the build can read it. Absent: none.

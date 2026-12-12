@@ -646,3 +646,33 @@ describe("StatusSnapshot", () => {
       expect(snapshot.dirtyPackages()).toEqual([]);
    });
 });
+
+describe("StatusSnapshot's captured metadata", () => {
+   /** A copy whose metadata names how often it was built, at `revision`. */
+   function copy() {
+      const state = { revision: 0, builds: 0 };
+      const pkg = {
+         getPackageName: () => "p",
+         statusRevision: () => state.revision,
+         getPackageMetadata: () => ({
+            name: "p",
+            description: `build ${++state.builds}`,
+         }),
+      } as unknown as Package;
+      return { pkg, state };
+   }
+
+   it("takes a copy's metadata again when a warning a query added changes it", () => {
+      const snapshot = new StatusSnapshot("env");
+      const { pkg, state } = copy();
+      snapshot.settle([pkg]);
+      expect(snapshot.metadataOf(pkg).description).toBe("build 1");
+      expect(snapshot.metadataOf(pkg).description).toBe("build 1");
+      state.revision = 1;
+      expect(snapshot.metadataOf(pkg).description).toBe("build 2");
+      expect(snapshot.metadataOf(pkg).description).toBe("build 2");
+      expect(state.builds).toBe(2);
+      // A recapture after a change is not a poll that found nothing captured.
+      expect(snapshot.missesForTesting()).toBe(0);
+   });
+});

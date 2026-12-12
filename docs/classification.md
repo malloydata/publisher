@@ -45,7 +45,9 @@ source: research is core extend {
 A field's `#(classification)` is one quoted class, `"phi.financial"`, or a quoted list when the
 field sits under several regimes at once, `["phi.direct_identifier", "gdpr.personal"]`: an SSN is
 a HIPAA direct identifier, GDPR personal data and NIST PII in the same column. A field has one
-`#(classification)`; a second is malformed, because the list says it in one place. **Publisher
+`#(classification)`; a second is malformed, because the list says it in one place. A class written
+on a query output that copies a classified field (`group_by: #(classification) "geo.region"
+state`) is that output's own, and replaces the one it would inherit from `state`. **Publisher
 reads the shape and never the vocabulary.** `"phi.direct_identifier"`, `"confidential"`,
 `"pci.pan"` and `"none"` are all just text to it; which classes a package may use, and what each
 permits, is the policy's to say and a review's to check. A dotted path is the convention
@@ -103,7 +105,8 @@ field differently:
 - A passthrough refuses, under `#(carries)`. A plain copy (a reference, optionally cast) cannot
   de-identify anything, so a copy that declares a class below its input's refuses the package load.
   Remove the declaration so the copy keeps its input's class, or derive a new field with a
-  function that does the de-identifying.
+  function that does the de-identifying. An [extract](extracts.md)'s copy of such a field lists
+  both classes in its one `#(classification)` note, so a `#(carries)` over the copy refuses it too.
 
 A declared class is a statement of what the field is, and Publisher checks declarations, not
 truth: nothing reads the values. A field declared `none` whose values are SSNs loads. Proving the

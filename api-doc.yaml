@@ -6449,7 +6449,12 @@ components:
             `pair_not_compiled`, `definition_not_parsed`, `compile_failed`,
             `no_declaration`, `reroot_not_compiled` (`cross_connection_join`,
             `cross_connection_unbuilt` and `sql_embed_cross_connection` are
-            retained, no longer produced). Then `inherited_gate`,
+            retained, no longer produced). The reason of a source on its
+            chain whose presence declines every query on it although the copy
+            re-roots it: `classification_not_kept` when the copy exposes a
+            field the compile of record does not classify or carry, or
+            `opted_out` when a source on its chain opts out of its tables with
+            `#@ -persist`. Then `inherited_gate`,
             last, whenever it is re-rooted, or read through a re-rooted base,
             but a row-level gate declared on a source the re-root replaces
             cannot be grafted on the copy, so its queries are answered live,
@@ -7652,6 +7657,32 @@ components:
             `reroot_not_compiled`, `classification_not_kept`,
             `sql_embed_bare`; an open
             set) (`subject` the source; `warn`).
+            `materialization-companion-failed`: a source the build plan
+            left out because its generated companion did not plan or
+            compile (each `BuildPlan.omittedSources` or `omittedFiles`
+            entry whose code ends `_companion_failed`, the code its
+            `reason`), so it is not built and answers live. The message
+            names the source and, when Malloy reported one, the
+            compiler's own reason, never any other error text. A
+            Publisher bug (`subject` the source a query names, a
+            rollup's base; `model` its model; `warn`).
+            `materialization-answer-unproven`: a query a stored table
+            answered (a rollup, the served copy, a persisted view or
+            query), whose answer governance refused while it allowed the
+            live answer, checked in full, so the query was answered live.
+            A Publisher bug: the server log names the check that refused
+            (`subject` the source as the query named it; `model` the model
+            it was run against; `reason` the decline code the path report
+            gives the skip: `rollup_access_unproven`,
+            `served_copy_access_unproven`, `view_access_unproven` or
+            `query_access_unproven`; `warn`). Cleared when the package
+            recompiles its models: a reload, or a bind of new tables. The same code with no `subject` and `reason`
+            `parser_unavailable`: Malloy's parser could not be loaded, so a
+            stored table reached through a refinement is not read and its
+            queries are answered live (one per package; `warn`). A reload
+            does not clear this one: the failure is kept for the life of
+            the process, so it clears only when the server restarts on a
+            Malloy release whose parser loads.
             `model-recompile-failed`: a model file that compiled before
             did not compile when the package bound new tables, although
             neither its text nor that of any file it imports changed
@@ -10630,7 +10661,10 @@ components:
             query's own filters), `served_copy_result_order_comparison` (over
             what the result groups or orders by),
             `served_copy_row_scope_comparison` (over the source's row scope),
-            `rollup_filter_comparison`, `view_shape_mismatch`. Finer than
+            `rollup_filter_comparison`, `view_shape_mismatch`, and
+            `rollup_access_unproven`, `view_access_unproven`,
+            `query_access_unproven` and `served_copy_access_unproven` for an
+            `ACCESS_UNPROVEN` skip. Finer than
             `code`, which a `NOT_SERVED` skip of the served copy reports as
             `served_copy` whichever check declined. Always snake_case. An
             open set: treat a code you do not know as a decline like any
@@ -10739,6 +10773,7 @@ components:
         - COMPARISON_SEMANTICS
         - STALE
         - READ_FAILED
+        - ACCESS_UNPROVEN
       description: >-
         Why a table could not answer a query. `NOT_BUILT`, it is not bound to
         this package yet; `NOT_SERVED`, either its serve verdict is `live`,
@@ -10786,7 +10821,14 @@ components:
         chosen but reading it failed at run time and the query was answered
         live: its freshness fallback allowed live, or the failure answers live
         whatever the fallback says (DECIMAL arithmetic past what the
-        destination holds, or a destination catalog missing on the worker).
+        destination holds, or a destination catalog missing on the worker);
+        `ACCESS_UNPROVEN`, the table answered, but the access checks could not
+        prove that answer while they allowed the live one, checked in full, so
+        the query was answered live with live's rows (a Publisher bug, with a
+        `materialization-answer-unproven` package warning; its `declineCode`
+        is `rollup_access_unproven`, `view_access_unproven`,
+        `query_access_unproven` or `served_copy_access_unproven`, by the leg
+        that answered).
 
 
         A closed list to which codes may be added, so a client treats an
@@ -13271,7 +13313,8 @@ components:
         code for the failure. Carries names and a code only: never the
         failure's message, which could quote the source's SQL or a value.
         The failure itself is logged at the Publisher, with the model it
-        was planned from.
+        was planned from, and an entry whose code ends `_companion_failed`
+        is also a `materialization-companion-failed` package warning.
       required: [sourceID, reason]
       properties:
         sourceID:
@@ -13412,6 +13455,7 @@ components:
             [
               free_parameter,
               inherited_where_with_given,
+              inherited_where_unproven,
               merge_key_scope_unresolved,
               authorize,
               connection_cannot_hold_table,
@@ -13604,7 +13648,11 @@ components:
             (a measure or grain dimension the published surface hides, which a
             rollup would publish), `access_filter` or `authorize` (a
             row-level gate a rollup cannot re-apply to its rows, named by the
-            gate's kind as on every mechanism), `time_zone` (the source sets its own
+            gate's kind as on every mechanism), `inherited_where_unproven`
+            (a `where:` the base inherits could not be proven, in the base's
+            own file, to read the fields it was written against; releases
+            before this one said `access_filter`),
+            `time_zone` (the source sets its own
             time zone, so no query reads the rollup), `unreadable_measure` (a
             measure definition outside what a rollup reads),
             `join_not_in_grain` (a measure that aggregates through a join its

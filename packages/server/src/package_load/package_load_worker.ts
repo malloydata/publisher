@@ -127,6 +127,7 @@ import { modelAnnotationFindings } from "../service/model_annotation_findings";
 import { authorSqlInventory } from "../service/author_sql_inventory";
 import { physicalTableReads } from "../service/physical_table_reads";
 import { governsAccess } from "../service/governance/ir/array_query";
+import { declaredParentsWire } from "../service/malloy_adapter/declared_parents";
 import { recordConnectionType } from "../service/connection_type";
 import type { EligibilityRefusals } from "../service/materialization/domain/package_plan";
 import type { PlanDiagnostic } from "../service/materialization/domain/plan_diagnostic";
@@ -1218,6 +1219,13 @@ async function compileMalloyModel(
 
    const shared = sharedRuntimeForModel(job, malloyConfig, files, modelURL);
    const { textFor, compiledTextFor, fileTexts } = shared;
+   // The file's own text, as the main thread's reader of it reads it.
+   const parentsOf = (url: URL) => {
+      const text = textFor(url);
+      return text === undefined
+         ? undefined
+         : declaredParentsWire(text, url.toString());
+   };
    const runtime = shared.runtime;
    const mm = runtime.loadModel(modelURL, { importBaseURL });
    const compiled = await mm.getModel();
@@ -1278,6 +1286,7 @@ async function compileMalloyModel(
       annotationFindings: [...modelAnnotationFindings(modelDef)],
       authorSql: authorSqlInventory(modelDef),
       physicalTableReads: physicalTableReads(modelDef),
+      declaredParents: parentsOf(modelURL),
    };
 }
 

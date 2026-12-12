@@ -65,6 +65,18 @@ describe("the kept walk over a table-backed base", () => {
       });
    }
 
+   it("walks the same ancestors without reading renames when asked for ids alone", () => {
+      const map = SourceMap.of(model as never);
+      for (const name of ["renamed_ext", "mid_ext"]) {
+         const full = keptAncestorChain(map, idOf(name), URL_);
+         const bare = keptAncestorChain(map, idOf(name), URL_, undefined, {
+            aliases: false,
+         });
+         expect(names(bare)).toEqual(names(full));
+         expect(bare.some((a) => a.aliases !== undefined)).toBe(false);
+      }
+   });
+
    it("confirms a rename only where the text declares it bare, naming the next", () => {
       const map = SourceMap.of({ contents: model.contents } as never);
       const chain = keptAncestorChain(map, idOf("renamed_ext"), URL_);

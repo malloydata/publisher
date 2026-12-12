@@ -174,7 +174,7 @@ import {
    sourceRootOf,
    type SourceRoot,
 } from "../governance/ir/source_root";
-import { identifier, noteSource } from "../malloy_text";
+import { identifier, isBlockNote, noteSource } from "../malloy_text";
 import {
    readSnapshotTag,
    SNAPSHOT_AUTHOR,
@@ -211,7 +211,11 @@ import {
    runTargetSourceOf,
 } from "../governance/ir/prepared_query";
 import { modelDefOf } from "../governance/ir/compiled_model";
-import { readQueryFieldReads } from "../classification";
+import {
+   copiedColumnNotes,
+   readCompiledSourceClassifications,
+   readQueryFieldReads,
+} from "../classification";
 import {
    EXTRACT_DECLARATIONS_HEADER,
    boundExtractFiles,
@@ -222,6 +226,7 @@ import {
    formatExtractFindings,
    unboundExtractMessage,
    rerootMarker,
+   generatedExport,
    scanExtracts,
    type ExtractDeclaration,
    type ExtractFinding,
@@ -230,6 +235,7 @@ import {
 } from "./extract_scan";
 import {
    attachesToOf,
+   isOnRoute,
    publisherRouteOf,
    PUBLISHER_ROUTES,
 } from "../annotation_reader";
@@ -5140,13 +5146,16 @@ export class ExtractBinder {
       await this.assertModelRefinements(scan);
       // Each target's re-root, carrying what its output looks like live.
       const carried = new Map<TextEdit, TextEdit>();
+      const findings: ExtractFinding[] = [];
       for (const d of scan.declarations) {
          if (!d.reroot) continue;
          const text = scan.texts?.get(d.modelPath);
          if (text === undefined) continue;
-         const reroot = await this.copyReroot(d, scan, text);
+         const reroot = await this.copyReroot(d, scan, text, findings);
          if (reroot !== undefined) carried.set(d.reroot, reroot);
       }
+      // A copy whose classes have no room fails closed, never unclassified.
+      if (findings.length > 0) throw new ExtractDeclarationError(findings);
       const out: { modelPath: string; source: string }[] = [];
       const paths = new Set([
          ...(scan.rewrites?.keys() ?? []),
@@ -5486,14 +5495,17 @@ export class ExtractBinder {
     * so no later line moves, dropping the notes when they need more. A view
     * target's generated query is added past the file's end, where its notes
     * move no line, unless the file calls it, when it stays after its
-    * source's statement, on one line, without them. Undefined, and the
-    * plain re-root stands, when `d`'s query does not compile here: its
-    * readers' compile reports why.
+    * source's statement, on one line, without them. When the notes it drops
+    * carry a class, `extract-notes-no-room` is added to `findings` instead,
+    * since a copy read without its classes would be unclassified. Undefined,
+    * and the plain re-root stands, when `d`'s query does not compile here:
+    * its readers' compile reports why.
     */
    private async copyReroot(
       d: ExtractDeclaration,
       scan: ExtractScan,
       fileText: string,
+      findings: ExtractFinding[],
    ): Promise<TextEdit | undefined> {
       if (!d.reroot) return undefined;
       let compiled: CompiledExtractQuery;
@@ -5519,26 +5531,52 @@ export class ExtractBinder {
       const table = `${d.connection}.table('${d.target}')`;
       const marker = d.targetKind === "source" ? "" : `; ${rerootMarker(d)}`;
       const orderBy = d.targetKind === "query" ? orderByOf(compiled) : "";
+      const classified = outputs.some((o) =>
+         o.notes.some((n) => isOnRoute(n, "classification")),
+      );
+      const noRoom = (why: string) =>
+         findings.push({
+            code: "extract-notes-no-room",
+            modelPath: d.modelPath,
+            line: d.at.line,
+            message: `${targetLabel(d)}'s copy cannot carry its outputs' classes: ${why}`,
+            into: intoOf(d),
+         });
       if (d.targetKind === "view") {
          const name = identifier(d.generatedQuery!);
          const called = (scan.rewrites?.get(d.modelPath) ?? []).some(
             (e) => e !== d.reroot && e.text === name,
          );
          if (called) {
+            const stage = copyStage(table, outputs, marker, orderBy, 0);
+            if (!stage.fits && classified) {
+               noRoom(
+                  `its file calls it at the head of a definition (one that starts ${d.sourceName} -> ${d.viewName}), where the copy has one line and each note needs a line of its own. Make that call from a file that imports ${d.modelPath} whole.`,
+               );
+            }
             return {
                ...d.reroot,
-               text: ` query: ${name} is ${copyStage(table, outputs, marker, orderBy, 0)}`,
+               // malloy-text: copyStage builds the copy's stage from quoted names and Malloy-source notes
+               text: ` query: ${name} is ${stage.text}${generatedExport(d.generatedQuery!, !!d.exportList)}`,
             };
          }
          const at = fileText.length;
+         const appended = copyStage(table, outputs, marker, orderBy, Infinity);
          return {
             start: at,
             end: at,
-            text: `${fileText.endsWith("\n") || at === 0 ? "" : "\n"}query: ${name} is ${copyStage(table, outputs, marker, orderBy, Infinity)}\n`,
+            // malloy-text: copyStage builds the copy's stage from quoted names and Malloy-source notes
+            text: `${fileText.endsWith("\n") || at === 0 ? "" : "\n"}query: ${name} is ${appended.text}${generatedExport(d.generatedQuery!, !!d.exportList)}\n`,
          };
       }
       const breaks = newlines(fileText.slice(d.reroot.start, d.reroot.end));
-      const text = copyStage(table, outputs, marker, orderBy, breaks);
+      const stage = copyStage(table, outputs, marker, orderBy, breaks);
+      if (!stage.fits && classified) {
+         noRoom(
+            `each note takes a line of its own, and its query is written on ${breaks + 1} ${breaks === 0 ? "line" : "lines"} where its notes need ${stage.needs + 1}. Spread the query over at least ${stage.needs + 1} lines.`,
+         );
+      }
+      const text = stage.text;
       return { ...d.reroot, text: text + "\n".repeat(breaks - newlines(text)) };
    }
 
@@ -5547,8 +5585,9 @@ export class ExtractBinder {
     * file the scan read (its notes kept, never re-rooted): `run: q`,
     * `run: s -> v`, or `run: s -> { select: * }`, whose outputs carry `s`'s
     * fields' notes. Its notes are those a copy's output may carry
-    * ({@link carriedNote}), each as Malloy source ({@link noteSource}); its drill
-    * metadata is Malloy's ({@link liveCallOf}).
+    * ({@link carriedNote}), with exactly one `#(classification)`, the one
+    * its lineage gives it ({@link copiedColumnNotes}), each as Malloy source
+    * ({@link noteSource}); its drill metadata is Malloy's ({@link liveCallOf}).
     * Undefined when it does not compile here.
     */
    private async outputsAsWritten(
@@ -5582,22 +5621,31 @@ export class ExtractBinder {
          connections: { lookupConnection: (name) => this.base(name) },
       });
       try {
-         const prepared = await runtime
+         const materializer = runtime
             .loadModel(pathToFileURL(nodePath.join(root, d.modelPath)))
-            .loadQuery(run)
-            .getPreparedResult();
+            .loadQuery(run);
+         const prepared = await materializer.getPreparedResult();
          const fields = (
             prepared.resultExplore.structDef as { fields: readonly FieldDef[] }
          ).fields;
+         // Each output's classes by lineage, as live classifies it: an
+         // aggregate's are those of what it reads.
+         const view = await readPreparedQuery(materializer);
+         const lineage = readCompiledSourceClassifications(
+            { fields, query: view.query },
+            view.modelDef,
+         );
          const call = liveCallOf(prepared);
          return {
             notes: new Map(
                fields.map((f) => [
                   f.name,
-                  new Annotations(f.annotations)
-                     .texts()
-                     .filter(carriedNote)
-                     .map(noteSource),
+                  copiedColumnNotes(
+                     new Annotations(f.annotations).texts().filter(carriedNote),
+                     f.annotations,
+                     lineage.get(f.name),
+                     { carryCopiedClasses: true },
+                  ).map(noteSource),
                ]),
             ),
             ...(call ? { call } : {}),
@@ -5671,9 +5719,12 @@ function orderByOf(compiled: CompiledExtractQuery): string {
 /**
  * The stage a re-root reads its copy through: `table -> { select: … }`,
  * each output in order, re-truncated to its timeframe, after its notes. A
- * note runs to the end of its line, so each takes one, and an output with
- * none shares the line before it. With more line breaks than `breaks`, the
- * notes are dropped.
+ * note runs to the end of its line, so each takes one line break, but it may
+ * start mid-line: an output's first note follows the text before it on the
+ * same line, unless it is a block note (`#|`), whose lines stand alone. An
+ * output with none shares the line before it. With more line breaks than
+ * `breaks`, the notes are dropped, and `fits` is false; `needs` is how many
+ * it has.
  */
 function copyStage(
    table: string,
@@ -5681,21 +5732,24 @@ function copyStage(
    marker: string,
    orderBy: string,
    breaks: number,
-): string {
+): { text: string; fits: boolean; needs: number } {
    const stage = (withNotes: boolean) => {
       // malloy-text: each output by quoted name, re-truncated to its own timeframe
       const fields = outputs.map((o) => {
          const name = identifier(o.name);
          const field = o.timeframe ? `${name} is ${name}.${o.timeframe}` : name;
-         return withNotes && o.notes.length > 0
-            ? `\n${o.notes.join("\n")}\n${field}`
-            : ` ${field}`;
+         if (!withNotes || o.notes.length === 0) return ` ${field}`;
+         const lead = isBlockNote(o.notes[0]) ? "\n" : " ";
+         return `${lead}${o.notes.join("\n")}\n${field}`;
       });
       // malloy-text: the copy's table, its outputs, their ordering, and the re-root's marker
       return `${table} -> { select:${fields.join(",")}${orderBy}${marker} }`;
    };
    const full = stage(true);
-   return newlines(full) <= breaks ? full : stage(false);
+   const needs = newlines(full);
+   return needs <= breaks
+      ? { text: full, fits: true, needs }
+      : { text: stage(false), fits: false, needs };
 }
 
 /**

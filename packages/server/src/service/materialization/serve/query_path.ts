@@ -340,6 +340,7 @@ export function buildQueryPath(input: QueryPathInput): ApiQueryPath {
          } else if (
             storageDecision !== undefined &&
             (storageDecision.code === "served_copy_column_left_out" ||
+               storageDecision.code === "served_copy_access_unproven" ||
                declineOfCode(storageDecision.code)?.code === "served_copy") &&
             storageDecision.outcome !== "used" &&
             t.tableId !== undefined &&
@@ -348,7 +349,8 @@ export function buildQueryPath(input: QueryPathInput): ApiQueryPath {
             // The served copy read this table and declined the query for it
             // (a stored column its type leaves out, or a read admission
             // declined: a scope, a filter or the result the table does not
-            // compare as its source does): that is why it was not read.
+            // compare as its source does), or answered from it and governance
+            // could not prove that answer: that is why it was not read.
             skip(
                t,
                skipReasonOf(storageDecision),
@@ -382,9 +384,14 @@ export function buildQueryPath(input: QueryPathInput): ApiQueryPath {
 
    const warnings = applyServeVerdicts(considered, skipped, input);
    // A gate's skip never names what the gate reads, and a grain dimension may
-   // be one: the grain is left off it, whichever decided the skip.
+   // be one: the grain is left off it, whichever decided the skip. So is an
+   // access check's that could not prove the stored answer.
    for (const c of considered) {
-      if (c.reason === "ROW_LEVEL_GATE" || c.code === "row_level_gate") {
+      if (
+         c.reason === "ROW_LEVEL_GATE" ||
+         c.reason === "ACCESS_UNPROVEN" ||
+         c.code === "row_level_gate"
+      ) {
          delete c.grain;
       }
    }
@@ -625,6 +632,15 @@ function storageTableDecisions(
                markUsed(t);
                storageAnswered = true;
             }
+         } else if (
+            storageDecision.code === "served_copy_access_unproven" &&
+            storageDecision.tableIds !== undefined &&
+            (t.tableId === undefined ||
+               !storageDecision.tableIds.includes(t.tableId))
+         ) {
+            // Governance refused an answer the served copy read from other
+            // tables: this one was not read, and is not why.
+            continue;
          } else {
             // A table only the served copy reads skipped for the served
             // copy's reason, whichever candidate the tier reported.
@@ -782,6 +798,14 @@ function databaseRollupDecisions(
                   undefined,
                   declinedOf(own),
                );
+            } else if (
+               rollupDecision.code === "rollup_access_unproven" &&
+               rollupDecision.members !== undefined
+            ) {
+               // Governance refused the one rollup that answered (its own
+               // member decline, above); another was never tried, so it
+               // is not named, as when that rollup's answer is used.
+               continue;
             } else {
                skip(
                   t,
