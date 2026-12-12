@@ -129,6 +129,7 @@ from boxes import score_rules  # noqa: E402
 from boxes.score_rules import NOT_CHECKABLE, NOT_SCORED, SEARCH_SPLIT as SPLIT  # noqa: E402
 from ledger import HELD_OUT_SPLITS  # noqa: E402
 import costmodel  # noqa: E402
+import rules  # noqa: E402
 
 SAFE = re.compile(r"^[a-z_][a-z0-9_]{0,62}(\.[a-z_][a-z0-9_]{0,62})?$")
 SAFE_TARGET = re.compile(r"^[A-Za-z0-9_.-]{1,128}$")
@@ -155,10 +156,11 @@ KIT = next((d / "malloy-html-data-apps" / "assets" / "data-app" / "kit"
 # - the search check and the simulation are quick instruments;
 # - a box.py answer run reads a run the workflow may have recorded already,
 #   so counting it too would count the run twice;
-# - the boxes' replay keeps its times in `verdict`, not in `timing`, so a
-#   latency page would show it as a run with no numbers.
+# - a box.py replay is a Measurement the workflow did not name, so no
+#   latency page reads its queries (the timing view reads the replays R
+#   named).
 # An empty instrument is a row R wrote before its measurements were values.
-FULL_INSTRUMENTS = {"quality": ("", "answer"), "latency": ("",)}
+FULL_INSTRUMENTS = {"quality": ("", "answer"), "latency": ("", "replay")}
 FULL_INSTRUMENT_SQL = "(coalesce(m.measurement_id, '') <> m.run_id and (" + " or ".join(
     f"(m.kind = '{k}' and coalesce(m.instrument, '') in ({', '.join(repr(i) for i in v)}))"
     for k, v in FULL_INSTRUMENTS.items()) + "))"
@@ -773,6 +775,86 @@ RETRIEVAL_NEED_FROM_VALUES = """select s.named_run || '|' || n.qid || '|0|' || n
     from ({workflow_scorecards}) s
     join ({search_need}) n on n.scorecard_id = s.scorecard_id
     join ({measurement_stored}) m on m.run_id = s.named_run"""
+
+# A latency replay's queries, read from its values: each item of the
+# Measurement the workflow named (R's, whose run_id is the run's name), its
+# replay row whole in event_json. One row per query, in the columns the
+# timing table had, so every latency view reads them unchanged. Where it ran
+# (`ran_on`) and each call's id and round trip were read by Measure
+# (boxes/measure_replay.measure_run). An error reads on one line, as it did.
+TIMING_COLUMNS = (
+    ("run_id", "varchar"), ("workflow_run_id", "varchar"), ("target", "varchar"), ("query_id", "varchar"),
+    ("source_name", "varchar"), ("median_ms", "double"), ("max_ms", "double"), ("served_from", "varchar"),
+    ("bytes", "bigint"), ("rows_sha", "varchar"), ("stable", "boolean"), ("error", "varchar"),
+    ("min_ms", "double"), ("query_text", "varchar"), ("times_run", "double"), ("table_id", "varchar"),
+    ("engine", "varchar"), ("tags", "varchar"), ("served_tier", "varchar"), ("served_mode", "varchar"),
+    ("measured_on", "varchar"), ("served_by_stable", "boolean"), ("as_of_form", "varchar"),
+    ("skipped", "varchar"), ("data_as_of", "varchar"), ("error_reason", "varchar"))
+_R = "i.event_json"
+
+
+def _list(doc: str, path: str) -> str:
+    return f"nullif(array_to_string(json_extract_string({doc}, '$.{path}[*]'), ','), '')"
+
+
+def _one_line(x: str) -> str:
+    return f"nullif(trim(regexp_replace({x}, '\\s+', ' ', 'g')), '')"
+
+
+TIMING_FACTS = {
+    "source_name": _j(_R, "source"), "median_ms": _j(_R, "median_ms"), "max_ms": _j(_R, "max_ms"),
+    "min_ms": _j(_R, "min_ms"),
+    # The retired name for an extract read as `extract`, with no lambda (DuckDB 1.5 warns the arrow goes).
+    "served_from": (f"nullif(trim(replace(regexp_replace(',' || array_to_string(json_extract_string({_R}, "
+                    f"'$.served_from[*]'), ',,') || ',', ',{rules.RETIRED_EXTRACT},', ',{rules.EXTRACT},', 'g'), "
+                    f"',,', ','), ','), '')"),
+    "bytes": _j(_R, "query_cost_bytes"), "rows_sha": _j(_R, "rows_sha"),
+    "stable": f"not coalesce(try_cast({_j(_R, 'unstable_rows')} as boolean), false)",
+    "error": _one_line(f"json_extract_string({_R}, '$.error')"),
+    # The replay row keeps the text under a key a managed database refuses to
+    # see written in raw SQL (SchemaTest), so the path is spelled from parts.
+    "query_text": f"nullif(trim(json_extract_string({_R}, '$.' || chr(113) || 'uery')), '')",
+    "times_run": _j(_R, "count"),
+    "table_id": _j(_R, "served_by.tableId"), "engine": _j(_R, "ran_on"),
+    "tags": (f"coalesce({_list(_R, 'tags')}, nullif(array_to_string(list_sort(json_keys({_R}, '$.surfaces')), ','), ''), "
+             f"{_j(_R, 'surface')})"),
+    "served_tier": _j(_R, "served_by.tier"), "served_mode": _j(_R, "served_by.mode"),
+    "measured_on": _j(_R, "served_by.measuredOn"), "served_by_stable": _j(_R, "served_by_stable"),
+    "as_of_form": _j(_R, "as_of_form"),
+    "skipped": (f"case when json_array_length(json_extract({_R}, '$.skipped')) > 0 "
+                f"then json_extract({_R}, '$.skipped')::varchar end"),
+    "data_as_of": _j(_R, "served_by.dataAsOf"), "error_reason": _j(_R, "error_reason")}
+# The measurements a timing row is read from: the replays the workflow named.
+REPLAY_ITEMS = """select i.*, m.workflow_run_id as m_workflow_run_id, m.target as m_target
+    from ({measurement_item}) i join ({measurement_stored}) m on m.run_id = i.run_id
+    where m.instrument = 'replay' and coalesce(m.measurement_id, '') <> m.run_id"""
+
+
+def timing_from_values() -> str:
+    own = {"run_id": "i.run_id", "workflow_run_id": "i.m_workflow_run_id", "target": "i.m_target",
+           "query_id": "i.qid"}
+    exprs = ["i.run_id || '|' || i.qid as \"key\""] + [
+        f'try_cast({own.get(c, TIMING_FACTS.get(c))} as {t}) as "{c}"' for c, t in TIMING_COLUMNS]
+    return "select " + ",\n      ".join(exprs) + "\n    from ({replay_items}) i"
+
+
+# Each call a replay sent for a query, in order (`seq` from 0), from the
+# query's call log in its Measurement item.
+TIMING_CALL_FROM_VALUES = """select run_id || '|' || query_id || '|' || seq as "key", *
+    from (select i.run_id, i.m_workflow_run_id as workflow_run_id, i.m_target as target, i.qid as query_id,
+        c.seq::integer as seq, json_extract_string(c.c, '$.role') as role,
+        try_cast(json_extract_string(c.c, '$.start') as timestamp) as started_at,
+        try_cast(json_extract_string(c.c, '$.end') as timestamp) as ended_at,
+        try_cast(json_extract_string(c.c, '$.ms') as double) as ms,
+        try_cast(json_extract_string(c.c, '$.round_trip_ms') as double) as round_trip_ms,
+        nullif(json_extract_string(c.c, '$.correlation_id'), '') as correlation_id,
+        try_cast(json_extract_string(c.c, '$.bytes') as bigint) as bytes,
+        coalesce(nullif(trim(json_extract_string(c.c, '$.error_text')), ''),
+                 case when json_extract_string(c.c, '$.error') = 'true' then 'the call failed' end) as error,
+        nullif(json_extract_string(c.c, '$.table_id'), '') as table_id,
+        nullif(json_extract_string(c.c, '$.tier'), '') as tier
+      from ({replay_items}) i, (select unnest(json_extract(i.event_json, '$.call_log[*]')) as c,
+                                       generate_subscripts(json_extract(i.event_json, '$.call_log[*]'), 1) - 1 as seq) c)"""
 
 # The measurements every number reads: none that was voided.
 MEASUREMENT_COUNTED = """select * from ({measurement_totals}) where not voided"""
@@ -3581,6 +3663,9 @@ def sources(batches: dict[str, list[str]], target: str | None = None) -> dict[st
     part("answer_stored", answer_from_values(), "workflow_scorecards verdict measurement_stored measurement_item")
     part("retrieval_need", RETRIEVAL_NEED_FROM_VALUES, "workflow_scorecards search_need measurement_stored")
     part("answer", ANSWER_WITH_OVERRIDE, "answer_stored answer_override")
+    part("replay_items", REPLAY_ITEMS, "measurement_item measurement_stored")
+    part("timing", timing_from_values(), "replay_items")
+    part("timing_call", TIMING_CALL_FROM_VALUES, "replay_items")
     part("candidate", CANDIDATE_WITH_TARGETS, "candidate_stored candidate_target workflow candidate_run")
     part("steps", STEPS, "step")
     part("kind_status", KIND_STATUS, "steps")

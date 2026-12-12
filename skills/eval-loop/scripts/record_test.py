@@ -30,7 +30,8 @@ sys.path.insert(0, str(HERE))
 import accept as accept_py  # noqa: E402
 import history_model  # noqa: E402
 import record  # noqa: E402
-from history_model_test import write_answers  # noqa: E402
+import history_model_test  # noqa: E402
+from history_model_test import write_answers, write_timings  # noqa: E402
 
 # R end and R decide audit this Claude Code session's transcript for reads of
 # a golden; a test run inside one must not read the developer's own session.
@@ -154,7 +155,7 @@ class FakeEval:
                                                                        "baseVersion": "0.2.4"}}))
             (d / "results.jsonl").write_text("".join(json.dumps(
                 {"qid": f"w{i}", "source": "s", "median_ms": 100.0 * (i + 1), "max_ms": 120.0,
-                 "min_ms": 90.0, "query": "run: s -> v", "count": 4,
+                 "min_ms": 90.0, "query": "run: s -> v", "count": 4, "rows_sha": f"r{i}", "served_from": ["none"],
                  # the warehouse reports the bytes it read for some rows, and none for others
                  "query_cost_bytes": 5000 * (i + 1) if i < 2 else None,
                  **self.replay_extra.get(i, {})}) + "\n"
@@ -323,6 +324,17 @@ class Base(unittest.TestCase):
             with f.open() as h:
                 out += list(csv.DictReader(h))
         return out
+
+    def view(self, part: str) -> list[dict]:
+        """A part of the history model over what R stored (a replay's
+        `timing` or `timing_call`, read from its Measurement), every value as
+        DuckDB writes it in CSV: null is empty."""
+        parts = {t: [f"read_csv('{f}', all_varchar = true)" for f in sorted(self.out.glob(f"{record.PREFIX}{t}__*.csv"))]
+                 for t in record.SCHEMA}
+        body = history_model.sources(parts, TARGET)[part]
+        r = subprocess.run(["duckdb", "-csv", "-nullvalue", "", "-c", f"select * from ({body}) x"], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr[:500])
+        return list(csv.DictReader(io.StringIO(r.stdout)))
 
     def tables(self):
         return sorted(f.stem for f in self.out.glob("opt_*.csv"))
@@ -1563,8 +1575,8 @@ class QueryPairsTest(unittest.TestCase):
             record.write(out, "candidate_run", "c1", [
                 {**t, "candidate_id": "c1", "run_id": "l-1-2", "role": "confirm"},
                 {**t, "candidate_id": "c1", "run_id": "l-1-2b", "role": "beside_confirm", "paired_with": "l-1-2"}])
-            record.write(out, "timing", "l-1-2b", [timed("l-1-2b", "q1", 900, "a"), timed("l-1-2b", "q2", 500, "b")])
-            record.write(out, "timing", "l-1-2", [
+            write_timings(out, "timing", [timed("l-1-2b", "q1", 900, "a"), timed("l-1-2b", "q2", 500, "b")])
+            write_timings(out, "timing", [
                 timed("l-1-2", "q1", 300, "a2"),
                 # The package was not loaded: no time, no rows.
                 {**t, "run_id": "l-1-2", "query_id": "q2", "error": "HTTP 500: Package is not loaded on any workers"}])
@@ -1595,10 +1607,10 @@ class QueryPairsTest(unittest.TestCase):
             record.write(out, "candidate_run", "c1", [
                 {**t, "candidate_id": "c1", "run_id": "l-1-2", "role": "confirm"},
                 {**t, "candidate_id": "c1", "run_id": "l-1-2b", "role": "beside_confirm", "paired_with": "l-1-2"}])
-            record.write(out, "timing", "l-1-2b", [timed("l-1-2b", "q1", 1000, 900, 1300),
+            write_timings(out, "timing", [timed("l-1-2b", "q1", 1000, 900, 1300),
                                                     timed("l-1-2b", "q2", 100, 100, 101),
                                                     timed("l-1-2b", "q3", 1000, 990, 1010)])
-            record.write(out, "timing", "l-1-2", [timed("l-1-2", "q1", 1400, 1000, 1500),
+            write_timings(out, "timing", [timed("l-1-2", "q1", 1400, 1000, 1500),
                                                    timed("l-1-2", "q2", 105, 105, 106),
                                                    timed("l-1-2", "q3", 1250, 1240, 1260)])
         parts = {tb: [f"read_csv('{f}', all_varchar = true)" for f in sorted(out.glob(f"{record.PREFIX}{tb}__*.csv"))]
@@ -1612,8 +1624,9 @@ class QueryPairsTest(unittest.TestCase):
             return r.stdout.split()
         self.assertEqual(moves(), ["slower", "within", "slower"])
         with contextlib.redirect_stdout(io.StringIO()):
-            record.write(out, "measurement", "l-1-2", [{**t, "run_id": "l-1-2", "kind": "latency", "status": "complete",
-                                                        "latency_band": 0.3, "min_delta_ms": 10}])
+            history_model_test.write(out, "measurement", [{**t, "run_id": "l-1-2", "kind": "latency",
+                                                           "status": "complete", "latency_band": 0.3,
+                                                           "min_delta_ms": 10}])
         parts["measurement"] = [f"read_csv('{f}', all_varchar = true)"
                                 for f in sorted(out.glob(f"{record.PREFIX}measurement__*.csv"))]
         self.assertEqual(moves(), ["slower", "within", "within"])
@@ -1954,7 +1967,7 @@ class LatencyTest(Base):
         wl.write_text("{}\n")
         self.R("begin", "--task", "measure-latency", "--target", TARGET, "--origin", "hosted")
         self.assertEqual(self.R("measure", "--workload", str(wl))[0], 0)
-        self.assertEqual(len(self.rows("opt_timing__")), 3)
+        self.assertEqual(len(self.view("timing")), 3)
 
     def test_a_replay_with_no_workload_says_how_to_make_one(self):
         # Live: R measure printed "no workload file" with no Fix line.
@@ -1983,7 +1996,7 @@ class LatencyTest(Base):
             1: {"served_from": ["none"], "served_by": {"kind": "live"}}}
         self.R("begin", "--task", "measure-latency", "--target", TARGET)
         self.assertEqual(self.R("measure")[0], 0)
-        rows = {r["query_id"]: r for r in self.rows("opt_timing__")}
+        rows = {r["query_id"]: r for r in self.view("timing")}
         self.assertEqual({k: rows["w0"][k] for k in ("served_from", "table_id", "engine", "tags")},
                          {"served_from": "extract", "table_id": "t-s-1", "engine": record.rules.LAKE,
                           "tags": "dashboard,daily"})
@@ -2016,7 +2029,7 @@ class LatencyTest(Base):
             1: {"tags": [], "surfaces": {"dashboard": 40, "adhoc": 2}}}
         self.R("begin", "--task", "measure-latency", "--target", TARGET)
         self.assertEqual(self.R("measure")[0], 0)
-        rows = {r["query_id"]: r for r in self.rows("opt_timing__")}
+        rows = {r["query_id"]: r for r in self.view("timing")}
         self.assertEqual((rows["w0"]["tags"], rows["w1"]["tags"]), ("daily", "adhoc,dashboard"))
 
     def test_the_app_counts_a_database_or_extract_answer_as_stored(self):
@@ -2047,7 +2060,7 @@ class LatencyTest(Base):
                 "median_ms": None}}
         self.R("begin", "--task", "measure-latency", "--target", TARGET)
         self.assertEqual(self.R("measure")[0], 0)
-        rows = {r["query_id"]: r for r in self.rows("opt_timing__")}
+        rows = {r["query_id"]: r for r in self.view("timing")}
         self.assertEqual((rows["w0"]["data_as_of"], rows["w0"]["error_reason"]),
                          ("2026-12-08T21:14:52.748Z", ""))
         self.assertEqual((rows["w1"]["error_reason"], rows["w1"]["median_ms"], rows["w1"]["data_as_of"]),
@@ -2072,7 +2085,7 @@ class LatencyTest(Base):
                 "correlation_ids": ["c-old-1"], "warmup_correlation_id": "c-old-w"}}
         self.R("begin", "--task", "measure-latency", "--target", TARGET)
         self.assertEqual(self.R("measure")[0], 0)
-        timing = {r["query_id"]: r for r in self.rows("opt_timing__")}
+        timing = {r["query_id"]: r for r in self.view("timing")}
         self.assertEqual({k: timing["w0"][k] for k in ("served_tier", "served_mode", "measured_on",
                                                        "served_by_stable", "as_of_form")},
                          {"served_tier": "storage", "served_mode": "published", "measured_on": "table",
@@ -2081,31 +2094,32 @@ class LatencyTest(Base):
         self.assertEqual(timing["w2"]["skipped"], "")
 
         def calls():
-            return {(r["query_id"], r["seq"]): r for r in record.read_rows(self.out, "timing_call")}
+            return {(r["query_id"], r["seq"]): r for r in self.view("timing_call")}
         got = calls()
         self.assertEqual(len(got), 4)
         w, e = got[("w0", "0")], got[("w0", "1")]
         self.assertEqual((w["role"], w["ms"], w["round_trip_ms"], w["correlation_id"], w["tier"], w["error"]),
-                         ("warmup", "400", "480", "c-w", "storage", ""))
+                         ("warmup", "400.0", "480.0", "c-w", "storage", ""))
         self.assertEqual((e["role"], e["error"], e["ms"]), ("timed", "HTTP 500: boom", ""))
         # Older: no server time, the round trip from start and end, the ids in call order.
         ow, ot = got[("w1", "0")], got[("w1", "1")]
         self.assertEqual((ow["ms"], ow["round_trip_ms"], ow["correlation_id"]), ("", "500.0", "c-old-w"))
         self.assertEqual((ot["round_trip_ms"], ot["correlation_id"]), ("250.0", "c-old-1"))
 
-        # Backfill: a replay stored before these columns is stored again from its folder, in its own
+        # Backfill: a replay stored before these fields is stored again from its folder, in its own
         # workflow run; one whose folder is gone is named and left alone.
         rid = timing["w0"]["run_id"]
-        for f in self.out.glob("opt_timing*"):
+        for f in [*self.out.glob("opt_measurement__*"), *self.out.glob("opt_measurement_item__*")]:
             f.unlink()
-        record.write(self.out, "timing", rid, [{"workflow_run_id": "w-old", "target": TARGET, "run_id": rid,
-                                                "query_id": "w0", "median_ms": 1}])
-        record.write(self.out, "timing", "l-gone", [{"workflow_run_id": "w-old", "target": TARGET,
-                                                     "run_id": "l-gone", "query_id": "w0"}])
+        old = {"target": TARGET, "workflow_run_id": "w-old", "kind": "latency", "instrument": "replay"}
+        record.write(self.out, "measurement", "old", [{**old, "run_id": rid, "measurement_id": "ms-old"},
+                                                      {**old, "run_id": "l-gone", "measurement_id": "ms-gone"}])
+        record.write(self.out, "measurement_item", rid, [{"target": TARGET, "run_id": rid, "qid": "w0",
+                                                          "event_json": json.dumps({"median_ms": 1})}])
         self.assertEqual(self.R("backfill", "--target", TARGET, "--rows", str(self.out),
                                 "--runs", str(self.work / "runs"))[0], 0)
         self.assertIn("not here, left as they were: l-gone", self.err)
-        again = {r["query_id"]: r for r in record.read_rows(self.out, "timing", run_id=rid)}
+        again = {r["query_id"]: r for r in self.view("timing") if r["run_id"] == rid}
         self.assertEqual((again["w0"]["workflow_run_id"], again["w0"]["served_tier"], again["w0"]["median_ms"]),
                          ("w-old", "storage", "100.0"))
         self.assertEqual(len(calls()), 4)
@@ -2199,12 +2213,6 @@ class LatencyTest(Base):
                           c["chosen"], c["simulation_id"]),
                          ("orders", "forecast", "62.0", "250.0", "true", "true", "sim-d"))
         self.assertEqual((b["meets"], b["target_missed_because"], b["report_load_ms"]), ("false", "domain orders: slow", ""))
-
-    def test_served_from_is_a_set_and_never_writes_the_retired_name(self):
-        self.assertEqual(record.served('["none", "database", "none"]'), "none,database")
-        self.assertEqual(record.served(["storage", "none", "extract"]), "extract,none")
-        self.assertEqual(record.served("database,none"), "database,none")
-        self.assertEqual(record.served(None), "")
 
     def test_dry_walk_to_predict_and_pr(self):
         self.R("begin", "--task", "improve-latency", "--target", TARGET, "--origin", "hosted")
@@ -3979,9 +3987,9 @@ class NamesTest(unittest.TestCase):
             names.append(record.table_name("step", record.step_batch(wf, seq, "ended")))
             names.append(record.table_name("step", record.step_batch(wf, seq, "voided")))
         for lab in labels:
-            for t in ("timing", "timing_call", "issue", "build", "source_size"):
+            for t in ("measurement_item", "issue", "build", "source_size"):
                 names.append(record.table_name(t, lab))
-            names += [record.table_name(t, f"{lab}_bf99") for t in ("timing", "timing_call")]
+            names += [record.table_name(t, f"{lab}_bf99") for t in ("measurement",)]
             names += [record.table_name(t, b) for t in ("tool_call", "search_target", "search_hit", "message", "host_build", "host_build_unit")
                       for b in (lab, f"{lab}_bf99")]
             names.append(record.table_name("issue", f"{lab}_d"))
@@ -4029,6 +4037,7 @@ def two_target_rows(d: pathlib.Path) -> None:
         later = f"{day}T09:30:00+00:00"
         base = {"workflow_run_id": wf, "target": target}
         w = lambda table, batch, rows: (write_answers(d, rows) if table == "answer"  # noqa: E731
+                                        else write_timings(d, table, rows) if table == "timing"
                                         else record.write(d, table, f"{wf}_{batch}", rows))
         w("workflow", "w", [{**base, "origin": "hosted", "started_at": at}])
         w("step", "s", [{**base, "seq": 1, "task": "improve-quality", "kind": "improve_quality", "event": "started",
@@ -4419,7 +4428,7 @@ class LatencyEffectTest(unittest.TestCase):
                     "run_id": rid, "workflow_run_id": wf, "target": "t", "seq": 1, "kind": "latency",
                     "role": role, "candidate_id": cid if role == "confirm" else "", "status": status,
                     "started_at": f"2026-12-04T{at}:00+00:00"}])
-                record.write(d, "timing", rid, [{
+                write_timings(d, "timing", [{
                     "run_id": rid, "workflow_run_id": wf, "target": "t", "query_id": f"w{i}",
                     "median_ms": ms, "served_from": served, "error": "" if ms else "HTTP 500"} for i in range(3)])
                 if rid in ("l-old",) or role == "confirm":
@@ -4467,7 +4476,7 @@ class RunLatencyTest(unittest.TestCase):
                 record.write(d, "measurement", rid, [{"run_id": rid, "workflow_run_id": wf, "target": "t", "seq": 1,
                                                       "kind": "latency", "status": status, "host": host,
                                                       "started_at": f"2026-12-04T{at}:00+00:00"}])
-                record.write(d, "timing", rid, [{"run_id": rid, "workflow_run_id": wf, "target": "t", "query_id": f"w{i}",
+                write_timings(d, "timing", [{"run_id": rid, "workflow_run_id": wf, "target": "t", "query_id": f"w{i}",
                                                  "median_ms": 900 + i, "error": "HTTP 500" if i < errs else ""}
                                                 for i in range(20)])
         parts = {t: [f"read_csv('{f}', all_varchar = true)" for f in sorted(d.glob(f"{record.PREFIX}{t}__*.csv"))]
@@ -5213,9 +5222,9 @@ class StoredTextTest(Base):
     def test_a_replay_stores_each_querys_band_and_text(self):
         self.R("begin", "--task", "measure-latency", "--target", TARGET)
         self.R("measure")
-        t = self.rows("opt_timing__")[0]
+        t = sorted(self.view("timing"), key=lambda t: t["query_id"])[0]
         self.assertEqual((t["min_ms"], t["max_ms"], t["query_text"], t["times_run"]),
-                         ("90.0", "120.0", "run: s -> v", "4"))
+                         ("90.0", "120.0", "run: s -> v", "4.0"))
         self.assertEqual(self.rows("opt_step__")[1]["label"], "Replay")
 
     def test_a_replay_stores_the_bytes_each_row_read(self):
@@ -5224,7 +5233,7 @@ class StoredTextTest(Base):
         stays empty: the app says "not recorded", never zero."""
         self.R("begin", "--task", "measure-latency", "--target", TARGET)
         self.R("measure")
-        rows = sorted(self.rows("opt_timing__"), key=lambda t: t["query_id"])
+        rows = sorted(self.view("timing"), key=lambda t: t["query_id"])
         self.assertEqual([t["bytes"] for t in rows], ["5000", "10000", ""])
         if not shutil.which("duckdb"):
             self.skipTest("no DuckDB CLI")
@@ -5319,8 +5328,7 @@ class SchemaTest(unittest.TestCase):
         have = {(t, c) for t, (_, cols) in record.SCHEMA.items() if t not in record.SET_TABLES
                 for c, _, _ in cols if c in text and (t, c) != ("log_sample", "label")}
         # A person's reason for an override is free text too (its name is a code elsewhere).
-        self.assertEqual(have | {("answer_override", "reason"), ("timing", "error"), ("build", "error"),
-                                ("timing", "skipped"), ("timing_call", "error"), ("tool_call", "arguments"),
+        self.assertEqual(have | {("answer_override", "reason"), ("build", "error"), ("tool_call", "arguments"),
                                 ("tool_call", "error"), ("search_target", "search_text"),
                                 ("host_build_unit", "message"), ("host_build", "error"),
                                 ("decision", "explanation"), ("candidate", "why"), ("workflow", "caveat"),
@@ -5328,10 +5336,10 @@ class SchemaTest(unittest.TestCase):
                                 ("step", "why"), ("measurement_void", "why")},
                          set(record.STORED_TEXT))
         # A judge's reason is stored whole: a long one is not cut at a few lines.
-        self.assertEqual(record.clip("timing", "query_text", "x" * 999), "x" * 999)
-        self.assertEqual(record.clip("timing", "query_text", "x" * 9999)[-len(record.CUT):], record.CUT)
-        self.assertEqual(len(record.clip("timing", "query_text", "x" * 9999)), 4000)
-        self.assertIsNone(record.clip("timing", "query_text", ""))
+        self.assertEqual(record.clip("tool_call", "error", "x" * 999), "x" * 999)
+        self.assertEqual(record.clip("tool_call", "error", "x" * 9999)[-len(record.CUT):], record.CUT)
+        self.assertEqual(len(record.clip("tool_call", "error", "x" * 9999)), 4000)
+        self.assertIsNone(record.clip("tool_call", "error", ""))
 
     def test_no_column_is_value_indexed(self):
         """No question or golden text goes to a value index."""
@@ -5472,10 +5480,6 @@ class SchemaTest(unittest.TestCase):
         self.assertIn(". /tmp/eval-env.sh", argv[2])
         self.assertIn("eval.py diagnose --set /tmp/set", argv[2])
         self.assertEqual(record.expand(["true"], pathlib.Path("/x")), ["true"])
-
-    def test_served_from_list_is_flattened(self):
-        self.assertEqual(record.served('["none", "fw_rollup"]'), "none,fw_rollup")
-        self.assertEqual(record.served(None), "")
 
 
 class HistoryAppTest(unittest.TestCase):

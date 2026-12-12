@@ -508,41 +508,6 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         ("set_sha", "varchar", V), ("at", "timestamp", V), ("judge_model", "varchar", V),
         ("repeat", "integer", V), ("sampled", "integer", V), ("sure", "integer", V),
         ("sure_changed", "integer", V), ("changed", "integer", V), ("unstable", "integer", V)]),
-    "timing": (("run_id", "query_id"), [
-        ("run_id", "varchar", V), ("workflow_run_id", "varchar", V), ("target", "varchar", V),
-        ("query_id", "varchar", V), ("source_name", "varchar", V), ("median_ms", "double", V),
-        ("max_ms", "double", V), ("served_from", "varchar", V), ("bytes", "bigint", V),
-        ("rows_sha", "varchar", V), ("stable", "boolean", V), ("error", "varchar", V),
-        # The fastest of the query's repeats: with max_ms, its noise band.
-        ("min_ms", "double", V),
-        # The replayed query, and how often the workload says it ran.
-        ("query_text", "varchar", V), ("times_run", "double", V),
-        # What answered the last timed call (its path report's tableId; null
-        # when live or unknown), where it ran (rules.ran_on), and the case's
-        # tags, comma-joined: a cache hit rate is set per tag.
-        ("table_id", "varchar", V), ("engine", "varchar", (rules.WAREHOUSE, rules.LAKE, "")),
-        ("tags", "varchar", V),
-        # The rest of the last timed call's path report: the answering
-        # table's tier and mode, where its time was measured (`table`, or
-        # `live` when the rows came from the warehouse), whether every timed
-        # call was answered the same way, the --as-of form the query ran in,
-        # and the tables the router passed over, with why (JSON).
-        ("served_tier", "varchar", V), ("served_mode", "varchar", V), ("measured_on", "varchar", V),
-        ("served_by_stable", "boolean", V), ("as_of_form", "varchar", V), ("skipped", "varchar", V),
-        # An extract's answer: how old its data is (the path report's
-        # dataAsOf, the oldest extract it read). A refused query: the
-        # EXTRACT_* reason it failed with, never a time.
-        ("data_as_of", "varchar", V), ("error_reason", "varchar", V)]),
-    # One call a replay sent for a query, in order (`seq` from 0): the
-    # warm-up, each timed call, and `other` (a cache-buster or an --as-of
-    # form that did not run). `ms` is the server's time, null for a replay
-    # that did not keep it; `round_trip_ms` the whole call.
-    "timing_call": (("run_id", "query_id", "seq"), [
-        ("run_id", "varchar", V), ("workflow_run_id", "varchar", V), ("target", "varchar", V),
-        ("query_id", "varchar", V), ("seq", "integer", V), ("role", "varchar", ("warmup", "timed", "other")),
-        ("started_at", "timestamp", V), ("ended_at", "timestamp", V), ("ms", "double", V),
-        ("round_trip_ms", "double", V), ("correlation_id", "varchar", V), ("bytes", "bigint", V),
-        ("error", "varchar", V), ("table_id", "varchar", V), ("tier", "varchar", V)]),
     # What each answer searched for and got back (search_rows.py has the
     # rules). One row per MCP call the answerer made, in order.
     "tool_call": (("run_id", "qid", "attempt", "seq"), [
@@ -1094,10 +1059,8 @@ from check_contamination import HISTORY_PACKAGE  # noqa: E402
 
 # The text columns of a run's rows, and the most characters each holds. A
 # longer value is cut, and ends with CUT.
-STORED_TEXT = {("timing", "query_text"): 4000,
-               ("candidate", "title"): 200, ("candidate", "summary"): 2000, ("step", "label"): 120,
-               ("answer_override", "reason"): 500, ("timing", "error"): 1000, ("build", "error"): 1000,
-               ("timing", "skipped"): 4000, ("timing_call", "error"): 4000,
+STORED_TEXT = {("candidate", "title"): 200, ("candidate", "summary"): 2000, ("step", "label"): 120,
+               ("answer_override", "reason"): 500, ("build", "error"): 1000,
                ("tool_call", "arguments"): 16000, ("tool_call", "error"): 4000,
                ("search_target", "search_text"): 1000, ("host_build_unit", "message"): 2000,
                ("host_build", "error"): 1000, ("decision", "explanation"): 2000, ("candidate", "why"): 2000,
@@ -3245,18 +3208,6 @@ def issue_key(target: str, issue: dict) -> str:
                                       diagnose_rules.subject_of(issue))
 
 
-def served(v) -> str:
-    """The exporter writes served_from as a JSON list (query_replay sorts
-    it); store its names once each, comma-joined. `storage` is the retired
-    name for `extract` (reference/latency-data.md): read, never written."""
-    try:
-        v = json.loads(v) if isinstance(v, str) else v
-    except ValueError:
-        pass
-    names = v if isinstance(v, list) else [x for x in str(v or "").split(",") if x]
-    return ",".join(dict.fromkeys(rules.EXTRACT if str(x) == rules.RETIRED_EXTRACT else str(x) for x in names))
-
-
 def host_of(url: str | None) -> str | None:
     """The host a run's Publisher answered on, `localhost:4000` or a hostname."""
     import urllib.parse
@@ -3307,8 +3258,6 @@ def record_measurement(a, st: State, run: pathlib.Path, seq: int, kind: str, rol
         "model_sha": meta.get("modelSha"),
         "latency_band": (compared or {}).get("band"), "min_delta_ms": (compared or {}).get("min_delta_ms")}
     out: dict = {"label": rid, "slice": slice_, "status": meta.get("status")}
-    if kind != "quality":
-        write(a.out, "measurement", measurement_batch(rid, role, cand), [row])
     if kind == "quality":
         st["last_quality_run"] = rid
         q = quality_summary(run, a.set_dir)
@@ -3325,9 +3274,14 @@ def record_measurement(a, st: State, run: pathlib.Path, seq: int, kind: str, rol
                          run, bookkeeping=row, batch=measurement_batch(rid, role, cand))
         out.update({k: v for k, v in q.items() if k != "rows"})
     else:
-        timings, calls = timing_rows(base_row(st), rid, run, meta)
-        write(a.out, "timing", rid, timings)
-        write(a.out, "timing_call", rid, calls)
+        # The replay as values (boxes/chain.py): each query's row whole in its
+        # Measurement, which carries this row, and each checked against the
+        # base replay's rows in its Scorecard.
+        from boxes import chain, store as box_store
+        chain.replay_run(box_store.Store(a.out, st["target"], quiet=False, workflow_run_id=st.wf), run,
+                         (compared or {}).get("baseline"), bookkeeping=row,
+                         batch=measurement_batch(rid, role, cand),
+                         rewritten={q.strip() for q in (getattr(a, "rewritten", None) or "").split(",") if q.strip()})
         write(a.out, "build", rid, build_rows(st, rid, cid, meta.get("materialization") or {}))
         write_host_builds(a.out, base_row(st), rid, run, meta)
         write(a.out, "source_size", rid, replay_sizes(st, run, meta))
@@ -3351,60 +3305,6 @@ def write_host_builds(out: pathlib.Path, base: dict, rid: str, run: pathlib.Path
               [{**base, "run_id": rid, **u, "message": clip("host_build_unit", "message", u.get("message"))}
                for u in units])
     return len(builds)
-
-
-def timing_rows(base: dict, rid: str, run: pathlib.Path, meta: dict) -> tuple[list[dict], list[dict]]:
-    """A replay's `timing` rows, one per query, and its `timing_call` rows,
-    one per call it sent. A replay from before each call kept its own numbers
-    gives each call its start and end (so its round trip), and its id from the
-    row's ids in order; its server time is null, never guessed."""
-    import export_run as ex
-    raw = {r.get("qid"): r for r in ex.read_jsonl(run / "results.jsonl")} \
-        if (run / "results.jsonl").is_file() else {}
-    timings, calls = [], []
-    for t in ex.rows_timings(run, meta):
-        r = raw.get(t.get("qid")) or {}
-        sb = r.get("served_by") if isinstance(r.get("served_by"), dict) else {}
-        timings.append({
-            **base, "run_id": rid, "query_id": t.get("qid"), "source_name": t.get("source"),
-            "median_ms": t.get("median_ms"), "max_ms": t.get("max_ms"), "served_from": served(t.get("served_from")),
-            "bytes": t.get("query_cost_bytes"), "rows_sha": t.get("rows_sha"),
-            "stable": not t.get("unstable_rows"), "error": clip("timing", "error", t.get("error"), one_line=True),
-            "min_ms": t.get("min_ms"), "query_text": clip("timing", "query_text", t.get("query")),
-            "times_run": t.get("count"), "table_id": sb.get("tableId"),
-            "engine": rules.ran_on(sb.get("kind"), sb.get("tier"), r.get("served_from")),
-            # A replay's tags, else the surfaces that ask the query (a
-            # workload line's `surface`): the app tells dashboard tiles by it.
-            "tags": ",".join(r.get("tags") or sorted(domains.surfaces_of(r))) or None,
-            "served_tier": sb.get("tier"), "served_mode": sb.get("mode"), "measured_on": sb.get("measuredOn"),
-            "served_by_stable": r.get("served_by_stable"), "as_of_form": r.get("as_of_form"),
-            "skipped": clip("timing", "skipped", json.dumps(r["skipped"]) if r.get("skipped") else None),
-            "data_as_of": sb.get("dataAsOf"), "error_reason": r.get("error_reason")})
-        timed_ids = iter(r.get("correlation_ids") or [])
-        for seq, c in enumerate(r.get("call_log") or []):
-            if not isinstance(c, dict):
-                continue
-            cid = c.get("correlation_id")
-            if "correlation_id" not in c:     # an older replay: the row's ids, in call order
-                cid = r.get("warmup_correlation_id") if c.get("role") == "warmup" else \
-                    next(timed_ids, None) if c.get("role") == "timed" else None
-            trip = c.get("round_trip_ms")
-            if trip is None:
-                try:
-                    trip = round((iso_time(c["end"]) - iso_time(c["start"])).total_seconds() * 1000, 1)
-                except (KeyError, TypeError, ValueError):
-                    trip = None
-            calls.append({**base, "run_id": rid, "query_id": t.get("qid"), "seq": seq, "role": c.get("role"),
-                          "started_at": c.get("start"), "ended_at": c.get("end"), "ms": c.get("ms"),
-                          "round_trip_ms": trip, "correlation_id": cid, "bytes": c.get("bytes"),
-                          "error": clip("timing_call", "error", c.get("error_text")
-                                        or ("the call failed" if c.get("error") else None)),
-                          "table_id": c.get("table_id"), "tier": c.get("tier")})
-    return timings, calls
-
-
-def iso_time(v: str) -> datetime.datetime:
-    return datetime.datetime.fromisoformat(str(v).replace("Z", "+00:00"))
 
 
 def replay_sizes(st: State, run: pathlib.Path, meta: dict) -> list[dict]:
@@ -6970,9 +6870,10 @@ def cmd_redact(a) -> int:
 
 def cmd_backfill(a) -> int:
     """Store a target's runs again from their run folders, for the columns
-    and tables added since they were recorded. A replay: `timing` (same goldens,
-    so a keyed load replaces each row, and a later file wins locally) and
-    `timing_call`, and its host builds when its folder has host_builds.json. A quality run: its search tables (tool_call,
+    and tables added since they were recorded. A replay: its Measurement, read
+    again from its folder (boxes/measure_replay.measure_run) under the same
+    name, so a later file wins, and its host builds when its folder has
+    host_builds.json; its Scorecards stay as they were. A quality run: its search tables (tool_call,
     search_target, search_hit), scored against the set's
     cases as they are now. A run keeps its workflow run; one whose folder is
     not here is listed and left as it was. An answer `R redact` blanked
@@ -6987,12 +6888,15 @@ def cmd_backfill(a) -> int:
         except Refused:
             rows_dir = None
     if rows_dir is None or not rows_dir.is_dir():
-        raise Refused("backfill reads the stored timing rows to find the replays, and none are here.",
+        raise Refused("backfill reads the stored measurements to find the replays, and none are here.",
                       "--rows <a folder of the stored rows> (local storage is read by itself)")
     runs = a.runs or workdir(a) / "runs"
+    # The replays the workflow named: a measurement of the replay instrument
+    # whose name is not its id.
     stored: dict[str, dict] = {}
-    for r in read_rows(rows_dir, "timing", target=a.target):
-        stored.setdefault(r["run_id"], r)
+    for r in read_rows(rows_dir, "measurement", target=a.target):
+        if r.get("instrument") == "replay" and r.get("measurement_id") not in (None, "", r["run_id"]):
+            stored[r["run_id"]] = r
     n = int(st.get("backfill_n", 0)) + 1
     done, missing, calls, hosted = [], [], 0, 0
     answered: dict[str, dict] = {}
@@ -7018,6 +6922,7 @@ def cmd_backfill(a) -> int:
                                             "target": a.target}, rid, run, cases, f"{rid}_bf{n}",
                                  blank=redacted)
         searched.append(rid)
+    from boxes import measure_replay, pin_replay, store as box_store
     for rid, r in sorted(stored.items()):
         run = runs / rid
         try:
@@ -7025,18 +6930,23 @@ def cmd_backfill(a) -> int:
         except (OSError, ValueError):
             missing.append(rid)
             continue
-        timings, made = timing_rows({"workflow_run_id": r.get("workflow_run_id") or None,
-                                     "target": a.target}, rid, run, meta)
-        if not timings:
+        if meta.get("phase") != "query-replay" or not (run / "results.jsonl").is_file():
             missing.append(rid)
             continue
+        w, s = pin_replay.workload_of_run(run), pin_replay.subject_of_run(meta)
+        m = measure_replay.measure_run(run, w, s)
+        bst = box_store.Store(a.out, a.target, quiet=False, workflow_run_id=r.get("workflow_run_id") or "")
+        if not bst.rows("workload", workload_id=w.id):
+            bst.write_workload(w)
+        if not bst.rows("subject", subject_id=s.id):
+            bst.write_subject(s)
         # Named after the run's own batch, so it sorts after it and wins.
-        write(a.out, "timing", f"{rid}_bf{n}", timings)
-        write(a.out, "timing_call", f"{rid}_bf{n}", made)
+        bst.write_measurement(m, s, w, run_id=rid, searches=False, batch=f"{rid}_bf{n}",
+                              bookkeeping={k: v for k, v in r.items() if k != "key"})
         hosted += write_host_builds(a.out, {"workflow_run_id": r.get("workflow_run_id") or None,
                                             "target": a.target}, rid, run, meta, f"{rid}_bf{n}")
         done.append(rid)
-        calls += len(made)
+        calls += sum(len(it["event"].get("call_log") or []) for it in m.items)
     st["backfill_n"] = n
     st.save()
     print(f"# backfill: {len(done)} replay(s) stored again, with {calls} call row(s) "

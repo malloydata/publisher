@@ -47,6 +47,40 @@ def workload(path: pathlib.Path, default_model: str | None = None, name: str | N
                            goldens_version=goldens_version, shas=shas)
 
 
+def workload_of_run(run_dir: pathlib.Path) -> values.Workload:
+    """The queries a finished replay ran, as the Workload it measured: one
+    per row of its results.jsonl (query_replay.queries_from), at the version
+    its run.json pinned (`workloadSha`, the query file's hash; the folder's
+    own name when it replayed a run, not a file). Asks no server."""
+    import json
+    import query_replay  # noqa: E402  (imports this module; read here, at call time)
+    run_dir = pathlib.Path(run_dir)
+    meta = json.loads((run_dir / "run.json").read_text())
+    # A replay that stopped before writing its results ran no query to record.
+    items = query_replay.queries_from(run_dir, meta.get("modelPath")) \
+        if meta.get("phase") == query_replay.PHASE and (run_dir / "results.jsonl").is_file() else []
+    shas = pin.shas_of(items, [{}] * len(items))
+    items_version, goldens_version = values.versions(shas)
+    return values.Workload(set_name=meta.get("setName") or run_dir.name,
+                           version=meta.get("workloadSha") or f"run:{meta.get('fromRun') or run_dir.name}",
+                           items=items, set_dir=str(run_dir), items_version=items_version,
+                           goldens_version=goldens_version, shas=shas)
+
+
+def subject_of_run(meta: dict) -> values.Subject:
+    """What a finished replay ran against, from the pins in its run.json: the
+    served package's hash and the server. A replay does not search. A server
+    that did not say what it served (an unversioned package on an older
+    Publisher) leaves the hash empty: the replay still happened, and is
+    recorded; its Subject says it is not known."""
+    pv = meta.get("packageVersion") if isinstance(meta.get("packageVersion"), dict) else {}
+    content = meta.get("packageSha") or pv.get("contentHash") or meta.get("modelSha") or ""
+    return values.Subject(content_hash=content, environment=meta.get("environment") or "",
+                          package=meta.get("package") or "", model_path=meta.get("modelPath") or "",
+                          mcp_url="", publisher=meta.get("publisher") or "", search_mode="", gate="",
+                          version_id=pv.get("id"))
+
+
 def rehash(w: values.Workload) -> tuple[bool, str]:
     """(unchanged, the version now) of the file the workload was pinned from."""
     now = workload_sha(pathlib.Path(w.set_dir))

@@ -425,6 +425,70 @@ def measurement_of(items: list[dict[str, Any]], rows: list[dict[str, Any]], sour
                               settings=dict(settings or {}))
 
 
+def calls_of(row: dict[str, Any]) -> list[dict[str, Any]]:
+    """The calls a replay row sent, in order, each with its id and round trip.
+    A replay from before each call kept its own numbers gets its id from the
+    row's ids in call order (the warm-up's, then each timed call's) and its
+    round trip from its start and end; its server time stays null, never
+    guessed. A call that is not an object is left out."""
+    timed_ids = iter(row.get("correlation_ids") or [])
+    out = []
+    for c in row.get("call_log") or []:
+        if not isinstance(c, dict):
+            continue
+        c = dict(c)
+        if "correlation_id" not in c:
+            c["correlation_id"] = (row.get("warmup_correlation_id") if c.get("role") == "warmup" else
+                                   next(timed_ids, None) if c.get("role") == "timed" else None)
+        if c.get("round_trip_ms") is None:
+            try:
+                ms = (datetime.datetime.fromisoformat(str(c["end"]).replace("Z", "+00:00"))
+                      - datetime.datetime.fromisoformat(str(c["start"]).replace("Z", "+00:00")))
+                c["round_trip_ms"] = round(ms.total_seconds() * 1000, 1)
+            except (KeyError, TypeError, ValueError):
+                c["round_trip_ms"] = None
+        out.append(c)
+    return out
+
+
+def measure_run(run_dir: Any, w: values.Workload, subject: values.Subject) -> values.Measurement:
+    """A finished replay folder (query_replay.py's results.jsonl, rows/ and
+    run.json) as a Measurement of `w`: each row whole, with the rows it kept
+    put back from rows/<qid>.json, its calls read by `calls_of`, and where it
+    ran (`ran_on`, rules.ran_on). Asks no server: the replay is over. A row
+    whose query is not in the workload keeps its own fields as its request."""
+    import pathlib
+    import rules  # noqa: E402
+    run_dir = pathlib.Path(run_dir)
+    meta = json.loads((run_dir / "run.json").read_text())
+    summary = {}
+    if (run_dir / "summary.json").is_file():
+        try:
+            summary = json.loads((run_dir / "summary.json").read_text())
+        except ValueError:
+            summary = {}
+    asked = {it["qid"]: it for it in w.items}
+    items, rows = [], []
+    got = run_dir / "results.jsonl"
+    for r in ledger.read_jsonl(got) if got.is_file() else []:
+        f = run_dir / "rows" / f"{r.get('qid')}.json"
+        if "rows" not in r and f.is_file():
+            try:
+                r["rows"] = json.loads(f.read_text())
+            except ValueError:
+                pass
+        r["call_log"] = calls_of(r)
+        sb = r.get("served_by") if isinstance(r.get("served_by"), dict) else {}
+        r["ran_on"] = rules.ran_on(sb.get("kind"), sb.get("tier"), r.get("served_from"))
+        rows.append(r)
+        items.append(asked.get(r.get("qid")) or {k: r.get(k) for k in ("qid", "query", "givens", "modelPath",
+                                                                         "count", "tags", "source") if k in r})
+    return measurement_of(items, rows, summary.get("source_rows") or {}, subject.id, w.id,
+                          meta.get("started") or "", meta.get("ended") or meta.get("started") or "",
+                          {"repeats": meta.get("repeats"), "cold": meta.get("cold"), "rows_kept": ROWS_KEPT,
+                           "rows_sha_digits": ROWS_SHA_DIGITS})
+
+
 def measure(items: list[dict[str, Any]], subject: values.Subject, workload_id: str, *, repeats: int | None = None,
             cold: bool = False, timeout: int = QUERY_TIMEOUT_S,
             timed_query: Callable[..., dict[str, Any]] = publisher_rest.timed_query,

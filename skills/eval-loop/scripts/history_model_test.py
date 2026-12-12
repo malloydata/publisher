@@ -32,8 +32,43 @@ def run_sql(d: pathlib.Path, part: str, select: str, target: str = "t") -> str:
     return r.stdout.strip()
 
 
-# The Measurement each answer run's answers became (write_answers), by (folder, run).
+# The Measurement each answer run's answers, or each replay's timings, became
+# (write_answers, write_timings), by (folder, run).
 ANSWER_RUNS: dict[tuple, dict] = {}
+# A replay's timing and timing_call rows written so far, by (folder, run).
+REPLAY_ROWS: dict[tuple, dict] = {}
+
+
+def write_timings(d: pathlib.Path, table: str, rows: list[dict]) -> None:
+    """Timings or calls, given in the columns the timing and timing_call
+    tables had, as each replay's Measurement (convert_record.replay_values,
+    the one map from that shape), with the run's measurement row naming it.
+    A replay's items are written again with every row given for it so far."""
+    import convert_record
+    for r in rows:
+        r = {k: "" if v is None else str(v).lower() if isinstance(v, bool) else str(v)
+             for k, v in {"target": "t", **r}.items()}
+        REPLAY_ROWS.setdefault((d, r["run_id"]), {"timing": [], "timing_call": []})[table].append(r)
+    for run in {r["run_id"] for r in rows}:
+        got = REPLAY_ROWS[(d, run)]
+        for f in d.glob(f"{record.PREFIX}measurement_item__{run}.csv"):
+            f.unlink()
+        files = [f for f in d.glob(f"{record.PREFIX}measurement__*.csv")
+                 if any(x["run_id"] == run for x in csv.DictReader(f.open()))]
+        first = (got["timing"] or got["timing_call"])[0]
+        m = next((x for f in files for x in csv.DictReader(f.open()) if x["run_id"] == run),
+                 {"run_id": run, "target": first["target"], "workflow_run_id": first.get("workflow_run_id", ""),
+                  "kind": "latency"})
+        made = convert_record.replay_values(run, got["timing"], got["timing_call"], m)
+        ANSWER_RUNS[(d, run)] = {"measurement_id": made.pop("_measurement_id")[0]["id"], "instrument": "replay"}
+        with contextlib.redirect_stdout(io.StringIO()):
+            record.write(d, "measurement_item", run, made["measurement_item"])
+        for f in files:
+            kept = list(csv.DictReader(f.open()))
+            record.write_csv(f, record.columns("measurement"), [
+                {**x, **ANSWER_RUNS[(d, run)]} if x["run_id"] == run else x for x in kept])
+        if not files:
+            write(d, "measurement", [{k: m[k] for k in ("run_id", "workflow_run_id", "kind", "target")}])
 
 
 def write(d: pathlib.Path, table: str, rows: list[dict]) -> None:
@@ -42,6 +77,8 @@ def write(d: pathlib.Path, table: str, rows: list[dict]) -> None:
     (write_answers)."""
     if table == "answer":
         return write_answers(d, rows)
+    if table in ("timing", "timing_call"):
+        return write_timings(d, table, rows)
     if table == "measurement":
         rows = [{**r, **ANSWER_RUNS.get((d, r.get("run_id")), {})} for r in rows]
     with contextlib.redirect_stdout(io.StringIO()):

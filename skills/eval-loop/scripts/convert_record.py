@@ -53,6 +53,14 @@ old row never held the question, the judge's own word on the golden (read
 back from whether the answer counts and was doubted), or the judge's cost
 apart from the answerer's (the row held their sum, kept on the item).
 
+Replays as values. The timing and timing_call tables are gone: a replay R
+recorded is its Measurement. Each replay's timing rows become its items (the
+query's replay row, as Measure records it) with its timing_call rows as each
+row's call log, written beside the run's batch, and the run's measurement row
+names the Measurement. An old row never held the rows a query returned, the
+rest of its path report, or the base replay it was compared with, so a
+converted replay has no Scorecard.
+
 Keys and cases. golden_json's needsReviewBecause and verifiedBy, and a case's
 family, patterns and tags in extra_json, move to their columns. A golden with
 no status is provisional. Each case and golden row's content hash is
@@ -263,6 +271,8 @@ def convert_row(table: str, r: dict, ctx: dict) -> dict:
             r["measurement_id"] = r.get("run_id") or ""
         elif r.get("run_id") in ctx.get("answer_runs", {}):
             r["measurement_id"], r["instrument"] = ctx["answer_runs"][r["run_id"]], "answer"
+        elif r.get("run_id") in ctx.get("replay_runs", {}):
+            r["measurement_id"], r["instrument"] = ctx["replay_runs"][r["run_id"]], "replay"
     elif table == "search_hit":
         if r.get("matched") in (None, ""):
             r["matched"] = "false" if str(r.get("target_index")) == "0" else "true"
@@ -412,6 +422,58 @@ def answer_values(run_id: str, answers: list[dict], needs: list[dict], m: dict) 
         "_measurement_id": [{"id": ms.id}]}
 
 
+def replay_values(run_id: str, timings: list[dict], calls: list[dict], m: dict) -> dict[str, list[dict]]:
+    """One replay's timing and timing_call rows as the Measurement that holds
+    them now: each query's replay row as its item, its calls in order as the
+    row's call log. Read back (history_model's timing views), they give the
+    old rows' facts. What an old row never held stays out: the rows it
+    returned, the rest of the server's path report, and the base replay it
+    was compared with, so no Scorecard is made of it."""
+    from boxes import values
+    by_q: dict[str, list[dict]] = {}
+    for c in sorted(calls, key=lambda c: int(c.get("seq") or 0)):
+        by_q.setdefault(c.get("query_id") or "", []).append({k: v for k, v in {
+            "role": c.get("role") or None, "start": c.get("started_at") or None, "end": c.get("ended_at") or None,
+            "ms": _num(c.get("ms")), "round_trip_ms": _num(c.get("round_trip_ms")),
+            "correlation_id": c.get("correlation_id") or None, "bytes": _num(c.get("bytes"), int),
+            "error": bool(c.get("error")), "error_text": c.get("error") or None,
+            "table_id": c.get("table_id") or None, "tier": c.get("tier") or None}.items()})
+    items = []
+    for t in timings:
+        q = t.get("query_id") or ""
+        sb = {k: t.get(c) for k, c in (("tableId", "table_id"), ("tier", "served_tier"), ("mode", "served_mode"),
+                                       ("measuredOn", "measured_on"), ("dataAsOf", "data_as_of")) if t.get(c)}
+        ev = {"qid": q, "query": t.get("query_text") or None, "source": t.get("source_name") or None,
+              "count": _num(t.get("times_run")), "median_ms": _num(t.get("median_ms")),
+              "max_ms": _num(t.get("max_ms")), "min_ms": _num(t.get("min_ms")),
+              "served_from": [x for x in (t.get("served_from") or "").split(",") if x],
+              "query_cost_bytes": _num(t.get("bytes"), int), "rows_sha": t.get("rows_sha") or None,
+              "error": t.get("error") or None, "served_by": sb, "ran_on": t.get("engine") or None,
+              "tags": [x for x in (t.get("tags") or "").split(",") if x],
+              "served_by_stable": _bool(t.get("served_by_stable")), "as_of_form": t.get("as_of_form") or None,
+              "skipped": json.loads(t["skipped"]) if t.get("skipped") else [],
+              "error_reason": t.get("error_reason") or None, "call_log": by_q.get(q, [])}
+        if _bool(t.get("stable")) is not None:
+            ev["unstable_rows"] = not _bool(t.get("stable"))
+        ms = ev["median_ms"]
+        items.append({"qid": q, "request": {"qid": q, "query": ev["query"], "count": ev["count"]},
+                      "latency_s": None if ms is None else round(ms / 1000, 4), "error": ev["error"], "event": ev})
+    ms_ = values.Measurement(instrument="replay", workload_id="", subject_id="", search_mode="",
+                             started_at=m.get("started_at") or "", ended_at=m.get("ended_at") or "",
+                             finished=(m.get("status") or "complete") == "complete", items=items,
+                             settings={"run": run_id, "converted": True})
+    first = timings[0] if timings else {}
+    base = {"workflow_run_id": m.get("workflow_run_id") or first.get("workflow_run_id") or "",
+            "target": m.get("target") or first.get("target") or ""}
+    j = json.dumps
+    return {
+        "measurement_item": [{**base, "run_id": run_id, "qid": it["qid"], "seq": n, "latency_s": it["latency_s"],
+                              "error": it["error"], "request_json": j(it["request"], sort_keys=True),
+                              "event_json": j(it["event"], sort_keys=True, ensure_ascii=False)}
+                             for n, it in enumerate(items, 1)],
+        "_measurement_id": [{"id": ms_.id}]}
+
+
 def sibling(f: pathlib.Path, table: str) -> pathlib.Path:
     """Where `table`'s file of the same batch goes: beside a flat batch file,
     or in its own folder of local storage, under the same name."""
@@ -429,8 +491,9 @@ def read_csv(f: pathlib.Path) -> tuple[list[str], list[dict]]:
 
 
 # Tables the record no longer has: an answer run's answers and needs are its
-# Measurement and Scorecard now (answer_values).
-DROPPED = ("answer", "retrieval_need")
+# Measurement and Scorecard now (answer_values), a replay's timings and calls
+# its Measurement (replay_values).
+DROPPED = ("answer", "retrieval_need", "timing", "timing_call")
 
 
 def dropped_table(f: pathlib.Path) -> str | None:
@@ -468,10 +531,11 @@ def convert_rows(folder: pathlib.Path, runs: pathlib.Path | None, dry: bool) -> 
     # The answer runs measured before their measurements were values: each
     # becomes a Measurement and a Scorecard (answer_values), written beside it.
     answer_files: dict[str, list] = {}
+    replay_files: dict[str, list] = {}
     for f, (t, _, rows) in gone.items():
-        if t in DROPPED:
-            for r in rows:
-                answer_files.setdefault(r.get("run_id") or "", []).append((f, t, r))
+        for r in rows:
+            (replay_files if t in ("timing", "timing_call") else answer_files).setdefault(
+                r.get("run_id") or "", []).append((f, t, r))
     framed = {r.get("run_id") for f, (t, _, rows) in data.items() if t == "measurement" for r in rows
               if r.get("measurement_id")}
     meas = {r.get("run_id"): r for f, (t, _, rows) in data.items() if t == "measurement" for r in rows}
@@ -489,6 +553,18 @@ def convert_rows(folder: pathlib.Path, runs: pathlib.Path | None, dry: bool) -> 
             if rows:
                 # Runs whose answers shared a batch share its files.
                 new_files.setdefault(sibling(home, t), (t, []))[1].extend(rows)
+    # The replays recorded before their measurements were values: each
+    # becomes a Measurement (replay_values), written beside it.
+    ctx["replay_runs"] = {}
+    for rid, got in replay_files.items():
+        timings = [r for _, t, r in got if t == "timing"]
+        if rid in framed or not timings:
+            continue
+        made = replay_values(rid, timings, [r for _, t, r in got if t == "timing_call"], meas.get(rid) or {})
+        ctx["replay_runs"][rid] = made.pop("_measurement_id")[0]["id"]
+        home = next(f for f, t, _ in got if t == "timing")
+        for t, rows in made.items():
+            new_files.setdefault(sibling(home, t), (t, []))[1].extend(rows)
     changed: dict[str, int] = {}
     shas: dict[str, str] = {}
     # Cases and goldens first: their new hashes are what the other tables name.

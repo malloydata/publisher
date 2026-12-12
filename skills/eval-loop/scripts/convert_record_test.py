@@ -59,8 +59,39 @@ class Convert(unittest.TestCase):
         cards = rows(self.rows, "scorecard")  # one a run
         self.assertEqual({r["scorecard_id"] for r in rows(self.rows, "verdict")}, {c["scorecard_id"] for c in cards})
         self.assertEqual(len(cards), 2)
-        self.assertEqual(len(rows(self.rows, "measurement_item")), 3)
+        self.assertEqual(len([i for i in rows(self.rows, "measurement_item") if "answer_text" in i["event_json"]]), 3)
         self.assertFalse((self.rows / "answer").exists())
+
+    def test_a_replay_s_timings_become_its_measurement_and_read_back_the_same(self):
+        """The old timing and timing_call rows (a real replay's) are gone; the
+        history model's timing views over the Measurement give their facts."""
+        import subprocess
+        import history_model
+        self.assertFalse((self.rows / "timing").exists() or (self.rows / "timing_call").exists())
+        (m,) = rows(self.rows, "measurement")
+        self.assertEqual(m["instrument"], "replay")
+        self.assertTrue(m["measurement_id"].startswith("ms-"))
+        items = rows(self.rows, "measurement_item")
+        replay = [json.loads(i["event_json"]) for i in items if i["run_id"] == m["run_id"]]
+        self.assertEqual([len(e["call_log"]) for e in replay], [4, 4])
+        if not shutil.which("duckdb"):
+            self.skipTest("no DuckDB CLI")
+        old = {}
+        for t in ("timing", "timing_call"):
+            with (FIXTURE / "rows" / t / f"1__{m['run_id']}.csv").open(newline="") as fh:
+                old[t] = list(csv.DictReader(fh))
+        src = history_model.sources({t: [history_model.local_part(self.rows / t)] if (self.rows / t).is_dir() else []
+                                     for t in record.SCHEMA}, None)
+        for t, key in (("timing", ("query_id",)), ("timing_call", ("query_id", "seq"))):
+            r = subprocess.run(["duckdb", "-csv", "-nullvalue", "", "-c", f"select * from ({src[t]}) x"],
+                               capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stderr[:500])
+            now = {tuple(x[k] for k in key): x for x in csv.DictReader(io.StringIO(r.stdout))}
+            for o in old[t]:
+                n = now[tuple(o[k] for k in key)]
+                for c, v in o.items():
+                    if c != "key" and v != n[c]:
+                        self.assertEqual(float(v), float(n[c]), (t, c))
 
     def test_a_golden_s_new_hash_is_followed_by_the_rows_that_name_it(self):
         (g,) = rows(self.rows, "golden")
