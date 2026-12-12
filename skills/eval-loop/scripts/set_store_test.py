@@ -385,5 +385,28 @@ class SetBehindTest(unittest.TestCase):
             self.assertEqual(set_store.set_behind(d, "t", stored), [])
 
 
+class ShippedSets(unittest.TestCase):
+    """Every set shipped under examples/ seeds an empty store from its file
+    alone: each caseSha and goldenSha stamp names the row the file makes."""
+
+    def test_each_stamp_names_the_row_its_set_file_makes(self):
+        import record
+        root = pathlib.Path(__file__).resolve().parents[3] / "examples"
+        sets = sorted(p.parent for p in root.glob("*/**/set.json") if (p.parent / "cases.jsonl").is_file())
+        self.assertIn(root / "feederwatch-evals" / "quality", sets)
+        stale, n = [], 0
+        for d in sets:
+            rows = set_store.rows_from_set(d, "t", "", "")
+            cases = {c["qid"]: c for c in set_store.read_cases(d)}
+            for t, stamp in (("case", "caseSha"), ("golden", "goldenSha")):
+                for r in rows[t]:
+                    want = cases[r["qid"]].get(stamp)
+                    n += bool(want)
+                    if want and want != record.content_sha(r):
+                        stale.append(f"{d.name}/{r['qid']} {stamp}")
+        self.assertEqual(stale, [])
+        self.assertEqual(n, 6)
+
+
 if __name__ == "__main__":
     unittest.main()
