@@ -3541,6 +3541,40 @@ class ReopenTest(Base):
         self.assertEqual({w[w.index("--only") + 1] for w in runs if "--only" in w}, {"q1"})
 
 
+class DecideDoesNotRepair(unittest.TestCase):
+    """Decide only decides: a golden a decision held is named, and repaired by
+    the Golden step (repair_held), never inside R decide."""
+
+    def test_a_held_golden_is_named_and_not_repaired_by_decide(self):
+        r = {"result": "undecided", "reason": "doubted_golden", "doubtedGoldens": ["q7"], "heldForRepair": ["q3"]}
+        err = io.StringIO()
+        with mock.patch.object(record, "agent_command", lambda a: ["fake-agent"]), \
+                mock.patch.object(record, "auto_repair", lambda *a, **k: self.fail("Decide started a repair")), \
+                contextlib.redirect_stderr(err):
+            record.after_decision(mock.Mock(), None, {"id": "c1"}, r)
+        self.assertEqual(err.getvalue(), "# held for repair: q3, q7. Start the repair agent for each "
+                                         "(reference/repair-agent.md).\n")
+
+    def test_the_golden_step_repairs_each_held_golden_inside_the_limits(self):
+        out = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, out, True)
+        (out / "state.json").write_text(json.dumps({"candidates": {"1": {"id": "w_c1", "rounds": 2}}}))
+        (out / "accept").mkdir()
+        (out / "accept" / "w_c1_2.json").write_text(json.dumps({"doubtedGoldens": ["q7"], "heldForRepair": ["q3"]}))
+        a = mock.Mock(out=out, no_auto=False)
+        asked = []
+        with mock.patch.object(record, "agent_command", lambda a: ["fake-agent"]), \
+                mock.patch.object(record, "auto_repair", lambda a, st, q, why: asked.append((q, why)) or "held"), \
+                mock.patch.object(record, "reopen_changes", lambda *a: []):
+            record.repair_held(a, "w_c1")
+        self.assertEqual(asked, [("q3", "the judge doubted its golden in the decision of w_c1"),
+                                 ("q7", "the judge doubted its golden in the decision of w_c1")])
+        # With no repair agent it starts none.
+        with mock.patch.object(record, "agent_command", lambda a: None), \
+                mock.patch.object(record, "auto_repair", lambda *a, **k: self.fail("repaired with no agent")):
+            record.repair_held(a, "w_c1")
+
+
 class ReviewTest(Base):
     """A person's decisions on the set: the only writer of a review and of a
     case's state."""

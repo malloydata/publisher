@@ -50,9 +50,10 @@ into <out> and prints one JSON line per CSV, to load into storage.
                     or undecided (with a reason; more_runs asks for reruns).
                     When R can serve each
                     model ($R_SERVE, or eval.toml's [model] repo) it
-                    runs the reruns itself, inside the budget, and decides;
-                    with an agent set ($R_AGENT) it repairs each doubted golden
-                    and says when a dropped candidate can be reopened
+                    runs the reruns itself, inside the budget, and decides.
+                    It names each golden the decision held for repair and
+                    repairs none: the Golden step does (record.repair_held,
+                    which eval.py optimize runs next)
   R show [--json]   the run as the conductor needs it: scores for each group,
                     each working question's verdicts, the failure clusters,
                     each candidate, and what the keep rule waits for. No
@@ -5714,16 +5715,36 @@ def cmd_decide(a) -> int:
     return 0
 
 
+def held_goldens(r: dict) -> list[str]:
+    """The goldens a decision held or halted on (the keep rule's result): the
+    ones the Golden step repairs before the candidate is decided again."""
+    return sorted(set(r.get("heldForRepair") or []) | set(r.get("doubtedGoldens") or []))
+
+
 def after_decision(a, st: State, c: dict, r: dict) -> None:
-    """Once a candidate is decided: repair each golden the keep rule held or
-    halted on, when a repair agent is set, and say when the candidate can
-    then be decided again. Under `eval.py optimize` the reopen is made too."""
-    doubted = sorted(set(r.get("heldForRepair") or []) | set(r.get("doubtedGoldens") or []))
-    if not doubted:
-        return
-    if agent_command(a) is None or getattr(a, "no_auto", False):
+    """Once a candidate is decided, name each golden the keep rule held or
+    halted on. Decide only decides: repairing a golden is the Golden step's
+    (repair_held), which the loop that called R decide asks for next."""
+    doubted = held_goldens(r)
+    if doubted:
         print(f"# held for repair: {', '.join(doubted)}. Start the repair agent for each "
               f"(reference/repair-agent.md).", file=sys.stderr)
+
+
+def repair_held(a, cid: str) -> None:
+    """The Golden step after a decision: start the repair agent for each golden
+    the candidate's last decision held or halted on (auto_repair, inside the
+    run's repair limits), and say when the candidate can then be decided again,
+    storing the offer. Needs a repair agent ($R_AGENT); without one, or with
+    --no-auto, it does nothing (R decide has named the goldens). eval.py
+    optimize calls it after each R decide."""
+    if agent_command(a) is None or getattr(a, "no_auto", False):
+        return
+    st = State.load(a.out)
+    c = next(x for x in st.cands().values() if x["id"] == cid)
+    r = read_result(a.out / "accept" / f"{c['id']}_{int(c.get('rounds') or 0)}.json")
+    doubted = held_goldens(r)
+    if not doubted:
         return
     for q in doubted:
         got = auto_repair(a, State.load(a.out), q, why="the judge doubted its golden in the decision of " + c["id"])

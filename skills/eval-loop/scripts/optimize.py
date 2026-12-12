@@ -193,10 +193,12 @@ def judge_check(run: Run) -> list[str]:
 
 def decide(run: Run, cid: str) -> str:
     """R decide until the candidate is decided: the explanation the keep rule
-    asks for comes from the conductor, a candidate a repair reopened is
-    decided again. Returns its last status."""
+    asks for comes from the conductor; after each decision the Golden step
+    repairs the goldens it held (record.repair_held: Decide only decides), and
+    a candidate a repair reopened is decided again. Returns its last status."""
     for _ in range(6):
         refused = run.try_R("decide")
+        decided = not refused
         st = run.st()
         c = next(x for x in st.cands().values() if x["id"] == cid)
         if not refused and c.get("last") == "open" and record.next_rerun(c):
@@ -210,6 +212,7 @@ def decide(run: Run, cid: str) -> str:
                                 f"{cid}-explain")
             if len(str(got.get("explain") or "").strip()) >= record.decide_rules.EXPLANATION_MIN_CHARS:
                 run.R("decide", "--explain", str(got["explain"]))
+                decided = True
             else:
                 run.R("reject", "--reason", "trade", "--note", str(got.get("why") or "the conductor judged it a trade"))
             st = run.st()
@@ -220,6 +223,11 @@ def decide(run: Run, cid: str) -> str:
             return "dropped"
         if c.get("last") == "open":
             continue  # more runs: R decide ran them, or the conductor serves them below
+        if decided:
+            # The Golden step: repair what the decision held, inside the run's limits.
+            record.repair_held(run.ns, cid)
+            st = run.st()
+            c = next(x for x in st.cands().values() if x["id"] == cid)
         changes = record.reopen_changes(run.ns, st, c)
         if c.get("last") in ("dropped", "undecided") and changes:
             run.say(f"{cid}: reopened ({'; '.join(changes)})")
