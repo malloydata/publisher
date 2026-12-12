@@ -1582,6 +1582,56 @@ export const CONTRACT: Record<string, Case[]> = {
          expect: fails("PUBLISHER_MEMORY_BACKPRESSURE"),
       },
    ],
+   "memory.stuckReadinessAfterMs": [
+      { name: "unset is 10 minutes", env: CEILING, expect: value(600_000) },
+      { name: "read only with a ceiling", expect: value(undefined) },
+      {
+         name: "PUBLISHER_MEMORY_STUCK_READINESS_AFTER_MS",
+         env: {
+            ...CEILING,
+            PUBLISHER_MEMORY_STUCK_READINESS_AFTER_MS: "60000",
+         },
+         expect: value(60_000),
+      },
+      {
+         name: "0 turns the rule off",
+         env: { ...CEILING, PUBLISHER_MEMORY_STUCK_READINESS_AFTER_MS: "0" },
+         expect: value(0),
+      },
+      {
+         name: "negative",
+         env: { ...CEILING, PUBLISHER_MEMORY_STUCK_READINESS_AFTER_MS: "-1" },
+         expect: fails("PUBLISHER_MEMORY_STUCK_READINESS_AFTER_MS"),
+      },
+      {
+         name: "not an integer",
+         env: { ...CEILING, PUBLISHER_MEMORY_STUCK_READINESS_AFTER_MS: "1.5" },
+         expect: fails("PUBLISHER_MEMORY_STUCK_READINESS_AFTER_MS"),
+      },
+   ],
+   "memory.stuckExitAfterMs": [
+      { name: "unset is 20 minutes", env: CEILING, expect: value(1_200_000) },
+      {
+         name: "PUBLISHER_MEMORY_STUCK_EXIT_AFTER_MS",
+         env: { ...CEILING, PUBLISHER_MEMORY_STUCK_EXIT_AFTER_MS: "30000" },
+         expect: value(30_000),
+      },
+      {
+         name: "0 keeps the process running",
+         env: { ...CEILING, PUBLISHER_MEMORY_STUCK_EXIT_AFTER_MS: "0" },
+         expect: value(0),
+      },
+      {
+         name: "negative",
+         env: { ...CEILING, PUBLISHER_MEMORY_STUCK_EXIT_AFTER_MS: "-5" },
+         expect: fails("PUBLISHER_MEMORY_STUCK_EXIT_AFTER_MS"),
+      },
+      {
+         name: "not a number",
+         env: { ...CEILING, PUBLISHER_MEMORY_STUCK_EXIT_AFTER_MS: "soon" },
+         expect: fails("PUBLISHER_MEMORY_STUCK_EXIT_AFTER_MS"),
+      },
+   ],
    "packageLoad.workers": [
       { name: "unset", expect: value(1) },
       {

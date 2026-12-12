@@ -5057,9 +5057,13 @@ components:
             after a fatal error: `reason: STORE_UNRECOVERABLE` and
             `Retry-After: 30`. `/health/liveness` fails, so the server
             restarts, and a retry after that succeeds.
-        Every 503 carries a `reason` (except `/health/readiness`, a
-        Kubernetes probe, which answers `{"status":"DOWN"}` and keeps that
-        shape):
+        Every 503 carries a `reason`. `/health/readiness`, a Kubernetes
+        probe, is not an API route and keeps its own shape: `{"status":"DOWN"}`
+        before the server is ready and while it drains,
+        `{"status":"DOWN","reason":"MEMORY_STUCK",...}` while the memory
+        governor is stuck on native memory it cannot release (the process
+        then exits for a restart after `memory.stuckExitAfterMs`), and a
+        `loadErrors` list under `?strict=true`. The API's reasons are:
         `ADMISSION_REFUSED` (with
         `Retry-After: 5`) for the back-pressure cases above and the
         initialization and draining states; `CONNECTION_POOL_EXHAUSTED` (with
