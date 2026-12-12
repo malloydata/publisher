@@ -83,6 +83,41 @@ describe("a test's content address", () => {
       }
    });
 
+   it("hashes a fixture's bytes, so binary files that decode alike differ", () => {
+      const fixtures = path.join(dir, "tests/fixtures/s");
+      const file = path.join(fixtures, "shop.o.parquet");
+      fs.writeFileSync(file, Buffer.from([0x50, 0x41, 0x80]));
+      const before = address(test(), fixtures);
+      fs.writeFileSync(file, Buffer.from([0x50, 0x41, 0x81]));
+      expect(address(test(), fixtures)).not.toBe(before);
+   });
+
+   it("changes with the package givens a data run reads", () => {
+      const withGivens = (givens: Record<string, unknown>) =>
+         contentAddress({
+            test: test(),
+            packageDir: dir,
+            modelPath: "models/orders.malloy",
+            givens,
+         });
+      expect(withGivens({ REGION: "emea" })).not.toBe(
+         withGivens({ REGION: "missing" }),
+      );
+   });
+
+   it("follows an import written with a comment inside it", () => {
+      fs.writeFileSync(
+         path.join(dir, "models/orders.malloy"),
+         'import /* shared */ { o } from "base.malloy"\nsource: orders is o\n',
+      );
+      const before = address();
+      fs.writeFileSync(
+         path.join(dir, "models/base.malloy"),
+         "source: o is duckdb.table('o3')\n",
+      );
+      expect(address()).not.toBe(before);
+   });
+
    it("does not change with where the note is written, only with what it says", () => {
       const moved = {
          ...test(),

@@ -69,6 +69,8 @@ import {
 import {
    coverageOf,
    readStatements,
+   uncoveredIn,
+   type Coverage,
    type PackageStatements,
 } from "./fixture_coverage";
 import {
@@ -85,9 +87,12 @@ import {
    isUnderTestsDirectory,
    TEST_FILE_SUFFIX,
 } from "./test_files";
-import { authoredNotes } from "../annotation_near_miss";
+import { annotationNearMisses, authoredNotes } from "../annotation_near_miss";
+import {
+   localLockedDuckDBOptions,
+   sandboxedDuckDBOptions,
+} from "../duckdb_lockdown";
 import { modelDefOf } from "../governance/ir/compiled_model";
-import { readTestNotes } from "./test_discovery";
 
 import type { TestDeclaration, TestScalar } from "./test_note";
 import { publisherRouteOf } from "../annotation_reader";
@@ -195,7 +200,7 @@ interface GroupEnvironment {
     * each with the handles it lacks: blanked from the group's load, and
     * their tests not run (`fixture_set_incomplete`).
     */
-   uncovered?: Map<string, string[]>;
+   uncovered?: Coverage;
 }
 
 /** A seeded shuffle (mulberry32), so `--check-tests-seed` replays an order. */
@@ -248,15 +253,16 @@ export function globMatches(pattern: string, text: string): boolean {
    let star = -1;
    let mark = 0;
    while (t < text.length) {
-      if (
+      // A `*` is a wildcard before it is a character: `a*` matches `a*b`.
+      if (p < pattern.length && pattern[p] === "*") {
+         star = p++;
+         mark = t;
+      } else if (
          p < pattern.length &&
          (pattern[p] === "?" || pattern[p] === text[t])
       ) {
          p++;
          t++;
-      } else if (p < pattern.length && pattern[p] === "*") {
-         star = p++;
-         mark = t;
       } else if (star >= 0) {
          p = star + 1;
          t = ++mark;
@@ -467,6 +473,8 @@ async function discoverOnFixtures(
    problems: RunProblem[],
    /** Files as discovery reads them, a source no set covers blanked. */
    reduced: Map<string, string> = new Map(),
+   /** Where the fixture databases the setup attaches are. */
+   fixtureDir: string = plan.dir,
 ): Promise<void> {
    const relOf = (file: string) =>
       path.relative(plan.dir, file).split(path.sep).join("/");
@@ -475,15 +483,19 @@ async function discoverOnFixtures(
       const key = name ?? "duckdb";
       let conn = opened.get(key);
       if (!conn) {
+         // Under the server's lockdown (duckdb_lockdown.ts): the package's
+         // sandbox confined to the package, a fixture connection to the
+         // databases its setup attaches.
          conn =
             key === "duckdb"
                ? new DuckDBConnection({
                     name: "duckdb",
-                    workingDirectory: plan.dir,
+                    ...sandboxedDuckDBOptions(plan.dir),
                  })
                : new DuckDBConnection({
                     name: key,
                     setupSQL: setupSQL.get(key) ?? "",
+                    ...localLockedDuckDBOptions(fixtureDir),
                  });
          opened.set(key, conn);
       }
@@ -525,7 +537,9 @@ async function discoverOnFixtures(
             // A model file's findings fail its load, which reports them; a
             // test file's are the run's (the load skips the file).
             const findings = isTestPath(rel)
-               ? readTestNotes(authoredNotes(modelDef)).findings
+               ? annotationNearMisses(authoredNotes(modelDef), {
+                    testFiles: true,
+                 }).filter((f) => f.route === "test")
                : [];
             plan.models.push(discovered(rel, modelTestInventory(modelDef)));
             for (const f of findings) {
@@ -617,15 +631,30 @@ function sourceOf(test: TestDeclaration): string {
 }
 
 /** Whether `set` covers `source` whole (fixture_coverage.ts). */
+/** Each set's coverage of a package, computed once per run. */
+const coverageBySet = new WeakMap<
+   PackageStatements,
+   WeakMap<FixtureSet, Coverage>
+>();
+
 function coversSource(
    plan: PackagePlan,
    set: FixtureSet,
    source: string,
+   file: string,
 ): boolean {
    if (!plan.statements) return true;
-   return !coverageOf(plan.statements, (h) => set.tables.has(h)).uncovered.has(
-      source,
-   );
+   let bySet = coverageBySet.get(plan.statements);
+   if (!bySet) {
+      bySet = new WeakMap();
+      coverageBySet.set(plan.statements, bySet);
+   }
+   let coverage = bySet.get(set);
+   if (!coverage) {
+      coverage = coverageOf(plan.statements, (h) => set.tables.has(h));
+      bySet.set(set, coverage);
+   }
+   return uncoveredIn(coverage, file, source) === undefined;
 }
 
 function baseSet(plan: PackagePlan): FixtureSet | undefined {
@@ -801,10 +830,16 @@ export async function planRun(
                   if (!union.tables.has(k)) union.tables.set(k, t);
                Object.assign(union.defaults, set.defaults);
             }
+            const discoveryDir = path.join(
+               scratch,
+               "discovery",
+               env.name,
+               pkg.name,
+            );
             const built = await buildFixtureDatabases(
                { set: union, inline: [] },
                plan.connections,
-               path.join(scratch, "discovery", env.name, pkg.name),
+               discoveryDir,
                {},
             );
             plan.statements = readStatements(
@@ -828,6 +863,7 @@ export async function planRun(
                ),
                problems,
                reachable.reduced,
+               discoveryDir,
             );
             // Its tests are never declared, so the setup error says so.
             const lost = incompleteMessage(
@@ -851,12 +887,22 @@ export async function planRun(
       const multi = new Map<string, number>();
       for (const p of plans)
          multi.set(p.environment, (multi.get(p.environment) ?? 0) + 1);
+      // Group names share one namespace with the config's environments, so a
+      // generated `e__t1` never takes an environment's own name (or
+      // another group's), and each maps back to one environment.
+      const taken = new Set(plans.map((p) => p.environment));
+      const allocate = (wanted: string): string => {
+         let name = wanted;
+         for (let i = 2; taken.has(name); i++) name = `${wanted}_${i}`;
+         taken.add(name);
+         return name;
+      };
       for (const plan of plans) {
          const base = baseSet(plan);
          const baseName =
             multi.get(plan.environment) === 1
                ? plan.environment
-               : `${plan.environment}__${plan.name}`;
+               : allocate(`${plan.environment}__${plan.name}`);
          const baseKey = groupKey(base, [], base?.now, base?.timezone);
          const byKey = new Map<string, GroupEnvironment>([
             [
@@ -873,10 +919,13 @@ export async function planRun(
                },
             ],
          ]);
-         const duplicates = duplicateNames(plan.models);
+         const { duplicates, skip } = planNames(
+            plan.models,
+            plan.manifest.joins,
+         );
          for (const model of plan.models) {
             for (const test of model.tests) {
-               if (!runsOn(test, "fixtures")) continue;
+               if (!runsOn(test, "fixtures") || skip.has(test)) continue;
                const dupFiles = duplicates.get(test.name);
                if (dupFiles) {
                   plan.results.push(
@@ -890,11 +939,6 @@ export async function planRun(
                   );
                   continue;
                }
-               if (
-                  plan.manifest.joins === false &&
-                  test.tags.includes("generated")
-               )
-                  continue;
                const { set, missing } = setFor(test, plan);
                // A check that defaulted to both runs on fixtures only where
                // fixtures can judge it: a set that covers the tested source
@@ -904,7 +948,7 @@ export async function planRun(
                   !test.onWritten &&
                   missing === undefined &&
                   (set === undefined ||
-                     !coversSource(plan, set, sourceOf(test)) ||
+                     !coversSource(plan, set, sourceOf(test), model.path) ||
                      (test.check.kind === "field" &&
                         test.check.check.kind === "recency" &&
                         (test.setup.now ?? set.now) === undefined))
@@ -925,7 +969,7 @@ export async function planRun(
                const key = groupKey(set, test.setup.fixtureRows, now, timezone);
                if (!byKey.has(key)) {
                   byKey.set(key, {
-                     name: `${baseName}__t${byKey.size}`,
+                     name: allocate(`${baseName}__t${byKey.size}`),
                      plan,
                      key,
                      set,
@@ -972,6 +1016,9 @@ function picked(
       packageDir: plan.dir,
       modelPath: model.path,
       ...(fixtureDir ? { fixtureDir } : {}),
+      // A data run reads the package's givens (execute.ts): a change to
+      // one is a change to the test.
+      ...(options.on === "data" ? { givens: plan.manifest.givens } : {}),
    });
    plan.addresses.set(test.name, address);
    const entry =
@@ -1003,27 +1050,65 @@ function effectiveTest(
    };
 }
 
+/** A generated join-integrity test (T5), by what it checks, not by a tag an author may also write. */
+export function isGeneratedJoinTest(test: TestDeclaration): boolean {
+   return (
+      test.check.kind === "field" && test.check.check.kind === "join_fanout"
+   );
+}
+
 /**
- * The test names more than one file of a package declares, generated tests
- * included: a name is a test's key in the state and the results, so two
- * tests under one would keep one result.
+ * Which of a package's tests a run considers, and which names collide. A
+ * name is a test's key in the state and the results, so two declarations
+ * under one name would keep one result: each such name maps to the files
+ * that declare it, one file twice included (an authored test that takes a
+ * generated join test's name). Generated join tests are left out when
+ * `tests.joins` is false, before names are compared; one join declaration
+ * a model re-exports from another counts once, run from the first file in
+ * path order (`skip` holds its other copies).
  */
-function duplicateNames(
+function planNames(
    models: readonly DiscoveredModel[],
-): Map<string, string[]> {
-   const files = new Map<string, Set<string>>();
-   for (const m of models) {
+   joins: boolean | undefined,
+): {
+   duplicates: Map<string, string[]>;
+   skip: Set<TestDeclaration>;
+} {
+   const skip = new Set<TestDeclaration>();
+   const owners = new Map<string, TestDeclaration>();
+   const declarations = new Map<string, { files: string[]; count: number }>();
+   for (const m of [...models].sort((a, b) => a.path.localeCompare(b.path))) {
       for (const t of m.tests) {
-         const seen = files.get(t.name) ?? new Set<string>();
-         seen.add(m.path);
-         files.set(t.name, seen);
+         if (isGeneratedJoinTest(t)) {
+            if (joins === false) {
+               skip.add(t);
+               continue;
+            }
+            const identity = t.at
+               ? JSON.stringify([t.name, t.at.url, t.at.range.start])
+               : undefined;
+            if (identity !== undefined) {
+               if (owners.has(identity)) {
+                  skip.add(t);
+                  continue;
+               }
+               owners.set(identity, t);
+            }
+         }
+         const d = declarations.get(t.name) ?? { files: [], count: 0 };
+         d.count++;
+         if (!d.files.includes(m.path)) d.files.push(m.path);
+         declarations.set(t.name, d);
       }
    }
-   return new Map(
-      [...files]
-         .filter(([, f]) => f.size > 1)
-         .map(([name, f]) => [name, [...f].sort()]),
-   );
+   return {
+      duplicates: new Map(
+         [...declarations]
+            .filter(([, d]) => d.count > 1)
+            .map(([name, d]) => [name, [...d.files].sort()]),
+      ),
+      skip,
+   };
 }
 
 /** The result of a test whose name another file of its package also declares. */
@@ -1036,7 +1121,10 @@ function duplicateResult(
 ): TestResult {
    return resultOf(test, plan, model, on, {
       status: "invalid",
-      message: `${files.join(" and ")} each declare a test named "${test.name}": give each its own name=`,
+      message:
+         files.length === 1
+            ? `${files[0]} declares two tests named "${test.name}" (a generated join test takes its join's name): give the written one its own name=`
+            : `${files.join(" and ")} each declare a test named "${test.name}": give each its own name=`,
    });
 }
 
@@ -1105,10 +1193,20 @@ export async function prepareFixtureLoad(
                filter: (src) =>
                   !["node_modules", ".git"].includes(path.basename(src)),
             });
-            for (const [rel, text] of coverage.reduced)
-               fs.writeFileSync(path.join(location, rel), text);
-            group.uncovered = coverage.uncovered;
-            const incomplete = incompleteProblem(group, coverage.uncovered);
+            for (const [rel, text] of coverage.reduced) {
+               // A model the copy holds as a link points into the package:
+               // the reduction replaces the link, never writes through it.
+               const file = path.join(location, rel);
+               if (
+                  fs
+                     .lstatSync(file, { throwIfNoEntry: false })
+                     ?.isSymbolicLink()
+               )
+                  fs.unlinkSync(file);
+               fs.writeFileSync(file, text);
+            }
+            group.uncovered = coverage;
+            const incomplete = incompleteProblem(group, coverage);
             if (incomplete) problems.push(incomplete);
          }
       }
@@ -1137,13 +1235,13 @@ export async function prepareFixtureLoad(
  */
 function incompleteProblem(
    group: GroupEnvironment,
-   uncovered: Map<string, string[]>,
+   coverage: Coverage,
 ): RunProblem | undefined {
    const tested = new Map<string, string[]>();
    for (const p of group.plan.planned) {
       if (p.group !== group.key) continue;
       const source = sourceOf(p.test);
-      const lacks = uncovered.get(source);
+      const lacks = uncoveredIn(coverage, p.model.path, source);
       if (lacks) tested.set(source, lacks);
    }
    const message = incompleteMessage(
@@ -1221,13 +1319,31 @@ function queryPort(
                },
                ({ result }) => {
                   const keys: string[] = [];
+                  const columns: string[] = [];
+                  const temporal: string[] = [];
                   for (const f of result.result.schema?.fields ?? []) {
-                     if (f.kind === "dimension") keys.push(f.name);
+                     columns.push(f.name);
+                     if (f.kind !== "dimension") continue;
+                     keys.push(f.name);
+                     const kind = (f.type as { kind?: string }).kind ?? "";
+                     if (/^(date|timestamp|timestamptz)_type$/.test(kind)) {
+                        temporal.push(f.name);
+                     }
                   }
+                  const rows = (result.compactResult ?? []) as Row[];
                   return {
-                     rows: (result.compactResult ?? []) as Row[],
+                     rows,
                      sql: result.result.sql,
                      keys,
+                     columns,
+                     temporal,
+                     connection: result.result.connection_name,
+                     // Cut at the server's default cap, not a limit the
+                     // query wrote: the rows may not be the whole answer.
+                     ...(result.rowLimitSource === "server_default" &&
+                     rows.length >= result.rowLimit
+                        ? { capped: result.rowLimit }
+                        : {}),
                   };
                },
             );
@@ -1324,15 +1440,13 @@ export async function runPlanned(
             const inventory = pkg.getModel(rel)?.testInventory();
             if (inventory) plan.models.push(discovered(rel, inventory));
          }
-         const duplicates = duplicateNames(plan.models);
+         const { duplicates, skip } = planNames(
+            plan.models,
+            plan.manifest.joins,
+         );
          for (const model of plan.models) {
             for (const test of model.tests) {
-               if (!runsOn(test, "data")) continue;
-               if (
-                  plan.manifest.joins === false &&
-                  test.tags.includes("generated")
-               )
-                  continue;
+               if (!runsOn(test, "data") || skip.has(test)) continue;
                const dupFiles = duplicates.get(test.name);
                if (dupFiles) {
                   plan.results.push(
@@ -1355,7 +1469,9 @@ export async function runPlanned(
          ? groupProblems.get(groupId(item.group))
          : undefined;
       let result: TestResult;
-      const lacks = item.group?.uncovered?.get(sourceOf(test));
+      const lacks = item.group?.uncovered
+         ? uncoveredIn(item.group.uncovered, model.path, sourceOf(test))
+         : undefined;
       if (lacks) {
          result = resultOf(test, plan, model.path, options.on, {
             status: "not_run",
@@ -1453,6 +1569,14 @@ export async function runPlanned(
             ? model.querySource(test.subject)
             : test.subject.split(".")[0];
       if (source !== undefined) result.source = source;
+      const check = test.check.kind === "field" ? test.check.check : undefined;
+      const alsoReads =
+         check?.kind === "relationships"
+            ? check.to.map((t) => t.split(".")[0])
+            : check?.kind === "join_fanout" && check.target
+              ? [check.target]
+              : [];
+      if (alsoReads.length > 0) result.alsoReads = [...new Set(alsoReads)];
       plan.results.push(result);
    }
 

@@ -54,6 +54,8 @@ interface FieldLike {
    as?: string;
    type: string;
    pipeline?: Json;
+   /** `private` or `internal`: off the published surface. */
+   accessModifier?: string;
 }
 
 function nameOf(f: FieldLike): string {
@@ -73,7 +75,10 @@ function sourceOf(query: Record<string, Json>): string | undefined {
 /**
  * A function from a test's subject (`orders.order_total`, or `orders`) to
  * what a failure on it affects: `orders.revenue`, `orders.by_region (view)`,
- * `revenue_by_region (query)`.
+ * `revenue_by_region (query)`. Only what the package publishes is named: a
+ * `private:` or `internal:` field or view, or a query the model does not
+ * export, is followed (a published field that reads it is affected) but
+ * never listed, since a result is read by whoever may read test results.
  */
 export function affectsReader(
    modelDef: ModelDef,
@@ -83,6 +88,7 @@ export function affectsReader(
       Record<string, Json>
    >;
    const cache = new Map<string, string[]>();
+   const exported = new Set(modelDef.exports ?? []);
    return (subject: string) => {
       const hit = cache.get(subject);
       if (hit) return hit;
@@ -131,7 +137,8 @@ export function affectsReader(
       const out: string[] = [];
       for (const f of fields) {
          const name = nameOf(f);
-         if (!affectedFields.has(name)) continue;
+         if (!affectedFields.has(name) || f.accessModifier !== undefined)
+            continue;
          out.push(
             f.type === "turtle"
                ? `${sourceName}.${name} (view)`
@@ -141,14 +148,18 @@ export function affectsReader(
       if (!fieldName) {
          // A source test affects every view of the source.
          for (const f of fields) {
-            if (f.type === "turtle" && !affectedFields.has(nameOf(f))) {
+            if (
+               f.type === "turtle" &&
+               f.accessModifier === undefined &&
+               !affectedFields.has(nameOf(f))
+            ) {
                out.push(`${sourceName}.${nameOf(f)} (view)`);
             }
          }
       }
       // Named queries over the source that read an affected field.
       for (const [name, entry] of Object.entries(contents)) {
-         if (entry?.type !== "query") continue;
+         if (entry?.type !== "query" || !exported.has(name)) continue;
          if (sourceOf(entry) !== sourceName) continue;
          const refs = new Set<string>();
          referencedPaths(entry.pipeline, refs);

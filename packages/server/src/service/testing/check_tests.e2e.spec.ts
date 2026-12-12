@@ -98,7 +98,7 @@ describe("publisher --check --check-tests (e2e)", () => {
       expect(run.exitCode).toBe(1);
       // At the join_one line, naming what the fan-out does to its measures.
       expect(run.stdout).toMatch(
-         /models\/orders\.malloy:\d+:\d+: error: test orders\.customer\.join_one failed: join_one customer repeats rows of orders/,
+         /models[\\/]orders\.malloy:\d+:\d+: error: test orders\.customer\.join_one failed: join_one customer repeats rows of orders/,
       );
    }, 120000);
 

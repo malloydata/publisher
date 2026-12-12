@@ -53,6 +53,15 @@ export interface MutationReport {
    /** Every mutant the models allow, before sampling. */
    possible: number;
    results: MutantResult[];
+   /** Why no mutant could be chosen (a model file could not be read). */
+   problem?: string;
+}
+
+/** One test's result in a child check's JSON report (`--check-tests-json`). */
+export interface ChildResult {
+   name: string;
+   status: string;
+   severity: string;
 }
 
 const COMPARISONS: Record<string, string> = {
@@ -87,8 +96,35 @@ export function mutantsOf(file: string, text: string): Mutant[] {
    const out: Mutant[] = [];
    const lines = text.split("\n");
    let inBlockNote = false;
-   lines.forEach((raw, index) => {
+   // A triple-quoted string (`conn.sql("""…""")`) spans lines: its body,
+   // SQL rather than Malloy, is blanked like any string's.
+   let inTriple = false;
+   const blankTriple = (line: string): string => {
+      let out = "";
+      let i = 0;
+      while (i < line.length) {
+         const at = line.indexOf('"""', i);
+         if (inTriple) {
+            const end = at < 0 ? line.length : at + 3;
+            out += " ".repeat(end - i);
+            i = end;
+            if (at >= 0) inTriple = false;
+         } else if (at < 0) {
+            out += line.slice(i);
+            i = line.length;
+         } else {
+            out += `${line.slice(i, at)}   `;
+            i = at + 3;
+            inTriple = true;
+         }
+      }
+      return out;
+   };
+   lines.forEach((source, index) => {
       const line = index + 1;
+      const startsInTriple = inTriple;
+      const raw = blankTriple(source);
+      if (startsInTriple && raw.trim() === "") return;
       const trimmed = raw.trim();
       if (inBlockNote) {
          if (trimmed.endsWith("|#")) inBlockNote = false;
@@ -119,7 +155,7 @@ export function mutantsOf(file: string, text: string): Mutant[] {
             line,
             column: code.indexOf("where:") + 1,
             kind: "drop-where",
-            before: raw.slice(code.indexOf("where:")).trim(),
+            before: source.slice(code.indexOf("where:")).trim(),
             after: "",
          });
       }
@@ -234,28 +270,44 @@ export function sampleMutants(
    };
 }
 
-/** What a mutant's check said, read off its output. */
+/**
+ * What a mutant's check said. `results` are the child's structured results
+ * when it wrote them; `baselineFailed` the tests that already failed on the
+ * unmodified package (a `warn` test a passing check still prints). A test
+ * catches the mutant when it fails against it and did not on the baseline:
+ * an `error` test, which fails the check, or a `warn` test, which does not.
+ */
 export function outcomeOf(
    exitCode: number,
    stdout: string,
    stderr: string,
+   results?: readonly ChildResult[],
+   baselineFailed: ReadonlySet<string> = new Set(),
 ): { outcome: MutantOutcome; caughtBy: string[] } {
-   if (exitCode === 0) return { outcome: "survived", caughtBy: [] };
-   if (exitCode !== 1) return { outcome: "error", caughtBy: [] };
+   if (exitCode !== 0 && exitCode !== 1) {
+      return { outcome: "error", caughtBy: [] };
+   }
    const check = /PUBLISHER_CHECK_\w+ .*?load_errors=(\d+) errors=(\d+)/.exec(
       stderr,
    );
-   if (check && (Number(check[1]) > 0 || Number(check[2]) > 0)) {
+   if (
+      exitCode === 1 &&
+      check &&
+      (Number(check[1]) > 0 || Number(check[2]) > 0)
+   ) {
       return { outcome: "not_compiled", caughtBy: [] };
    }
-   // Caught only by an error-severity test that failed: a test that did not
-   // run, or a problem outside any test, fails the check without judging
-   // the mutant.
-   const caughtBy = [...stdout.matchAll(/: error: test (\S+) failed\b/g)].map(
-      (m) => m[1],
-   );
-   if (caughtBy.length === 0) return { outcome: "error", caughtBy: [] };
-   return { outcome: "caught", caughtBy: [...new Set(caughtBy)] };
+   // Caught only by a test that failed: a test that did not run, or a
+   // problem outside any test, fails the check without judging the mutant.
+   const caughtBy = results
+      ? results
+           .filter((r) => r.status === "failed" && !baselineFailed.has(r.name))
+           .map((r) => r.name)
+      : [...stdout.matchAll(/: error: test (.+?) failed\b/g)].map((m) => m[1]);
+   if (caughtBy.length > 0) {
+      return { outcome: "caught", caughtBy: [...new Set(caughtBy)] };
+   }
+   return { outcome: exitCode === 0 ? "survived" : "error", caughtBy: [] };
 }
 
 /** One package to mutate, and the config entry that loads it. */
@@ -265,6 +317,8 @@ export interface MutationTarget {
    packageDir: string;
    /** The config's environment entry, as written. */
    environmentConfig: Record<string, unknown>;
+   /** The tests that failed on the unmodified package (`warn` ones). */
+   baselineFailed?: ReadonlySet<string>;
 }
 
 /**
@@ -276,12 +330,28 @@ export async function runMutation(
    target: MutationTarget,
    count: number,
    seed: number,
-   check: (
-      configPath: string,
-   ) => Promise<{ exitCode: number; stdout: string; stderr: string }>,
+   check: (configPath: string) => Promise<{
+      exitCode: number;
+      stdout: string;
+      stderr: string;
+      results?: ChildResult[];
+   }>,
    concurrency = Math.max(1, Math.min(4, os.cpus().length - 1)),
 ): Promise<MutationReport> {
-   const { possible, chosen } = sampleMutants(target.packageDir, count, seed);
+   // Report-only: a model that cannot be read leaves no score, never a
+   // failed check.
+   let sampled: { possible: number; chosen: Mutant[] };
+   try {
+      sampled = sampleMutants(target.packageDir, count, seed);
+   } catch (error) {
+      return {
+         seed,
+         possible: 0,
+         results: [],
+         problem: `its models could not be read: ${error instanceof Error ? error.message : String(error)}`,
+      };
+   }
+   const { possible, chosen } = sampled;
    const results: MutantResult[] = new Array(chosen.length);
    let next = 0;
    const worker = async () => {
@@ -289,10 +359,9 @@ export async function runMutation(
          const i = next++;
          if (i >= chosen.length) return;
          const mutant = chosen[i];
-         const root = fs.mkdtempSync(
-            path.join(os.tmpdir(), "publisher-mutant-"),
-         );
+         let root: string | undefined;
          try {
+            root = fs.mkdtempSync(path.join(os.tmpdir(), "publisher-mutant-"));
             const copy = path.join(root, target.packageName);
             fs.cpSync(target.packageDir, copy, {
                recursive: true,
@@ -328,12 +397,24 @@ export async function runMutation(
             const run = await check(configPath);
             results[i] = {
                ...mutant,
-               ...outcomeOf(run.exitCode, run.stdout, run.stderr),
+               ...outcomeOf(
+                  run.exitCode,
+                  run.stdout,
+                  run.stderr,
+                  run.results,
+                  target.baselineFailed,
+               ),
             };
          } catch {
             results[i] = { ...mutant, outcome: "error", caughtBy: [] };
          } finally {
-            fs.rmSync(root, { recursive: true, force: true });
+            // A copy that cannot be removed leaves litter, not a wrong
+            // verdict: the mutant keeps the outcome it already has.
+            try {
+               if (root) fs.rmSync(root, { recursive: true, force: true });
+            } catch {
+               // left in the temp directory
+            }
          }
       }
    };
@@ -361,6 +442,12 @@ export function mutationLines(
       judged === 0
          ? "no score"
          : `${Math.round((caught.length / judged) * 100)}%`;
+   if (report.problem) {
+      return [
+         "",
+         `  ${c(1, "mutation")}  ${label}: did not run, ${report.problem}`,
+      ];
+   }
    const lines = [
       "",
       `  ${c(1, "mutation")}  ${label}: ${caught.length} of ${judged} planted bugs caught (${score})` +

@@ -87,6 +87,24 @@ describe("readFixtureSets", () => {
       expect(set.defaults).toEqual({ "shop.orders": { status: "complete" } });
    });
 
+   it("refuses a fixture for the duckdb sandbox, or one whose catalog is its connection's own attach name", () => {
+      const dir = packageWith({
+         small: {
+            "duckdb.orders.csv": ORDERS_CSV,
+            "shop.fixtures_shop.sales.items.csv": "id\n1\n",
+            "shop.warehouse.sales.items.csv": "id\n1\n",
+         },
+      });
+      const { sets, problems } = readFixtureSets(dir);
+      expect(problems.map((p) => p.code)).toEqual([
+         "fixture-name-invalid",
+         "fixture-name-invalid",
+      ]);
+      expect([...sets.get("small")!.tables.keys()]).toEqual([
+         "shop.warehouse.sales.items",
+      ]);
+   });
+
    it("a package with no tests/fixtures has no sets and no problems", () => {
       expect(readFixtureSets(tempDir())).toEqual({
          sets: new Map(),
@@ -244,7 +262,11 @@ describe("buildFixtureDatabases", () => {
    });
 
    it("inline fixture_rows replace the table; unstated columns take the default or null", async () => {
-      const set = setOf({ "shop.orders.csv": ORDERS_CSV });
+      // `note` has no default, so a row that leaves it out holds null.
+      const set = setOf({
+         "shop.orders.csv":
+            "order_id,region,order_total,note\n1,EMEA,120.00,first\n2,AMER,80.50,second\n",
+      });
       set.defaults = { "shop.orders": { region: "APAC" } };
       const { connections, problems } = await buildFixtureDatabases(
          {
@@ -266,6 +288,7 @@ describe("buildFixtureDatabases", () => {
       expect(Number(rows[0].order_id)).toBe(99);
       expect(Number(rows[0].order_total)).toBe(-5);
       expect(rows[0].region).toBe("APAC");
+      expect(rows[0].note).toBeNull();
    });
 
    it("inline rows for a column the file lacks are a fixture-unknown-column problem", async () => {
@@ -457,10 +480,14 @@ describe("buildFixtureDatabases", () => {
       });
 
       it("without now, LOCALTIMESTAMP is the real clock", async () => {
-         const row = await localTimestamp({});
-         const year = Number(String(row.t).slice(0, 4));
-         expect(year).toBeGreaterThanOrEqual(2026);
-         expect(row.t).not.toBe("2026-03-01 09:00:00");
+         // In UTC, read between two readings of this process's clock, so a
+         // frozen clock (any fixed instant) fails.
+         const before = Date.now() - 1000;
+         const row = await localTimestamp({ timezone: "UTC" });
+         const after = Date.now() + 1000;
+         const read = Date.parse(`${String(row.t).replace(" ", "T")}Z`);
+         expect(read).toBeGreaterThanOrEqual(before);
+         expect(read).toBeLessThanOrEqual(after);
       });
    });
 });

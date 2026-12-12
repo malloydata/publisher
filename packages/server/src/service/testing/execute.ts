@@ -40,6 +40,14 @@ export type QueryAnswer =
         sql?: string;
         /** The result's columns that were dimensions: the keys a diff aligns on. */
         keys: string[];
+        /** Every column of the result, in order, rows or none. */
+        columns?: string[];
+        /** The dimensions typed as a date or a timestamp. */
+        temporal?: string[];
+        /** The connection the query ran on. */
+        connection?: string;
+        /** The server's default row cap, when the answer reached it. */
+        capped?: number;
      }
    | { refused: { outcome: string; code?: string; message: string } };
 
@@ -153,8 +161,18 @@ export async function executeTest(
    }
    // D6: a request's givens are the caller's, so they reach a caller test
    // only; a system test runs on the package's own givens and its note's.
+   // Without the bypass a `#(secure)` given is the request's alone: the
+   // package's default does not stand in for the caller's identity.
+   const defaults =
+      ctx.bypass === false
+         ? Object.fromEntries(
+              Object.entries(ctx.defaultGivens).filter(
+                 ([g]) => !ctx.secureGivens.has(g),
+              ),
+           )
+         : ctx.defaultGivens;
    const givens = {
-      ...ctx.defaultGivens,
+      ...defaults,
       ...(test.runAs === "caller" ? ctx.requestGivens : {}),
       ...test.setup.givens,
    } as Record<string, TestScalar>;
@@ -219,17 +237,30 @@ function applyXfail(test: TestDeclaration, outcome: Outcome): Outcome {
    return outcome;
 }
 
+/**
+ * The connection a fixture run leaves as it is: the package's own DuckDB
+ * sandbox, which fixtures do not replace and `now=` does not pin.
+ */
+const SANDBOX_CONNECTION = "duckdb";
+
 /** The answer a run of a clock-reading query cannot be trusted with, or undefined. */
 function clockProblem(
-   sql: string | undefined,
+   answer: { sql?: string; connection?: string },
    ctx: TestContext,
 ): string | undefined {
+   let sql = answer.sql;
    if (ctx.mode !== "fixtures" || !sql) return undefined;
    // Only SQL text reads the clock: a string literal or a quoted identifier
    // (a column aliased "current_date") does not.
    sql = sql.replace(/'(?:[^']|'')*'|"(?:[^"]|"")*"|`[^`]*`/g, "''");
    if (/\bLOCALTIMESTAMP\b/i.test(sql) && !ctx.now) {
       return 'the query reads the clock (Malloy\'s now), so its answer changes from day to day; set now="<ISO timestamp>" on the test, its case or its fixture set';
+   }
+   if (
+      /\bLOCALTIMESTAMP\b/i.test(sql) &&
+      answer.connection === SANDBOX_CONNECTION
+   ) {
+      return "the query reads the clock (Malloy's now) on the package's own duckdb connection, which fixtures do not replace, so now= cannot pin it";
    }
    if (
       /\b(current_timestamp|current_date|now\s*\(\s*\)|get_current_timestamp\s*\(\s*\))/i.test(
@@ -290,7 +321,7 @@ async function runQueryTest(
          details: [],
       };
    }
-   const clock = clockProblem(answer.sql, ctx);
+   const clock = clockProblem(answer, ctx);
    if (clock)
       return {
          status: "not_run",
@@ -299,6 +330,17 @@ async function runQueryTest(
          reason: "clock",
          details: [],
       };
+   if (answer.capped !== undefined && expect.kind !== "refused") {
+      // The server's default cap cut the answer, so rows past it were never
+      // compared; a limit the query writes is its own and is honored.
+      return {
+         status: "not_run",
+         failures: 0,
+         message: `the query returned ${answer.capped} rows, the server's default row cap, so its answer may be cut short; write a limit: in the query, or raise query.defaultRowLimit`,
+         reason: "row_cap",
+         details: [],
+      };
+   }
    if (expect.kind === "refused") {
       return {
          status: "failed",
@@ -326,6 +368,7 @@ async function runQueryTest(
          keys: answer.keys,
          ordered,
          tolerance,
+         ...(answer.temporal ? { temporal: answer.temporal } : {}),
       });
       return judge(test, cmp.failures, {
          actual: String(cmp.failures),
@@ -346,10 +389,14 @@ async function runQueryTest(
          details: [],
       };
    }
-   const actualColumns = answer.rows[0] ? Object.keys(answer.rows[0]) : [];
+   // The result's schema, which an empty answer has too.
+   const actualColumns =
+      answer.columns ?? (answer.rows[0] ? Object.keys(answer.rows[0]) : []);
    if (!fs.existsSync(file)) {
-      if (ctx.update) {
-         writeNew(file, actualColumns, answer.rows);
+      if (
+         ctx.update &&
+         writeNew(ctx.packageDir, rel, actualColumns, answer.rows)
+      ) {
          return {
             status: "failed",
             failures: answer.rows.length,
@@ -374,27 +421,45 @@ async function runQueryTest(
    const extraColumns = actualColumns.filter(
       (c) => !golden.columns.includes(c),
    );
+   const columnsDiffer =
+      (answer.columns !== undefined || answer.rows.length > 0) &&
+      (missingColumns.length > 0 || extraColumns.length > 0);
+   if (columnsDiffer) {
+      // A golden is a snapshot of the whole result: other columns fail it
+      // outright, outside the row allowance `max_failures=` gives.
+      const details = [
+         `columns: ${rel} has ${golden.columns.join(", ")}; the query returns ${actualColumns.join(", ")}`,
+      ];
+      if (
+         ctx.update &&
+         writeNew(ctx.packageDir, rel, actualColumns, answer.rows)
+      ) {
+         details.push(`wrote ${rel}.new for review`);
+      }
+      return {
+         status: "failed",
+         failures: Math.max(golden.rows.length, answer.rows.length, 1),
+         actual: "columns differ",
+         message: `${rel} names other columns than the query returns`,
+         details,
+         reproduce,
+      };
+   }
    const cmp = compareRows(golden.rows, answer.rows, {
       keys: answer.keys,
       ordered,
       tolerance,
       loose: true,
       columns: golden.columns,
+      ...(answer.temporal ? { temporal: answer.temporal } : {}),
    });
-   const columnsDiffer =
-      answer.rows.length > 0 &&
-      (missingColumns.length > 0 || extraColumns.length > 0);
-   const failures = cmp.failures + (columnsDiffer ? 1 : 0);
-   const details = [
-      ...(columnsDiffer
-         ? [
-              `columns: ${rel} has ${golden.columns.join(", ")}; the query returns ${actualColumns.join(", ")}`,
-           ]
-         : []),
-      ...renderDiff(cmp.diff, ctx.mode),
-   ];
-   if (failures > 0 && ctx.update) {
-      writeNew(file, actualColumns, answer.rows);
+   const failures = cmp.failures;
+   const details = renderDiff(cmp.diff, ctx.mode);
+   if (
+      failures > 0 &&
+      ctx.update &&
+      writeNew(ctx.packageDir, rel, actualColumns, answer.rows)
+   ) {
       details.push(`wrote ${rel}.new for review`);
    }
    return judge(test, failures, {
@@ -440,9 +505,40 @@ function realOrSelf(p: string): string {
    }
 }
 
-function writeNew(file: string, columns: string[], rows: Row[]): void {
+/**
+ * Write `<rel>.new` for review, when it is inside the package. A symlink
+ * already at that path is replaced, not written through, so the write never
+ * lands outside the package. False when it was not written.
+ */
+function writeNew(
+   packageDir: string,
+   rel: string,
+   columns: string[],
+   rows: Row[],
+): boolean {
+   const file = goldenPath(packageDir, `${rel}.new`);
+   if (file === undefined) return false;
    fs.mkdirSync(path.dirname(file), { recursive: true });
-   fs.writeFileSync(`${file}.new`, toCsv(columns, rows));
+   try {
+      if (fs.lstatSync(file).isSymbolicLink()) fs.unlinkSync(file);
+   } catch {
+      // absent: nothing to replace
+   }
+   const noFollow = fs.constants.O_NOFOLLOW ?? 0;
+   const fd = fs.openSync(
+      file,
+      fs.constants.O_WRONLY |
+         fs.constants.O_CREAT |
+         fs.constants.O_TRUNC |
+         noFollow,
+      0o644,
+   );
+   try {
+      fs.writeFileSync(fd, toCsv(columns, rows));
+   } finally {
+      fs.closeSync(fd);
+   }
+   return true;
 }
 
 function notApplicable(): Outcome {
@@ -576,7 +672,19 @@ async function runFieldTest(
          liftSurface: ctx.inTestFile,
       });
    const refused = (a: QueryAnswer): Outcome | undefined => {
-      if (!("refused" in a)) return undefined;
+      if (!("refused" in a)) {
+         // A check's `where=` can read the clock as a named query can.
+         const clock = clockProblem(a, ctx);
+         return clock
+            ? {
+                 status: "not_run",
+                 failures: 0,
+                 message: clock,
+                 reason: "clock",
+                 details: [],
+              }
+            : undefined;
+      }
       if (a.refused.outcome === "refused_surface" && !ctx.inTestFile) {
          return notApplicable();
       }

@@ -90,6 +90,11 @@ export interface TestResult {
     * shared record withholds its counts from a reader its gate refuses (D6).
     */
    source?: string;
+   /**
+    * Other sources its check reads: a relationship's target, a join test's
+    * joined source. Its record answers to their gates too (D6).
+    */
+   alsoReads?: string[];
    /** Detail lines for a person: the diff, the failing rows (fixtures only). */
    details: string[];
    /**
@@ -312,7 +317,9 @@ export function summaryBlock(summary: RunSummary, color: boolean): string[] {
    const packages = new Map<string, TestResult[]>();
    for (const r of summary.results) {
       const k = `${r.environment}/${r.package}`;
-      packages.set(k, [...(packages.get(k) ?? []), r]);
+      const into = packages.get(k);
+      if (into) into.push(r);
+      else packages.set(k, [r]);
    }
    const out: string[] = [""];
    const mark: Record<TestStatus, string> = {
@@ -330,7 +337,9 @@ export function summaryBlock(summary: RunSummary, color: boolean): string[] {
       const byFile = new Map<string, TestResult[]>();
       for (const r of results) {
          const f = r.model ?? "(package)";
-         byFile.set(f, [...(byFile.get(f) ?? []), r]);
+         const into = byFile.get(f);
+         if (into) into.push(r);
+         else byFile.set(f, [r]);
       }
       for (const [file, list] of [...byFile].sort()) {
          out.push(`    ${paint(2, file)}`);
@@ -478,7 +487,9 @@ export function junitXml(summary: RunSummary): string {
    const problems = new Map<string, RunProblem[]>();
    for (const r of summary.results) {
       const k = `${r.environment}/${r.package}`;
-      suites.set(k, [...(suites.get(k) ?? []), r]);
+      const into = suites.get(k);
+      if (into) into.push(r);
+      else suites.set(k, [r]);
    }
    for (const p of summary.problems) {
       if (p.severity !== "error") continue;
@@ -486,7 +497,9 @@ export function junitXml(summary: RunSummary): string {
          p.environment !== undefined || p.package !== undefined
             ? `${p.environment ?? ""}/${p.package ?? ""}`
             : "run";
-      problems.set(k, [...(problems.get(k) ?? []), p]);
+      const into = problems.get(k);
+      if (into) into.push(p);
+      else problems.set(k, [p]);
       if (!suites.has(k)) suites.set(k, []);
    }
    const lines = ['<?xml version="1.0" encoding="UTF-8"?>'];

@@ -29,11 +29,16 @@
  *  - Any mention of an uncovered name counts as a read: a field, a view or
  *    a join alias that shares a source's name blanks its statement too, so
  *    `fixture-set-incomplete` can name a source that reads nothing missing.
+ *  - A `#(test)` note counts as a fixture test unless its own line writes
+ *    `on="data"`; a note spread over lines is read by its first.
  *  - A statement starts only at column 0 (`source:`, `query:`, `run:`, …,
  *    or a note line before one). An indented top-level statement is read as
  *    part of the one above it.
+  - A table that only a test's `fixture_rows=` supplies, with no file in
+ *    the set, is not seen when tests are found: its source counts as
+ *    uncovered there, and its tests are reported missing fixtures.
  * Reading handles from the compiled model (its tables per source) would
- * end all three; the fixture binding through the contract-backed connection
+ * end each of these; the fixture binding through the contract-backed connection
  * replaces this module.
  */
 
@@ -64,6 +69,30 @@ const HEAD = /^(source|query|run|given|import|connection)\b|^##/;
 
 /** A line that opens a statement's notes: `#(…)`, `# …`, a block note. */
 const NOTE = /^#(?!#)|^#\|/;
+
+/** A line with its comment cut (`//`, `--`), strings kept whole. */
+function withoutComment(line: string): string {
+   let quote: string | undefined;
+   for (let i = 0; i < line.length; i++) {
+      const c = line[i];
+      if (quote) {
+         if (c === "\\" && quote !== "`") i++;
+         else if (c === quote) quote = undefined;
+      } else if (c === "'" || c === '"' || c === "`") {
+         quote = c;
+      } else if (
+         (c === "/" && line[i + 1] === "/") ||
+         (c === "-" && line[i + 1] === "-")
+      ) {
+         return line.slice(0, i);
+      }
+   }
+   return line;
+}
+
+/** A source or query name as declared: bare, or backquoted. */
+const DECLARED =
+   /^(?:source|query)\s*:\s*(?:`((?:[^`\\]|\\.)+)`|([A-Za-z_]\w*))/;
 
 /** Text with comments and string bodies emptied, so a word is code. */
 function code(line: string): string {
@@ -108,7 +137,11 @@ export function readStatements(
          const start = heads[h].line;
          const end = h + 1 < heads.length ? heads[h + 1].line : lines.length;
          const body = lines.slice(start, end);
-         const raw = body.join("\n");
+         // Code only: a note or a comment that mentions a table reads none.
+         const raw = body
+            .filter((l) => !l.trimStart().startsWith("#"))
+            .map(withoutComment)
+            .join("\n");
          const handles: string[] = [];
          for (const m of raw.matchAll(
             /\b([A-Za-z_]\w*)\s*\.\s*table\s*\(\s*(['"])((?:(?!\2).)*)\2\s*\)/g,
@@ -116,14 +149,17 @@ export function readStatements(
             if (swapped.has(m[1])) handles.push(`${m[1]}.${m[3]}`);
          }
          const head = heads[h].head;
-         const declared = /^(?:source|query)\s*:\s*([A-Za-z_]\w*)/.exec(
-            head,
-         )?.[1];
+         const match = DECLARED.exec(head);
+         const declared = match?.[1] ?? match?.[2];
          const words = new Set<string>();
          // A note's text is prose, not a reference (`#(doc) refunds …`).
          for (const l of body) {
             if (l.trimStart().startsWith("#")) continue;
             for (const w of code(l).match(/[A-Za-z_]\w*/g) ?? []) words.add(w);
+            // A backquoted name is a reference too (`my orders`).
+            for (const q of withoutComment(l).matchAll(/`([^`]+)`/g)) {
+               words.add(q[1]);
+            }
          }
          if (declared) words.delete(declared);
          out.statements.push({
@@ -133,7 +169,12 @@ export function readStatements(
             names: declared ? [declared] : [],
             handles,
             words,
-            tested: body.some((l) => /^\s*#\|?\(test\)/.test(l)),
+            // A test written on="data" never runs on fixtures, so a set
+            // that lacks its table owes it nothing.
+            tested: body.some(
+               (l) =>
+                  /^\s*#\|?\(test\)/.test(l) && !/\bon\s*=\s*"data"/.test(l),
+            ),
          });
       }
    }
@@ -142,8 +183,16 @@ export function readStatements(
 
 /** What a set leaves uncovered, and the files as the fixture load reads them. */
 export interface Coverage {
-   /** Each uncovered source or named query, with the handles it lacks. */
+   /**
+    * Each uncovered source or named query, with the handles it lacks. Two
+    * files may each declare a name: read it for one file with
+    * {@link uncoveredIn}.
+    */
    uncovered: Map<string, string[]>;
+   /** The same, by name and then by the file that declares it. */
+   uncoveredByFile: Map<string, Map<string, string[]>>;
+   /** The files that declare each name, covered or not. */
+   declaredIn: Map<string, Set<string>>;
    /** Those of them that carry a `#(test)` note. */
    tested: Map<string, string[]>;
    /** The files with a statement blanked, by package-relative path. */
@@ -160,40 +209,53 @@ export function coverageOf(
    covered: (handle: string) => boolean,
 ): Coverage {
    const lacking = new Map<Statement, Set<string>>();
+   const queue: Statement[] = [];
    for (const s of pkg.statements) {
       const missing = s.handles.filter((h) => !covered(h));
-      if (missing.length > 0) lacking.set(s, new Set(missing));
+      if (missing.length > 0) {
+         lacking.set(s, new Set(missing));
+         queue.push(s);
+      }
    }
    // Follow the names: a statement reading an uncovered one is uncovered.
-   let grew = true;
-   while (grew) {
-      grew = false;
-      const byName = new Map<string, Set<string>>();
-      for (const [s, m] of lacking) for (const n of s.names) byName.set(n, m);
-      for (const s of pkg.statements) {
-         const own = lacking.get(s);
-         for (const w of s.words) {
-            const m = byName.get(w);
-            if (!m) continue;
-            const next = own ?? new Set<string>();
-            const before = next.size;
-            for (const h of m) next.add(h);
-            if (!own) {
-               lacking.set(s, next);
-               grew = true;
-               break;
+   // Each statement is revisited only when what it lacks grows, so the walk
+   // is linear in the mentions, not one pass per link of a chain.
+   const readers = new Map<string, Statement[]>();
+   for (const s of pkg.statements) {
+      for (const w of s.words) readers.set(w, [...(readers.get(w) ?? []), s]);
+   }
+   while (queue.length > 0) {
+      const s = queue.shift()!;
+      const m = lacking.get(s)!;
+      for (const n of s.names) {
+         for (const reader of readers.get(n) ?? []) {
+            const own = lacking.get(reader) ?? new Set<string>();
+            const before = own.size;
+            for (const h of m) own.add(h);
+            if (!lacking.has(reader) || own.size > before) {
+               lacking.set(reader, own);
+               queue.push(reader);
             }
-            if (next.size > before) grew = true;
          }
       }
    }
    const uncovered = new Map<string, string[]>();
+   const uncoveredByFile = new Map<string, Map<string, string[]>>();
+   const declaredIn = new Map<string, Set<string>>();
+   for (const s of pkg.statements) {
+      for (const n of s.names) {
+         declaredIn.set(n, (declaredIn.get(n) ?? new Set()).add(s.file));
+      }
+   }
    const tested = new Map<string, string[]>();
    const reduced = new Map<string, string>();
    const edits = new Map<string, string[]>();
    for (const [s, missing] of lacking) {
       for (const n of s.names) {
          uncovered.set(n, [...missing].sort());
+         const byFile = uncoveredByFile.get(n) ?? new Map<string, string[]>();
+         byFile.set(s.file, [...missing].sort());
+         uncoveredByFile.set(n, byFile);
          if (s.tested) tested.set(n, [...missing].sort());
       }
       const lines = edits.get(s.file) ?? [...(pkg.files.get(s.file) ?? [])];
@@ -201,5 +263,22 @@ export function coverageOf(
       edits.set(s.file, lines);
    }
    for (const [file, lines] of edits) reduced.set(file, lines.join("\n"));
-   return { uncovered, tested, reduced };
+   return { uncovered, uncoveredByFile, declaredIn, tested, reduced };
+}
+
+/**
+ * The handles `name` lacks as a test in `file` reads it: the file's own
+ * declaration when it has one, so a namesake in another model never
+ * decides it; otherwise any declaration of it (one the file imports, which
+ * this text read cannot tell apart). Undefined when it is covered.
+ */
+export function uncoveredIn(
+   coverage: Pick<Coverage, "uncoveredByFile" | "declaredIn">,
+   file: string,
+   name: string,
+): string[] | undefined {
+   const byFile = coverage.uncoveredByFile.get(name);
+   if (!byFile) return undefined;
+   if (coverage.declaredIn.get(name)?.has(file)) return byFile.get(file);
+   return byFile.values().next().value;
 }

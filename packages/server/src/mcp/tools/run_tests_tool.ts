@@ -42,7 +42,7 @@ const runTestsShape = {
       .string()
       .optional()
       .describe(
-         "Read a run this tool started earlier and answered `running`, instead of starting one. Send it alone: select, givens and versionId belong to a new run.",
+         "Read a run this tool started earlier and answered `running`, instead of starting one. Send it with the same environmentName and packageName, and without select, givens and versionId, which belong to a new run.",
       ),
 };
 

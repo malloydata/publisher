@@ -69,6 +69,25 @@ export function splitSubject(subject: string): {
       : { source: subject.slice(0, dot), field: subject.slice(dot + 1) };
 }
 
+/**
+ * Output names for the grouped `keys`, each distinct: a key's own last
+ * segment, or `key_<i>` for all of them when two would collide
+ * (`billing.id`, `shipping.id`).
+ */
+function keyNames(keys: readonly string[]): string[] {
+   const names = keys.map(outputName);
+   return new Set(names).size === names.length
+      ? names
+      : names.map((_n, i) => `key_${i}`);
+}
+
+/** A name for the count no grouped output takes: `rows`, else `rows_`, … */
+function countAlias(taken: readonly string[]): string {
+   let alias = "rows";
+   while (taken.includes(alias)) alias += "_";
+   return alias;
+}
+
 /** The Malloy `check` runs, for `test`. */
 export function checkQueries(
    test: TestDeclaration,
@@ -81,6 +100,10 @@ export function checkQueries(
    const S = quotedIdentifier(source);
    const F = quotedPath(field === "" ? source : field);
    const A = quotedIdentifier(outputName(field === "" ? source : field));
+   // The count beside a grouped value, named apart from it.
+   const N = quotedIdentifier(
+      countAlias([outputName(field === "" ? source : field)]),
+   );
    const limit = numberLiteral(String(test.limit));
    // malloy-text: the author's own Malloy filter, as written in their #(test) where= note
    const filter = test.where;
@@ -105,18 +128,18 @@ export function checkQueries(
               };
       case "unique": {
          const keys = check.fields ?? [field];
+         const names = keyNames(keys);
          const groupBy = keys
-            .map(
-               (k) => `${quotedIdentifier(outputName(k))} is ${quotedPath(k)}`,
-            )
+            .map((k, i) => `${quotedIdentifier(names[i])} is ${quotedPath(k)}`)
             .join(", ");
          const present = keys
             .map((k) => `where: ${quotedPath(k)} != null; `)
             .join("");
-         const dupes = `${scope}${present}group_by: ${groupBy}; aggregate: \`rows\` is count(); having: \`rows\` > 1`;
+         const n = quotedIdentifier(countAlias(names));
+         const dupes = `${scope}${present}group_by: ${groupBy}; aggregate: ${n} is count(); having: ${n} > 1`;
          return {
             count: `run: ${S} -> { ${dupes} } -> { aggregate: failures is count() }`,
-            rows: `run: ${S} -> { ${dupes}; order_by: \`rows\` desc; limit: ${limit} }`,
+            rows: `run: ${S} -> { ${dupes}; order_by: ${n} desc; limit: ${limit} }`,
          };
       }
       case "accepted_values": {
@@ -127,7 +150,7 @@ export function checkQueries(
          const outside = `${scope}where: ${F} != null; where: not (${allowed})`;
          return {
             count: `run: ${S} -> { ${outside}; aggregate: failures is count() }`,
-            rows: `run: ${S} -> { ${outside}; group_by: ${A} is ${F}; aggregate: \`rows\` is count(); limit: ${limit} }`,
+            rows: `run: ${S} -> { ${outside}; group_by: ${A} is ${F}; aggregate: ${N} is count(); limit: ${limit} }`,
          };
       }
       case "relationships": {
@@ -143,16 +166,16 @@ export function checkQueries(
          const present = from
             .map((f) => `where: ${quotedPath(f)} != null; `)
             .join("");
+         const names = keyNames(from);
          const groupBy = from
-            .map(
-               (f) => `${quotedIdentifier(outputName(f))} is ${quotedPath(f)}`,
-            )
+            .map((f, i) => `${quotedIdentifier(names[i])} is ${quotedPath(f)}`)
             .join(", ");
+         const n = quotedIdentifier(countAlias(names));
          const orphans = `${scope}${present}where: __target.${firstTo} = null`;
          const joined = `${S} extend { join_one: __target is ${target} on ${on} }`;
          return {
             count: `run: ${joined} -> { ${orphans}; aggregate: failures is count() }`,
-            rows: `run: ${joined} -> { ${orphans}; group_by: ${groupBy}; aggregate: \`rows\` is count(); limit: ${limit} }`,
+            rows: `run: ${joined} -> { ${orphans}; group_by: ${groupBy}; aggregate: ${n} is count(); limit: ${limit} }`,
          };
       }
       case "range": {
@@ -167,7 +190,7 @@ export function checkQueries(
          const outside = `${scope}where: ${F} != null; where: (${low}${either}${high})`;
          return {
             count: `run: ${S} -> { ${outside}; aggregate: failures is count() }`,
-            rows: `run: ${S} -> { ${outside}; group_by: ${A} is ${F}; aggregate: \`rows\` is count(); order_by: ${A}; limit: ${limit} }`,
+            rows: `run: ${S} -> { ${outside}; group_by: ${A} is ${F}; aggregate: ${N} is count(); order_by: ${A}; limit: ${limit} }`,
          };
       }
       case "rows":
@@ -196,7 +219,9 @@ export function checkQueries(
                : `run: ${over} -> ${view}`;
          return {
             count: `${failing} -> { aggregate: failures is count() }`,
-            rows: failing,
+            // The sample is limited in the query, so a view with more
+            // failing rows than the response cap still shows some.
+            rows: `${failing} -> { select: *; limit: ${limit} }`,
          };
       }
    }

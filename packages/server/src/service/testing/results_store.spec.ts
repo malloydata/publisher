@@ -200,7 +200,7 @@ describe("expected and actual", () => {
 
 describe("forReader (D6)", () => {
    const gated = {
-      ...shared({ model: "m.malloy", source: "orders" }),
+      ...shared({ model: "m.malloy", source: "orders", actual: "3" }),
       gate: { source: "orders", lock: true, rowFilter: false },
    };
    const filtered = {
@@ -215,6 +215,7 @@ describe("forReader (D6)", () => {
          bypass: false,
       });
       expect(g).toMatchObject({ status: "failed", withheld: true });
+      expect(gated.actual).toBe("3");
       expect(g.failures).toBeUndefined();
       expect(g.actual).toBeUndefined();
       expect(g.message).not.toMatch(/\d/);
@@ -227,6 +228,7 @@ describe("forReader (D6)", () => {
    it("shows them to the bypass, and a lock (never a row filter) to givens that pass it", async () => {
       const all = await forReader([gated, filtered], { bypass: true });
       expect(all.map((r) => r.withheld)).toEqual([undefined, undefined]);
+      expect(all[0].actual).toBe("3");
       const asked: string[] = [];
       const byLock = await forReader([gated, filtered], {
          bypass: false,

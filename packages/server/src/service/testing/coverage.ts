@@ -93,7 +93,8 @@ export function coverageOf(
    const coveredQueries = new Set<string>();
    for (const m of models) {
       for (const t of m.tests) {
-         if (t.tags.includes("generated")) continue;
+         if (t.check.kind === "field" && t.check.check.kind === "join_fanout")
+            continue;
          const file = modelOfUrl(models, t.at?.url) ?? m.path;
          if (t.placement === "query") {
             cover(queries, coveredQueries, file, t.subject);

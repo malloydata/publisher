@@ -240,9 +240,14 @@ export class TestRunService {
             );
             // The content the run read is still the content served: a
             // watched package saved mid-run does not take these results.
+            // The version the run tested, not `latest` again: a version
+            // published mid-run is another version, not a change to this one.
             const current = await env
                .getPackage(parsePackageName(packageName), false, {
-                  versionId: version,
+                  versionId:
+                     versionId !== undefined
+                        ? VersionRef.of(versionId)
+                        : version,
                })
                .then((p) => p.getSourceContentSha())
                .catch(() => undefined);
@@ -292,6 +297,7 @@ export class TestRunService {
             record.completedAt = new Date().toISOString();
             record.durationMs = Math.round(performance.now() - started);
             this.active.delete(slot);
+            this.prune();
          });
       this.keep(held);
       return { ...record };
@@ -340,18 +346,19 @@ export class TestRunService {
       reader: TestRunReader = {},
    ): Promise<TestRunRecord[]> {
       const status = readStatus(options.status);
-      let versionId: string | undefined;
-      if (options.versionId?.requested() !== undefined) {
-         // A named version must exist and not be archived (404, 410).
-         const env = await this.store.getEnvironment(
-            parseEnvironmentName(environmentName),
-         );
-         versionId = (
-            await env.getPackage(parsePackageName(packageName), false, {
-               versionId: options.versionId,
-            })
-         ).getVersionId();
-      }
+      // The version the ref names, `latest` when omitted, as the other
+      // version-scoped reads resolve it. A named version must exist and not
+      // be archived (404, 410). An unversioned package lists every run.
+      const env = await this.store.getEnvironment(
+         parseEnvironmentName(environmentName),
+      );
+      const versionId = (
+         await env.getPackage(
+            parsePackageName(packageName),
+            false,
+            options.versionId ? { versionId: options.versionId } : undefined,
+         )
+      ).getVersionId();
       const matching = [...this.runs.values()]
          .filter(
             ({ record }) =>
@@ -459,10 +466,21 @@ export class TestRunService {
 
    private keep(held: HeldRun): void {
       this.runs.set(held.record.id, held);
-      while (this.runs.size > KEPT_RUNS) {
-         const oldest = this.runs.keys().next().value as string;
-         if (this.runs.get(oldest)?.record.status === "running") break;
-         this.runs.delete(oldest);
+      this.prune();
+   }
+
+   /**
+    * Keep the newest {@link KEPT_RUNS}: the oldest finished runs go first,
+    * past any still running, which stay until they end and are pruned then.
+    */
+   private prune(): void {
+      let over = this.runs.size - KEPT_RUNS;
+      if (over <= 0) return;
+      for (const [id, held] of this.runs) {
+         if (over <= 0) break;
+         if (held.record.status === "running") continue;
+         this.runs.delete(id);
+         over--;
       }
    }
 }
@@ -504,19 +522,28 @@ function gateReader(
       if (!sources) return undefined;
       const gated = (s: (typeof sources)[number]) =>
          (s.authorize?.length ?? 0) > 0 || (s.accessFilter?.length ?? 0) > 0;
-      const own = sources.find((s) => s.name === r.source);
-      if (own) {
-         return gated(own)
-            ? {
-                 source: own.name ?? "",
-                 lock: (own.authorize?.length ?? 0) > 0,
-                 rowFilter: (own.accessFilter?.length ?? 0) > 0,
-              }
+      // Every source the check reads: its own, and a relationship's target
+      // or a join's joined source, whose gate its count answers to as well.
+      const read = [r.source, ...(r.alsoReads ?? [])];
+      const named = read.map((name) => sources!.find((s) => s.name === name));
+      if (named[0] === undefined) {
+         return sources.some(gated)
+            ? { source: r.source ?? r.subject, lock: false, rowFilter: true }
             : undefined;
       }
-      return sources.some(gated)
-         ? { source: r.source ?? r.subject, lock: false, rowFilter: true }
-         : undefined;
+      // A read source the model does not name answers to every gate it has.
+      if (named.some((s) => s === undefined) && sources.some(gated)) {
+         return { source: r.source ?? r.subject, lock: true, rowFilter: true };
+      }
+      const gates = named.filter(
+         (s): s is NonNullable<typeof s> => s !== undefined && gated(s),
+      );
+      if (gates.length === 0) return undefined;
+      return {
+         source: gates[0].name ?? "",
+         lock: gates.some((s) => (s.authorize?.length ?? 0) > 0),
+         rowFilter: gates.some((s) => (s.accessFilter?.length ?? 0) > 0),
+      };
    };
 }
 

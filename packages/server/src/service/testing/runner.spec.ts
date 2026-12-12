@@ -126,6 +126,9 @@ describe("globMatches", () => {
       expect(globMatches("*", "")).toBe(true);
       expect(globMatches("orders", "orders.rows")).toBe(false);
       expect(globMatches("orders.?", "orders.")).toBe(false);
+      // A * in the pattern is a wildcard first, a character never.
+      expect(globMatches("a*", "a*b")).toBe(true);
+      expect(globMatches("a*", "ab")).toBe(true);
    });
 
    it("answers a many-wildcard selector on a long name without backtracking", () => {

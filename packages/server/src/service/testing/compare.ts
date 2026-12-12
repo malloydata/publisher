@@ -65,6 +65,28 @@ function asTime(v: Cell): number | undefined {
    return Number.isNaN(t) ? undefined : t;
 }
 
+/** A cell as an exact integer, when it is one: a bigint, a safe integer, or integer text. */
+function asBigInt(v: Cell): bigint | undefined {
+   if (typeof v === "bigint") return v;
+   if (typeof v === "number") {
+      return Number.isSafeInteger(v) ? BigInt(v) : undefined;
+   }
+   if (typeof v === "string" && /^\s*-?\d+\s*$/.test(v)) {
+      return BigInt(v.trim());
+   }
+   return undefined;
+}
+
+/** A nested cell (a nested view's rows, a record) as JSON a golden can hold. */
+function nestedText(v: Cell): string | undefined {
+   if (v === null || typeof v !== "object" || v instanceof Date) {
+      return undefined;
+   }
+   return JSON.stringify(v, (_k, x: unknown) =>
+      typeof x === "bigint" ? x.toString() : x,
+   );
+}
+
 function asNumber(v: Cell): number | undefined {
    if (typeof v === "number") return v;
    if (typeof v === "bigint") return Number(v);
@@ -82,15 +104,29 @@ function isNullish(v: Cell): boolean {
  * Whether an actual cell matches an expected one. `loose` reads an expected
  * string as the number, time or boolean it spells (a CSV golden's cells are
  * all text, and its null is parsed as null: see {@link parseCsv}).
+ * `temporal` says whether the column is typed as a date or timestamp: text
+ * compares as an instant only in one (or against a Date), so a text column
+ * holding `2026-03-01` does not match `2026-03-01 00:00:00`. Undefined when
+ * the column's type is unknown, and then the text's shape decides.
  */
 export function cellsEqual(
    expected: Cell,
    actual: Cell,
    tolerance: Tolerance = {},
    loose = false,
+   temporal?: boolean,
 ): boolean {
    if (expected === null || expected === undefined) {
       return actual === null || actual === undefined;
+   }
+   const nestedActual = nestedText(actual);
+   if (nestedActual !== undefined || nestedText(expected) !== undefined) {
+      // Compared whole, as the JSON a golden file holds it in.
+      const e =
+         typeof expected === "string" && loose
+            ? expected
+            : nestedText(expected);
+      return e !== undefined && e === nestedActual;
    }
    if (actual === null || actual === undefined) return false;
    const e =
@@ -101,14 +137,16 @@ export function cellsEqual(
       a !== undefined &&
       (typeof expected === "number" || typeof actual !== "string")
    ) {
-      if (
-         Number.isInteger(e) &&
-         Number.isInteger(a) &&
-         tolerance.abs === undefined &&
-         tolerance.rel === undefined
-      ) {
-         return e === a;
+      if (tolerance.abs === undefined && tolerance.rel === undefined) {
+         // Integers compare exactly, past 2^53 too: a bigint and the text
+         // a golden holds are not rounded through a number.
+         const eb = asBigInt(expected);
+         const ab = asBigInt(actual);
+         if (eb !== undefined && ab !== undefined) return eb === ab;
+         if (Number.isInteger(e) && Number.isInteger(a)) return e === a;
       }
+      // An infinity equals only itself; a tolerance is for finite numbers.
+      if (!Number.isFinite(e) || !Number.isFinite(a)) return e === a;
       const diff = Math.abs(e - a);
       if (diff === 0) return true;
       const abs = tolerance.abs;
@@ -124,9 +162,15 @@ export function cellsEqual(
       }
       return false;
    }
-   const et = asTime(expected);
-   const at = asTime(actual);
-   if (et !== undefined && at !== undefined) return et === at;
+   if (
+      temporal !== false ||
+      expected instanceof Date ||
+      actual instanceof Date
+   ) {
+      const et = asTime(expected);
+      const at = asTime(actual);
+      if (et !== undefined && at !== undefined) return et === at;
+   }
    if (typeof actual === "boolean") {
       if (typeof expected === "boolean") return expected === actual;
       if (loose && typeof expected === "string") {
@@ -156,12 +200,9 @@ function rowsEqual(
    expected: Row,
    actual: Row,
    columns: readonly string[],
-   tolerance: Tolerance,
-   loose: boolean,
+   cellEqual: (column: string, e: Cell, a: Cell) => boolean,
 ): boolean {
-   return columns.every((c) =>
-      cellsEqual(expected[c], actual[c], tolerance, loose),
-   );
+   return columns.every((c) => cellEqual(c, expected[c], actual[c]));
 }
 
 /**
@@ -180,11 +221,19 @@ export function compareRows(
       loose?: boolean;
       /** Compare these columns; default, the ones the expectation names. */
       columns?: readonly string[];
+      /**
+       * The result's columns typed as a date or timestamp; absent when the
+       * types are unknown (see {@link cellsEqual}).
+       */
+      temporal?: readonly string[];
    } = {},
 ): Comparison {
    const tolerance = options.tolerance ?? {};
    const loose = options.loose ?? false;
    const columns = options.columns ?? expectedColumns(expected);
+   const temporal = options.temporal;
+   const cellEqual = (c: string, e: Cell, a: Cell) =>
+      cellsEqual(e, a, tolerance, loose, temporal && temporal.includes(c));
    const diff: DiffEntry[] = [];
    const actualColumns = new Set(actual.flatMap((r) => Object.keys(r)));
    if (actual.length > 0) {
@@ -208,7 +257,7 @@ export function compareRows(
          } else if (a === undefined) {
             diff.push({ kind: "missing", row: e });
             failures++;
-         } else if (!rowsEqual(e, a, columns, tolerance, loose)) {
+         } else if (!rowsEqual(e, a, columns, cellEqual)) {
             diff.push({
                kind: "moved",
                index: i,
@@ -222,10 +271,21 @@ export function compareRows(
    }
 
    const keys = (options.keys ?? []).filter((k) => columns.includes(k));
+   // A fractional key compares within a tolerance, which an exact lookup
+   // cannot do: such rows pair as a multiset instead.
+   const fractional = (rows: readonly Row[]) =>
+      rows.some((r) =>
+         keys.some((k) => {
+            const n = typeof r[k] === "string" ? undefined : asNumber(r[k]);
+            return n !== undefined && !Number.isInteger(n);
+         }),
+      );
    const keyed =
       keys.length > 0 &&
       keys.length < columns.length &&
-      keysAreUnique(expected, keys);
+      keysAreUnique(expected, keys) &&
+      !fractional(expected) &&
+      !fractional(actual);
    if (keyed) {
       const keyOf = (row: Row) =>
          JSON.stringify(keys.map((k) => normalizeKey(row[k])));
@@ -247,7 +307,7 @@ export function compareRows(
          // The key found the candidate; its cells still compare by the
          // scalar rules, so "01" and "1" align but do not match.
          const cells = columns
-            .filter((c) => !cellsEqual(e[c], a[c], tolerance, loose))
+            .filter((c) => !cellEqual(c, e[c], a[c]))
             .map((c) => ({ column: c, expected: e[c], actual: a[c] }));
          if (cells.length > 0) {
             diff.push({ kind: "changed", key: project(e, keys), cells });
@@ -264,7 +324,7 @@ export function compareRows(
    }
 
    // A multiset of whole rows.
-   const equal = (e: Row, a: Row) => rowsEqual(e, a, columns, tolerance, loose);
+   const equal = (e: Row, a: Row) => rowsEqual(e, a, columns, cellEqual);
    const partner = multisetMatch(
       expected,
       actual,
@@ -296,7 +356,7 @@ export function compareRows(
                kind: "changed",
                key: {},
                cells: columns
-                  .filter((c) => !cellsEqual(e[c], a[c], tolerance, loose))
+                  .filter((c) => !cellEqual(c, e[c], a[c]))
                   .map((c) => ({ column: c, expected: e[c], actual: a[c] })),
             },
          ],
@@ -462,10 +522,10 @@ export function parseCsv(text: string): {
    };
 }
 
-/** A cell as CSV: null as nothing, the empty string as `""`. */
+/** A cell as CSV: null as nothing, the empty string as `""`, a nested cell as JSON. */
 function csvCell(v: Cell): string {
    if (v === null || v === undefined) return "";
-   const s = v instanceof Date ? v.toISOString() : String(v);
+   const s = v instanceof Date ? v.toISOString() : (nestedText(v) ?? String(v));
    return s === "" || /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
 }
 

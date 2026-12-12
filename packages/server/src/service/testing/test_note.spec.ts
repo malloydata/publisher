@@ -12,6 +12,7 @@ import {
 import {
    duplicateNameFindings,
    parseDuration,
+   parseInstant,
    readTestNote,
    type TestDeclaration,
 } from "./test_note";
@@ -318,6 +319,35 @@ describe("readTestNote: every key form parses", () => {
       expect(parseDuration("1.5h")).toBe(5_400_000);
       expect(parseDuration("24")).toBeUndefined();
       expect(parseDuration("1y")).toBeUndefined();
+      // Too long for a double: no duration, not Infinity.
+      expect(parseDuration(`${"9".repeat(310)}h`)).toBeUndefined();
+   });
+
+   it("parseInstant refuses a day the calendar does not have", () => {
+      expect(parseInstant("2026-02-30T09:00:00Z")).toBeUndefined();
+      expect(parseInstant("2026-02-28T09:00:00Z")).toBe(
+         Date.parse("2026-02-28T09:00:00Z"),
+      );
+      expect(parseInstant("2028-02-29")).toBe(
+         Date.parse("2028-02-29T00:00:00Z"),
+      );
+   });
+
+   it("a single string is a one-item list, never split", () => {
+      const [t] = ok('#(test) unique="snapshot_date,order_id"', "source", "o");
+      expect(t.check).toMatchObject({
+         kind: "field",
+         check: { kind: "unique", fields: ["snapshot_date,order_id"] },
+      });
+   });
+
+   it("an empty column list on a source, or a case's non-string description, is invalid", () => {
+      bad("#(test) unique=[] rows.min=1", TEST_INVALID_CODE, "source", "o");
+      bad("#(test) not_null=[] rows.min=1", TEST_INVALID_CODE, "source", "o");
+      bad(
+         '#(test) cases=[{ id="a" description=42 expect.empty }]',
+         TEST_INVALID_CODE,
+      );
    });
 });
 
@@ -637,7 +667,7 @@ describe("readTestNote: errors", () => {
          "o.x",
       );
       bad("#(test) rows.min=1.5", TEST_INVALID_CODE, "source", "o");
-      bad('#(test) tags="x" expect.empty', TEST_INVALID_CODE);
+      bad("#(test) tags=1 expect.empty", TEST_INVALID_CODE);
    });
 
    it("a finding quotes the note and names its subject", () => {

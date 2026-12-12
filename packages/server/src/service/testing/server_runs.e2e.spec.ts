@@ -7,6 +7,7 @@ import fs from "fs";
 import net from "net";
 import os from "os";
 import path from "path";
+import { escapeSQL } from "../duckdb_session_setup";
 
 // Data runs on a serving server, end to end (T2): a real Publisher process
 // serves the tested-shop example over a DuckDB "warehouse" holding one
@@ -131,7 +132,7 @@ beforeAll(async () => {
                      name: "shop",
                      type: "duckdb",
                      duckdbConnection: {
-                        setupSQL: `ATTACH '${warehouse}' AS warehouse (READ_ONLY); USE warehouse;`,
+                        setupSQL: `ATTACH '${escapeSQL(warehouse)}' AS warehouse (READ_ONLY); USE warehouse;`,
                      },
                   },
                ],

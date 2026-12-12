@@ -2,10 +2,10 @@
 // SPDX-License-Identifier: MIT
 
 import { describe, expect, it } from "bun:test";
-import { coverageOf, readStatements } from "./fixture_coverage";
+import { coverageOf, readStatements, uncoveredIn } from "./fixture_coverage";
 
 const MODEL = `##! experimental.virtual_source
-// orders.table('x') in a comment is not read
+// shop.table('x') in a comment is not read
 #(test) unique=["order_id"]
 source: orders is shop.table('orders') extend {
   primary_key: order_id
@@ -64,5 +64,63 @@ describe("fixture coverage", () => {
       const c = coverageOf(pkg, () => true);
       expect(c.uncovered.size).toBe(0);
       expect(c.reduced.size).toBe(0);
+   });
+});
+
+describe("fixture coverage: review cases", () => {
+   it("reads no handle from a comment, and follows a backquoted source name", () => {
+      const pkg = readStatements(
+         new Map([
+            [
+               "m.malloy",
+               [
+                  "source: `my orders` is shop.table('orders') // shop.table('gone')",
+                  "",
+                  "#(test) rows.min=1",
+                  "source: report is `my orders` extend {}",
+                  "",
+               ].join("\n"),
+            ],
+         ]),
+         ["shop"],
+      );
+      expect(pkg.statements.map((s) => [s.names, s.handles])).toEqual([
+         [["my orders"], ["shop.orders"]],
+         [["report"], []],
+      ]);
+      const none = coverageOf(pkg, () => false);
+      expect([...none.uncovered.keys()].sort()).toEqual([
+         "my orders",
+         "report",
+      ]);
+      expect(coverageOf(pkg, () => true).uncovered.size).toBe(0);
+   });
+
+   it("a data-only test owes the fixtures nothing", () => {
+      const pkg = readStatements(
+         new Map([
+            [
+               "m.malloy",
+               "#(test) on=\"data\" rows.min=1\nsource: s is shop.table('t')\n",
+            ],
+         ]),
+         ["shop"],
+      );
+      const c = coverageOf(pkg, () => false);
+      expect(c.uncovered.has("s")).toBe(true);
+      expect(c.tested.has("s")).toBe(false);
+   });
+
+   it("a name two files declare is read for the file that asks", () => {
+      const pkg = readStatements(
+         new Map([
+            ["a.malloy", "source: orders is shop.table('sales')\n"],
+            ["b.malloy", "source: orders is shop.table('returns')\n"],
+         ]),
+         ["shop"],
+      );
+      const c = coverageOf(pkg, (h) => h === "shop.sales");
+      expect(uncoveredIn(c, "a.malloy", "orders")).toBeUndefined();
+      expect(uncoveredIn(c, "b.malloy", "orders")).toEqual(["shop.returns"]);
    });
 });

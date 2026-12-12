@@ -46,13 +46,14 @@ const UNVERSIONED = "_unversioned";
 
 const configShas = new Map<
    string,
-   { mtimeMs: number; size: number; sha: string }
+   { mtimeMs: number; ctimeMs: number; size: number; sha: string }
 >();
 
 /**
  * A hash of a package's `publisher.json` `tests` block (givens, overrides,
  * fixtures, joins): what a run reads besides the models. Read again only
- * when the file changes.
+ * when the file changes: its change time moves on every write, a restored
+ * modification time included, so a same-size edit is seen too.
  */
 export function testsConfigSha(packageDir: string): string {
    const file = path.join(packageDir, "publisher.json");
@@ -67,6 +68,7 @@ export function testsConfigSha(packageDir: string): string {
       stat &&
       cached &&
       cached.mtimeMs === stat.mtimeMs &&
+      cached.ctimeMs === stat.ctimeMs &&
       cached.size === stat.size
    ) {
       return cached.sha;
@@ -84,7 +86,12 @@ export function testsConfigSha(packageDir: string): string {
       .update(JSON.stringify(tests))
       .digest("hex");
    if (stat) {
-      configShas.set(file, { mtimeMs: stat.mtimeMs, size: stat.size, sha });
+      configShas.set(file, {
+         mtimeMs: stat.mtimeMs,
+         ctimeMs: stat.ctimeMs,
+         size: stat.size,
+         sha,
+      });
    } else configShas.delete(file);
    return sha;
 }
@@ -113,14 +120,21 @@ export class TestResultsStore {
             const record = JSON.parse(
                fs.readFileSync(file, "utf8"),
             ) as PackageTestResults;
+            const results = wellFormedResults(record.results);
             if (
                typeof record.environment === "string" &&
                typeof record.package === "string" &&
-               typeof record.results === "object"
+               typeof record.contentSha === "string" &&
+               results !== undefined
             ) {
                this.byKey.set(
                   keyOf(record.environment, record.package, record.versionId),
-                  record,
+                  { ...record, results },
+               );
+            } else {
+               logger.warn(
+                  "A test results file is not a results record; it is ignored",
+                  { file },
                );
             }
          } catch (error) {
@@ -237,9 +251,46 @@ export class TestResultsStore {
    }
 }
 
+/**
+ * A stored record's results as a dictionary with no prototype, when every
+ * entry is a result; undefined for anything else (`null`, a list), so a
+ * damaged file is skipped at startup rather than failing a later read.
+ */
+function wellFormedResults(
+   value: unknown,
+): Record<string, StoredTestResult> | undefined {
+   if (value === null || typeof value !== "object" || Array.isArray(value)) {
+      return undefined;
+   }
+   const out = Object.create(null) as Record<string, StoredTestResult>;
+   for (const [name, r] of Object.entries(value)) {
+      if (
+         r === null ||
+         typeof r !== "object" ||
+         typeof (r as { name?: unknown }).name !== "string" ||
+         typeof (r as { status?: unknown }).status !== "string"
+      ) {
+         return undefined;
+      }
+      out[name] = r as StoredTestResult;
+   }
+   return out;
+}
+
+/** Every file under `dir`; a directory that cannot be read is skipped, and said. */
 function walk(dir: string): string[] {
    const out: string[] = [];
-   for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+   let entries: fs.Dirent[];
+   try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+   } catch (error) {
+      logger.warn("A test results directory did not read; it is skipped", {
+         dir,
+         error: error instanceof Error ? error.message : String(error),
+      });
+      return out;
+   }
+   for (const entry of entries) {
       const full = path.join(dir, entry.name);
       if (entry.isDirectory()) out.push(...walk(full));
       else out.push(full);

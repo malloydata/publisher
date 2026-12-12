@@ -119,6 +119,40 @@ describe("outcomeOf", () => {
    });
 });
 
+describe("outcomeOf, from the child's results", () => {
+   it("credits a warn test that fails only on the mutant, and a name with spaces", () => {
+      const results = [
+         { name: "order total", status: "failed", severity: "error" },
+         { name: "old warn", status: "failed", severity: "warn" },
+         { name: "new warn", status: "failed", severity: "warn" },
+      ];
+      expect(
+         outcomeOf(1, "", "", results.slice(0, 1), new Set()).caughtBy,
+      ).toEqual(["order total"]);
+      expect(
+         outcomeOf(0, "", "", results.slice(1), new Set(["old warn"])),
+      ).toEqual({ outcome: "caught", caughtBy: ["new warn"] });
+      expect(
+         outcomeOf(0, "", "", results.slice(1, 2), new Set(["old warn"]))
+            .outcome,
+      ).toBe("survived");
+   });
+});
+
+describe("mutantsOf, in a triple-quoted string", () => {
+   it("plants nothing in SQL that spans lines", () => {
+      const text = [
+         'source: s is shop.sql("""',
+         "  SELECT * FROM t",
+         "  WHERE amount > 10",
+         '""") extend {',
+         "  dimension: big is amount > 10",
+         "}",
+      ].join("\n");
+      expect(mutantsOf("m.malloy", text).map((m) => m.line)).toEqual([5]);
+   });
+});
+
 describe("sampleMutants", () => {
    it("never takes a symlinked model as a target", () => {
       const dir = fs.mkdtempSync(path.join(os.tmpdir(), "mutants-"));

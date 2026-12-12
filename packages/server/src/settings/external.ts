@@ -37,6 +37,18 @@ export type ExternalVariable =
    | "UV_THREADPOOL_SIZE"
    | "GOMAXPROCS";
 
+/**
+ * This process's environment for a child Publisher process, less every
+ * variable whose name starts with `prefix`, so a setting the parent was
+ * launched with (a test selection, a report path) does not reach a child
+ * that is told what to do by its arguments instead.
+ */
+export function childEnvironmentWithout(prefix: string): NodeJS.ProcessEnv {
+   return Object.fromEntries(
+      Object.entries(process.env).filter(([name]) => !name.startsWith(prefix)),
+   );
+}
+
 export function externalEnv(name: ExternalVariable): string | undefined {
    return process.env[name];
 }

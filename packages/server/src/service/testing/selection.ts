@@ -58,7 +58,18 @@ export function stateKey(
    return JSON.stringify([on, environment, pkg, name]);
 }
 
-const IMPORT = /^\s*import\s+(?:\{[^}]*\}\s+from\s+)?["']([^"']+)["']/gm;
+const IMPORT = /^\s*import\s+(?:\{[^}]*\}\s*from\s+)?["']([^"']+)["']/gm;
+
+/**
+ * Malloy text with its comments blanked (`/* … *\/`, `//`, `--`), strings
+ * kept, so an import written with a comment inside it is still found.
+ */
+function withoutComments(text: string): string {
+   return text.replace(
+      /("(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*')|\/\*[\s\S]*?\*\/|(?:\/\/|--)[^\n]*/g,
+      (all, quoted: string | undefined) => quoted ?? all.replace(/[^\n]/g, " "),
+   );
+}
 
 /** Every file `file` reaches through `import`, itself included, by path. */
 function reachedFiles(file: string, seen = new Set<string>()): Set<string> {
@@ -70,7 +81,7 @@ function reachedFiles(file: string, seen = new Set<string>()): Set<string> {
    } catch {
       return seen;
    }
-   for (const match of text.matchAll(IMPORT)) {
+   for (const match of withoutComments(text).matchAll(IMPORT)) {
       const target = match[1];
       // A URL import (`https://…`) is not a file of the package.
       if (/^[a-z][a-z0-9+.-]*:\/\//i.test(target)) continue;
@@ -110,13 +121,28 @@ export function contentAddress(args: {
    packageDir: string;
    modelPath: string;
    fixtureDir?: string;
+   /** The `publisher.json` givens a data run reads, which decide its verdict too. */
+   givens?: Record<string, unknown>;
 }): string {
    const hash = crypto.createHash("sha256");
-   const add = (label: string, text: string) => {
-      hash.update(`${label}\0${text.length}\0${text}\0`);
+   const add = (label: string, body: string | Buffer) => {
+      const bytes = typeof body === "string" ? Buffer.from(body) : body;
+      hash.update(`${label}\0${bytes.length}\0`);
+      hash.update(bytes);
+      hash.update("\0");
    };
    add("runner", SERVER_VERSION);
    add("test", declarationText(args.test));
+   if (args.givens && Object.keys(args.givens).length > 0) {
+      add(
+         "givens",
+         JSON.stringify(
+            Object.keys(args.givens)
+               .sort()
+               .map((k) => [k, args.givens![k]]),
+         ),
+      );
+   }
    const files = [
       ...reachedFiles(path.resolve(args.packageDir, args.modelPath)),
    ];
@@ -127,14 +153,16 @@ export function contentAddress(args: {
       if (golden !== undefined) files.push(golden);
    }
    if (args.fixtureDir) files.push(...filesUnder(args.fixtureDir));
+   // Bytes, not decoded text: two binary fixtures (Parquet) that differ only
+   // in bytes UTF-8 cannot decode would otherwise hash alike.
    for (const file of [...new Set(files)].sort()) {
-      let text = "";
+      let body: Buffer;
       try {
-         text = fs.readFileSync(file, "utf8");
+         body = fs.readFileSync(file);
       } catch {
-         text = "\0missing";
+         body = Buffer.from("\0missing");
       }
-      add(path.relative(args.packageDir, file), text);
+      add(path.relative(args.packageDir, file), body);
    }
    return hash.digest("hex");
 }
@@ -215,34 +243,79 @@ function sleepSync(ms: number): void {
    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 }
 
+function errorCode(error: unknown): string | undefined {
+   return (error as NodeJS.ErrnoException).code;
+}
+
+/**
+ * Take over a stale lock, the one observed and no other: it is renamed
+ * aside (one writer's rename wins), and when what was renamed is not the
+ * lock that was judged stale (another writer took the stale one over and
+ * made its own), that live lock is put back. True when the stale lock is
+ * gone, by this writer or another.
+ */
+function takeOverStale(lock: string, staleToken: string): boolean {
+   const aside = `${lock}.${process.pid}.${crypto.randomBytes(6).toString("hex")}`;
+   try {
+      fs.renameSync(lock, aside);
+   } catch (error) {
+      if (errorCode(error) === "ENOENT") return true;
+      throw error;
+   }
+   if (fs.readFileSync(aside, "utf8") === staleToken) {
+      fs.rmSync(aside, { force: true });
+      return true;
+   }
+   // A live lock: restore it unless a writer has made another since.
+   try {
+      fs.linkSync(aside, lock);
+   } catch (error) {
+      if (errorCode(error) !== "EEXIST") throw error;
+   }
+   fs.rmSync(aside, { force: true });
+   return true;
+}
+
 /** Run `fn` holding `file`'s lock, so two shards' writes do not interleave. */
 function withLock<T>(file: string, fn: () => T): T {
    const lock = `${file}.lock`;
+   const token = `${process.pid}.${crypto.randomBytes(8).toString("hex")}`;
    const deadline = Date.now() + LOCK_WAIT_MS;
    for (;;) {
       try {
-         fs.closeSync(fs.openSync(lock, "wx"));
+         fs.writeFileSync(lock, token, { flag: "wx" });
          break;
       } catch (error) {
-         if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-         try {
-            if (Date.now() - fs.statSync(lock).mtimeMs > LOCK_STALE_MS) {
-               fs.rmSync(lock, { force: true });
-               continue;
-            }
-         } catch {
-            continue;
-         }
-         if (Date.now() > deadline) {
-            throw new Error(`another run holds ${lock}`);
-         }
-         sleepSync(25);
+         if (errorCode(error) !== "EEXIST") throw error;
       }
+      let stale: string | undefined;
+      try {
+         if (Date.now() - fs.statSync(lock).mtimeMs > LOCK_STALE_MS) {
+            stale = fs.readFileSync(lock, "utf8");
+         }
+      } catch (error) {
+         // Gone between the open and the stat: try again at once.
+         if (errorCode(error) !== "ENOENT") throw error;
+         continue;
+      }
+      if (stale !== undefined && takeOverStale(lock, stale)) continue;
+      if (Date.now() > deadline) {
+         throw new Error(`another run holds ${lock}`);
+      }
+      sleepSync(25);
    }
    try {
       return fn();
    } finally {
-      fs.rmSync(lock, { force: true });
+      // Ours only: a lock another writer took over after this one went
+      // stale is theirs.
+      try {
+         if (fs.readFileSync(lock, "utf8") === token) {
+            fs.rmSync(lock, { force: true });
+         }
+      } catch {
+         // already gone
+      }
    }
 }
 

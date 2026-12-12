@@ -13,6 +13,7 @@
 import type { GivenValue } from "@malloydata/malloy";
 import { forReader } from "./results";
 import { testResults } from "./results_store";
+import { FCJ_MAX_CHARS } from "../../constants";
 
 /** The package as `get_context` holds it. */
 interface ContextPackage {
@@ -54,7 +55,7 @@ export async function readerTestNotes(
            }
          : {}),
    });
-   return results
+   const notes = results
       .filter(
          (r) =>
             r.audience === "readers" &&
@@ -72,4 +73,33 @@ export async function readerTestNotes(
                : "";
          return `${what}.${means}${affects} (as of ${r.ranAt})`;
       });
+   return withinBudget(notes, TEST_NOTES_MAX_CHARS);
+}
+
+/**
+ * The share of a `get_context` reply its test notes may take
+ * (FCJ_MAX_CHARS bounds the whole reply), so many failing tests never crowd
+ * out the sources and fields asked for.
+ */
+export const TEST_NOTES_MAX_CHARS = Math.floor(FCJ_MAX_CHARS / 8);
+
+/** The notes that fit in `budget` characters, then one line counting the rest. */
+export function withinBudget(
+   notes: readonly string[],
+   budget: number,
+): string[] {
+   const out: string[] = [];
+   let used = 0;
+   for (let i = 0; i < notes.length; i++) {
+      if (used + notes[i].length > budget) {
+         const rest = notes.length - i;
+         out.push(
+            `${rest} more data test${rest === 1 ? "" : "s"} failed or did not run; read every result with GET …/test-results.`,
+         );
+         break;
+      }
+      out.push(notes[i]);
+      used += notes[i].length;
+   }
+   return out;
 }

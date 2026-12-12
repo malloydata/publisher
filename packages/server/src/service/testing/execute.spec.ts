@@ -513,6 +513,31 @@ describe("executeTest: field and source checks", () => {
       );
    });
 
+   it("a composite unique whose keys end alike, or a key named rows, groups under distinct names", async () => {
+      const port = fakePort(failures(0), rows([]));
+      await executeTest(
+         declare(
+            '#(test) unique=["billing.id", "shipping.id"]',
+            "source",
+            "orders",
+         ),
+         context(),
+         port,
+      );
+      expect(port.requests[0].query).toContain(
+         "group_by: `key_0` is `billing`.`id`, `key_1` is `shipping`.`id`; aggregate: `rows` is count()",
+      );
+      const named = fakePort(failures(0), rows([]));
+      await executeTest(
+         declare('#(test) unique=["rows"]', "source", "orders"),
+         context(),
+         named,
+      );
+      expect(named.requests[0].query).toContain(
+         "group_by: `rows` is `rows`; aggregate: `rows_` is count(); having: `rows_` > 1",
+      );
+   });
+
    it("a source's composite unique groups by each field", async () => {
       const port = fakePort(failures(2), rows([]));
       const out = await executeTest(
@@ -707,7 +732,7 @@ describe("executeTest: field and source checks", () => {
       );
       expect(port.requests.map((r) => r.query)).toEqual([
          "run: `bad_rows` -> { aggregate: failures is count() }",
-         "run: `bad_rows`",
+         "run: `bad_rows` -> { select: *; limit: 10 }",
       ]);
       expect(out.status).toBe("failed");
    });

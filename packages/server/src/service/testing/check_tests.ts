@@ -13,6 +13,7 @@ import {
    mutationLines,
    mutationSummaryLine,
    runMutation,
+   type ChildResult,
    type MutationReport,
 } from "./mutation";
 import {
@@ -43,7 +44,11 @@ import {
 } from "../../check";
 import { CHECK_COULD_NOT_RUN } from "../../check_signals";
 import { withTemporaryLoad } from "../../load_and_exit";
-import { externalEnv, type Settings } from "../../settings";
+import {
+   childEnvironmentWithout,
+   externalEnv,
+   type Settings,
+} from "../../settings";
 import {
    junitXml,
    resultLines,
@@ -326,22 +331,52 @@ async function mutate(
          (e) => e.name === plan.environment,
       );
       if (!environmentConfig) continue;
-      const report = await runMutation(
-         {
-            environment: plan.environment,
-            packageName: plan.name,
-            packageDir: plan.dir,
-            environmentConfig: {
-               ...environmentConfig,
-               connections: (
-                  environmentConfig as { connections?: unknown[] }
-               ).connections?.map((c) => resolveRelative(c, configPath)),
-            },
-         },
-         count,
-         options.seed,
-         (mutantConfig) => checkOnce(mutantConfig, options.seed),
+      const own = summary.results.filter(
+         (r) => r.environment === plan.environment && r.package === plan.name,
       );
+      // A mutant runs the suite the baseline ran: a selected or sharded
+      // baseline is replayed by its tests' names, so a test the baseline
+      // never ran cannot be credited with a catch.
+      const narrowed = options.select.length > 0 || options.shard !== undefined;
+      const names = [...new Set(own.map((r) => r.name))];
+      if (narrowed && names.some((n) => /[*?,]/.test(n))) {
+         await write(
+            process.stderr,
+            `publisher: note: mutation testing of ${plan.environment}/${plan.name} did not run: a selected test's name holds * ? or , so its selection cannot be replayed\n`,
+         );
+         continue;
+      }
+      let report: MutationReport;
+      try {
+         report = await runMutation(
+            {
+               environment: plan.environment,
+               packageName: plan.name,
+               packageDir: plan.dir,
+               environmentConfig: {
+                  ...environmentConfig,
+                  connections: (
+                     environmentConfig as { connections?: unknown[] }
+                  ).connections?.map((c) => resolveRelative(c, configPath)),
+               },
+               baselineFailed: new Set(
+                  own.filter((r) => r.status === "failed").map((r) => r.name),
+               ),
+            },
+            count,
+            options.seed,
+            (mutantConfig) =>
+               checkOnce(mutantConfig, options.seed, narrowed ? names : []),
+         );
+      } catch (error) {
+         // Informational: a failure here never changes the tests' verdict.
+         report = {
+            seed: options.seed,
+            possible: 0,
+            results: [],
+            problem: error instanceof Error ? error.message : String(error),
+         };
+      }
       reports.push(report);
       await write(
          process.stderr,
@@ -384,8 +419,16 @@ function resolveRelative(connection: unknown, configPath: string): unknown {
 function checkOnce(
    configPath: string,
    seed: number,
-): Promise<{ exitCode: number; stdout: string; stderr: string }> {
-   const state = path.join(path.dirname(configPath), "state.json");
+   select: readonly string[],
+): Promise<{
+   exitCode: number;
+   stdout: string;
+   stderr: string;
+   results?: ChildResult[];
+}> {
+   const dir = path.dirname(configPath);
+   const state = path.join(dir, "state.json");
+   const json = path.join(dir, "results.json");
    return new Promise((resolve, reject) => {
       const child = spawn(
          process.execPath,
@@ -399,18 +442,42 @@ function checkOnce(
             String(seed),
             "--check-tests-state",
             state,
+            "--check-tests-json",
+            json,
             "--check-tests-mutate",
             "0",
+            ...select.flatMap((name) => ["--check-tests-select", name]),
          ],
-         { stdio: ["ignore", "pipe", "pipe"] },
+         {
+            stdio: ["ignore", "pipe", "pipe"],
+            // The child is told what to run by its arguments: a selection,
+            // shard or report path the parent was launched with stays the
+            // parent's, so no mutant overwrites the parent's reports.
+            env: childEnvironmentWithout("PUBLISHER_CHECK_TESTS_"),
+         },
       );
       let stdout = "";
       let stderr = "";
       child.stdout.setEncoding("utf8").on("data", (d: string) => (stdout += d));
       child.stderr.setEncoding("utf8").on("data", (d: string) => (stderr += d));
       child.on("error", reject);
-      child.on("close", (code) =>
-         resolve({ exitCode: code ?? 2, stdout, stderr }),
-      );
+      child.on("close", (code) => {
+         let results: ChildResult[] | undefined;
+         try {
+            results = (
+               JSON.parse(fs.readFileSync(json, "utf8")) as {
+                  results: ChildResult[];
+               }
+            ).results;
+         } catch {
+            // No report (the check stopped before writing one): the output decides.
+         }
+         resolve({
+            exitCode: code ?? 2,
+            stdout,
+            stderr,
+            ...(results ? { results } : {}),
+         });
+      });
    });
 }

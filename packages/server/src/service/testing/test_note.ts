@@ -205,7 +205,10 @@ export function parseDuration(text: string): number | undefined {
       d: 86_400_000,
       w: 604_800_000,
    };
-   return n * unit[match[2].toLowerCase()];
+   const ms = n * unit[match[2].toLowerCase()];
+   // A number too long for a double is no duration: `Infinity` would pass
+   // every age.
+   return Number.isFinite(ms) ? ms : undefined;
 }
 
 /** Whether `zone` is an IANA time zone this runtime knows. */
@@ -228,6 +231,17 @@ export function parseInstant(text: string): number | undefined {
    const iso =
       /^\d{4}-\d{2}-\d{2}([T ]\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:?\d{2}))?$/i;
    if (!iso.test(text.trim())) return undefined;
+   // Date.parse rolls a day that does not exist (`2026-02-30`) into the
+   // next month, so the calendar date is checked on its own.
+   const [y, m, d] = text.trim().slice(0, 10).split("-").map(Number);
+   const day = new Date(Date.UTC(y, m - 1, d));
+   if (
+      day.getUTCFullYear() !== y ||
+      day.getUTCMonth() !== m - 1 ||
+      day.getUTCDate() !== d
+   ) {
+      return undefined;
+   }
    const ms = Date.parse(text.trim().replace(" ", "T"));
    return Number.isNaN(ms) ? undefined : ms;
 }
@@ -412,6 +426,15 @@ export function readTestNote(
                   return;
                }
                seen.add(id);
+               if (
+                  raw.description !== undefined &&
+                  typeof raw.description !== "string"
+               ) {
+                  invalid(
+                     `case \`${id}\` sets \`description=\` to something other than a quoted string`,
+                  );
+                  return;
+               }
                for (const key of Object.keys(raw)) {
                   if (CASE_KEYS.has(key)) continue;
                   const near = nearestKey(key, CASE_KEYS);
@@ -570,13 +593,16 @@ function readStringList(
    invalid: Invalid,
 ): string[] | undefined {
    if (v === undefined) return undefined;
-   if (!Array.isArray(v) || v.some((x) => typeof x !== "string")) {
+   // A single value stands for a one-item list, never split
+   // (annotation-rules.md).
+   const list: unknown = typeof v === "string" ? [v] : v;
+   if (!Array.isArray(list) || list.some((x) => typeof x !== "string")) {
       invalid(
          `\`${key}=\` takes a list of quoted strings: \`${key}=["a", "b"]\``,
       );
       return undefined;
    }
-   return v as string[];
+   return list as string[];
 }
 
 /** `givens.*`, fixtures, a clock, `skip`, `xfail` and a tolerance. */
@@ -835,7 +861,9 @@ function readChecks(
                'on a source, `unique` names its key: `unique=["snapshot_date", "order_id"]`',
                "or write `unique` bare on the key's dimension",
             );
-         } else if (fields && fields.length > 0) {
+         } else if (fields && fields.length === 0) {
+            invalid('`unique=[]` names no column: `unique=["order_id"]`');
+         } else if (fields) {
             checks.push({ kind: "unique", fields });
          }
       }
@@ -846,7 +874,9 @@ function readChecks(
          );
       } else if (value.not_null !== undefined) {
          const fields = readStringList("not_null", value.not_null, invalid);
-         if (fields && fields.length > 0) {
+         if (fields && fields.length === 0) {
+            invalid('`not_null=[]` names no column: `not_null=["order_id"]`');
+         } else if (fields) {
             checks.push({ kind: "not_null", fields });
          }
       }

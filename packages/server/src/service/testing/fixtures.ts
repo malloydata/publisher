@@ -40,6 +40,7 @@ import path from "path";
 import type { InlineFixture, TestRow, TestScalar } from "./test_note";
 import { parseInstant, validZone } from "./test_note";
 import { TESTS_DIRECTORY } from "./test_files";
+import { duckdbIdentifier, duckdbLiteral } from "../quoting";
 
 /** Where a package keeps its fixture sets. */
 export const FIXTURES_DIRECTORY = `${TESTS_DIRECTORY}/fixtures`;
@@ -94,6 +95,27 @@ function validTableName(name: string): boolean {
    );
 }
 
+/** The schema a connection's fixture databases are used under: `fixtures_<connection>`. */
+function mainAliasOf(connection: string): string {
+   return `fixtures_${connection.replace(/\W/g, "_")}`;
+}
+
+/**
+ * Why a well-formed fixture name cannot be loaded, or undefined: it names
+ * the package's own `duckdb` sandbox, which fixtures do not replace, or a
+ * catalog its connection's own fixture database is attached as.
+ */
+function reservedNameProblem(name: string): string | undefined {
+   const parts = name.split(".");
+   if (parts[0] === "duckdb") {
+      return `names the package's own duckdb connection, which fixtures do not replace (it reads the package's files as they are); name a connection the package's environment declares`;
+   }
+   if (parts.length === 4 && parts[1] === mainAliasOf(parts[0])) {
+      return `names the catalog ${parts[1]}, which is the name ${parts[0]}'s own fixture database is attached as; name the catalog the model reads`;
+   }
+   return undefined;
+}
+
 /** Every fixture set a package holds, by name, and what is wrong with them. */
 export function readFixtureSets(packageDir: string): {
    sets: Map<string, FixtureSet>;
@@ -130,6 +152,16 @@ export function readFixtureSets(packageDir: string): {
                file: full,
                code: "fixture-name-invalid",
                message: `${file} is not named <connection>.<handle>${ext}, so no connection reads it`,
+            });
+            continue;
+         }
+         const reserved = reservedNameProblem(name);
+         if (reserved) {
+            problems.push({
+               set: set.name,
+               file: full,
+               code: "fixture-name-invalid",
+               message: `${file} ${reserved}`,
             });
             continue;
          }
@@ -270,8 +302,9 @@ export function sqlLiteral(value: unknown): string {
       return Number.isFinite(value) ? String(value) : "NULL";
    }
    if (typeof value === "boolean") return value ? "TRUE" : "FALSE";
-   if (value instanceof Date) return `TIMESTAMP '${timestampText(value)}'`;
-   return `'${String(value).replace(/'/g, "''")}'`;
+   if (value instanceof Date)
+      return `TIMESTAMP ${duckdbLiteral(timestampText(value))}`;
+   return duckdbLiteral(String(value));
 }
 
 /**
@@ -287,7 +320,7 @@ export function timestampText(date: Date): string {
 }
 
 function ident(name: string): string {
-   return `"${name.replace(/"/g, '""')}"`;
+   return duckdbIdentifier(name);
 }
 
 /** The DuckDB type a JSON value stands for, when no file says. */
@@ -347,6 +380,14 @@ export async function buildFixtureDatabases(
             });
             continue;
          }
+         const reserved = reservedNameProblem(inline.table);
+         if (reserved) {
+            problems.push({
+               code: "fixture-name-invalid",
+               message: `fixture_rows table "${inline.table}" ${reserved}`,
+            });
+            continue;
+         }
          tables.set(inline.table, {
             name: inline.table,
             connection: parts[0],
@@ -373,7 +414,7 @@ export async function buildFixtureDatabases(
       if (!byCatalog.has("")) byCatalog.set("", []);
       const files: string[] = [];
       const lines: string[] = [];
-      const mainAlias = `fixtures_${connection.replace(/\W/g, "_")}`;
+      const mainAlias = mainAliasOf(connection);
       for (const [catalog, list] of byCatalog) {
          const file = path.join(
             outDir,
@@ -383,7 +424,7 @@ export async function buildFixtureDatabases(
          await writeDatabase(file, list, build, inlineByTable, problems);
          files.push(file);
          lines.push(
-            `ATTACH '${file.replace(/'/g, "''")}' AS ${ident(catalog || mainAlias)} (READ_ONLY);`,
+            `ATTACH ${duckdbLiteral(file)} AS ${ident(catalog || mainAlias)} (READ_ONLY);`,
          );
       }
       lines.push(`USE ${ident(mainAlias)};`);
@@ -524,7 +565,12 @@ async function replaceRows(
    await db.runSQL(`DELETE FROM ${target}`);
    for (const row of rows) {
       const values = [...columns].map(([column, type]) => {
-         const v = column in row ? row[column] : defaults[column];
+         // Own keys only: a column named `constructor` is not the row's.
+         const v = Object.hasOwn(row, column)
+            ? row[column]
+            : Object.hasOwn(defaults, column)
+              ? defaults[column]
+              : null;
          return `CAST(${sqlLiteral(v ?? null)} AS ${type})`;
       });
       await db.runSQL(`INSERT INTO ${target} VALUES (${values.join(", ")})`);
@@ -548,7 +594,10 @@ async function createFromValues(
       throw new Error("it has no rows and no defaults, so it has no columns");
    }
    const types = names.map((n) =>
-      inferredType([...rows.map((r) => r[n]), defaults[n]]),
+      inferredType([
+         ...rows.map((r) => (Object.hasOwn(r, n) ? r[n] : undefined)),
+         Object.hasOwn(defaults, n) ? defaults[n] : undefined,
+      ]),
    );
    await db.runSQL(
       `CREATE TABLE ${target} (${names.map((n, i) => `${ident(n)} ${types[i]}`).join(", ")})`,
@@ -556,7 +605,7 @@ async function createFromValues(
    for (const row of rows) {
       const values = names.map(
          (n, i) =>
-            `CAST(${sqlLiteral(n in row ? row[n] : (defaults[n] ?? null))} AS ${types[i]})`,
+            `CAST(${sqlLiteral(Object.hasOwn(row, n) ? row[n] : Object.hasOwn(defaults, n) ? defaults[n] : null)} AS ${types[i]})`,
       );
       await db.runSQL(`INSERT INTO ${target} VALUES (${values.join(", ")})`);
    }

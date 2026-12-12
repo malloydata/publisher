@@ -311,6 +311,53 @@ describe("CSV", () => {
    });
 });
 
+describe("cellsEqual: review cases", () => {
+   it("integers past 2^53 compare exactly, as text against a bigint", () => {
+      expect(cellsEqual("9007199254740992", 9007199254740993n, {}, true)).toBe(
+         false,
+      );
+      expect(cellsEqual("9007199254740993", 9007199254740993n, {}, true)).toBe(
+         true,
+      );
+   });
+
+   it("an infinity equals only itself", () => {
+      expect(cellsEqual("Infinity", 1, {}, true)).toBe(false);
+      expect(cellsEqual(Infinity, Infinity)).toBe(true);
+   });
+
+   it("a nested cell compares as its JSON", () => {
+      expect(cellsEqual('[{"n":1}]', [{ n: 2 }], {}, true)).toBe(false);
+      expect(cellsEqual('[{"n":1}]', [{ n: 1 }], {}, true)).toBe(true);
+      expect(toCsv(["c"], [{ c: [{ n: 1 }] }])).toBe('c\n"[{""n"":1}]"\n');
+   });
+
+   it("text that looks like a date compares as text in a text column", () => {
+      expect(
+         cellsEqual("2026-03-01", "2026-03-01 00:00:00", {}, false, false),
+      ).toBe(false);
+      expect(
+         cellsEqual("2026-03-01", "2026-03-01 00:00:00", {}, false, true),
+      ).toBe(true);
+      expect(
+         cellsEqual(
+            "2026-03-01",
+            new Date("2026-03-01T00:00:00Z"),
+            {},
+            false,
+            false,
+         ),
+      ).toBe(true);
+   });
+
+   it("a fractional key pairs within the tolerance", () => {
+      const cmp = compareRows([{ k: 1.5, n: 1 }], [{ k: 1.5000000001, n: 1 }], {
+         keys: ["k"],
+      });
+      expect(cmp.failures).toBe(0);
+   });
+});
+
 describe("showRow", () => {
    it("shows a row as key=value pairs", () => {
       expect(showRow({ region: "emea", revenue: 42.5, x: null })).toBe(
