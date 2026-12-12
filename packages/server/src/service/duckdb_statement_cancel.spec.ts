@@ -18,6 +18,9 @@ import { runWithQueryTimeout } from "../query_timeout";
 import { resetInstrumentsForTesting } from "../telemetry";
 import { startMetricsHarness } from "../test_helpers/metrics_harness";
 import { streamSqlWithBudget } from "../stream_helpers";
+// Every DuckDB patch the server installs (instance sharing among them), as
+// in production and in a CI shard that loads it first.
+import "./connection";
 import { installDuckDBStatementGate } from "./duckdb_statement_gate";
 import { withStatementAbort } from "./statement_cancel";
 
@@ -231,13 +234,14 @@ describe("the interrupt reaches only the aborted statement", () => {
 
    beforeAll(async () => {
       // One instance (db-duckdb shares it by file), two native connections.
+      // Same settings, name included: an instance is shared only by those.
       a = new DuckDBConnection({
-         name: "a",
+         name: "shared",
          databasePath: file,
          workingDirectory: dir,
       });
       b = new DuckDBConnection({
-         name: "b",
+         name: "shared",
          databasePath: file,
          workingDirectory: dir,
       });
