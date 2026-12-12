@@ -168,6 +168,97 @@ describe("the binding check, observe mode", () => {
    });
 });
 
+describe("a column the table gained after publish", () => {
+   it("is reported as info, naming the column, on the load's answer", async () => {
+      await parquet(
+         "orders",
+         "SELECT 1::INTEGER AS id, 2.5::DECIMAL(10,2) AS amount, 'x' AS region, 1.5::DOUBLE AS rate, 'n' AS note",
+      );
+      // A declared contract names its columns on purpose: a column outside
+      // its type is never one.
+      await parquet("events", "SELECT 1::INTEGER AS n, 'a' AS s, 2 AS extra");
+      try {
+         const pkg = await load({ contract });
+         const findings = pkg.getInputFindings();
+         expect(
+            findings.map((f) => [
+               f.code,
+               f.severity,
+               f.cause,
+               f.detail?.virtualName,
+               f.detail?.columnsAdded,
+            ]),
+         ).toEqual([
+            ["load-input-columns-added", "info", "origin", ORDERS, ["note"]],
+         ]);
+         expect(findings[0].why).toContain("publish a new version to serve it");
+         expect(findings[0].why).toContain("note");
+         const row = pkg
+            .inputsAnswer()
+            .inputs?.find((r) => r.handle === ORDERS);
+         expect(row?.findings?.map((f) => f.detail?.columnsAdded)).toEqual([
+            ["note"],
+         ]);
+      } finally {
+         await parquet(
+            "orders",
+            "SELECT 1::INTEGER AS id, 2.5::DECIMAL(10,2) AS amount, 'x' AS region, 1.5::DOUBLE AS rate",
+         );
+         await parquet("events", "SELECT 1::INTEGER AS n, 'a' AS s");
+      }
+   });
+
+   const input = {
+      connectionName: "wh",
+      handle: "orders",
+      kind: "table" as const,
+      origin: "inferred" as const,
+      // The version reads only `id`; the table had `memo` too at capture.
+      columns: [{ name: "id", type: "string" }],
+      schema: {
+         fields: [
+            { name: "id", type: "string" },
+            { name: "memo", type: "string" },
+         ],
+      },
+   };
+   const live = (...names: string[]) => ({
+      schema: { fields: names.map((name) => ({ name, type: "string" })) },
+   });
+
+   it("is nothing when the table is as captured, columns the version never read included", () => {
+      expect(checkInferred(input, live("id", "memo"), ["s"])).toEqual([]);
+   });
+
+   it("is each column the captured schema did not have, in the table's order", () => {
+      const [finding, ...rest] = checkInferred(
+         input,
+         live("zeta", "id", "memo", "alpha"),
+         ["s"],
+      );
+      expect(rest).toEqual([]);
+      expect(finding.code).toBe("load-input-columns-added");
+      expect(finding.detail?.columnsAdded).toEqual(["zeta", "alpha"]);
+      // Its contract columns are untouched.
+      expect(finding.detail?.tableColumns).toBeUndefined();
+   });
+
+   it("leaves a dropped column to load-type-field-missing", () => {
+      expect(
+         checkInferred(input, live("memo"), ["s"]).map((f) => [
+            f.code,
+            f.detail?.tableColumns,
+         ]),
+      ).toEqual([["load-type-field-missing", ["id"]]]);
+      // A column the version never read, dropped: nothing.
+      expect(checkInferred(input, live("id"), ["s"])).toEqual([]);
+   });
+
+   it("is not a column whose name only changed case", () => {
+      expect(checkInferred(input, live("ID", "Memo"), ["s"])).toEqual([]);
+   });
+});
+
 describe("the binding check, enforced", () => {
    it("reports a missing table on a version that compiles from its contract", async () => {
       // Observe mode compiles a changed input live, so a dropped table fails

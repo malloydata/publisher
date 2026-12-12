@@ -2236,12 +2236,14 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
             detectedAt,
          ),
       );
-      if (pkg.inputFindings.length > 0) {
+      // An `info` finding (a column the table gained) is no mismatch.
+      const mismatches = pkg.inputFindings.filter((f) => f.severity !== "info");
+      if (mismatches.length > 0) {
          logger.warn("A published version's inputs do not match its contract", {
             packageName,
             versionId,
             mode: inputCheckMode(),
-            codes: [...new Set(pkg.inputFindings.map((f) => f.code))],
+            codes: [...new Set(mismatches.map((f) => f.code))],
          });
       }
       if (outcome.inputs?.captureError !== undefined) {
