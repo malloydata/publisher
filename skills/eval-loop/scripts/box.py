@@ -156,7 +156,7 @@ def cmd_measure(a: argparse.Namespace) -> int:
         m = measure_replay.measure(w.items, s, w.id, repeats=a.repeats, cold=a.cold, timeout=a.timeout)
     else:
         send = lambda args: rb.mcp_call(s.mcp_url, "get_context", args, timeout=a.timeout)  # noqa: E731
-        m = MEASURES[a.instrument].measure(w.items, s, w.id, send)
+        m = MEASURES[a.instrument].measure(w.items, s, w.id, send, settings={"timeout": a.timeout})
     served_check("after")
     st.write_measurement(m, s, w)
     errors = sum(1 for i in m.items if i["error"])
@@ -200,7 +200,10 @@ def cmd_score(a: argparse.Namespace) -> int:
               f"Fix: pin and measure the set as it is now.")
         return 1
     scorer = SCORERS[m.instrument]
-    sc = scorer.score(m, scorer.keys(a.set, w.id), w)
+    by = (score_search.scorer(a.credits.split(",")) if m.instrument == "search"
+          else score_answer.scorer(m, tally=a.tally, veto=not a.no_veto))
+    sc = scorer.score(m, scorer.keys(a.set, w.id), w, by)
+    st.write_scorer(by)
     st.write_scorecard(sc)
     if hasattr(scorer, "line"):
         print(scorer.line(sc))
@@ -225,7 +228,9 @@ def score_latency(a: argparse.Namespace, st: Store, m: values.Measurement, w: va
         # one beside the query set (its defaults when there is none).
         obj = simulate.objective(config.load(a.set or pathlib.Path(w.set_dir).parent))
         cand = st.candidate(a.candidate) if a.candidate else None
-        sc = score_simulation.score(m, w, obj, cand)
+        by = score_simulation.scorer(obj)
+        sc = score_simulation.score(m, w, obj, cand, by)
+        st.write_scorer(by)
         st.write_scorecard(sc)
         t = sc.totals
         print(f"scored {sc.id}: simulation of {cand.title if cand else 'the baseline'}; stored {t['stored']}, "
@@ -235,7 +240,9 @@ def score_latency(a: argparse.Namespace, st: Store, m: values.Measurement, w: va
     if not a.keys_from:
         raise SystemExit("Refused: a replay is scored against the rows of a base replay: pass --keys-from "
                          "<base measurement id> (the base's own id to score the base).")
-    sc = score_replay.score(m, score_replay.keys(st.measurement(a.keys_from), w.id), w)
+    by = score_replay.scorer()
+    sc = score_replay.score(m, score_replay.keys(st.measurement(a.keys_from), w.id), w, by=by)
+    st.write_scorer(by)
     st.write_scorecard(sc)
     t = sc.totals
     print(f"scored {sc.id}: weighted {fmt(t['weighted_ms'])} ms; same {t['same']}, changed {t['changed']}, "
@@ -405,6 +412,11 @@ def main(argv: list[str] | None = None) -> int:
                    help="default: the measurement's own; `simulation` scores a replay measurement")
     x.add_argument("--keys-from", default=None, metavar="MEASUREMENT_ID", help="replay: the base replay")
     x.add_argument("--candidate", default=None, help="simulation: the candidate whose tables are forecast")
+    x.add_argument("--credits", default=",".join(score_search.CREDITS),
+                   help="search: the delivery routes counted as found (exact, alias, in_docs)")
+    x.add_argument("--tally", default="majority", choices=score_answer.TALLIES,
+                   help="answer: how saved judge votes are tallied")
+    x.add_argument("--no-veto", action="store_true", help="answer: do not apply the mustNotUse veto")
     x = p("candidate")
     x.add_argument("--subject", required=True, help="the subject the change applies to")
     x.add_argument("--diff", type=pathlib.Path, default=None)

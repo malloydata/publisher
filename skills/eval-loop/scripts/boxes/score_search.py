@@ -18,6 +18,12 @@ STATUS of an item, best first (STATUSES):
              key, or its key names no needed field and no `absent` target.
              Never a pass, and never left out of a total.
 
+THE SCORER (`scorer`) says which routes of delivery count as found
+(`credits`): `exact` (the needed field under its own id), `alias` (the same
+field under a sibling source) and `in_docs` (named in a returned source's
+description). All three by default, which is the rule above. A route left
+out reads as not returned, so a need delivered only that way is a miss.
+
 Totals: `items` (every item, undecided included), the count and share of
 each status, and `recall_exact`, the search-only run's own number
 (`retrieval_replay.pooled`): the mean over the judged items of the share of
@@ -38,6 +44,20 @@ from score_retrieval import groups  # noqa: E402
 INSTRUMENT = "search"
 STATUSES = ["ready", "shaky", "miss"]
 UNDECIDED = "undecided"
+# The routes a need can be delivered by (score_retrieval.delivery), best first.
+CREDITS = ("exact", "alias", "in_docs")
+STATUS_RULE = ("ready: every need exact and every first hit needed; shaky: every need found; "
+               "miss: a need not found")
+
+
+def scorer(credits: list[str] | tuple[str, ...] = CREDITS) -> values.Scorer:
+    """The search check's Scorer: its status rule and the routes it credits."""
+    bad = [c for c in credits if c not in CREDITS]
+    if bad or "exact" not in credits:
+        raise ValueError(f"Invalid search scorer credits {list(credits)!r}: expected `exact` and any of "
+                         f"{', '.join(CREDITS[1:])}. Fix: --credits exact,alias,in_docs")
+    return values.Scorer(instrument=INSTRUMENT, settings={"status_rule": STATUS_RULE,
+                                                          "credits": [c for c in CREDITS if c in credits]})
 
 
 def keys(set_dir: pathlib.Path, workload_id: str) -> values.Key:
@@ -83,7 +103,8 @@ def target_outcome(t: dict[str, Any]) -> dict[str, Any]:
             "absent": t["absent"], "not_found_ok": t["not_found_ok"]}
 
 
-def verdict(item: dict[str, Any], key: dict[str, Any] | None) -> dict[str, Any]:
+def verdict(item: dict[str, Any], key: dict[str, Any] | None,
+            credits: list[str] | tuple[str, ...] = CREDITS) -> dict[str, Any]:
     qid = item["qid"]
     if item.get("error"):
         return undecided(qid, "the request failed", item["error"])
@@ -102,12 +123,18 @@ def verdict(item: dict[str, Any], key: dict[str, Any] | None) -> dict[str, Any]:
         return undecided(qid, "the key names no needed field")
     picks = [t for t in targets if t["best_pick_ok"] is not None]
     exact = [n["need"] for n in need_rows if n["delivery"] == "exact"]
-    weaker = [n["need"] for n in need_rows if n["delivery"] in ("alias", "in_docs")]
-    missed = [n["need"] for n in need_rows if n["found"] is False]
+    weaker = [n["need"] for n in need_rows if n["delivery"] in ("alias", "in_docs") and n["delivery"] in credits]
+    # Delivered only by a route this Scorer does not credit: read as not returned.
+    uncredited = [n["need"] for n in need_rows if n["delivery"] in ("alias", "in_docs")
+                  and n["delivery"] not in credits]
+    missed = [n["need"] for n in need_rows if n["found"] is False] + uncredited
     first_ok = sum(1 for t in picks if t["best_pick_ok"])
     absent_bad = [t for t in absent if not t["not_found_ok"]]
     if missed:
-        status, why = "miss", f"not returned: {', '.join(missed)}"
+        gone = [q for q in missed if q not in uncredited]
+        status, why = "miss", "; ".join(
+            ([f"not returned: {', '.join(gone)}"] if gone else [])
+            + ([f"only by a route this scorer does not credit: {', '.join(uncredited)}"] if uncredited else []))
     elif weaker or first_ok < len(picks) or absent_bad:
         parts = ([f"only by a weaker route: {', '.join(weaker)}"] if weaker else []) \
             + ([f"first hit not needed on {len(picks) - first_ok} of {len(picks)} targets"]
@@ -134,8 +161,11 @@ def totals(verdicts: list[dict[str, Any]]) -> dict[str, Any]:
             "recall_exact": rr.pooled(judged)["recall_exact"], "judged": len(judged)}
 
 
-def score(m: values.Measurement, k: values.Key, workload: values.Workload) -> values.Scorecard:
-    """One verdict per measured item, in the measurement's order: none is dropped."""
+def score(m: values.Measurement, k: values.Key, workload: values.Workload,
+          by: values.Scorer | None = None) -> values.Scorecard:
+    """One verdict per measured item, in the measurement's order: none is
+    dropped. `by` is the Scorer (default: `scorer()`, every route credited)."""
+    by = by or scorer()
     if m.instrument != INSTRUMENT:
         raise ValueError(f"Refused: this scorer is for the {INSTRUMENT} instrument, got a {m.instrument} "
                          f"measurement ({m.id}).")
@@ -143,8 +173,8 @@ def score(m: values.Measurement, k: values.Key, workload: values.Workload) -> va
         raise ValueError(f"Refused: the measurement ({m.workload_id}), the keys ({k.workload_id}) and the "
                          f"workload ({workload.id}) must be one workload.")
     by_qid = {x["qid"]: x for x in k.items}
-    verdicts = [verdict(it, by_qid.get(it["qid"])) for it in m.items]
+    verdicts = [verdict(it, by_qid.get(it["qid"]), by.settings["credits"]) for it in m.items]
     return values.Scorecard(
         instrument=INSTRUMENT, measurement_id=m.id, key_id=k.id, workload_id=workload.id,
         workload_version=workload.version, subject_id=m.subject_id, search_mode=m.search_mode,
-        statuses=list(STATUSES), items=verdicts, totals=totals(verdicts), at=ledger.now())
+        statuses=list(STATUSES), items=verdicts, totals=totals(verdicts), at=ledger.now(), scorer_id=by.id)

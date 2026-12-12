@@ -1,4 +1,4 @@
-"""The nine values the boxes pass to each other. The one definition of each.
+"""The values the boxes pass to each other. The one definition of each.
 
 Every value is a plain frozen dataclass of JSON values. Its id is a hash of
 its content and of the ids of the values it came from, so equal content from
@@ -99,8 +99,14 @@ class Subject(Value):
 class Measurement(Value):
     """What came back when one instrument ran a workload on a subject. Per
     item: what was sent, what came back, how long it took, any error. No
-    verdict and no key."""
+    verdict and no key.
+
+    `settings` say how it was run (the search check's timeout and scope; the
+    answer run's answerer, turns and effort; the replay's repeats, cold and
+    timeout), so two Measurements that differ in how they ran can be told
+    apart. Part of the id."""
     PREFIX: ClassVar[str] = "ms"
+    LATER: ClassVar[tuple[str, ...]] = ("settings",)
     instrument: str
     workload_id: str
     subject_id: str
@@ -109,9 +115,22 @@ class Measurement(Value):
     ended_at: str
     finished: bool
     items: list[dict[str, Any]]
+    settings: dict[str, Any] = dataclasses.field(default_factory=dict)
 
     def parents(self) -> list[str]:
         return [self.workload_id, self.subject_id]
+
+
+@dataclasses.dataclass(frozen=True)
+class Scorer(Value):
+    """How a Scorecard's verdicts were made: the instrument and its settings
+    (the search check's status rule and the delivery routes it credits; the
+    answer run's judge, prompt hash, votes and veto; the replay's float
+    tolerance; the simulation's method and the constants it ran on). Each
+    score module's `scorer()` builds one from where its engine holds them."""
+    PREFIX: ClassVar[str] = "sr"
+    instrument: str
+    settings: dict[str, Any]
 
 
 @dataclasses.dataclass(frozen=True)
@@ -123,10 +142,13 @@ class Scorecard(Value):
 
     `candidate_id` names the Candidate a Scorecard scores when it has no
     Measurement of its own (the simulation forecasts a Candidate's tables
-    over the base replay's Measurement); empty otherwise."""
+    over the base replay's Measurement); empty otherwise.
+
+    `scorer_id` names the Scorer that made the verdicts. It is a parent, so
+    one Measurement scored two ways gives two Scorecards."""
     PREFIX: ClassVar[str] = "sc"
     NOT_CONTENT: ClassVar[tuple[str, ...]] = ("at",)
-    LATER: ClassVar[tuple[str, ...]] = ("candidate_id",)
+    LATER: ClassVar[tuple[str, ...]] = ("candidate_id", "scorer_id")
     instrument: str
     measurement_id: str
     key_id: str
@@ -139,9 +161,11 @@ class Scorecard(Value):
     totals: dict[str, Any]
     at: str = ""
     candidate_id: str = ""
+    scorer_id: str = ""
 
     def parents(self) -> list[str]:
-        return [self.measurement_id, self.key_id] + ([self.candidate_id] if self.candidate_id else [])
+        return ([self.measurement_id, self.key_id] + ([self.candidate_id] if self.candidate_id else [])
+                + ([self.scorer_id] if self.scorer_id else []))
 
 
 @dataclasses.dataclass(frozen=True)

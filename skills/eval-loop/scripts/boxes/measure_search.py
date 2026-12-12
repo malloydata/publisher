@@ -114,10 +114,12 @@ def key_fields_in(item: dict[str, Any]) -> list[str]:
 
 def measure(items: list[dict[str, Any]], subject: values.Subject, workload_id: str,
             send: Callable[[dict[str, Any]], Any], progress: Callable[[int, int], None] | None = None,
-            ) -> values.Measurement:
+            settings: dict[str, Any] | None = None) -> values.Measurement:
     """Run every item once. An item with no search targets is recorded with
     an error and nothing sent, so Score still sees it. Refuses an item that
-    carries a key field: the workload is built without them."""
+    carries a key field: the workload is built without them. The
+    Measurement's settings are the scope an item without its own is sent
+    with, and what the caller adds (`settings`, the timeout)."""
     leaked = {it.get("qid"): key_fields_in(it) for it in items if key_fields_in(it)}
     if leaked:
         qid, fields = next(iter(leaked.items()))
@@ -142,4 +144,4 @@ def measure(items: list[dict[str, Any]], subject: values.Subject, workload_id: s
     return values.Measurement(
         instrument=INSTRUMENT, workload_id=workload_id, subject_id=subject.id,
         search_mode=subject.search_mode, started_at=started, ended_at=ledger.now(),
-        finished=all(i["error"] is None for i in out), items=out)
+        finished=all(i["error"] is None for i in out), items=out, settings={"scope": scope, **(settings or {})})

@@ -31,6 +31,15 @@ on the verdict (`doubted`) and still counted in every total. The old run
 summary drops a verified_wrong key from its pass rate; Decide applies
 accept.py's doubted-key rule from the flags.
 
+THE SCORER (`scorer`) records how the verdicts were made: the judge's
+model, version and prompt hashes as the run pinned them, how many votes a
+question may get (`votes`), how the saved votes are tallied (`tally`:
+`majority`, run_baseline.tally_votes, or `first`, the first vote alone, as
+--judge-once records it), whether the `mustNotUse` veto applies (`veto`),
+and that a saved code-scorer verdict is read when there is no saved reply
+(`code_scorer`). Only `tally` and `veto` can change without a judge call:
+`FREE_SETTINGS`.
+
 Totals: `items`, the count of each status, `doubted`, and the pass rate
 over the judged working (dev, or no split) items and over the judged
 held-out (holdout) items. `settings` names how the answerer and the judge
@@ -55,6 +64,10 @@ UNDECIDED = "undecided"
 DOUBTED = ("suspect", "verified_wrong")
 # The run's pins that say how the judge ran. Measure records the answerer's.
 JUDGE_SETTINGS = ("judgeModel", "judgeVersion", "rubricSha", "judgePromptSha")
+TALLIES = ("majority", "first")
+# The Scorer settings that only re-read the saved judge replies: changing one
+# costs no judge call. Any other change needs a judge run.
+FREE_SETTINGS = ("tally", "veto")
 
 
 def keys(set_dir: pathlib.Path, workload_id: str) -> values.Key:
@@ -64,6 +77,26 @@ def keys(set_dir: pathlib.Path, workload_id: str) -> values.Key:
         for c in ledger.read_cases(set_dir)])
 
 
+def run_pins(m: values.Measurement) -> dict[str, Any]:
+    """The run.json beside the replies a Measurement's transcripts were read from; {} with none."""
+    first = next((i for i in m.items if i.get("event")), None)
+    if first is None:
+        return {}
+    run_json = pathlib.Path(first["event"]["artifacts"]).parent / "run.json"
+    return json.loads(run_json.read_text()) if run_json.is_file() else {}
+
+
+def scorer(m: values.Measurement, tally: str = "majority", veto: bool = True) -> values.Scorer:
+    """The answer run's Scorer: the judge the run pinned, and how its saved replies are read."""
+    if tally not in TALLIES:
+        raise ValueError(f"Invalid answer scorer tally {tally!r}: expected one of {', '.join(TALLIES)}. "
+                         f"Fix: --tally majority")
+    run = run_pins(m)
+    return values.Scorer(instrument=INSTRUMENT, settings={
+        **{k: run.get(k) for k in JUDGE_SETTINGS}, "votes": rb.JUDGE_VOTES, "tally": tally, "veto": bool(veto),
+        "code_scorer": True})
+
+
 def undecided(qid: str, why: str, item: dict[str, Any]) -> dict[str, Any]:
     return {"qid": qid, "status": UNDECIDED, "score": None, "verdict": None, "reason": why,
             "gold_status": None, "doubted": False, "must_not_use": [],
@@ -71,20 +104,28 @@ def undecided(qid: str, why: str, item: dict[str, Any]) -> dict[str, Any]:
 
 
 def verdict(m_item: dict[str, Any], key: dict[str, Any] | None, w_item: dict[str, Any],
-            set_dir: pathlib.Path) -> dict[str, Any]:
+            set_dir: pathlib.Path, settings: dict[str, Any] | None = None) -> dict[str, Any]:
     qid = m_item["qid"]
     att = m_item.get("event")
     if att is None:
         return undecided(qid, m_item.get("error") or "nothing was measured", w_item)
     if key is None:
         return undecided(qid, "no key for this item", w_item)
-    case = {**w_item, "qid": qid, "golden": key.get("golden"), "goldenRevision": key.get("goldenRevision")}
+    s = settings or {"tally": "majority", "veto": True}
+    golden = key.get("golden")
+    if not s.get("veto", True) and isinstance(golden, dict):
+        golden = {k: x for k, x in golden.items() if k != "mustNotUse"}
+    case = {**w_item, "qid": qid, "golden": golden, "goldenRevision": key.get("goldenRevision")}
     # rebuild and not rejudge: run_judge reads the saved replies and never calls a model.
     a = argparse.Namespace(rebuild=True, rejudge=False, set_dir=pathlib.Path(set_dir))
     try:
         v = rb.run_judge(case, att, a, pathlib.Path(att["artifacts"]), "", "", False)
     except Exception as e:  # the answer run records a judge that raised the same way
         v = {"verdict": None, "reason": f"judge_error: {e}"[:200], "confidence": None}
+    if s.get("tally") == "first" and v.get("scorer") == "llm" and "," in str(v.get("judge_votes") or ""):
+        # The first saved vote alone, as a run judged once records it.
+        one = rb.saved_votes(pathlib.Path(att["artifacts"]) / qid)[0]
+        v = {**one, "judge_votes": one.get("raw_verdict"), "judge_agree": None}
     hits = rb.settle_verdict(v, case, att)
     outcome = record.answer_outcome(v.get("verdict"))
     status = UNDECIDED if outcome == "none" else outcome
@@ -103,8 +144,7 @@ def judge_settings(m: values.Measurement) -> dict[str, Any]:
     first = next((i for i in m.items if i.get("event")), None)
     if first is None:
         return {}
-    run_json = pathlib.Path(first["event"]["artifacts"]).parent / "run.json"
-    run = json.loads(run_json.read_text()) if run_json.is_file() else {}
+    run = run_pins(m)
     return {**(first["request"] or {}).get("settings", {}), **{k: run.get(k) for k in JUDGE_SETTINGS}}
 
 
@@ -123,8 +163,11 @@ def totals(verdicts: list[dict[str, Any]], settings: dict[str, Any]) -> dict[str
             "settings": settings}
 
 
-def score(m: values.Measurement, k: values.Key, workload: values.Workload) -> values.Scorecard:
-    """One verdict per measured item, in the measurement's order: none is dropped."""
+def score(m: values.Measurement, k: values.Key, workload: values.Workload,
+          by: values.Scorer | None = None) -> values.Scorecard:
+    """One verdict per measured item, in the measurement's order: none is
+    dropped. `by` is the Scorer (default: `scorer(m)`, the run's own reading)."""
+    by = by or scorer(m)
     if m.instrument != INSTRUMENT:
         raise ValueError(f"Refused: this scorer is for the {INSTRUMENT} instrument, got a {m.instrument} "
                          f"measurement ({m.id}).")
@@ -133,12 +176,13 @@ def score(m: values.Measurement, k: values.Key, workload: values.Workload) -> va
                          f"workload ({workload.id}) must be one workload.")
     by_key = {x["qid"]: x for x in k.items}
     by_item = {x["qid"]: x for x in workload.items}
-    verdicts = [verdict(it, by_key.get(it["qid"]), by_item.get(it["qid"], {}), pathlib.Path(workload.set_dir))
-                for it in m.items]
+    verdicts = [verdict(it, by_key.get(it["qid"]), by_item.get(it["qid"], {}), pathlib.Path(workload.set_dir),
+                        by.settings) for it in m.items]
     return values.Scorecard(
         instrument=INSTRUMENT, measurement_id=m.id, key_id=k.id, workload_id=workload.id,
         workload_version=workload.version, subject_id=m.subject_id, search_mode=m.search_mode,
-        statuses=list(STATUSES), items=verdicts, totals=totals(verdicts, judge_settings(m)), at=ledger.now())
+        statuses=list(STATUSES), items=verdicts, totals=totals(verdicts, judge_settings(m)), at=ledger.now(),
+        scorer_id=by.id)
 
 
 def line(sc: values.Scorecard) -> str:
@@ -171,4 +215,5 @@ def scorecard_of(st: Any, r: dict[str, Any]) -> values.Scorecard:
         instrument=r["instrument"], measurement_id=r["measurement_id"], key_id=r["key_id"],
         workload_id=r["workload_id"], workload_version=r["workload_version"], subject_id=r["subject_id"],
         search_mode=r["search_mode"], statuses=json.loads(r["statuses_json"]), items=items,
-        totals=json.loads(r["totals_json"]), at=r["at"], candidate_id=r.get("candidate_id") or "")
+        totals=json.loads(r["totals_json"]), at=r["at"], candidate_id=r.get("candidate_id") or "",
+        scorer_id=r.get("scorer_id") or "")

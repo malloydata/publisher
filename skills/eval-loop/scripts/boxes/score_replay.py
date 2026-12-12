@@ -44,6 +44,12 @@ the keys hold nothing, so no comparison could be read), and the replay's
 own summary of the measurement (`query_replay.summarize`: `weighted_ms`,
 the workload's time weighted by how often each query runs, and p50, p95,
 total, errors).
+
+THE SCORER (`scorer`) records the float tolerance two answers are held to
+and the sources the edit touched (`touched`, None for every source). The
+row hash's digits are the Measurement's (`rows_sha_digits` in its
+settings), and the latency band and floor are the keep rule's: neither is
+applied here.
 """
 from __future__ import annotations
 
@@ -253,10 +259,20 @@ def totals(verdicts: list[dict[str, Any]], rows: list[dict[str, Any]], k: values
             "keys_from": froms[0] if len(froms) == 1 else froms}
 
 
+def scorer(touched: set[str] | None = None) -> values.Scorer:
+    """The replay's Scorer: what an answer is checked against its key with."""
+    return values.Scorer(instrument=INSTRUMENT, settings={
+        "float_rel_tol": FLOAT_REL_TOL, "touched": sorted(touched) if touched is not None else None})
+
+
 def score(m: values.Measurement, k: values.Key, workload: values.Workload,
-          touched: set[str] | None = None) -> values.Scorecard:
+          touched: set[str] | None = None, by: values.Scorer | None = None) -> values.Scorecard:
     """One verdict per measured query, in the measurement's order, then one
-    `missing` for each keyed query it did not measure: none is dropped."""
+    `missing` for each keyed query it did not measure: none is dropped. `by`
+    is the Scorer; its `touched` is used when given."""
+    if by is not None and by.settings.get("touched") is not None:
+        touched = set(by.settings["touched"])
+    by = by or scorer(touched)
     if m.instrument != INSTRUMENT:
         raise ValueError(f"Refused: this scorer is for the {INSTRUMENT} instrument, got a {m.instrument} "
                          f"measurement ({m.id}).")
@@ -274,4 +290,4 @@ def score(m: values.Measurement, k: values.Key, workload: values.Workload,
     return values.Scorecard(
         instrument=INSTRUMENT, measurement_id=m.id, key_id=k.id, workload_id=workload.id,
         workload_version=workload.version, subject_id=m.subject_id, search_mode=m.search_mode,
-        statuses=list(STATUSES), items=verdicts, totals=t, at=ledger.now())
+        statuses=list(STATUSES), items=verdicts, totals=t, at=ledger.now(), scorer_id=by.id)

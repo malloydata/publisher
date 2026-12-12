@@ -74,6 +74,22 @@ class MeasureAndScore(unittest.TestCase):
         t = sc.totals
         self.assertEqual((t["working_passes"], t["working_tries"], t["held_out_tries"], t["doubted"]), (1, 3, 0, 1))
 
+    def test_a_scorer_without_the_veto_rereads_the_saved_replies(self):
+        m = self.measure()
+        k = score_answer.keys(self.set, self.w.id)
+        by = score_answer.scorer(m, veto=False)
+        self.assertEqual({x: by.settings[x] for x in ("votes", "tally", "veto", "code_scorer")},
+                         {"votes": 3, "tally": "majority", "veto": False, "code_scorer": True})
+        with NO_MODEL:
+            plain, unvetoed = score_answer.score(m, k, self.w), score_answer.score(m, k, self.w, by)
+        self.assertEqual([v["status"] for v in unvetoed.items if v["qid"] == "keep"], ["pass"])
+        self.assertNotEqual(plain.id, unvetoed.id)
+        self.assertEqual(unvetoed.scorer_id, by.id)
+        with self.assertRaises(ValueError) as e:
+            score_answer.scorer(m, tally="best")
+        self.assertEqual(str(e.exception), "Invalid answer scorer tally 'best': expected one of majority, first. "
+                                           "Fix: --tally majority")
+
     def test_values_read_back_from_the_record_as_written(self):
         st = Store(self.root / "rec", "p")
         s = F.subject("m1")

@@ -27,6 +27,11 @@ keep rule reads: `build_within_budget` (a day's builds fit
 `max_build_ms_per_day`; None when a build time is unknown and the known ones
 fit) and `cost_within_budget` (costmodel.within_budget; None when the option
 is unpriced against a budget). Both are True with no limit set.
+
+THE SCORER (`scorer`) records the method (`simulate.score`), whether its
+read speeds and build factor were calibrated (`calibrated`, and from where),
+and the objective it ran on whole (`objective`: the set's [performance]
+constants, with every default said).
 """
 from __future__ import annotations
 
@@ -73,8 +78,19 @@ def budget(option: dict[str, Any], tables: list[dict[str, Any]], obj: dict[str, 
     return build, cost
 
 
+METHOD = "simulate.score"
+
+
+def scorer(obj: dict[str, Any]) -> values.Scorer:
+    """The simulation's Scorer: its method, and the constants and calibration it ran on."""
+    return values.Scorer(instrument=INSTRUMENT, settings={
+        "method": METHOD, "calibrated": bool(obj.get("calibratedFrom")),
+        "calibrated_from": obj.get("calibratedFrom"),
+        "objective": json.loads(json.dumps(obj, sort_keys=True, default=str))})
+
+
 def score(base: values.Measurement, workload: values.Workload, obj: dict[str, Any],
-          candidate: values.Candidate | None = None) -> values.Scorecard:
+          candidate: values.Candidate | None = None, by: values.Scorer | None = None) -> values.Scorecard:
     """The forecast for the candidate's tables (none: the baseline), one
     verdict per query of the base measurement, in its order."""
     if base.instrument != "replay":
@@ -82,6 +98,7 @@ def score(base: values.Measurement, workload: values.Workload, obj: dict[str, An
     if base.workload_id != workload.id:
         raise ValueError(f"Refused: the measurement ({base.workload_id}) and the workload ({workload.id}) "
                          f"must be one workload.")
+    made_by = by or scorer(obj)
     rows, _, _ = simulate.timed_rows([json.loads(json.dumps(it["event"])) for it in base.items])
     # As simulate.options does: today's cost is what a cost budget is a share of.
     first, _ = simulate.score(rows, [], obj, "baseline")
@@ -113,4 +130,5 @@ def score(base: values.Measurement, workload: values.Workload, obj: dict[str, An
     return values.Scorecard(
         instrument=INSTRUMENT, measurement_id=base.id, key_id="", candidate_id=candidate.id if candidate else "",
         workload_id=workload.id, workload_version=workload.version, subject_id=base.subject_id,
-        search_mode=base.search_mode, statuses=list(STATUSES), items=verdicts, totals=totals, at=ledger.now())
+        search_mode=base.search_mode, statuses=list(STATUSES), items=verdicts, totals=totals, at=ledger.now(),
+        scorer_id=made_by.id)

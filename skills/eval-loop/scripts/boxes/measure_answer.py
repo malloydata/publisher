@@ -107,4 +107,4 @@ def measure_run(run_dir: pathlib.Path, items: list[dict[str, Any]], subject: val
     return values.Measurement(
         instrument=INSTRUMENT, workload_id=workload_id, subject_id=subject.id,
         search_mode=subject.search_mode, started_at=run.get("started") or "", ended_at=ledger.now(),
-        finished=all(i["error"] is None for i in out), items=out)
+        finished=all(i["error"] is None for i in out), items=out, settings={**settings, "run": run_dir.name})

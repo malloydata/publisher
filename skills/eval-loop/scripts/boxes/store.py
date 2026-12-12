@@ -118,7 +118,7 @@ class Store:
             "ended_at": m.ended_at, "status": "complete" if m.finished else "incomplete",
             "package": s.package, "environment": s.environment, "host": record.host_of(s.publisher),
             "full": m.finished, "instrument": m.instrument, "subject_id": m.subject_id,
-            "workload_id": m.workload_id}])
+            "workload_id": m.workload_id, "settings_json": j(m.settings) if m.settings else ""}])
         self.put("measurement_item", m.id, [{
             "run_id": m.id, "target": self.target, "qid": it["qid"], "seq": n, "latency_s": it["latency_s"],
             "error": it["error"], "request_json": j(it["request"]), "event_json": j(it["event"])}
@@ -151,7 +151,8 @@ class Store:
             "subject_id": sc.subject_id, "instrument": sc.instrument, "search_mode": sc.search_mode,
             "statuses_json": j(sc.statuses), "totals_json": j(t), "items": t.get("items"),
             "ready": t.get("ready"), "shaky": t.get("shaky"), "miss": t.get("miss"),
-            "undecided": t.get("undecided"), "recall_exact": t.get("recall_exact"), "at": sc.at}])
+            "undecided": t.get("undecided"), "recall_exact": t.get("recall_exact"), "at": sc.at,
+            "scorer_id": sc.scorer_id}])
         if sc.instrument == "answer":
             from boxes import score_answer
             score_answer.write_verdicts(self, sc)
@@ -170,6 +171,18 @@ class Store:
             "scorecard_id": sc.id, "measurement_id": sc.measurement_id, "target": self.target,
             "qid": v["qid"], **n} for v in sc.items for n in v["need_rows"]])
         return sc.id
+
+    def write_scorer(self, s: values.Scorer) -> str:
+        self.put("scorer", s.id, [{
+            "scorer_id": s.id, "target": self.target, "instrument": s.instrument,
+            "judge_model": s.settings.get("judgeModel"), "method": s.settings.get("method"),
+            "credits": ",".join(s.settings.get("credits") or []), "settings_json": j(s.settings),
+            "at": record.now()}])
+        return s.id
+
+    def scorer(self, sid: str) -> values.Scorer:
+        r = self.one("scorer", "scorer", scorer_id=sid)
+        return values.Scorer(instrument=r["instrument"], settings=json.loads(r["settings_json"]))
 
     def write_candidate(self, c: values.Candidate) -> str:
         diff = c.diff
@@ -247,7 +260,8 @@ class Store:
         return values.Measurement(instrument=r["instrument"], workload_id=r["workload_id"],
                                   subject_id=r["subject_id"], search_mode=r["retrieval_mode"],
                                   started_at=r["started_at"], ended_at=r["ended_at"],
-                                  finished=r["status"] == "complete", items=items)
+                                  finished=r["status"] == "complete", items=items,
+                                  settings=json.loads(r["settings_json"]) if r.get("settings_json") else {})
 
     def scorecard(self, sid: str) -> values.Scorecard:
         r = self.one("scorecard", "scorecard", scorecard_id=sid)
@@ -274,7 +288,8 @@ class Store:
             instrument=r["instrument"], measurement_id=r["measurement_id"], key_id=r["key_id"],
             workload_id=r["workload_id"], workload_version=r["workload_version"], subject_id=r["subject_id"],
             search_mode=r["search_mode"], statuses=json.loads(r["statuses_json"]), items=items,
-            totals=json.loads(r["totals_json"]), at=r["at"], candidate_id=r.get("candidate_id") or "")
+            totals=json.loads(r["totals_json"]), at=r["at"], candidate_id=r.get("candidate_id") or "",
+            scorer_id=r.get("scorer_id") or "")
 
     def candidate(self, cid: str) -> values.Candidate:
         r = self.one("candidate", "candidate", candidate_id=cid)
@@ -316,7 +331,7 @@ class Store:
             "workload_version": sc.workload_version,
             "subject_id": sc.subject_id, "instrument": sc.instrument, "search_mode": sc.search_mode,
             "statuses_json": j(sc.statuses), "totals_json": j(sc.totals), "items": sc.totals.get("items"),
-            "undecided": sc.totals.get("undecided"), "at": sc.at}])
+            "undecided": sc.totals.get("undecided"), "at": sc.at, "scorer_id": sc.scorer_id}])
         self.put("box_verdict", sc.id, [{
             "scorecard_id": sc.id, "measurement_id": sc.measurement_id, "target": self.target,
             "instrument": sc.instrument, "qid": v["qid"], "seq": n, "status": v["status"], "score": v["score"],
@@ -329,7 +344,8 @@ class Store:
             instrument=r["instrument"], measurement_id=r["measurement_id"], key_id=r["key_id"],
             workload_id=r["workload_id"], workload_version=r["workload_version"], subject_id=r["subject_id"],
             search_mode=r["search_mode"], statuses=json.loads(r["statuses_json"]), items=items,
-            totals=json.loads(r["totals_json"]), at=r["at"], candidate_id=r.get("candidate_id") or "")
+            totals=json.loads(r["totals_json"]), at=r["at"], candidate_id=r.get("candidate_id") or "",
+            scorer_id=r.get("scorer_id") or "")
 
     def findings(self, scorecard_id: str) -> list[values.Finding]:
         """The Findings Diagnose stored for a Scorecard, in the order it wrote them. Empty when it has not run."""

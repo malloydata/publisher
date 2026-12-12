@@ -511,7 +511,9 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         # that made it, and the ids of the Subject and Workload it measured.
         # Empty on a row R writes.
         ("instrument", "varchar", (*BOX_INSTRUMENTS, "")), ("subject_id", "varchar", V),
-        ("workload_id", "varchar", V)]),
+        ("workload_id", "varchar", V),
+        # How a box Measurement was run (its settings, as JSON). Empty on a row R writes.
+        ("settings_json", "varchar", V)]),
     # A measurement that must not count (`R void --run`): who voided it, when
     # and why. The measurement's own rows stay as written; readers leave a
     # voided run out of every number.
@@ -1033,7 +1035,9 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         ("undecided", "integer", V), ("recall_exact", "double", V), ("at", "timestamp", V),
         # The Candidate it scores, when it has no Measurement of its own (the
         # simulation). A row stored before this column kept it in key_id.
-        ("candidate_id", "varchar", V)]),
+        ("candidate_id", "varchar", V),
+        # The Scorer that made its verdicts (the `scorer` table).
+        ("scorer_id", "varchar", V)]),
     # The search check's verdict on one item (boxes/score_search.py): its
     # status, its exact recall (`score`), and its needs by route. The needs
     # themselves are retrieval_need rows with this scorecard_id.
@@ -1109,6 +1113,13 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         ("status", "varchar", ("pass", "near", "fail", "undecided")), ("score", "double", V),
         ("verdict", "varchar", V), ("gold_status", "varchar", V), ("doubted", "boolean", V),
         ("split", "varchar", V), ("verdict_json", "varchar", V)]),
+    # How a Scorecard's verdicts were made (boxes/values.Scorer): the
+    # instrument and its settings whole, with the judge's model, the
+    # simulation's method and the search check's credited routes as columns.
+    "scorer": (("scorer_id",), [
+        ("scorer_id", "varchar", V), ("workflow_run_id", "varchar", V), ("target", "varchar", V),
+        ("instrument", "varchar", BOX_INSTRUMENTS), ("judge_model", "varchar", V), ("method", "varchar", V),
+        ("credits", "varchar", V), ("settings_json", "varchar", V), ("at", "timestamp", V)]),
     # The served model's fields when Pin pinned a Subject (boxes/pin.py,
     # check_findable.field_facts): each dimension, measure and view of each
     # source, and each field a join reaches by its dotted path, with whether

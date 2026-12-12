@@ -408,7 +408,8 @@ def unauthorized(publisher: str) -> str:
 # --------------------------------------------------------------------------- the box
 
 def measurement_of(items: list[dict[str, Any]], rows: list[dict[str, Any]], source_rows: dict[str, int | None],
-                   subject_id: str, workload_id: str, started: str, ended: str) -> values.Measurement:
+                   subject_id: str, workload_id: str, started: str, ended: str,
+                   settings: dict[str, Any] | None = None) -> values.Measurement:
     """A Measurement from replay rows, one per workload item in the same
     order. Each item keeps what was sent (`request`, the workload item) and
     the replay row whole (`event`), with `source_rows`: how many rows the
@@ -422,7 +423,8 @@ def measurement_of(items: list[dict[str, Any]], rows: list[dict[str, Any]], sour
                     "latency_s": None if ms is None else round(ms / 1000, 4), "error": row.get("error")})
     return values.Measurement(instrument=INSTRUMENT, workload_id=workload_id, subject_id=subject_id,
                               search_mode="", started_at=started, ended_at=ended,
-                              finished=all(i["error"] is None for i in out), items=out)
+                              finished=all(i["error"] is None for i in out), items=out,
+                              settings=dict(settings or {}))
 
 
 def measure(items: list[dict[str, Any]], subject: values.Subject, workload_id: str, *, repeats: int = 3,
@@ -450,4 +452,6 @@ def measure(items: list[dict[str, Any]], subject: values.Subject, workload_id: s
         if progress:
             progress(n, len(items))
     counts = query_replay.source_rows(a, rows, None)
-    return measurement_of(items, rows, counts, subject.id, workload_id, started, ledger.now())
+    return measurement_of(items, rows, counts, subject.id, workload_id, started, ledger.now(),
+                          {"repeats": repeats, "cold": cold, "timeout": timeout, "rows_kept": ROWS_KEPT,
+                           "rows_sha_digits": ROWS_SHA_DIGITS})

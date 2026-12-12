@@ -3124,6 +3124,12 @@ source: scorecards is {db}.sql(\"\"\"{scorecard}\"\"\") extend {{
   primary_key: scorecard_id
 }}
 
+// How each Scorecard's verdicts were made (boxes/values.Scorer): the judge,
+// the routes credited, the simulation's method, and every setting as JSON.
+source: scorers is {db}.sql(\"\"\"{scorer}\"\"\") extend {{
+  primary_key: scorer_id
+}}
+
 source: search_verdicts is {db}.sql(\"\"\"{search_verdict}\"\"\") extend {{
   primary_key: `key`
 }}
