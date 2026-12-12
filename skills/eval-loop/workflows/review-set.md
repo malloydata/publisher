@@ -1,6 +1,6 @@
 # Review the set
 
-Read `concepts.md` first, and its "Set states".
+Read `concepts.md` first, and `../reference/set-states.md`.
 
 **Goal:** store a person's decisions about the set: which goldens that need
 review, or that an agent repaired (`repaired`), they accept or reject, and which questions to stop or start

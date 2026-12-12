@@ -219,7 +219,11 @@ and to lower its confidence accordingly, and skips the model-source lint. Use
 it, and say in the report what it costs. A T2 hosted run's verdicts rest on the
 answer text and the golden alone, with no rows and no model text, and the
 `expectedEntities` staleness lint does not run either, so a set written against
-an older package reads as retrieval misses until someone checks by hand.
+an older package reads as retrieval misses. Check the needs with the set
+audit instead, against a local Publisher serving the same package version:
+`python3 scripts/set_audit.py --set <set> --publisher <url> --environment
+<env> --package <package>`. Its `needs` check notes each need that names a
+field the model does not have (`sizing-a-set.md`, "The set audit").
 
 ## What does not carry across targets
 

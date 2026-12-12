@@ -18,8 +18,13 @@ export type GivenInfo = Given & {
    modelFile: string;
 };
 
-/** One given's value as a query request carries it. */
-export type GivenRequestValue = string | number | boolean;
+/** One given's value as a query request carries it: a list for a list-typed
+ *  given (`listGivenToRequest`). */
+export type GivenRequestValue =
+   | string
+   | number
+   | boolean
+   | readonly (string | number | boolean)[];
 
 /** The `givens` map a run sends: keys sorted, so the same values always
  *  serialize (and cache-key, `givensKeyFor`) the same way. */
@@ -112,7 +117,7 @@ export function givensRequest(
 
 /** The givens part of a Malloy query's cache key: '' when none are set. */
 export function givensKeyFor(
-   givens: Readonly<Record<string, string | number | boolean>> | undefined,
+   givens: Readonly<Record<string, GivenRequestValue>> | undefined,
 ): string {
    return givens && Object.keys(givens).length > 0
       ? JSON.stringify(givens)

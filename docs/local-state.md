@@ -161,6 +161,11 @@ Stop the server, then copy, as one set:
 Restore to the **same absolute path**: the catalog records absolute paths, so a root restored
 elsewhere points at folders that are not there.
 
+Before restoring into a root, check `.unusable/in-progress.json`. It is there only when a boot under
+`store.onUnusable: recreate` stopped partway through setting a store aside, and the next boot finishes
+that move whatever the setting is now, so it would set aside the files just restored. Put back what the
+interrupted move left in `.unusable/<time>/` or discard it, then delete the journal, before restoring.
+
 A backup of a running server is not a point-in-time copy: the database file and its log are written
 independently, and a version folder placed after the database was copied has no row in the copy. The
 restart removes such a folder, so the restored root is consistent, but it does not contain what was

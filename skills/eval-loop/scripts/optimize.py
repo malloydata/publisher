@@ -426,7 +426,9 @@ PROMPTS = {
         "and the raw tables, and a direct query of the raw data. Do not run R repair yourself. Reply with one "
         'JSON object, last: {{"outcome": "repaired", "golden": {{...}}, "record": {{"truthQuery": "...", '
         '"truthRows": [...], "independent": {{"saw": ["question", "tables"], "query": "...", "rows": [...]}}, '
-        '"direct": {{"query": "...", "rows": [...]}}}}, "reason": "<one paragraph>"}}, or {{"outcome": "hold", '
+        '"direct": {{"query": "...", "rows": [...]}}}}, "needs": "<the entity ids the new key needs, joined by '
+        'a comma; none when it needs no field; leave it out only when the needs are still right>", '
+        '"reason": "<one paragraph>"}}, or {{"outcome": "hold", '
         '"reason": "..."}}, or {{"outcome": "nothing", "reason": "..."}}.'),
 }
 
