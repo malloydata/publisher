@@ -77,6 +77,11 @@ const MAX_FIRES_PER_TICK = 10;
  */
 export class MaterializationScheduler {
    private timer: ReturnType<typeof setInterval> | null = null;
+   /**
+    * Set by {@link stop}: a sweep already past its awaits must not fire once
+    * the scheduler is stopped (a shutdown has begun).
+    */
+   private stopped = false;
    private readonly cron: CronEvaluator;
    private readonly state = new Map<string, ScheduleState>();
    /** Versions whose unreadable publisher.json was already warned about. */
@@ -104,6 +109,7 @@ export class MaterializationScheduler {
 
    /** Begin the periodic sweep. Idempotent; the interval is `unref`'d. */
    public start(): void {
+      this.stopped = false;
       if (this.timer !== null) return;
       this.timer = setInterval(() => {
          void this.tick();
@@ -118,6 +124,7 @@ export class MaterializationScheduler {
 
    /** Stop the periodic sweep. Idempotent. */
    public stop(): void {
+      this.stopped = true;
       if (this.timer !== null) {
          clearInterval(this.timer);
          this.timer = null;
@@ -233,6 +240,8 @@ export class MaterializationScheduler {
             // Stampede guard: leave it due; it fires on a later tick.
             return;
          }
+         // A sweep that resumed after stop() fires nothing.
+         if (this.stopped) return;
          // Checked and set with no await between, so two sweeps never both
          // fire one schedule.
          const running = this.firing.get(key);

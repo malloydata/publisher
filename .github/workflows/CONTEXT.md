@@ -60,7 +60,8 @@ about ten minutes of tests; the build in front of it is about two more.
 
 The Postgres-gated server specs (`PUBLISHER_TEST_POSTGRES_URL` and the rest) skip in these jobs and
 run against real services in `connection-integration-tests.yml`. That workflow runs as parallel
-jobs, each with its own services, setup and 15-minute limit, because one job kept hitting its limit
+jobs, each with its own services and setup and a 15-minute limit (25 for the Postgres-gated
+integration job), because one job kept hitting its limit
 on slow runners: the connection and warehouse specs (Postgres, MySQL, Trino, BigQuery), the admin
 catalog specs, the Postgres-gated materialization, component and integration specs, and the
 conformance fixture's extract variant, each on a Postgres of its own. A final `Connection Integration

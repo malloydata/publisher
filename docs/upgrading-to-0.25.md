@@ -12,8 +12,8 @@ This guide lists every change by who has to act:
 
 1. [Package authors](#1-package-authors-models): what a model now builds, refuses or warns.
 2. [API clients and hosts](#2-api-clients-and-hosts): statuses, materialization values and response fields.
-3. [Operators](#3-operators): configuration that fails at load, the admin listener, Postgres sessions,
-   and materialization metrics and rebuilds.
+3. [Operators](#3-operators): configuration that fails at load, the admin listener, materialization
+   metrics and rebuilds, the memory governor, input contracts, and Postgres sessions.
 4. [Check before you upgrade](#4-check-before-you-upgrade): find what changes first.
 
 Each row cites the pull request that made the change. The release notes on the
@@ -24,7 +24,7 @@ Each row cites the pull request that made the change. The release notes on the
 Every change below has merged to `main` and ships in 0.25.0. This guide is filled in as changes
 merge, so a section with no rows is not yet a statement that nothing changed there: until the
 release, the [Next release](https://github.com/malloydata/publisher/issues/2227) issue's notes are
-the full list. Each row cites the pull request that made it: #2363, #2395, #2459, #2461, #2485; and, since 0.24.0, #2472
+the full list. Each row cites the pull request that made it: #2363, #2395, #2452, #2459, #2461, #2482, #2485; and, since 0.24.0, #2472
 (released in 0.24.1).
 
 ## 1. Package authors (models)
@@ -57,6 +57,12 @@ has the detail.
 | A query-shaped source whose own statement refines `#@ persist` sources inline (`pc is pb extend { join_one: pa … } -> { … }`) | Built over the `#@ persist` sources' tables | Recomputed from the warehouse, one rule with `#(materialize)`: it does not read the `#@ persist` sources' tables. That costs more compute, and its stored rows can differ from those tables' snapshot when the warehouse has changed since they were built. A query reads a `#@ persist` source's table only through a named source | Name the extension (`source: pbx is pb extend { join_one: pa … }`), then `pc is pbx -> { … }`: the query then reads `pb`'s table |
 | A persisted view, named query or rollup over a query-shaped stored source, a join of two or more stored sources, or a stored base in another file | Refused under `#(materialize)` | Built over those tables, under either spelling, when the downstream's model imports each stored base's declaring file itself. A base reached only through another file's import (`m.malloy` imports `b.malloy`, which extends `orders` from `a.malloy`) is planned as on 0.24.x: over a `#@ persist` base the downstream reads its table through the files between, when there are at most seven of them (with more, it is refused, `upstream_table_unusable`, and answered live); over a `#(materialize)` base it is refused (`upstream_table_unusable`) and answered live however many files are between, never recomputed from the warehouse (a rollup there is built from its base's definition, as on 0.24.x) | For a `#(materialize)` base, have the downstream read the stored base through its own model's import of the base's file: declare the refinement the downstream reads in that model (`import { orders } from "a.malloy"`, then `source: s is orders extend { … }`). Adding a direct import beside a refinement that another file defines does not rebind it: that downstream is still refused |
 
+### A BigQuery build that reads two dataset locations (#2452)
+
+| Written | 0.24.x | 0.25.0 | What to do |
+| --- | --- | --- | --- |
+| A database `#(materialize)`, `#@ persist`, persisted view or query, or `#(rollup)` on BigQuery whose build reads datasets in two locations (a `US` table joined to an `EU` one) | Planned, then every build failed at the warehouse | Refused at plan under its `*-not-built` warning, `RefusedSource.reason` `cross_connection_location`, naming each location and its datasets; the source answers live. A location that cannot be read refuses nothing | To read the two sides in one database, declare an `#(extract)` of each side and query the extracts. No stored table is built over an extract (`extract_reader_stored`), so the refused build stays answered live |
+
 ## 2. API clients and hosts
 
 ### HTTP statuses and request shapes
@@ -88,6 +94,10 @@ has the detail.
 | Field | 0.24.x | 0.25.0 | What to do | PR |
 | --- | --- | --- | --- | --- |
 | `cause` on a 503 `QUERY_RESOURCES_EXHAUSTED` body (REST), and in an MCP tool error's `details` | Absent: the one reason covered both a query that ran out of memory and one whose spill to disk a package sandbox refused | `memory` (DuckDB ran out of the memory available to the query, which the queries on one instance share, so a query that fits alone can get it; also when a spill outgrew the space it may use) or `spill_refused` (the query needed to spill to disk, and a package's sandboxed DuckDB may not), a stable set | Nothing required. A client that advises its user can branch on it. For either cause, retrying unchanged succeeds only if other queries were holding the memory (for a `memory` from a spill that outgrew its temp space, the spill space); otherwise narrow the query or ask the operator to raise the limit the message names | #2485 |
+| `RefusedSource.reason` | No `cross_connection_location` | `cross_connection_location`: a BigQuery build whose reads span two dataset locations (section 1) | A client that switches over the reason handles the new value | #2452 |
+| A publish's answer and its dry run (`POST …/packages`) | No input contract | Additive: `inferredContracts`, `inputs` (each with `findings`) and, from a load that captured one, `contract` (`contractsMalloy` and `schema`, the machine form). See [inputs.md](inputs.md) | Nothing | #2452 |
+| `/status` | No `inputFindings` | `inputFindings`: each loaded version's binding-check findings (`load-type-field-*`, `load-table-*`, `load-connection-unavailable`, `load-contract-large`), reported only: in this release nothing is refused | Nothing; watch it for a version whose inputs drifted | #2452 |
+| `contractLocation` on a publish body, a manifest bind (`PUT …/versions/{v}/manifest`) and a reload (`GET …/packages/{pkg}?reload=true`); `strict=true` on a reload | Not accepted | Accepted: where a host keeps a version's contract, read in place of a capture; `?reload=true&strict=true` is the one-time capture load of a version with no contract. A location must be under the environment's package storage or a `contractLocationRoots` root, or the request is a 400 | A host that keeps contracts stores the `contract` a capturing load returns and names it as `contractLocation`; nothing otherwise | #2452 |
 | `GET /api/v0/status` `databases` | — | New: one entry per configured Postgres database, from load, with its sessions, `cap`, the cap in force (`capEffective`, which folds in `sessions.total`), `connections: [{ environment, connection }]`, and `findings` for a refused attach | Read it to size each database ([connections.md](connections.md#sizing-the-session-budget)) | #2461 |
 | A build's `SourceFailure` (and an extract's) that the session broker refused | `code` absent | `code: "connection_pool_exhausted"`, `retryAfterSeconds` and `pool`, `retryable: true` (v1 `reason` `CONNECTION_POOL_EXHAUSTED`) | Retry the build after `retryAfterSeconds` | #2461 |
 | A connection's `sessionLimit`, `pooler` and `buildStatementTimeoutMs` | — | New, optional connection fields | Nothing, unless you need them | #2461 |
@@ -138,6 +148,39 @@ environment that reaches it ([connections.md](connections.md#sizing-the-session-
   shapes listed in section 1) is built for the first time on the next run. Moving a line to
   `#(materialize)` rebuilds that source once.
 
+### The memory governor
+
+Only when `memory.maxBytes` is set (`PUBLISHER_MEMORY_MAX_BYTES`, `--memory-max-bytes` or the config
+file); with it unset or `0` nothing here changes.
+
+| Configured | 0.24.x | 0.25.0 | What to do | PR |
+| --- | --- | --- | --- | --- |
+| `memory.maxBytes` set, and back-pressure held (it starts when RSS reaches the high-water mark and lasts until RSS falls to the low-water mark, so RSS between the two keeps it) with the memory native (DuckDB), nothing in flight, and RSS not 5% or more below what it was when the wait began (such a fall restarts the wait) | Back-pressure held for good: every query and load answered 503, `/status` said `throttled`, and `/health/readiness` stayed `200` | After `memory.stuckReadinessAfterMs` (10 minutes) the governor counts itself stuck: `/health/readiness` answers `503 {"status":"DOWN","reason":"MEMORY_STUCK"}`, liveness stays `200`, and `publisher_memory_stuck` reads `1` ([details](deployment.md#a-memory-governor-stuck-on-native-memory)) | Give the container a `readinessProbe` on `/health/readiness`: only then does the orchestrator stop routing to the stuck pod. Alert on `publisher_memory_stuck` | #2482 |
+| The same, still stuck `memory.stuckExitAfterMs` (20 minutes) after readiness failed, so with the default waits at least 30 minutes after the conditions first held | The process kept running | The process shuts down as on SIGTERM, without the drain, and exits with code `1`, so that it is restarted | Run it where something restarts it: Kubernetes, or Docker with a restart policy (`--restart unless-stopped`). Otherwise set `memory.stuckExitAfterMs` to `0` wherever the server reads it (`PUBLISHER_MEMORY_STUCK_EXIT_AFTER_MS=0`, `--memory-stuck-exit-after-ms 0` or the config file; a flag wins over the variable): the process then stays up and unready until the condition clears | #2482 |
+
+### Input contracts (#2452)
+
+- **Storage.** Migration `0022_version_contracts` adds the `version_contracts` table to
+  `publisher.db`; a standalone server keeps each published version's captured contract there. The
+  migration is compatible with 0.24.x, which ignores the table.
+- **More catalog reads per load.** A version's first load reads each table's native types from
+  its catalog to capture its contract; each later load reads its inputs again, fresh, for the
+  binding check. Those reads are the check's own: they never change what a load compiles or plans.
+- **A package over 5000 columns warns.** A version whose inferred contract holds more columns than
+  `contractLargeColumns` (5000 by default) now carries the `load-contract-large` warning, which
+  fails `check` under `--check-fail-on-warnings`. Raise the setting, or narrow what the package
+  reads.
+- **A host-owned version with no contract compiles live** and is not checked until the host runs
+  its one-time capture load (`GET …/packages/{pkg}?reload=true&strict=true`) and names the
+  contract it returns as `contractLocation`.
+- **New settings.** `contractLargeColumns` (`PUBLISHER_CONTRACT_LARGE_COLUMNS`,
+  `--contract-large-columns`, default 5000): the column count above which a contract warns
+  `load-contract-large`. `contractLocationRoots` (`PUBLISHER_CONTRACT_LOCATION_ROOTS`,
+  `--contract-location-roots`, default empty): the `gs://`, `s3://` or absolute-path roots a
+  `contractLocation` may be under, besides the environment's package storage. Unset, nothing
+  changes; a relative path, another scheme or a bucket with no `/` after it fails startup. See
+  [configuration.md](configuration.md).
+
 ## 4. Check before you upgrade
 
 1. **Find `#@ persist` lines on sources** (`grep -rn '#@ persist' --include='*.malloy'`), and run a
@@ -153,18 +196,28 @@ environment that reaches it ([connections.md](connections.md#sizing-the-session-
    `SourceMaterialization.origin` / `kind`**, or match `persist-not-built`, `persist-invalid`,
    `persist-not-materializable` or `persist_companion_failed`, and move them to the values in
    section 2.
-4. **Clients that advise users on a 503 `QUERY_RESOURCES_EXHAUSTED`** can branch on its new `cause`
+4. **Find BigQuery builds that read two dataset locations**: a dry-run publish against 0.25.0
+   reports each under `*-not-built` with `cross_connection_location`, and it is answered live. To
+   read the two sides in one database, declare an extract of each side and query the extracts (no
+   stored table is built over an extract), and handle the new `RefusedSource.reason` value in
+   clients that switch over it.
+5. **Clients that advise users on a 503 `QUERY_RESOURCES_EXHAUSTED`** can branch on its new `cause`
    field (section 2); no client change is required.
-5. **Find every `Host` the admin port** (`PUBLISHER_ADMIN_PORT`) **receives** other than `localhost`
+6. **Find every `Host` the admin port** (`PUBLISHER_ADMIN_PORT`) **receives** other than `localhost`
    or a loopback address (behind a proxy that rewrites it, the rewritten name), and list their names,
    without a port or a trailing dot, in `admin.allowedHosts`
    ([section 3](#the-admin-listener)).
-6. **Find DuckDB connections whose `setupSQL` begins a transaction** it does not end, where
+7. **Find DuckDB connections whose `setupSQL` begins a transaction** it does not end, where
    `PUBLISHER_ALLOW_DUCKDB_SETUP_SQL` is set, and end it ([section 3](#configuration-that-fails-at-load)).
-7. **Find Postgres databases several connections or environments reach.** Each now shares one cap
+7. **Find whether the memory governor is on**: `--memory-max-bytes` on the command line,
+   `PUBLISHER_MEMORY_MAX_BYTES` (or the older `PUBLISHER_MAX_MEMORY_BYTES`) in the server's
+   environment, or `memory.maxBytes` in `publisher.config.json`, nonzero. If it is, confirm the
+   process runs under a restart policy, or set `memory.stuckExitAfterMs` to `0` there too, and give
+   the container a `readinessProbe` on `/health/readiness`.
+8. **Find Postgres databases several connections or environments reach.** Each now shares one cap
    of `sessions.perDatabase` (default 5), where each connection had its own `postgres.poolMax`;
    raise it, or set a connection's `sessionLimit`, so the sum over your servers stays under the
    database's `max_connections`. At the default cap of 5, one attached Postgres database fits per
    database ([section 3](#postgres-sessions-2461)).
-8. **Update clients** that read `503 DATABASE_BUSY` from a package load, `400` for a statement
+9. **Update clients** that read `503 DATABASE_BUSY` from a package load, `400` for a statement
    timeout, or retried after 30 s ([section 2](#2-api-clients-and-hosts)).

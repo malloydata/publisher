@@ -264,3 +264,21 @@ describe("the concurrency gate guards exactly the routes that do database work",
       ).toContain('querySlots.tryAcquire("mcp:compile")');
    });
 });
+
+describe("every gated route releases its running count when its handler settles", () => {
+   it("wraps the handler of each route behind the slot middleware in QuerySlots.guard", () => {
+      const routes = registeredRoutes(buildRouteApp({}));
+      const gated = routes.filter((r) => r.gated);
+      expect(gated.length).toBeGreaterThan(0);
+      expect(
+         gated.filter((r) => !r.guarded).map((r) => `${r.method} ${r.path}`),
+      ).toEqual([]);
+      expect(routes.filter((r) => r.guarded && !r.gated)).toEqual([]);
+      // Admission before the handler starts: the slot first, then the guard.
+      expect(
+         gated
+            .filter((r) => !r.slotBeforeGuard)
+            .map((r) => `${r.method} ${r.path}`),
+      ).toEqual([]);
+   });
+});

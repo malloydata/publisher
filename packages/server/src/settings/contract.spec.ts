@@ -310,6 +310,68 @@ export const CONTRACT: Record<string, Case[]> = {
          expect: fails("PUBLISHER_RATE_LIMIT"),
       },
    ],
+   contractLocationRoots: [
+      { name: "unset is none", expect: value([]) },
+      {
+         name: "PUBLISHER_CONTRACT_LOCATION_ROOTS",
+         env: {
+            PUBLISHER_CONTRACT_LOCATION_ROOTS:
+               "gs://host/contracts, s3://host/, /srv/contracts",
+         },
+         expect: value(["gs://host/contracts", "s3://host/", "/srv/contracts"]),
+      },
+      {
+         name: "a relative path fails",
+         env: { PUBLISHER_CONTRACT_LOCATION_ROOTS: "contracts" },
+         expect: fails("PUBLISHER_CONTRACT_LOCATION_ROOTS"),
+      },
+      {
+         name: "another scheme fails",
+         env: { PUBLISHER_CONTRACT_LOCATION_ROOTS: "https://host/c" },
+         expect: fails("PUBLISHER_CONTRACT_LOCATION_ROOTS"),
+      },
+      {
+         name: "a bucket with no / after it fails",
+         env: { PUBLISHER_CONTRACT_LOCATION_ROOTS: "gs://host" },
+         expect: fails("PUBLISHER_CONTRACT_LOCATION_ROOTS"),
+      },
+      {
+         name: "a .. segment fails",
+         env: { PUBLISHER_CONTRACT_LOCATION_ROOTS: "/srv/../etc" },
+         expect: fails("PUBLISHER_CONTRACT_LOCATION_ROOTS"),
+      },
+      ...[
+         "gs://host//",
+         "gs://host/a//b",
+         "/",
+         "//srv",
+         "/srv?x",
+         "/srv#x",
+         "/srv/\u0001x",
+      ].map((root) => ({
+         name: `${JSON.stringify(root)} fails`,
+         env: { PUBLISHER_CONTRACT_LOCATION_ROOTS: root },
+         expect: fails("PUBLISHER_CONTRACT_LOCATION_ROOTS"),
+      })),
+   ],
+   contractLargeColumns: [
+      { name: "unset is 5000", expect: value(5000) },
+      {
+         name: "PUBLISHER_CONTRACT_LARGE_COLUMNS",
+         env: { PUBLISHER_CONTRACT_LARGE_COLUMNS: "200" },
+         expect: value(200),
+      },
+      {
+         name: "0 is refused",
+         env: { PUBLISHER_CONTRACT_LARGE_COLUMNS: "0" },
+         expect: fails("PUBLISHER_CONTRACT_LARGE_COLUMNS"),
+      },
+      {
+         name: "not a number",
+         env: { PUBLISHER_CONTRACT_LARGE_COLUMNS: "many" },
+         expect: fails("PUBLISHER_CONTRACT_LARGE_COLUMNS"),
+      },
+   ],
    frameAncestors: [
       { name: "unset", expect: value("'self'") },
       {
@@ -1742,6 +1804,56 @@ export const CONTRACT: Record<string, Case[]> = {
          name: "not a boolean",
          env: { ...CEILING, PUBLISHER_MEMORY_BACKPRESSURE: "maybe" },
          expect: fails("PUBLISHER_MEMORY_BACKPRESSURE"),
+      },
+   ],
+   "memory.stuckReadinessAfterMs": [
+      { name: "unset is 10 minutes", env: CEILING, expect: value(600_000) },
+      { name: "read only with a ceiling", expect: value(undefined) },
+      {
+         name: "PUBLISHER_MEMORY_STUCK_READINESS_AFTER_MS",
+         env: {
+            ...CEILING,
+            PUBLISHER_MEMORY_STUCK_READINESS_AFTER_MS: "60000",
+         },
+         expect: value(60_000),
+      },
+      {
+         name: "0 turns the rule off",
+         env: { ...CEILING, PUBLISHER_MEMORY_STUCK_READINESS_AFTER_MS: "0" },
+         expect: value(0),
+      },
+      {
+         name: "negative",
+         env: { ...CEILING, PUBLISHER_MEMORY_STUCK_READINESS_AFTER_MS: "-1" },
+         expect: fails("PUBLISHER_MEMORY_STUCK_READINESS_AFTER_MS"),
+      },
+      {
+         name: "not an integer",
+         env: { ...CEILING, PUBLISHER_MEMORY_STUCK_READINESS_AFTER_MS: "1.5" },
+         expect: fails("PUBLISHER_MEMORY_STUCK_READINESS_AFTER_MS"),
+      },
+   ],
+   "memory.stuckExitAfterMs": [
+      { name: "unset is 20 minutes", env: CEILING, expect: value(1_200_000) },
+      {
+         name: "PUBLISHER_MEMORY_STUCK_EXIT_AFTER_MS",
+         env: { ...CEILING, PUBLISHER_MEMORY_STUCK_EXIT_AFTER_MS: "30000" },
+         expect: value(30_000),
+      },
+      {
+         name: "0 keeps the process running",
+         env: { ...CEILING, PUBLISHER_MEMORY_STUCK_EXIT_AFTER_MS: "0" },
+         expect: value(0),
+      },
+      {
+         name: "negative",
+         env: { ...CEILING, PUBLISHER_MEMORY_STUCK_EXIT_AFTER_MS: "-5" },
+         expect: fails("PUBLISHER_MEMORY_STUCK_EXIT_AFTER_MS"),
+      },
+      {
+         name: "not a number",
+         env: { ...CEILING, PUBLISHER_MEMORY_STUCK_EXIT_AFTER_MS: "soon" },
+         expect: fails("PUBLISHER_MEMORY_STUCK_EXIT_AFTER_MS"),
       },
    ],
    "packageLoad.workers": [

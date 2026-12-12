@@ -14,6 +14,7 @@ import {
 } from "../domain/target_containers";
 import { ConnectionPoolExhaustedError } from "../../../errors";
 import { SessionBroker } from "../../sessions/broker";
+import { backgroundWorkInFlight } from "../../background_work";
 import {
    readTargetContainer,
    readTargetContainerOrUnread,
@@ -73,6 +74,7 @@ describe("BigQuery: a dataset's metadata", () => {
       });
       expect(await readTargetContainer(connection, "analytics")).toEqual({
          found: true,
+         location: "US",
       });
       expect(reads).toEqual([{ id: "analytics", projectId: "home" }]);
    });
@@ -83,6 +85,7 @@ describe("BigQuery: a dataset's metadata", () => {
       });
       expect(await readTargetContainer(connection, "other.reports")).toEqual({
          found: true,
+         location: "US",
       });
       expect(reads).toEqual([{ id: "reports", projectId: "other" }]);
    });
@@ -120,6 +123,7 @@ describe("BigQuery: a dataset's metadata", () => {
          });
          expect(await readTargetContainer(connection, "analytics")).toEqual({
             found: true,
+            location: "US",
          });
          expect(reads).toEqual([{ id: "analytics", projectId: "billing" }]);
       });
@@ -142,7 +146,7 @@ describe("BigQuery: a dataset's metadata", () => {
          });
          expect(
             await readTargetContainer(connection, "data.analytics"),
-         ).toEqual({ found: true });
+         ).toEqual({ found: true, location: "US" });
          expect(reads).toEqual([{ id: "analytics", projectId: "data" }]);
       });
    });
@@ -164,12 +168,14 @@ describe("BigQuery: a dataset's metadata", () => {
       });
       expect(await readTargetContainer(connection, "ds")).toEqual({
          found: true,
+         location: "us",
       });
       const undeclared = bigQuery({
          datasets: { "home.ds": { location: "EU" } },
       });
       expect(await readTargetContainer(undeclared.connection, "ds")).toEqual({
          found: true,
+         location: "EU",
       });
    });
 });
@@ -190,6 +196,7 @@ describe("readTargetContainers", () => {
       expect(reads).toHaveLength(1);
       expect(readings[targetContainerKey(containers[0])]).toEqual({
          found: true,
+         location: "US",
       });
    });
 
@@ -450,5 +457,27 @@ describe("a build's container precheck", () => {
       } finally {
          void member.close();
       }
+   });
+});
+
+describe("readTargetContainerOrUnread", () => {
+   it("answers unread at its timeout, and the read stays counted as work until it settles", async () => {
+      const before = backgroundWorkInFlight();
+      let fail!: (err: Error) => void;
+      const connection = () =>
+         new Promise<TargetContainerConnection>((_, reject) => (fail = reject));
+      const reading = await readTargetContainerOrUnread(
+         connection,
+         {
+            connectionName: "warehouse",
+            container: { kind: "schema", name: "analytics" },
+         } as unknown as Parameters<typeof readTargetContainerOrUnread>[1],
+         { timeoutMs: 1 },
+      );
+      expect(reading).toEqual({ unread: true });
+      expect(backgroundWorkInFlight()).toBe(before + 1);
+      fail(new Error("gone"));
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(backgroundWorkInFlight()).toBe(before);
    });
 });
