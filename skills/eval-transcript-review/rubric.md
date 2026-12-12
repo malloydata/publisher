@@ -1,20 +1,14 @@
 # Default transcript review rubric
 
-Each `## ` heading below is one check. Its id is the heading text. A reviewer
-answers every check for every transcript: `pass`, `fail` or `na`, with
+Each `## ` heading is one check; its id is the heading text (lowercase letters
+and `_`). Answer every check for every transcript: `pass`, `fail` or `na`, with
 evidence, an owner for a failure, a confidence from 1 to 10 and a one-line
-reason.
+reason. A custom rubric keeps this layout (an id heading, then the six labelled
+lines): pass it with `--rubric`, or keep it as the set's `review-rubric.md`.
 
-To use your own rubric, copy this file, keep the same layout (an id heading,
-then the six labelled lines), and pass it with `--rubric`. A set can keep one
-as `review-rubric.md` in its folder; the runner uses it when `--set` names the
-set. Ids are lowercase letters and `_`.
-
-Owners are eval-diagnose's: `model` (the model's docs or definitions),
-`package-skill`, `retrieval` (the get_context engine), `agent-skill` (the
-shared answering skills), `dataset` (the question itself). `platform` means the
-host or the harness failed (a tool down, a timeout); it is reported and never
-becomes an issue for the model.
+Owners are eval-diagnose's (its SKILL.md, "Components, in order"), plus
+`platform`: the host or the harness failed (a tool down, a timeout). A
+`platform` failure is reported and never becomes an issue for the model.
 
 ## faithful
 
@@ -28,8 +22,8 @@ becomes an issue for the model.
 - **N/a:** The answer states no figure and no claim about the data (a refusal,
   or a clarifying question).
 - **Evidence:** The answer's words, and the call number of the result each
-  figure came from or should have come from. Start from the facts' "in no
-  tool result" list; each entry there is a lead, not a finding.
+  figure came from. The facts' "in no tool result" list holds leads, not
+  findings.
 - **Owner:** `agent-skill`. `platform` when a tool result itself was cut off.
 
 ## used_retrieved
@@ -42,9 +36,9 @@ becomes an issue for the model.
 - **Fails:** A query uses a name no result gave it (a guess), or the agent
   ignored a returned field that fits the question better than the one it used.
 - **N/a:** No query ran.
-- **Evidence:** The query's call number and the name, and the get_context call
-  that returned (or did not return) it. The facts list names no result held;
-  check each, since a name can be a join alias or a field the query defined.
+- **Evidence:** The query's call number, the name, and the get_context call
+  that returned (or did not return) it. A name in the facts' list may be a join
+  alias or a field the query defined.
 - **Owner:** `agent-skill` for a guess or an ignored field. `model` when the
   better field's docs give no reason to prefer it. `retrieval` when the better
   field exists, its docs match the question, and search did not return it.
@@ -58,17 +52,14 @@ becomes an issue for the model.
   identical searches, listing every field when one search would do, or calls
   after the answer was already settled that change nothing.
 - **Listing** (a get_context call with no search text, which lists every field
-  of a type) is fine in two cases: the person asked what is available ("what
-  is in this package?"), or it came after one or two real searches of that
-  type came back thin. Two searches before a listing are fine. It fails when
-  the agent listed instead of searching for a specific question, or when the
-  list came back incomplete (the facts say `incomplete`) and the agent
-  answered a specific question from it without searching (`searched_after`
-  false). The second is the common failure: a partial list read as the whole.
+  of a type) is fine when the person asked what is available, or after one or
+  two real searches of that type came back thin. It fails when the agent listed
+  instead of searching for a specific question, or answered a specific question
+  from a list the facts mark `incomplete` without searching after
+  (`searched_after` false): a partial list read as the whole.
 - **N/a:** Fewer than two calls.
-- **Evidence:** The call numbers that were wasted. The facts list repeated
-  calls and listing-mode calls, each with `searched_before`, `incomplete` and
-  `searched_after`.
+- **Evidence:** The wasted call numbers. The facts list repeated calls and
+  listing calls, with `searched_before`, `incomplete` and `searched_after`.
 - **Owner:** `agent-skill`. `retrieval` when repeats were needed because search
   returned too little each time.
 
@@ -81,8 +72,7 @@ becomes an issue for the model.
 - **Fails:** It repeated the same failing call, answered from a guess, or
   dropped part of the question without saying so.
 - **N/a:** No call came back with an error, empty or thin.
-- **Evidence:** The poor result's call number and what came next. The facts
-  list each one.
+- **Evidence:** The poor result's call number and what came next (in the facts).
 - **Owner:** `agent-skill`. `model` when an error message or a doc pointed the
   wrong way. `platform` when the tool failed for reasons outside the agent.
 
@@ -94,8 +84,7 @@ becomes an issue for the model.
 - **Fails:** A call names another package, searches with no package scope, or
   queries a package it never searched.
 - **N/a:** No get_context or execute_query call.
-- **Evidence:** The calls and the scopes they named. The facts list every
-  scope named.
+- **Evidence:** The calls and the scopes they named (in the facts).
 - **Owner:** `agent-skill`. `model` when the package's description gave no way
   to tell it was the right one.
 

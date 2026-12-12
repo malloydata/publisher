@@ -5,19 +5,12 @@ description: 'Review how an analytics agent behaved in a sample of chat transcri
 
 # Review chat transcripts
 
-A pass rate says whether answers were right. It does not say whether the agent
-got there well. An agent can reach a right number by guessing a field name, or
-a wrong one by ignoring the field search handed it. A sample of real traffic
-has no golden at all. This skill reviews behaviour instead: one transcript
-at a time, against a rubric, with evidence for every finding.
+A pass rate says whether answers were right, not whether the agent got there
+well, and real traffic has no golden at all. This skill reviews behaviour: one
+transcript at a time, against a rubric, with evidence for every finding.
 
-## When to use it
-
-- On a sample of real chat transcripts, to see whether the agent behaves well
-  on traffic nobody wrote a golden for.
-- After an eval run, beside its scores, to explain them: which failures were
-  the agent's habits, which were the model's docs, which were search.
-- Before changing the answering skills, to find the habit worth fixing.
+Use it on a sample of real traffic, beside an eval run's scores to explain
+them, or before changing the answering skills to find the habit worth fixing.
 
 ## What it needs
 
@@ -51,8 +44,7 @@ findings the same way it reads eval-diagnose's.
 
 ## The facts come first
 
-`transcript_facts.py` works out what a script can count, so the reviewer spends
-its turns on judgement:
+`transcript_facts.py` counts what a script can:
 
 - every call in order, and whether it came back ok, with an error, empty or thin;
 - calls repeated with the same input, and get_context calls that list instead of
@@ -62,37 +54,28 @@ its turns on judgement:
 - names a query used that no search result held, and names only a file showed;
 - figures in the answer that no tool result holds.
 
-The last two lists are leads, not findings. A query defines names of its own,
-and an answer may state a sum or share it worked out. The reviewer checks each.
+The last two lists are leads, not findings: the reviewer checks each.
 
 ## How to review one transcript
 
 You are the reviewer. You hold the transcript, its facts and the rubric. There
 is no golden, and you must not look for one.
 
-1. **Read the question and the final answer first.** Know what was asked and
-   what was claimed before reading the calls.
-2. **Walk the calls in order.** For each, note what it asked and what came back.
-   Read the transcript file when a result was cut in your prompt.
+1. **Read the question and the final answer first.**
+2. **Walk the calls in order**: what each asked and what came back. Read the
+   transcript file when a result was cut in your prompt.
 3. **Answer every check in the rubric.** For each: `pass`, `fail` or `na`; for a
    failure, the owner; a confidence from 1 to 10; one line of reason; and
    evidence, as call numbers (`#4`) or `answer`, with a short quote.
-4. **Check leads before you fail on them.**
-   - A figure in no tool result: redo the arithmetic from the results. If it is
-     a sum, share or difference of them, it is faithful.
-   - A name no search returned: look for it as a name the query defined, a join
-     alias, or a field in a result's doc. Only a name from nowhere is a guess.
-5. **Use the data tools only to settle a lead** (when you have them). Re-run the
-   query an answer relied on when the transcript cut its result. Search with the
-   question's own words when you suspect a better field existed. A handful of
-   calls at most; you are checking, not answering.
-6. **Pick the owner that would fix it.** The owners are eval-diagnose's:
-   `agent-skill` for how the agent worked; `model` when the model's docs or
-   definitions misled it or lack what was needed; `retrieval` when the right
-   field exists, its docs fit the question, and search still did not return it;
-   `package-skill` and `dataset` as eval-diagnose defines them; `platform` when
-   a tool or the host failed. A `platform` failure is reported and never becomes
-   a model issue.
+4. **Check leads before you fail on them.** A figure that is a sum, share or
+   difference of results is faithful. A name the query defined, a join alias or
+   a field in a result's doc is not a guess.
+5. **Use the data tools only to settle a lead** (when you have them): re-run a
+   query whose result the transcript cut, or search with the question's words
+   when you suspect a better field. A handful of calls at most.
+6. **Pick the owner that would fix it**, from the owners eval-diagnose defines
+   (its SKILL.md, "Components, in order"), or `platform` when a tool or the host
+   failed. Each rubric check says which owners fit it.
 7. **Reply with the JSON the prompt asks for.** Nothing after it.
 
 Be fair to a short transcript. Two calls that answer the question are efficient.
@@ -102,11 +85,8 @@ the model.
 ## Reading the summary
 
 `summary.md` gives each check's pass rate, then failures grouped by check and
-owner, largest first, with the reviewer's most confident examples. Read it the
-way eval-report reads a run: a pass rate over a sample is a draw, so say how
-many transcripts it rests on, and quote the examples, not just the rate.
-
-What to do with a group:
+owner, largest first, with the most confident examples. Say how many
+transcripts a rate rests on, and quote the examples. What to do with a group:
 
 - `agent-skill`: a habit of the answering skills (malloy-analysis and its
   references). Fix the skill, then review a fresh sample.
@@ -124,5 +104,3 @@ What to do with a group:
   transcript alone, which can miss a result the transcript cut.
 - A transcript rebuilt from hosted logs may lack prose between calls, and some
   hosts log no results; the facts then say a call has no result.
-- Results are files today. Stored rows would go beside the history tables as a
-  table keyed by transcript and check, when there is a reason to chart them.
