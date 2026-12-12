@@ -96,7 +96,7 @@ const ALLOWED: Record<string, number> = {
    "server/src/service/materialization/text/persist_build_ids.ts": 5,
    "server/src/service/model_load_checks.ts": 1,
    "server/src/service/model_notebook_cell.ts": 4,
-   "server/src/service/model_serving.ts": 4,
+   "server/src/service/model_serving.ts": 2,
    "server/src/service/model.ts": 3,
    "server/src/service/notebook_lint.ts": 5,
    "server/src/service/notebook.ts": 24,

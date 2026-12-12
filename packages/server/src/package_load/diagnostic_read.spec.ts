@@ -91,11 +91,21 @@ describe("the binding check's schema reads", () => {
       expect(k(after.schemas.t2)).toBe(k(first.schemas.t2));
    });
 
-   it("route a base connection uncached, an overriding one cached outside a refresh and refetched inside one", () => {
+   it("route a base connection and an extract binding's uncached, refreshing or not", () => {
       expect(diagnosticReadRoute(managed, false)).toBe("uncached");
       expect(diagnosticReadRoute(managed, true)).toBe("uncached");
-      expect(diagnosticReadRoute(bound(), false)).toBe("cached");
-      expect(diagnosticReadRoute(bound(), true)).toBe("refetch");
+      // An extract binding has a fresh read of its own (uncachedSchemaRead),
+      // so its check never compares against a cached schema.
+      expect(diagnosticReadRoute(bound(), false)).toBe("uncached");
+      expect(diagnosticReadRoute(bound(), true)).toBe("uncached");
+      // A connection that overrides the cached fetch with no fresh read of
+      // its own: cached outside a refresh, refetched inside one.
+      const overriding = {
+         fetchSchemaForTables: async () => ({ schemas: {}, errors: {} }),
+         fetchSchemaForSQLStruct: async () => ({ error: "none" }),
+      };
+      expect(diagnosticReadRoute(overriding, false)).toBe("cached");
+      expect(diagnosticReadRoute(overriding, true)).toBe("refetch");
    });
 
    it("leave an extract-bound connection's cached .sql() schema as the compile read it", async () => {

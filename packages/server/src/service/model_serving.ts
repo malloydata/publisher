@@ -1090,18 +1090,16 @@ export class ModelServing {
       const verdicts = this.host.inputVerdicts?.();
       if (!verdicts) return;
       if (![...verdicts.values()].some((v) => v.verdict === "refused")) return;
-      const compiled = (await runnable.getPreparedQuery()) as {
-         _query?: { structRef?: unknown };
-         _modelDef?: ModelDef;
-      };
+      const compiled = await compiledQueryOf(runnable);
       const refusal = refusalOf(
-         compiled._query,
-         compiled._modelDef?.contents as Record<string, unknown> | undefined,
+         compiled.query,
+         compiled.modelDef?.contents as Record<string, unknown> | undefined,
          verdicts,
       );
       if (!refusal) return;
       recordSourceRefused(ctx.request.queryMetadataInput?.queryClass);
-      const ref = compiled._query?.structRef;
+      const ref = (compiled.query as { structRef?: unknown } | undefined)
+         ?.structRef;
       const sourceName =
          typeof ref === "string"
             ? ref
@@ -1115,12 +1113,9 @@ export class ModelServing {
    private async assertExtractReads(prepared: Prepared): Promise<void> {
       const targets = this.host.extractQueryTargets?.() ?? [];
       if (targets.length === 0) return;
-      const compiled = (await prepared.liveRunnable.getPreparedQuery()) as {
-         _query?: unknown;
-         _modelDef?: ModelDef;
-      };
-      assertRefinementWhere(compiled._query, compiled._modelDef, targets);
-      assertTimezoneReads(compiled._query, compiled._modelDef, targets);
+      const compiled = await compiledQueryOf(prepared.liveRunnable);
+      assertRefinementWhere(compiled.query, compiled.modelDef, targets);
+      assertTimezoneReads(compiled.query, compiled.modelDef, targets);
    }
 
    /**
@@ -2551,4 +2546,22 @@ function isPublisherError(error: unknown): boolean {
       error instanceof ExtractUnavailableError ||
       error instanceof MalloyError
    );
+}
+
+/**
+ * The compiled query and model of `prepared`'s live runnable: what the
+ * query-time checks walk (an extract's refinement and timezone reads, the
+ * refusal provider's reach).
+ *
+ * MALLOY-GAP(unfiled): the prepared query's compiled form is internal; a
+ * public read of a query's struct and its model would replace this.
+ */
+async function compiledQueryOf(
+   runnable: QueryMaterializer,
+): Promise<{ query: unknown; modelDef: ModelDef | undefined }> {
+   const compiled = (await runnable.getPreparedQuery()) as {
+      _query?: unknown;
+      _modelDef?: ModelDef;
+   };
+   return { query: compiled._query, modelDef: compiled._modelDef };
 }

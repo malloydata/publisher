@@ -30,7 +30,7 @@ import {
    schemaRefusal,
 } from "./schema_shape";
 import type { InputKind, InputRead } from "../governance/ir/column_reads";
-import type { InputVerdict } from "./refusal";
+import type { InputVerdict } from "./verdict";
 
 /** The machine form's format; a stored contract in another is not read. */
 export const CONTRACT_FORMAT_VERSION = 1;

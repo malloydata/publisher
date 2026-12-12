@@ -3638,7 +3638,7 @@ export class Environment {
                // A version published again under this id starts unmarked,
                // with no binding record applied.
                this.hostOwnedVersionKeys.delete(`${packageName}@${versionId}`);
-               this.appliedGenerations.delete(`${packageName}@${versionId}`);
+               this.appliedGenerations.delete(versionInputsKey(packageName, versionId));
                this.versionDeletedHook?.(packageName, versionId);
             },
             reclaimOwedBy: async (packageName, versionId) => {
@@ -3764,7 +3764,7 @@ export class Environment {
       trigger: "route" | "query" | "handles",
    ): Promise<Package> {
       // One re-check of a version at a time: a second joins it.
-      const key = `${packageName}@${versionId}`;
+      const key = versionInputsKey(packageName, versionId);
       const running = this.rechecks.get(key);
       if (running) return running;
       const started = this.recheckVersionOnce(packageName, versionId, trigger);
@@ -3788,7 +3788,7 @@ export class Environment {
          );
       }
       const started = performance.now();
-      const key = `${packageName}@${versionId}`;
+      const key = versionInputsKey(packageName, versionId);
       const loaded = await this.withPackageLock(packageName, () =>
          versions.withVersionLock(packageName, versionId, async () => {
             const resident = versions.cache.peek(packageName, versionId);
@@ -3828,7 +3828,7 @@ export class Environment {
       packageName: string,
       versionId: string,
    ): void {
-      const key = `${packageName}@${versionId}`;
+      const key = versionInputsKey(packageName, versionId);
       const last = this.queryRecheckAt.get(key);
       const now = Date.now();
       if (last !== undefined && now - last < QUERY_RECHECK_INTERVAL_MS) return;
@@ -3866,7 +3866,7 @@ export class Environment {
       packageName: string,
       versionId: string,
    ): number | null {
-      return this.appliedGenerations.get(`${packageName}@${versionId}`) ?? null;
+      return this.appliedGenerations.get(versionInputsKey(packageName, versionId)) ?? null;
    }
 
    /** A `/status` version entry's `appliedGeneration`, when one is applied. */
@@ -3928,7 +3928,7 @@ export class Environment {
       mode: "push" | "placement",
       copy: Package | undefined,
    ): void {
-      const key = `${packageName}@${versionId}`;
+      const key = versionInputsKey(packageName, versionId);
       const applied = this.appliedGenerations.get(key);
       if (applied !== undefined && record.generation <= applied) {
          if (mode === "push") {
@@ -4556,7 +4556,7 @@ export class Environment {
                           : {}),
                     }),
                  );
-         const verdictKey = `${packageName}@${version.versionId}`;
+         const verdictKey = versionInputsKey(packageName, version.versionId);
          // A compile started under a binding record a newer one superseded
          // never becomes active (docs/inputs.md, §9, item 30): compiled
          // again, under the record now applied.
@@ -4651,7 +4651,7 @@ export class Environment {
       manifest: Promise<FetchedManifest> | undefined,
       stored: Promise<readonly ManifestEntry[]> | undefined,
    ): Promise<Package> {
-      const verdictKey = `${packageName}@${version.versionId}`;
+      const verdictKey = versionInputsKey(packageName, version.versionId);
       return Package.create(
          this.environmentName,
          packageName,
@@ -8583,4 +8583,9 @@ function decodesAsContract(stored: string): boolean {
    } catch {
       return false;
    }
+}
+
+/** The key a version's input verdicts and re-checks are kept under, per environment. */
+function versionInputsKey(packageName: string, versionId: string): string {
+   return JSON.stringify([packageName, versionId]);
 }
