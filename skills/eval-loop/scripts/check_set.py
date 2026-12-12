@@ -30,6 +30,8 @@ import config  # noqa: E402
 import import_cases  # noqa: E402
 import init_truth_package  # noqa: E402
 import serve  # noqa: E402
+from boxes.collect_rules import RECORDED_ONLY, gap_line  # noqa: E402
+from boxes.collect_rules import stopping_gaps  # noqa: E402
 
 GUIDE = "skills/eval-loop/reference/setting-up-a-set.md"
 
@@ -238,6 +240,19 @@ def report(set_dir: pathlib.Path, workload_only: bool = False) -> tuple[list[str
     return problems, notes
 
 
+def recorded_run_gaps(set_dir: pathlib.Path, workload_only: bool) -> list[dict]:
+    """The set audit's gaps R begin refuses a recorded quality run on
+    (collect_rules.stopping_gaps): the same function R begin asks. It reads the
+    set only; R begin also compares with a stored baseline, which can add one."""
+    import set_audit
+    if workload_only or not (set_dir / "cases.jsonl").is_file():
+        return []
+    try:
+        return stopping_gaps(set_audit.audit(set_audit.read_cases(set_dir))["gaps"])
+    except (OSError, ValueError):
+        return []
+
+
 def audit_notes(set_dir: pathlib.Path, workload_only: bool) -> list[str]:
     """The set audit (set_audit.py), as notes: `R begin` is what refuses a
     quality run on a gap, so here it says what that refusal would be."""
@@ -251,8 +266,8 @@ def audit_notes(set_dir: pathlib.Path, workload_only: bool) -> list[str]:
     head = [f"set audit: {r['label']}"]
     if r["ok"]:
         return head + ["set audit: no gaps"]
-    return head + [f"set audit gap, which R begin refuses a quality run on: {g['what']}. Fix: {g['fix']}"
-                   for g in r["gaps"]]
+    return head + [f"set audit gap, which R begin refuses a quality run on: {gap_line(g)}"
+                   for g in stopping_gaps(r["gaps"])]
 
 
 def git_toplevel(path: pathlib.Path) -> pathlib.Path | None:
@@ -276,8 +291,15 @@ def main(argv: list[str] | None = None) -> int:
         print(f"  {line}")
     for line in problems:
         print(f"! {line}")
-    print(f"\n{len(problems)} problem(s)" if problems
-          else "\nready: nothing blocks a run")
+    gaps = recorded_run_gaps(a.set_dir.resolve(), a.workload_only)
+    if problems:
+        print(f"\n{len(problems)} problem(s)")
+    elif gaps:
+        print(f"\nready for a direct run (eval.py run): nothing blocks it. Refused by R begin: a recorded quality "
+              f"run, for the {len(gaps)} set audit gap{'s' if len(gaps) != 1 else ''} above ({RECORDED_ONLY}). "
+              f"Fix: close each gap, or R begin ... --skip-set-audit \"<why this run goes ahead>\"")
+    else:
+        print("\nready: nothing blocks a run")
     return 1 if problems else 0
 
 

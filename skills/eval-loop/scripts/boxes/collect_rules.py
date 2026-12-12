@@ -104,6 +104,22 @@ def settled_split(splits: Iterable[str | None]) -> str | None:
 # Set-audit checks whose gaps more questions close. A run whose task is to
 # grow the set (sample-logs) is not refused for these.
 GAPS_GROWING_FIXES = ("groups", "coverage", "pairs", "traffic")
+# Why eval.py check can say "ready" while R begin refuses: only a recorded run
+# is audited. Both print it, so neither reads as the other's mistake.
+RECORDED_ONLY = ("a direct `eval.py run` does not run the set audit; R begin does, and refuses a recorded "
+                 "quality run on a gap")
+
+
+def stopping_gaps(gaps: list[dict], growing: bool = False) -> list[dict]:
+    """The set audit's gaps (set_audit.audit) that stop a recorded quality run:
+    every one, except the ones more questions close when the run grows the set.
+    R begin refuses on them, and eval.py check names the same ones."""
+    return [g for g in gaps if not (growing and g["check"] in GAPS_GROWING_FIXES)]
+
+
+def gap_line(g: dict) -> str:
+    """One gap and its fix, the words R begin and eval.py check both print."""
+    return f"{g['what']}. Fix: {g['fix']}"
 
 # ---------------------------------------------------------------- the tags
 

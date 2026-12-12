@@ -5798,6 +5798,8 @@ class SetAuditBeginTest(Base):
         msg = self.refused("begin", "--task", "measure-quality", "--target", TARGET)
         self.assertIn("add 2 working questions on pattern rank", msg)
         self.assertIn("--skip-set-audit", msg)
+        self.assertIn("eval.py check lists the same gaps; a direct `eval.py run` does not run the set audit; "
+                      "R begin does, and refuses a recorded quality run on a gap", msg)
         self.assertEqual(self.audit_rows(), [])
 
     def test_a_refused_or_print_only_begin_leaves_no_lock(self):

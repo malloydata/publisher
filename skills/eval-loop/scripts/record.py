@@ -2210,7 +2210,7 @@ def run_set_audit(a) -> dict | None:
     rule stores an --explain. Also reads which search mode the model server
     is set up for, and warns when it differs from the previous run's."""
     import set_audit
-    from boxes.collect_rules import GAPS_GROWING_FIXES
+    from boxes.collect_rules import GAPS_GROWING_FIXES, RECORDED_ONLY, gap_line, stopping_gaps
     growing = a.task == "sample-logs"
     if growing and not (a.set_dir / "cases.jsonl").is_file():
         return None  # a set grown from nothing: there is nothing to audit yet
@@ -2232,12 +2232,13 @@ def run_set_audit(a) -> dict | None:
               f"{previous}. Scores from the two are not comparable.", file=sys.stderr)
     skip = (getattr(a, "skip_set_audit", "") or "").strip()
     # A run that grows the set is not refused for the gaps more questions close.
-    stop = [g for g in r["gaps"] if not (growing and g["check"] in GAPS_GROWING_FIXES)]
+    stop = stopping_gaps(r["gaps"], growing)
     if growing and len(stop) < len(r["gaps"]):
         print(f"# set audit: this run grows the set, so it goes ahead with {len(r['gaps']) - len(stop)} gap(s) "
               f"that more questions close ({', '.join(GAPS_GROWING_FIXES)})", file=sys.stderr)
     if stop and not skip:
-        raise Refused("the set audit found gaps:\n" + "\n".join(f"  {g['what']}. Fix: {g['fix']}" for g in stop),
+        raise Refused("the set audit found gaps:\n" + "\n".join(f"  {gap_line(g)}" for g in stop)
+                      + f"\n(eval.py check lists the same gaps; {RECORDED_ONLY}.)",
                       f"fix each gap ({set_audit.GUIDE}), or run anyway with "
                       f"R begin ... --skip-set-audit \"<why this run goes ahead>\"")
     return {"questions": r["questions"], **r["counts"], "tier": r["tier"], "ok": r["ok"],

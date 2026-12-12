@@ -14,7 +14,8 @@ SKILLS = pathlib.Path(__file__).resolve().parents[3]
 HOMES = {
     "collect_rules": ["GROUPS", "HELD_OUT", "TWO_GROUPS_FROM", "RELIABILITY_FROM", "TWO_GROUP_SHARES",
                       "THREE_GROUP_SHARES", "MIN_HOLDOUT", "split_for", "may_move", "settled_split",
-                      "question_id", "near_duplicate", "NEAR_DUPLICATE", "family_of", "SAMPLE_SIZE", "WINDOW_DAYS"],
+                      "question_id", "near_duplicate", "NEAR_DUPLICATE", "family_of", "SAMPLE_SIZE", "WINDOW_DAYS",
+                      "GAPS_GROWING_FIXES", "RECORDED_ONLY", "stopping_gaps", "gap_line"],
     "golden_rules": ["STATUS_MEANING", "NEEDS_REVIEW_BECAUSE", "JUDGE_GOLDEN_DOUBTS", "status_of", "scorable",
                   "unscorable_message", "REL_TOLERANCE", "stated_places", "close_enough", "value_columns",
                   "rows_disagreement", "rows_agree", "MAX_REPAIRS_PER_RUN", "MAX_REPAIRS_PER_QUESTION",

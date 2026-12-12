@@ -62,6 +62,20 @@ class OneQuestion(unittest.TestCase):
         self.assertEqual(c.kind_of("build a dashboard"), "instruction")
 
 
+class MayBeMeasured(unittest.TestCase):
+    """R begin and eval.py check ask one function which gaps stop a recorded run."""
+
+    def test_the_gaps_that_stop_a_recorded_run(self):
+        from boxes import collect_rules as C
+        gaps = [{"check": "tagged", "what": "1 question(s) have no `patterns`: q1", "fix": "tag it"},
+                {"check": "coverage", "what": "pattern rank has 1 working question", "fix": "add one"}]
+        self.assertEqual(C.stopping_gaps(gaps), gaps)
+        self.assertEqual(C.stopping_gaps(gaps, growing=True), gaps[:1])   # more questions close coverage
+        self.assertEqual(C.gap_line(gaps[0]), "1 question(s) have no `patterns`: q1. Fix: tag it")
+        self.assertEqual(C.RECORDED_ONLY, "a direct `eval.py run` does not run the set audit; R begin does, "
+                         "and refuses a recorded quality run on a gap")
+
+
 class NoSecondCopy(unittest.TestCase):
     """Each rule had a copy here before it had one home."""
 
