@@ -53,6 +53,8 @@ describe("the mergeKeyNotUnique contract", () => {
       // A host's manifest leaves the read-only fields out, and every replica
       // warns from the bound manifest, so neither finding may be read-only.
       const fields = propertiesOf(schemasOf("api-doc.v1.yaml").ManifestEntry);
+      expect(fields.mergeKeyNotUnique).toBeDefined();
+      expect(fields.lateRows).toBeDefined();
       expect(fields.mergeKeyNotUnique?.readOnly).toBeUndefined();
       expect(fields.lateRows?.readOnly).toBeUndefined();
    });
