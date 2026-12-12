@@ -1,0 +1,196 @@
+"""The nine values the boxes pass to each other. The one definition of each.
+
+Every value is a plain frozen dataclass of JSON values. Its id is a hash of
+its content and of the ids of the values it came from, so equal content from
+equal parents has the same id, and a different parent gives a different id.
+A field named in `NOT_CONTENT` (a timestamp, a log line) is kept and stored
+but left out of the id.
+
+What this slice uses has fields. Finding has none yet; it is here so the
+words live in one place.
+"""
+from __future__ import annotations
+
+import dataclasses
+import hashlib
+import json
+from typing import Any, ClassVar
+
+# The fields of a workload item that a box other than Score may read. Anything
+# else on a case (expectedEntities, coverage, a golden) is a key.
+ITEM_FIELDS = ("qid", "question", "split", "tags", "scope", "scopes", "givens", "filter_params")
+TARGET_FIELDS = ("target_type", "search_text", "example_values", "tags")
+
+
+def make_id(prefix: str, content: dict[str, Any], parents: list[str]) -> str:
+    """`<prefix>-<16 hex>`: sha256 over the content and the parent ids, in order."""
+    blob = json.dumps({"content": content, "parents": list(parents)}, sort_keys=True,
+                      separators=(",", ":"), ensure_ascii=False, default=str)
+    return f"{prefix}-{hashlib.sha256(blob.encode()).hexdigest()[:16]}"
+
+
+class Value:
+    PREFIX: ClassVar[str] = ""
+    NOT_CONTENT: ClassVar[tuple[str, ...]] = ()
+
+    def parents(self) -> list[str]:
+        return []
+
+    def content(self) -> dict[str, Any]:
+        return {f.name: getattr(self, f.name) for f in dataclasses.fields(self)  # type: ignore[arg-type]
+                if f.name not in self.NOT_CONTENT}
+
+    @property
+    def id(self) -> str:
+        return make_id(self.PREFIX, self.content(), self.parents())
+
+
+@dataclasses.dataclass(frozen=True)
+class Workload(Value):
+    """What is measured: the set's items with no key in them, and its version.
+
+    `version` is the set's content hash (ledger.dataset_sha), keys included, so
+    a key edit is a new version. `items` hold only ITEM_FIELDS, and each
+    search target only TARGET_FIELDS."""
+    PREFIX: ClassVar[str] = "wl"
+    NOT_CONTENT: ClassVar[tuple[str, ...]] = ("set_dir",)
+    set_name: str
+    version: str
+    items: list[dict[str, Any]]
+    set_dir: str = ""
+
+
+@dataclasses.dataclass(frozen=True)
+class Key(Value):
+    """The answer key for a workload's items. Read only by Score. Per item:
+    `qid`, the case's `expectedEntities` and `coverage`, and one
+    `expectedEntities` per search target, in the item's order."""
+    PREFIX: ClassVar[str] = "ky"
+    workload_id: str
+    items: list[dict[str, Any]]
+
+    def parents(self) -> list[str]:
+        return [self.workload_id]
+
+
+@dataclasses.dataclass(frozen=True)
+class Subject(Value):
+    """What it is measured on: the served model's content hash, the server,
+    and how that server searches (`semantic` or `lexical`)."""
+    PREFIX: ClassVar[str] = "sb"
+    NOT_CONTENT: ClassVar[tuple[str, ...]] = ("gate", "version_id")
+    content_hash: str
+    environment: str
+    package: str
+    model_path: str
+    mcp_url: str
+    publisher: str
+    search_mode: str
+    gate: str = ""
+    version_id: str | None = None
+
+
+@dataclasses.dataclass(frozen=True)
+class Measurement(Value):
+    """What came back when one instrument ran a workload on a subject. Per
+    item: what was sent, what came back, how long it took, any error. No
+    verdict and no key."""
+    PREFIX: ClassVar[str] = "ms"
+    instrument: str
+    workload_id: str
+    subject_id: str
+    search_mode: str
+    started_at: str
+    ended_at: str
+    finished: bool
+    items: list[dict[str, Any]]
+
+    def parents(self) -> list[str]:
+        return [self.workload_id, self.subject_id]
+
+
+@dataclasses.dataclass(frozen=True)
+class Scorecard(Value):
+    """A verdict per item and the totals. `statuses` lists the instrument's
+    statuses best first, which is all Compare needs to rank two of them; an
+    item Score cannot judge is `undecided`, outside that order. Each verdict's
+    `score` is a number where higher is better, or None."""
+    PREFIX: ClassVar[str] = "sc"
+    NOT_CONTENT: ClassVar[tuple[str, ...]] = ("at",)
+    instrument: str
+    measurement_id: str
+    key_id: str
+    workload_id: str
+    workload_version: str
+    subject_id: str
+    search_mode: str
+    statuses: list[str]
+    items: list[dict[str, Any]]
+    totals: dict[str, Any]
+    at: str = ""
+
+    def parents(self) -> list[str]:
+        return [self.measurement_id, self.key_id]
+
+
+@dataclasses.dataclass(frozen=True)
+class Finding(Value):
+    """Stub: failed items grouped by cause and owner (Diagnose). Not built in this slice."""
+    PREFIX: ClassVar[str] = "fd"
+
+
+@dataclasses.dataclass(frozen=True)
+class Candidate(Value):
+    """One change to the model: its diff, the items it aims at, and the
+    subject it applies to. Applied, it is a new Subject. Stub: this slice
+    records one from a diff a person made; Propose is not built."""
+    PREFIX: ClassVar[str] = "cd"
+    base_subject_id: str
+    diff: str
+    aims: list[str]
+    title: str = ""
+
+    def parents(self) -> list[str]:
+        return [self.base_subject_id]
+
+
+@dataclasses.dataclass(frozen=True)
+class Comparison(Value):
+    """Two scorecards paired item by item. Each item is `gained`, `lost`,
+    `same`, or `undecided` (one side could not be judged); the totals sit
+    side by side."""
+    PREFIX: ClassVar[str] = "cp"
+    instrument: str
+    workload_version: str
+    search_mode: str
+    base_scorecard_id: str
+    candidate_scorecard_id: str
+    base_subject_id: str
+    candidate_subject_id: str
+    items: list[dict[str, Any]]
+    base_totals: dict[str, Any]
+    candidate_totals: dict[str, Any]
+
+    def parents(self) -> list[str]:
+        return [self.base_scorecard_id, self.candidate_scorecard_id]
+
+
+@dataclasses.dataclass(frozen=True)
+class Decision(Value):
+    """The keep rule applied to a comparison: `kept`, `dropped` or
+    `undecided`, the rule as data, each condition's outcome, the items lost,
+    and the reason in words."""
+    PREFIX: ClassVar[str] = "dc"
+    NOT_CONTENT: ClassVar[tuple[str, ...]] = ("at",)
+    comparison_id: str
+    candidate_id: str
+    result: str
+    rule: dict[str, Any]
+    aims: list[str]
+    conditions: list[dict[str, Any]]
+    lost: list[str]
+    reason: str
+    at: str = ""
+
+    def parents(self) -> list[str]:
+        return [self.comparison_id] + ([self.candidate_id] if self.candidate_id else [])

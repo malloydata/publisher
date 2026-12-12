@@ -1,0 +1,86 @@
+"""Small hand-built values for the boxes' tests. Not used outside them."""
+from __future__ import annotations
+
+import json
+import pathlib
+from typing import Any
+
+from boxes import values
+
+SALES = "measure:order_items:total_sales"
+SPEND = "measure:customers:total_spend"
+CAT = "dimension:order_items:category"
+
+# Four cases: one search finds exactly and first, one it misses, one with no
+# key, and one whose request fails.
+CASES = [
+    {"qid": "found", "question": "Revenue by category?", "split": "dev",
+     "expectedEntities": {"required": [CAT]}, "coverage": "covered",
+     "searchTargets": [{"target_type": "measure", "search_text": "revenue",
+                        "expectedEntities": {"required": [SALES]}}]},
+    {"qid": "missed", "question": "Who spent most?", "split": "dev",
+     "searchTargets": [{"target_type": "measure", "search_text": "spend",
+                        "expectedEntities": {"required": [SPEND]}}]},
+    {"qid": "nokey", "question": "Anything?", "split": "dev",
+     "searchTargets": [{"target_type": "measure", "search_text": "anything"}]},
+    {"qid": "broken", "question": "Fails?", "split": "dev",
+     "searchTargets": [{"target_type": "measure", "search_text": "fails",
+                        "expectedEntities": {"required": [SALES]}}]},
+]
+
+
+def response(*ids: str, text: str) -> dict[str, Any]:
+    by: dict[str, list] = {}
+    for eid in ids:
+        by.setdefault(eid.split(":")[1], []).append(
+            {"entity_id": eid, "matched_targets": [{"search_text": text}]})
+    return {"retrieval": "lexical",
+            "sources": [{"source_info": {"resource_id": {"source": s}}, "entities": e} for s, e in by.items()]}
+
+
+def send(args: dict[str, Any]) -> Any:
+    """A fake get_context. Records every request it was sent in SENT."""
+    SENT.append(json.loads(json.dumps(args)))
+    text = args["search_targets"][0].get("search_text")
+    if text == "fails":
+        raise OSError("connection refused")
+    if text == "revenue":
+        return response(SALES, CAT, text=text)
+    return response(SALES, text=text)
+
+
+SENT: list[dict[str, Any]] = []
+
+
+def write_set(root: pathlib.Path) -> pathlib.Path:
+    d = root / "set"
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "cases.jsonl").write_text("".join(json.dumps(c) + "\n" for c in CASES))
+    (d / "set.json").write_text(json.dumps({"name": "tiny"}))
+    return d
+
+
+SUBJECT = values.Subject(content_hash="c0ffee", environment="e", package="p", model_path="m.malloy",
+                         mcp_url="http://localhost:1/mcp", publisher="http://localhost:2",
+                         search_mode="lexical", gate="no embedding provider")
+
+
+def chain(root: pathlib.Path) -> tuple[values.Workload, values.Measurement, values.Key, values.Scorecard]:
+    """Pin, Measure and Score over the four cases, with the fake server."""
+    from boxes import measure_search, pin, score_search
+    set_dir = write_set(root)
+    w = pin.workload(set_dir)
+    m = measure_search.measure(w.items, SUBJECT, w.id, send)
+    k = score_search.keys(set_dir, w.id)
+    return w, m, k, score_search.score(m, k, w)
+
+
+def scorecard(items: list[tuple[str, str, float | None]], **over: Any) -> values.Scorecard:
+    """A scorecard from (qid, status, score) triples."""
+    fields = dict(instrument="search", measurement_id="ms-1", key_id="ky-1", workload_id="wl-1",
+                  workload_version="v1", subject_id="sb-1", search_mode="lexical",
+                  statuses=["ready", "shaky", "miss"],
+                  items=[{"qid": q, "status": s, "score": x} for q, s, x in items],
+                  totals={"recall_exact": None})
+    fields.update(over)
+    return values.Scorecard(**fields)
