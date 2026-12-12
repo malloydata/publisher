@@ -1718,7 +1718,9 @@ def refuse_dangling(a, st: State, local: bool) -> None:
     the app would show those questions as missing from the set. R reads its
     out folder and a local store. With other storage it reads only the out
     folder, so it checks this workflow run's references, which the run
-    stores whole; the history build checks the rest."""
+    stores whole, except a row of a set pulled from that storage, which R
+    cannot read back: it says those were not checked here. The history
+    build checks the rest."""
     import set_store
     rows = {t: stored_rows(a, t) for t in ("case", "golden", "set_member", "answer")}
     if not local:
@@ -1726,6 +1728,14 @@ def refuse_dangling(a, st: State, local: bool) -> None:
         for t in ("set_member", "answer"):
             rows[t] = [r for r in rows[t] if wf and r.get("workflow_run_id") == wf]
     missing = set_store.dangling_hashes(rows)
+    if not local:
+        elsewhere = {tuple(x) for x in st.get("stored_elsewhere") or []}
+        unchecked = [m for m in missing if (m["target"], m["qid"], m["sha"]) in elsewhere]
+        missing = [m for m in missing if (m["target"], m["qid"], m["sha"]) not in elsewhere]
+        if unchecked:
+            print(f"# {len({(m['target'], m['qid']) for m in unchecked})} question(s) name a row of the set "
+                  f"pulled from storage, which R cannot read back: not checked here; the history build "
+                  f"reads storage", file=sys.stderr)
     if missing:
         lines = set_store.dangling_lines(missing)
         raise Refused(f"the record is incomplete: {len(lines)} question(s) name a case or golden row that is "
@@ -3484,6 +3494,7 @@ def measured_set(a, st: State, sha: str | None) -> dict[str, dict]:
     # reviewed key's effective status), so a pulled row R cannot read here (a
     # command loader's storage) is named, not rebuilt from the file.
     unread: list[str] = []
+    elsewhere: list[list[str]] = []  # (target, qid, sha) of each: R publish-recording cannot check them
     for t, col, pulled in (("case", "case_sha", "caseSha"), ("golden", "golden_sha", "goldenSha")):
         stored = stored_rows(a, t)
         by_sha = {(str(r.get("qid") or ""), r.get("content_sha")): r for r in stored
@@ -3495,6 +3506,7 @@ def measured_set(a, st: State, sha: str | None) -> dict[str, dict]:
                 again.append({c: had.get(c) for c in columns(t) if c not in ("key", "content_sha")})
             elif (cases.get(r["qid"]) or {}).get(pulled):
                 unread.append(f"{t} {r['qid']}")
+                elsewhere.append([target, r["qid"], members[r["qid"]][col]])
             else:
                 fresh.append(r)
         # Numbered from storage, never from the set file (new_revisions).
@@ -3505,6 +3517,9 @@ def measured_set(a, st: State, sha: str | None) -> dict[str, dict]:
               file=sys.stderr)
     # Marked stored only once every row is written: a run killed part way
     # writes them all again (the same batch names) the next time.
+    if elsewhere:
+        st["stored_elsewhere"] = sorted({tuple(x) for x in map(tuple, st.get("stored_elsewhere") or [])}
+                                        | {tuple(x) for x in elsewhere})
     st["sets_seen"] = seen
     st.save()
     return members

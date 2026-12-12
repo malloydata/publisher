@@ -6171,6 +6171,19 @@ class SetIntegrityTest(Base):
         self.assertIn(f"{TARGET}/q4: case_sha ", msg)
         self.assertIn("named by answer ", msg)
 
+    def test_publish_recording_builds_a_hosted_run_on_a_set_pulled_from_storage(self):
+        """A set pulled from a database names its stored rows' hashes, and R
+        cannot read those rows back: it refused them all as missing."""
+        golden = {"kind": "scalar", "status": "verified", "value": {"n": 1}}
+        (self.set / "cases.jsonl").write_text("".join(json.dumps(
+            {"qid": q, "question": f"what is {q}?", "split": "dev", "golden": golden,
+             "caseSha": f"c{i:063d}", "goldenSha": f"g{i:063d}"}) + "\n" for i, q in enumerate(QIDS)))
+        self.R("begin", "--task", "measure-quality", "--target", TARGET, "--origin", "hosted")
+        self.R("measure")
+        self.R("end")
+        self.assertEqual(self.R("publish-recording", "--package", str(self.tmp / "app"))[0], 0)
+        self.assertIn("not checked here", self.err)
+
     def test_begin_refuses_a_set_behind_the_stored_keys_unless_given_a_reason(self):
         old = {"kind": "scalar", "status": "verified", "value": {"n": 1}}
         (self.set / "cases.jsonl").write_text("".join(json.dumps(
