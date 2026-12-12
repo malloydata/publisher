@@ -50,6 +50,9 @@ export const PLAN_FINDING_CODES = [
    // fold: a source sharing a build with one of them may move address
    // (and rebuild once).
    "fold_siblings_unplanned",
+   // A build did not compile over the tables of the stored sources it
+   // joins, so it reads them from their origins (`joinedStored` dropped).
+   "joined_side_not_rerooted",
 ] as const;
 export type PlanFindingCode = (typeof PLAN_FINDING_CODES)[number];
 

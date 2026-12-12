@@ -91,6 +91,12 @@ they are then.
 | --- | --- | --- | --- |
 | A database `#(materialize)`, `#@ persist`, persisted view or query, or `#(rollup)` on BigQuery whose build reads datasets in two locations (a `US` table joined to an `EU` one) | Planned, then every build failed at the warehouse | Refused at plan under its `*-not-built` warning, `RefusedSource.reason` `cross_connection_location`, naming each location and its datasets; the source answers live. A location that cannot be read refuses nothing | To read the two sides in one database, declare an `#(extract)` of each side and query the extracts. No stored table is built over an extract (`extract_reader_stored`), so the refused build stays answered live |
 
+### A build over a joined stored source (inputs PR 2b)
+
+| Written | 0.24.x | 0.25.0 | What to do |
+| --- | --- | --- | --- |
+| A `#(materialize)` source whose build reads a join (`inline=`, or a `where:` through it) to a source in the same file that is itself `#(materialize)` or `#@ persist` | The build recomputed the joined source from its origin | **Builds differently:** the build reads the joined source's table, runs after it, and its address moves once (one rebuild). A later change to the joined source's build moves it again. A join the build does not read is unchanged. A joined source declared in another file, or one that is a pair table, is still read from its origin | Nothing |
+
 ## 2. API clients and hosts
 
 ### HTTP statuses and request shapes

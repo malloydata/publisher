@@ -678,8 +678,11 @@ export function levelFileName(modelFileName: string, level: number): string {
 
 /**
  * Each plan's depth in its chain of extension tables, by sourceID: 0
- * for one built over the raw chain, its parent's plus one otherwise. A plan
- * whose parent is not among `plans` is depth 0 (its copy then refuses it).
+ * for one built over the raw chain and no joined stored side, otherwise
+ * one more than the deepest of its parent and its joined stored sides
+ * (`joinedStored`), whose build sources its copy imports from their level
+ * files. A plan whose parent is not among `plans` is depth 0 (its copy
+ * then refuses it); a joined side not among them is not counted.
  */
 export function chainLevels(
    plans: readonly MaterializePlan[],
@@ -689,11 +692,17 @@ export function chainLevels(
    const levelOf = (plan: MaterializePlan, depth = 0): number => {
       const known = levels.get(plan.sourceID);
       if (known !== undefined) return known;
-      const parent = plan.buildsOver
-         ? byID.get(plan.buildsOver.sourceID)
-         : undefined;
+      const below = [
+         ...(plan.buildsOver ? [plan.buildsOver.sourceID] : []),
+         ...(plan.joinedStored ?? []).map((j) => j.sourceID),
+      ].flatMap((id) => {
+         const p = byID.get(id);
+         return p ? [p] : [];
+      });
       const level =
-         parent && depth < plans.length ? levelOf(parent, depth + 1) + 1 : 0;
+         below.length > 0 && depth < plans.length
+            ? Math.max(...below.map((p) => levelOf(p, depth + 1))) + 1
+            : 0;
       levels.set(plan.sourceID, level);
       return level;
    };

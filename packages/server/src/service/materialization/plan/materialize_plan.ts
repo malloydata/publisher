@@ -94,6 +94,7 @@ import {
    type KeyTypeProbe,
    type ChainMode,
    type StoredParent,
+   type JoinedStoredSide,
 } from "../domain/table_plans";
 import {
    optsOutOwn,
@@ -1862,6 +1863,7 @@ export function planModelMaterialize(
    );
    const chained = chainExtensionTables(plans, map, unbuilt);
    refused.push(...chained.refused);
+   recordJoinedStored(chained.plans, map);
    return { plans: chained.plans, refused };
 }
 
@@ -2886,6 +2888,100 @@ function chainExtensionTables(
    }
    const ids = new Set(refused.map((r) => r.sourceID));
    return { plans: plans.filter((p) => !ids.has(p.sourceID)), refused };
+}
+
+/** How deep {@link recordJoinedStored} follows joins of joined sources. */
+const MAX_JOIN_DEPTH = 16;
+
+/**
+ * Give each plan the planned sources its build reaches through a join, at
+ * any depth (`joinedStored`), so its build copy re-roots each on its build
+ * source and the build reads that side's table rather than recomputing it
+ * from its origin. The joins a build reads are those its stored columns
+ * read through (`inline=`), those its `where:` reads, and every join of a
+ * query-shaped source; a join it does not read is no input of its build,
+ * so its side neither orders the build nor moves its address. Within a
+ * join it reads, every join of the joined side counts. A side is recorded
+ * when it is planned, declared in the
+ * plan's own file (the copy re-roots it in that file's text), not the plan
+ * itself or the parent it builds over (re-rooted already), not a pair table
+ * (whose re-root puts its join back, which only an extension's leaf check
+ * covers), and joined without arguments. A cross-file extension's copy
+ * re-roots only its parent, so it records none. Every other join is read
+ * from its origin, as before.
+ */
+function recordJoinedStored(plans: MaterializePlan[], map: SourceMap): void {
+   const byID = new Map(plans.map((p) => [p.sourceID, p]));
+   for (const plan of plans) {
+      delete plan.joinedStored;
+      if (plan.buildsOver?.crossFile) continue;
+      const own = declarationOf(map.node(plan.sourceID)?.def as SourceDefLike);
+      if (!own) continue;
+      const sides = new Map<string, JoinedStoredSide>();
+      const seen = new Set<SourceJoin>();
+      const visit = (joins: readonly SourceJoin[], depth: number) => {
+         if (depth > MAX_JOIN_DEPTH) return;
+         for (const join of joins) {
+            if (seen.has(join)) continue;
+            seen.add(join);
+            visit(map.joinedReadsOf(join).joins, depth + 1);
+            const side =
+               join.sourceID === undefined
+                  ? undefined
+                  : byID.get(join.sourceID);
+            if (
+               !side ||
+               side.sourceID === plan.sourceID ||
+               side.sourceID === plan.buildsOver?.sourceID ||
+               side.pair !== undefined ||
+               side.pairBlocks !== undefined ||
+               Object.keys(join.arguments).length > 0 ||
+               sides.has(side.sourceID)
+            ) {
+               continue;
+            }
+            const declaration = declarationOf(
+               map.node(side.sourceID)?.def as SourceDefLike,
+            );
+            if (!declaration || declaration.url !== own.url) continue;
+            sides.set(side.sourceID, {
+               sourceID: side.sourceID,
+               sourceName: side.sourceName,
+               declaration,
+            });
+         }
+      };
+      const read = joinsTheBuildReads(plan, map);
+      visit(
+         map
+            .joinsOf(plan.sourceID)
+            .filter((j) => read === "all" || read.has(j.name)),
+         0,
+      );
+      if (sides.size > 0) plan.joinedStored = [...sides.values()];
+   }
+}
+
+/**
+ * The names of `plan`'s own joins its build reads, or `"all"` when that
+ * cannot be told: a query source (its query decides), or a `where:`
+ * whose reads the compiler did not record.
+ */
+function joinsTheBuildReads(
+   plan: MaterializePlan,
+   map: SourceMap,
+): Set<string> | "all" {
+   const def = map.node(plan.sourceID)?.def as { type?: unknown } | undefined;
+   if (def?.type === "query_source") return "all";
+   const filtered = map.filterJoinsOf(plan.sourceID);
+   if (!filtered) return "all";
+   return new Set([
+      ...filtered.joins,
+      ...(plan.inline ?? []).map((path) => path.split(".")[0]),
+      ...plan.columns.flatMap((c) =>
+         c.join === undefined ? [] : [c.path?.[0] ?? c.join],
+      ),
+   ]);
 }
 
 /**
