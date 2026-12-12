@@ -60,6 +60,15 @@ describe("PUT …/versions/{v}/manifest body", () => {
       expect(bound).toEqual([null, null]);
    });
 
+   it("refuses an empty or null contractLocation, and binds nothing", async () => {
+      const { app, bound } = serverRecordingBinds();
+      for (const contractLocation of ["", null]) {
+         const res = await request(app).put(URL).send({ contractLocation });
+         expect(res.status).toBe(400);
+      }
+      expect(bound).toEqual([]);
+   });
+
    it("refuses a body not sent as JSON, and binds nothing", async () => {
       const { app, bound } = serverRecordingBinds();
       const text = await request(app)

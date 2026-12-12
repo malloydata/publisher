@@ -177,6 +177,47 @@ source: rounded is orders -> { group_by: r2 is round(amount / 3, 1) }`,
       expect(sourceReads(s)).toEqual([read("orders")]);
    });
 
+   it("reads a bound virtual() handle as its table, keyed by the handle", async () => {
+      const model = `##! experimental { persistence virtual_source }
+type: OrdersT is { id :: number, amount :: number, cid :: number }
+source: v is lake.virtual('shop.orders')::OrdersT
+#@ persist name="by_id"
+source: by_id is v -> { group_by: id; aggregate: total is amount.sum() }`;
+      const s = await persisted(model, "by_id");
+      const handles = new Map([["lake", new Map([["shop.orders", "orders"]])]]);
+      expect(sourceReads(s, handles)).toEqual([
+         { connectionName: "lake", table: "orders", handle: "shop.orders" },
+      ]);
+      // Unbound, no table can be named for it: unknown, as before.
+      expect(sourceReads(s)).toBeUndefined();
+      expect(
+         sourceReads(s, new Map([["lake", new Map([["other", "orders"]])]])),
+      ).toBeUndefined();
+   });
+
+   it("reads a join to a bound handle beside a table", async () => {
+      const model = `##! experimental { persistence virtual_source }
+type: CustomersT is { id :: number, name :: string }
+source: cv is lake.virtual('crm.customers')::CustomersT
+source: o is lake.table('orders') extend {
+   join_one: c is cv on cid = c.id
+}
+#@ persist name="named"
+source: named is o -> { group_by: c.name }`;
+      const s = await persisted(model, "named");
+      const handles = new Map([
+         ["lake", new Map([["crm.customers", "customers"]])],
+      ]);
+      expect(sourceReads(s, handles)).toEqual([
+         {
+            connectionName: "lake",
+            table: "customers",
+            handle: "crm.customers",
+         },
+         read("orders"),
+      ]);
+   });
+
    it("is unknown for a definition it cannot read", () => {
       expect(sourceReads({ _sourceDef: undefined })).toBeUndefined();
       expect(sourceReads({ _sourceDef: { type: "virtual" } })).toBeUndefined();
@@ -250,6 +291,31 @@ source: drilled is shop -> { drill: by_customer.name = 'a'; select: id }`,
       );
       expect(tablesIn(sql)).toEqual(["customers", "orders"]);
       expect(names(reads)).toEqual(tablesIn(sql));
+   });
+
+   it("for a query over a bound virtual() handle, as Malloy compiles it (no gate graft)", async () => {
+      const { materializer } = await load(`##! experimental.virtual_source
+type: OrdersT is { id :: number, amount :: number, cid :: number }
+#(access_filter) cid = 1
+source: gated is lake.virtual('shop.orders')::OrdersT
+`);
+      const virtualMap = new Map([
+         ["lake", new Map([["shop.orders", "orders"]])],
+      ]);
+      const query = materializer.loadQuery(
+         "run: gated -> { aggregate: n is count() }",
+      );
+      const sql = (await query.getPreparedResult({ virtualMap })).sql;
+      const prepared = await readPreparedQuery(query);
+      const reads = queryTableReads(
+         prepared.compositeResolvedSourceDef ??
+            resolveStructRefSource(prepared.structRef, prepared.modelDef),
+         prepared.pipeline,
+         virtualMap,
+      );
+      expect(tablesIn(sql)).toEqual(["orders"]);
+      expect(names(reads)).toEqual(tablesIn(sql));
+      expect(reads?.[0]?.handle).toBe("shop.orders");
    });
 
    // A differential corpus: for each query, the tables `queryTableReads`
