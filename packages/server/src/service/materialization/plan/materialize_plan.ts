@@ -3238,8 +3238,9 @@ export function sameComputedDefinition(
  * source's fields (`reads`), computed or plain, and other joins (`joins`)
  * it names anywhere in it, such as a condition's `j.k = key_dim`, which the
  * caller compares by their own definitions (a plain one by the column it
- * reads, so a rename that points the name at another column differs). A name the joined source's own fields
- * happen to share is compared too: at worst a reseed, never a wrong delta.
+ * reads, so a rename that points the name at another column differs). A
+ * name the joined source's own fields happen to share is compared too: at
+ * worst a reseed, never a wrong delta.
  */
 function joinDefinition(
    fields: ReadonlyMap<string, FieldLike>,
