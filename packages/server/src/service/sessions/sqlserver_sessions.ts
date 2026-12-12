@@ -103,7 +103,7 @@ export interface SqlServerSession {
    cancelled: boolean;
    /** The request it runs now, settled when that request completes. */
    inFlight?: Promise<void>;
-   /** The connection's own request timeout, which a lane's wins over only when lower. */
+   /** The request timeout the connection itself sets, which wins over a lane's only when lower; 0 is none. */
    ownRequestTimeoutMs: number;
    /** The wall-clock deadline of the statement it is lent for, while lent. */
    deadline?: ReturnType<typeof setTimeout>;
@@ -324,7 +324,7 @@ export interface SqlServerSessionSpec {
    connect(
       observe: (connection: TdsConnection) => void,
    ): Promise<TdsConnection>;
-   /** The connection's own request timeout (the connector's `requestTimeoutMs`, 10 min unset); 0 is none. */
+   /** The connection's own request timeout ({@link ownRequestTimeoutMs}); 0 is none. */
    requestTimeoutMs: number;
    /** Replaces {@link SQLSERVER_LOGIN_DEADLINE_MS} (a spec's). */
    loginDeadlineMs?: number;
@@ -601,6 +601,31 @@ export function sqlserverGroupKeyCount(): number {
    return groupKeys.size;
 }
 
+/**
+ * The request timeout the connection itself sets (`requestTimeoutMs`, or a
+ * connection string's `Request Timeout`), or 0 (none) when it sets none. The
+ * connector's own default of 10 min is not one: a lane's timeout governs
+ * then, so a query may run to the `timeoutMs` it asked for, up to
+ * `query.maxTimeoutMs`, and a build to its 60 min, as on Postgres.
+ */
+export function ownRequestTimeoutMs(config: SQLServerConfiguration): number {
+   if (config.connectionString !== undefined) {
+      try {
+         const parsed = (
+            mssql.ConnectionPool as unknown as {
+               parseConnectionString(text: string): { requestTimeout?: number };
+            }
+         ).parseConnectionString(config.connectionString);
+         if (typeof parsed.requestTimeout === "number") {
+            return parsed.requestTimeout;
+         }
+      } catch {
+         // The connector refuses it at the first statement and says why.
+      }
+   }
+   return config.requestTimeoutMs ?? 0;
+}
+
 /** The members of mssql's pool this one uses or replaces. */
 interface MssqlPoolInternals {
    config: MssqlConfig;
@@ -615,6 +640,8 @@ const MssqlPool = mssql.ConnectionPool as unknown as new (
 
 export interface BrokeredSqlServerPoolArgs {
    connectionName: string;
+   /** The environment that names the connection, for /status and its warnings. */
+   environment?: string;
    /** The connector's configuration (Malloy's `SQLServerConfiguration`). */
    config: SQLServerConfiguration;
    sessionLimit?: number;
@@ -682,6 +709,15 @@ export class BrokeredSqlServerPool extends MssqlPool {
       return this.args.connectionName;
    }
 
+   /**
+    * Join the broker now, before the first statement, so /status lists the
+    * database from load and a `sessionLimit` is in force from the start.
+    * Opens no session.
+    */
+   declare(): void {
+      this.joined();
+   }
+
    /** Statements of this pool's database waiting for a session now. */
    get waitingCount(): number {
       return this.member?.waiting() ?? 0;
@@ -699,7 +735,7 @@ export class BrokeredSqlServerPool extends MssqlPool {
       const groupKey = probe
          ? `sqlserver-probe-${++probeGroups}`
          : sqlserverGroupKey(this.config);
-      const requestTimeout = this.config.requestTimeout ?? 0;
+      const requestTimeout = ownRequestTimeoutMs(this.args.config);
       this.member = sessionBroker().register<SqlServerSession>({
          databaseKey: this.databaseKey,
          groupKey,
@@ -707,6 +743,9 @@ export class BrokeredSqlServerPool extends MssqlPool {
             ? {}
             : { onGroupRetired: () => retireSqlServerGroupKey(groupKey) }),
          connectionName: this.args.connectionName,
+         ...(this.args.environment !== undefined
+            ? { environment: this.args.environment }
+            : {}),
          ...(this.args.sessionLimit !== undefined
             ? { sessionLimit: this.args.sessionLimit }
             : {}),

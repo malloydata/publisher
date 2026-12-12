@@ -6,6 +6,11 @@ import { EventEmitter } from "node:events";
 import { createRequire } from "node:module";
 import type { Request as TdsRequest } from "tedious";
 import { settings } from "../../settings";
+import { internalErrorToHttpError, QueryTimeoutError } from "../../errors";
+import {
+   isDatabaseStatementTimeout,
+   runWithQueryTimeout,
+} from "../../query_timeout";
 import {
    classifyDriverError,
    isCredentialRejection,
@@ -25,6 +30,7 @@ import {
    isRefusedSqlServerLogin,
    laneRequestTimeoutMs,
    laneSettingsBatch,
+   ownRequestTimeoutMs,
    retireSqlServerGroupKey,
    sqlserverDatabaseKey,
    sqlserverGroupKey,
@@ -260,6 +266,33 @@ describe("a SQL Server lane's settings", () => {
       );
       expect(laneRequestTimeoutMs("metadata", 600_000, 5_000)).toBe(metadata);
    });
+
+   it("are not held to the connector's 10 min default when the connection sets no request timeout", () => {
+      // Unset, the connection's own is none: a query runs to the timeoutMs it
+      // asked for, up to query.maxTimeoutMs, and a build to its 60 min.
+      expect(ownRequestTimeoutMs({ server: "s" })).toBe(0);
+      expect(
+         ownRequestTimeoutMs({ server: "s", requestTimeoutMs: 1_234 }),
+      ).toBe(1_234);
+      expect(
+         ownRequestTimeoutMs({
+            connectionString: "Server=s;Database=d;Request Timeout=4321",
+         }),
+      ).toBe(4_321);
+      expect(
+         ownRequestTimeoutMs({
+            connectionString: "Server=s;Database=d",
+            requestTimeoutMs: 999,
+         }),
+      ).toBe(999);
+      expect(
+         ownRequestTimeoutMs({ connectionString: "Server=s;Database=d" }),
+      ).toBe(0);
+      expect(laneRequestTimeoutMs("query", 0, 20 * 60_000)).toBe(20 * 60_000);
+      expect(laneRequestTimeoutMs("build", 0)).toBe(
+         settings.get("sessions.buildStatementTimeoutMs"),
+      );
+   });
 });
 
 describe("a refused SQL Server login", () => {
@@ -477,14 +510,30 @@ describe("a SQL Server statement's lane timeout", () => {
          Request: new (sql: string, cb: (err?: Error) => void) => TdsRequest;
       };
       const started = Date.now();
-      const err = await new Promise<Error | undefined>((resolve) =>
-         connection.execSqlBatch(new Request("SELECT 1", resolve)),
-      );
+      let request!: TdsRequest;
+      const err = await new Promise<Error | undefined>((resolve) => {
+         request = new Request("SELECT 1", resolve);
+         connection.execSqlBatch(request);
+      });
       // The fake answers a cancel with ECANCEL; the error set first is ETIMEOUT.
       expect(Date.now() - started).toBeLessThan(1_000);
       expect(connection.cancels).toBe(1);
       expect(lease.session.cancelled).toBe(true);
       expect(err).toBeDefined();
+      // tedious answers the attention with the error set first, ETIMEOUT: a
+      // statement timeout, as Postgres's 57014 is, so a query answers 504.
+      const timedOut = (request as unknown as { error?: Error }).error;
+      expect((timedOut as { code?: string } | undefined)?.code).toBe(
+         "ETIMEOUT",
+      );
+      expect(isDatabaseStatementTimeout(timedOut)).toBe(true);
+      const answered = await runWithQueryTimeout(async () => {
+         throw new Error("Malloy query failed", { cause: timedOut });
+      }, 60_000).catch((e: Error) => e);
+      expect(answered).toBeInstanceOf(QueryTimeoutError);
+      expect(internalErrorToHttpError(answered, { log: false }).status).toBe(
+         504,
+      );
       lease.release(lease.session.cancelled);
       await tick();
       expect(connection.closed).toBe(true);
@@ -779,6 +828,66 @@ describe("Malloy's SQL Server connection over the broker", () => {
       ).toBe(false);
    });
 
+   it("is on its database from load, named by its environment, before any statement", async () => {
+      const original = BrokeredSqlServerPool.prototype as unknown as {
+         _poolCreate: () => Promise<TdsConnection>;
+      };
+      const saved = original._poolCreate;
+      original._poolCreate = async () => new FakeTds();
+      const made = FakeTds.made.length;
+      const live = buildEnvironmentMalloyConfig(
+         [
+            {
+               name: "mssql_declared",
+               type: "sqlserver",
+               sessionLimit: 2,
+               sqlserverConnection: {
+                  server: "declared.example.com",
+                  database: "d",
+                  user: "u",
+                  password: "p",
+               },
+            } as never,
+         ],
+         "/tmp",
+         false,
+         { environmentName: "env_declared" },
+      );
+      try {
+         const entry = sessionBroker()
+            .status()
+            .find((d) =>
+               d.connections.some((c) => c.connection === "mssql_declared"),
+            );
+         expect(entry).toMatchObject({
+            connections: [
+               { environment: "env_declared", connection: "mssql_declared" },
+            ],
+            open: 0,
+            cap: 2,
+         });
+         // No login until a statement asks for one.
+         expect(FakeTds.made.length).toBe(made);
+         // The lookup answers the connection built at load.
+         const connection =
+            (await live.malloyConfig.connections.lookupConnection(
+               "mssql_declared",
+            )) as EnvironmentSQLServerConnection;
+         await connection.runRawSQL("SELECT 1");
+         expect(FakeTds.made.length).toBe(made + 1);
+      } finally {
+         await live.releaseConnections();
+         original._poolCreate = saved;
+      }
+      expect(
+         sessionBroker()
+            .status()
+            .some((d) =>
+               d.connections.some((c) => c.connection === "mssql_declared"),
+            ),
+      ).toBe(false);
+   });
+
    it("joins the broker again after a drain, which is not a close", async () => {
       const original = BrokeredSqlServerPool.prototype as unknown as {
          _poolCreate: () => Promise<TdsConnection>;
@@ -1041,6 +1150,8 @@ describe.skipIf(!sqlserverUrl)(
                ),
             );
             expect((err as { code?: string }).code).toBe("ETIMEOUT");
+            // tedious's own timeout: a statement timeout, answered 504.
+            expect(isDatabaseStatementTimeout(err)).toBe(true);
             expect(Date.now() - started).toBeLessThan(5_000);
             pool.release(lease);
             await tick(100);

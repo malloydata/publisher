@@ -2998,7 +2998,12 @@ export function buildEnvironmentMalloyConfig(
                            unknown
                         >,
                         metadata.apiConnection,
-                        { probe: metadata.probe === true },
+                        {
+                           probe: metadata.probe === true,
+                           ...(metadata.environmentName !== undefined
+                              ? { environment: metadata.environmentName }
+                              : {}),
+                        },
                      ))();
                   sqlserverConnectionCache.set(name!, connectionPromise);
                   // Evict a rejected build so a later lookup can retry.
@@ -3091,12 +3096,31 @@ export function buildEnvironmentMalloyConfig(
       },
    );
 
-   // Every configured Postgres connection is on its database before its
-   // first use: /status lists the database, and its sessionLimit lowers the
-   // cap from the start. No session opens until a statement asks for one.
+   // Every configured Postgres or SQL Server connection is on its database
+   // before its first use: /status lists the database, and its sessionLimit
+   // lowers the cap from the start. No session opens until a statement asks
+   // for one.
    const declarations: (() => Promise<void>)[] = [];
    if (origin === "connection" && !probe) {
       for (const [name, metadata] of assembled.metadata) {
+         if (metadata.apiConnection.type === SQLSERVER.type) {
+            // The connection a lookup will use, built now and joined.
+            try {
+               const connection = buildEnvironmentSqlServerConnection(
+                  name,
+                  assembled.pojo.connections[name] as Record<string, unknown>,
+                  metadata.apiConnection,
+                  environmentName !== undefined
+                     ? { environment: environmentName }
+                     : {},
+               );
+               connection.brokeredPool().declare();
+               sqlserverConnectionCache.set(name, Promise.resolve(connection));
+            } catch {
+               // Its lookup builds it again and reports what is wrong.
+            }
+            continue;
+         }
          const pg = metadata.apiConnection.postgresConnection;
          if (metadata.apiConnection.type !== POSTGRES.type || !pg) continue;
          const limit = metadata.apiConnection.sessionLimit;

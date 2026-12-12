@@ -32,6 +32,8 @@ export interface SqlServerSessionOptions {
    pooler?: "none" | "transaction";
    /** A connection test's: a group of its own, every session a fresh login, closed after use. */
    probe?: boolean;
+   /** The environment that names the connection, for /status and its warnings. */
+   environment?: string;
 }
 
 /** The `metadata` lane, keeping the caller's path when it already reads in that lane. */
@@ -183,10 +185,14 @@ export function sqlserverConfigFromEntry(
 /** A SQL Server connection's session fields, for the broker. */
 export function sqlserverSessionOptions(
    api: ApiConnection,
-   { probe = false }: { probe?: boolean } = {},
+   {
+      probe = false,
+      environment,
+   }: { probe?: boolean; environment?: string } = {},
 ): SqlServerSessionOptions {
    return {
       ...(probe ? { probe: true } : {}),
+      ...(environment !== undefined ? { environment } : {}),
       ...(api.sessionLimit !== undefined && api.sessionLimit !== null
          ? { sessionLimit: api.sessionLimit }
          : {}),
@@ -199,7 +205,7 @@ export function buildEnvironmentSqlServerConnection(
    name: string,
    entry: Record<string, unknown>,
    api: ApiConnection,
-   options: { probe?: boolean } = {},
+   options: { probe?: boolean; environment?: string } = {},
 ): EnvironmentSQLServerConnection {
    return new EnvironmentSQLServerConnection(
       name,

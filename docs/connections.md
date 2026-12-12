@@ -87,20 +87,33 @@ connections to one database that could hold 12 sessions now share 5.
   A named instance and the port it listens on count as two databases, so name it one way in every
   connection that reaches it.
 - **Reuse.** A session is reused and reset between callers with `sp_reset_connection`, which rolls
-  back an open transaction and drops temporary tables and session settings. A session whose reset
-  fails (one left inside `EXECUTE AS`, say) is closed, and the next caller gets a fresh one.
+  back an open transaction and drops temporary tables and session settings, `SESSION_CONTEXT` and
+  `CONTEXT_INFO` included, so nothing a statement sets reaches the next caller and no session is
+  closed for it (a Postgres session that set a custom setting is). A session whose reset fails (one
+  left inside `EXECUTE AS`, say) is closed, and the next caller gets a fresh one.
 - **Lane settings.** A lent session carries a statement timeout (`sessions.queryStatementTimeoutMs`
   for a query, or its request's own `timeoutMs`; `sessions.metadataStatementTimeoutMs` for a catalog
-  read; the lower when the connector's own 10 min is lower). SQL Server has no server-side statement
+  read; `sessions.buildStatementTimeoutMs` for an extract's read). A connection's own
+  `requestTimeoutMs` (or its connection string's `Request Timeout`) wins when it is lower; a
+  connection that sets none is not held to the connector's 10 min default, so a query runs to the
+  `timeoutMs` it asked for, up to `query.maxTimeoutMs`. SQL Server has no server-side statement
   timeout, so Publisher times the whole statement on the wall clock, while its rows stream and while
   its reader is paused: at the deadline it fails with `ETIMEOUT`, an attention cancels it on the
-  server, and the session is closed. A catalog read also gets `SET LOCK_TIMEOUT 5000`. The lane and
+  server, and the session is closed. A query that ends this way answers 504, as a timeout, like
+  Postgres's statement timeout. A catalog read also gets `SET LOCK_TIMEOUT 5000`. The lane and
   path go in `CONTEXT_INFO` (`malloy-publisher/metadata/schema`, say), set again after the
   connection's `setupSQL` on every batch, since the program name (`APP_NAME()`, `program_name`) is
   fixed at login: it is `malloy-publisher` unless the connection sets an `applicationName`.
 - **Cancel.** A cancelled statement's session is closed, not reused.
 - **`pooler`** means nothing for SQL Server: `pooler: "transaction"` is ignored, with a warning, and
   sessions are reused and lent with their lane's settings as above.
+- **From load.** A configured SQL Server connection is on its database before its first statement,
+  as a Postgres one is: `GET /api/v0/status` lists the database under `databases`, naming the
+  connection and its environment, and a `sessionLimit` is in force from the start. No session opens
+  until a statement asks for one.
+- **No federated builds.** DuckDB does not attach SQL Server, so a SQL Server database holds no
+  attach and needs no cap of 4: an extract reads it in the build lane, one session per read, held to
+  `sessions.statementsPerDatabase`.
 
 A login the server refuses answers as rejected credentials (424, `CONNECTION_AUTH_FAILED`), and a
 server that cannot be reached as unreachable (502, `CONNECTION_FAILED`). Two limits:

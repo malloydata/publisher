@@ -33,9 +33,12 @@ What changes for an operator:
   credentials (424).
 - **Each lent session carries its lane's settings:** a statement timeout
   (`sessions.queryStatementTimeoutMs` for a query, `sessions.metadataStatementTimeoutMs` for a
-  catalog read), which Publisher keeps on the wall clock for the whole statement, rows streaming or
-  reader paused: at it the statement fails `ETIMEOUT`, is cancelled on the server and its session is
-  closed. A catalog read also gets `SET LOCK_TIMEOUT 5000`, sent again after the connection's
+  catalog read, `sessions.buildStatementTimeoutMs` for an extract's read), which Publisher keeps on
+  the wall clock for the whole statement, rows streaming or reader paused: at it the statement fails
+  `ETIMEOUT`, is cancelled on the server and its session is closed, and a query answers `504` as a
+  timeout, as Postgres's statement timeout does. A connection's own `requestTimeoutMs` wins when it
+  is lower; one that sets none is no longer held to the connector's 10 min default, so a query may
+  run to the `timeoutMs` it asked for, up to `query.maxTimeoutMs`. A catalog read also gets `SET LOCK_TIMEOUT 5000`, sent again after the connection's
   `setupSQL`; and `CONTEXT_INFO` names the lane and path. A cancelled statement's session is closed.
 - **The program name changes.** Sessions log in as `malloy-publisher` (`APP_NAME()`, `program_name`)
   where the driver's was `node-mssql`, unless the connection sets an `applicationName`. A Resource
@@ -43,4 +46,5 @@ What changes for an operator:
 - **`pooler: "transaction"` is ignored** for SQL Server, with a warning: there is no transaction-mode
   pooler for it, and its sessions are reused and lent with their lane's settings.
 - **`GET /api/v0/status` `databases` and the `publisher_db_session*` metrics** report SQL Server
-  databases too.
+  databases too, each from its environment's load, before any statement, naming every
+  `{ environment, connection }` that reaches it; a `sessionLimit` is in force from the start.
