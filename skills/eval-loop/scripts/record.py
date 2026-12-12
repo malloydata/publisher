@@ -3710,7 +3710,9 @@ def measured_set(a, st: State, sha: str | None) -> dict[str, dict]:
             had = by_sha.get((r["qid"], members[r["qid"]][col]))
             if had:
                 again.append({c: had.get(c) for c in columns(t) if c not in ("key", "content_sha")})
-            elif (cases.get(r["qid"]) or {}).get(pulled):
+            # A stamp naming the row the file itself makes (a repair stamps the
+            # set this way) is stored from the file, so a set alone seeds a store.
+            elif (cases.get(r["qid"]) or {}).get(pulled) and members[r["qid"]][col] != content_sha(r):
                 unread.append(f"{t} {r['qid']}")
                 elsewhere.append([target, r["qid"], members[r["qid"]][col]])
             else:

@@ -6458,6 +6458,28 @@ class SetIntegrityTest(Base):
         self.assertEqual(self.R("publish-recording", "--package", str(self.tmp / "app"))[0], 0)
         self.assertIn("not checked here", self.err)
 
+    def test_a_set_whose_stamps_name_its_own_rows_seeds_an_empty_store(self):
+        """A repair stamps the set with its golden row's hash. On an empty store
+        that stamp names a row the set file itself makes: it is stored, not read
+        as a row pulled from somewhere R cannot read."""
+        import set_store
+        golden = {"kind": "scalar", "status": "repaired", "value": {"n": 1}}
+        cases = [{"qid": q, "question": f"what is {q}?", "split": "dev", "goldenRevision": 2, "golden": golden}
+                 for q in QIDS]
+        (self.set / "cases.jsonl").write_text("".join(json.dumps(c) + "\n" for c in cases))
+        rows = set_store.rows_from_set(self.set, TARGET, "", "")
+        stamp = {g["qid"]: record.content_sha(g) for g in rows["golden"]}
+        (self.set / "cases.jsonl").write_text("".join(json.dumps({**c, "goldenSha": stamp[c["qid"]]}) + "\n"
+                                                      for c in cases))
+        self.R("begin", "--task", "measure-quality", "--target", TARGET)
+        self.R("measure")
+        self.R("end")
+        self.assertNotIn("not readable here", self.err)
+        wf = self.state()["workflow"]
+        self.assertEqual({r["qid"]: r["content_sha"] for r in self.rows(f"opt_golden__{wf}")}, stamp)
+        self.assertEqual(self.state().get("stored_elsewhere"), None)
+        self.assertEqual(self.R("publish-recording", "--package", str(self.tmp / "app"))[0], 0, self.err)
+
     def test_begin_refuses_a_set_behind_the_stored_keys_unless_given_a_reason(self):
         old = {"kind": "scalar", "status": "verified", "value": {"n": 1}}
         (self.set / "cases.jsonl").write_text("".join(json.dumps(
