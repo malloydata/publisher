@@ -758,7 +758,9 @@ for as long as the build holds it (DuckDB's pool for the attach is capped at 1, 
 a scan wants more), and the build's own statements on that database run under that reservation, so
 a build never waits behind its own attach. As many builds run at once on one database as the build
 lane's ceiling allows: 1 at the default cap of 5, 2 at 6 or 7, 3 from a cap of 8; one still runs
-beside a long-lived attach, borrowing the top slot of the query floor. A build's statements under
+beside a long-lived attach, borrowing the top slot of the query floor. An attach whose connection lists several hosts
+(`host=a,b`) reserves its session on every listed host's database, so no host's cap is exceeded
+whichever one libpq reaches. A build's statements under
 its reservation are not held to `sessions.statementsPerDatabase`. Not counted against the cap yet, so budget them beside it: a DuckLake catalog kept in
 Postgres (DuckDB opens at most 2 sessions to it: at 1, a DuckLake transaction that
 reads its catalog again waits on itself; if DuckDB refuses that cap, the catalog keeps DuckDB's own
