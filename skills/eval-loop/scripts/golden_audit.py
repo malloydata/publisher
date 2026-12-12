@@ -366,6 +366,16 @@ def unsealed(set_dir: pathlib.Path) -> bool:
     return any(ledger.is_held_out(c) and c.get("golden") for c in ledger.read_jsonl(f))
 
 
+def holds_held_out(set_dir: pathlib.Path) -> bool:
+    """Whether the set has a holdout or test question at all: in its working
+    copy, or sealed in its held-out folder. A set of working questions only
+    has no held-out golden, so no read can be one."""
+    f = set_dir / "cases.jsonl"
+    if f.is_file() and any(ledger.is_held_out(c) for c in ledger.read_jsonl(f)):
+        return True
+    return bool(ledger.sealed_keys(set_dir))
+
+
 def transcript_files(paths: Iterable[str]) -> list[pathlib.Path]:
     files: list[pathlib.Path] = []
     for p in paths:
@@ -593,6 +603,9 @@ def audit(set_dir: pathlib.Path, files: list[pathlib.Path], since=None, until=No
         files = conductor_files(files, marks)
     if marks is not None or scoped:
         conductor = set(files)
+    if not holds_held_out(set_dir):
+        # Every question is a working one, so no file holds a held-out golden.
+        return []
     given = (set_dir / "cases.jsonl").absolute()
     set_cases = (given, given.resolve()) if unsealed(set_dir) else ()
     sealed = (set_dir / ledger.SEALED).resolve()

@@ -888,8 +888,15 @@ class GoldenAuditTest(Base):
 
     def transcript(self, *entries, mark=True):
         """A transcript of the conductor: it ran R begin and got the newest
-        mark back, as the audit finds it (golden_audit.conductor_files)."""
+        mark back, as the audit finds it (golden_audit.conductor_files).
+        The set gets one sealed holdout question: a set of working questions
+        only has no held-out golden to read (golden_audit.holds_held_out)."""
         f = self.tmp / "session.jsonl"
+        sealed = self.set / "held-out" / "cases.jsonl"
+        if not sealed.exists():
+            sealed.parent.mkdir(parents=True, exist_ok=True)
+            sealed.write_text(json.dumps({"qid": "h1", "split": "holdout",
+                                          "golden": {"kind": "scalar", "value": {"n": 1}}}) + "\n")
         if mark:
             m = self.state()["audit_marks"][-1]["mark"]
             entries = (

@@ -132,6 +132,20 @@ class AuditTest(unittest.TestCase):
         self.assertEqual([(h["strength"], h["tool_use_id"]) for h in self.hits()],
                          [("strong", f"toolu_{i}") for i in (1, 2, 3, 4)])
 
+    def test_a_set_with_no_held_out_question_has_no_held_out_golden_to_read(self):
+        # Every question is a working one (storefront-tour), so a run's files
+        # hold only goldens the conductor may read.
+        dev_only = self.tmp / "dev-only"
+        dev_only.mkdir()
+        (dev_only / "cases.jsonl").write_text(json.dumps(DEV) + "\n")
+        ledger.seal_set(dev_only)
+        self.write([tool_use(1, "Read", {"file_path": "/w/runs/r1/events.jsonl"}),
+                    tool_use(2, "Bash", {"command": "jq .judge_doubt_note /w/runs/r1/events.jsonl"})])
+        files = golden_audit.transcript_files([str(self.session)])
+        self.assertEqual(golden_audit.audit(dev_only, files), [])
+        # The same reads on a set that holds a holdout question are hits.
+        self.assertEqual(len(golden_audit.audit(self.set, files)), 2)
+
     def test_harness_commands_and_writes_are_not_reads(self):
         self.write([
             tool_use(1, "Bash", {"command": f"R measure --set {self.set}"}),
