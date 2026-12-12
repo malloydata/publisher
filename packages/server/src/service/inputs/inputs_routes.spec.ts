@@ -1,0 +1,92 @@
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+// The REST surface of a version's input contract (docs/inputs.md, §2):
+// `strict` and `contractLocation` on a package reload, and
+// `contractLocation` on a manifest bind.
+import { describe, expect, it } from "bun:test";
+import request from "supertest";
+import {
+   API_PREFIX,
+   buildRouteApp,
+   namedVersions,
+} from "../../test_helpers/route_app";
+
+const ENV = `${API_PREFIX}/environments/acme`;
+
+function reloadApp(calls: unknown[][]) {
+   return buildRouteApp({
+      packageController: {
+         getPackage: async (...args: unknown[]) => {
+            calls.push(namedVersions(args));
+            return {} as never;
+         },
+      },
+   });
+}
+
+describe("a reload's input-contract requests", () => {
+   it("passes strict and a contractLocation to the controller", async () => {
+      const calls: unknown[][] = [];
+      await request(reloadApp(calls))
+         .get(
+            `${ENV}/packages/sales?reload=true&strict=true&contractLocation=${encodeURIComponent("gs://host/c.json")}`,
+         )
+         .expect(200);
+      expect(calls).toEqual([
+         [
+            "acme",
+            "sales",
+            true,
+            undefined,
+            { strict: true, contractLocation: "gs://host/c.json" },
+         ],
+      ]);
+   });
+
+   it("passes neither when the request names neither", async () => {
+      const calls: unknown[][] = [];
+      await request(reloadApp(calls))
+         .get(`${ENV}/packages/sales?reload=true`)
+         .expect(200);
+      expect(calls[0]).toHaveLength(4);
+   });
+
+   it("refuses a strict spelled other than true or false, and a relative contractLocation", async () => {
+      const calls: unknown[][] = [];
+      await request(reloadApp(calls))
+         .get(`${ENV}/packages/sales?reload=true&strict=1`)
+         .expect(400);
+      await request(reloadApp(calls))
+         .get(`${ENV}/packages/sales?reload=true&contractLocation=c.json`)
+         .expect(400);
+      expect(calls).toEqual([]);
+   });
+});
+
+describe("a manifest bind's contractLocation", () => {
+   it("reaches the controller in the bind's body", async () => {
+      const bodies: unknown[] = [];
+      const app = buildRouteApp({
+         versionController: {
+            setManifest: async (...args: unknown[]) => {
+               bodies.push(args[3]);
+               return {} as never;
+            },
+         },
+      });
+      await request(app)
+         .put(`${ENV}/packages/sales/versions/1.0.0/manifest`)
+         .send({
+            manifestLocation: "gs://host/m.json",
+            contractLocation: "gs://host/c.json",
+         })
+         .expect(200);
+      expect(bodies).toEqual([
+         {
+            manifestLocation: "gs://host/m.json",
+            contractLocation: "gs://host/c.json",
+         },
+      ]);
+   });
+});

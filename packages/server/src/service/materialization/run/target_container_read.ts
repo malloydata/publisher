@@ -13,7 +13,9 @@
  *   in the project the container names, else the billing project, where the
  *   build's unqualified DDL lands (see {@link billingProject}). A dataset in
  *   another location than the connection declares reads `otherLocation`. A
- *   found dataset also names its default collation, when it sets one.
+ *   found dataset also names its default collation, when it sets one, and
+ *   its location, which the plan also reads for the datasets a build reads
+ *   (`cross_connection_location`).
  * - Postgres: `pg_namespace` (every schema, not only those the user holds a
  *   privilege on), in the connection's database.
  * - Snowflake: `information_schema.schemata`, of the database the container
@@ -28,6 +30,7 @@
  * refuses nothing: it is logged, and the build finds out. Never throws.
  */
 
+import { trackBackgroundWork } from "../../background_work";
 import { runBounded } from "../domain/bounded_pool";
 import type { RunSQLOptions } from "@malloydata/malloy";
 import { errorCodeOf } from "../../../error_code";
@@ -95,13 +98,16 @@ export async function readTargetContainerOrUnread(
    } = {},
 ): Promise<TargetContainerReading> {
    try {
+      // Counted for the memory governor until the read itself settles: the
+      // timeout answers without cancelling it.
       return await withTimeout(
-         async () =>
+         trackBackgroundWork(async () =>
             readTargetContainer(
                await connection(),
                target.container,
                options.runOptions,
             ),
+         ),
          options.timeoutMs ?? CONTAINER_READ_TIMEOUT_MS,
       );
    } catch (err) {
@@ -275,9 +281,13 @@ async function readBigQueryDataset(
       return { otherLocation: { location, expected } };
    }
    const defaultCollation = metadata?.defaultCollation;
-   return typeof defaultCollation === "string" && defaultCollation !== ""
-      ? { found: true, defaultCollation }
-      : { found: true };
+   return {
+      found: true,
+      ...(typeof defaultCollation === "string" && defaultCollation !== ""
+         ? { defaultCollation }
+         : {}),
+      ...(location !== "" ? { location } : {}),
+   };
 }
 
 /** Whether a Google API error says the resource does not exist. */
