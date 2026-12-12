@@ -48,6 +48,24 @@
  * it, so a stall there still holds the gate until an upstream fix. At one
  * thread, the default on a one-CPU host, every stream is simple.
  *
+ * Cancels: a statement whose signal aborts while it holds the gate is
+ * interrupted (`connection.interrupt()`), and so is a stream, from the gate
+ * until its end, its first chunk included. The signal is `runSQL`'s or
+ * `runSQLStream`'s `abortSignal`, or the one statement_cancel.ts's
+ * `withStatementAbort` names for a driver call that takes none. DuckDB's
+ * interrupt is per native connection and the gate lets one statement run on
+ * it, so it can only reach that statement: another wrapper on the same
+ * instance has its own native connection and is never touched, and an
+ * interrupt that lands after the statement ended is dropped when the next one
+ * starts. A statement aborted while it waits for the gate never runs. Whatever
+ * an aborted statement then answers (DuckDB's `INTERRUPT Error`, or rows it
+ * finished anyway) is replaced by the abort itself, {@link QueryCancelledError},
+ * so a timeout answers 504 and never a late 200; an aborted stream ends
+ * quietly, as db-duckdb's always has, and its caller answers the abort
+ * (stream_helpers.ts). A fatal error stays itself for the hard close. The
+ * connection's setup runs outside the signal: it is shared, and one caller's
+ * abort must not cut it.
+ *
  * Upstream fix: `@malloydata/db-duckdb` (malloydata/malloy) should serialize
  * statements per native connection, or hold the connection for a stream's life,
  * `runSQLStream` should throw on abort instead of returning quietly, and it
@@ -59,7 +77,7 @@
 import { DuckDBConnection } from "@malloydata/db-duckdb";
 import { Mutex } from "async-mutex";
 import { AsyncLocalStorage } from "node:async_hooks";
-import { DuckDBStreamStalledError } from "../errors";
+import { DuckDBStreamStalledError, QueryCancelledError } from "../errors";
 import { logger } from "../logger";
 import { settings } from "../settings";
 import {
@@ -70,6 +88,14 @@ import {
 } from "./duckdb_hard_close";
 import { DUCKDB_FATAL_ERROR } from "./duckdb_fatal";
 import { DUCKDB_STATEMENT_SEPARATOR } from "./single_select";
+import {
+   type CancelRecord,
+   currentCancelRecord,
+   outsideStatementAbort,
+   statementAbortSignal,
+   withStatementAbort,
+   statementCancelled,
+} from "./statement_cancel";
 import { gateRequested, nativeCall } from "./statement_timing";
 
 /** A native streaming result, as far as the stream body reads it. */
@@ -93,6 +119,7 @@ interface StreamOptions {
 interface Internals {
    connection: NativeHandle | null;
    setup(): Promise<void>;
+   runSQL(sql: string, options?: unknown): Promise<unknown>;
    readQueryOptions(): { rowLimit?: number };
    sqlWithQueryMetadata(sql: string, queryMetadata?: unknown): string;
    runDuckDBQuery(sql: string): Promise<unknown>;
@@ -190,6 +217,9 @@ async function* runSQLStreamDraining(
       await this.runDuckDBQuery(statements[0]);
       statements.shift();
    }
+   // An abort during the split statements reached an idle connection, whose
+   // interrupt the next statement drops: do not start the main one.
+   if (abortSignal?.aborted) return;
    // Read here, after the split statements, as db-duckdb does.
    const handle = this.connection as NativeHandle;
    const result = await handle.stream(
@@ -243,9 +273,8 @@ let active = false;
 
 /**
  * Takes the gate, or gives up when `signal` aborts first (undefined), so a
- * timed-out stream waiter fails at its timer instead of when the holder
- * finishes. A non-stream statement can't be cancelled while queued: db-duckdb's
- * `runSQL` ignores `abortSignal`, so it waits with no signal.
+ * timed-out waiter, a stream or a statement with a signal, fails at its timer
+ * instead of when the holder finishes.
  * `async-mutex` cannot cancel one waiter, so an abandoned acquire stays queued
  * and hands its turn straight on when it arrives.
  */
@@ -391,6 +420,66 @@ export async function withStatementGatesIfFree<T>(
    }
 }
 
+/**
+ * Interrupt `connection`'s native statement because `signal` aborted. Called
+ * only while the caller holds the connection's gate, so the statement is the
+ * caller's. Never on an abandoned instance, whose handles are held for good.
+ */
+function interruptFor(
+   connection: Internals,
+   record: CancelRecord | undefined,
+): void {
+   const handle = connection.connection;
+   if (!handle || isOnAbandonedDuckDBInstance(handle)) return;
+   try {
+      handle.interrupt();
+      if (record) record.interruptedAtDriver = true;
+   } catch {
+      // A handle closed under us has no statement left to stop.
+   }
+}
+
+/** A failure of a statement `signal` aborted, answered as the abort, unless it is fatal (the hard close's to judge). */
+function abortedFailure(signal: AbortSignal, error: unknown): unknown {
+   if (error instanceof QueryCancelledError) return error;
+   if (error instanceof Error && DUCKDB_FATAL_ERROR.test(error.message)) {
+      return error;
+   }
+   return statementCancelled(signal, error);
+}
+
+/**
+ * `run`, one statement on `connection` while the caller holds its gate,
+ * interrupted if `signal` aborts before it ends, and answered as the abort if
+ * it did, whatever the statement itself answered.
+ */
+async function interruptible<T>(
+   connection: Internals,
+   signal: AbortSignal,
+   run: () => Promise<T>,
+): Promise<T> {
+   if (signal.aborted) throw statementCancelled(signal);
+   let running = true;
+   const record = currentCancelRecord();
+   const onAbort = () => {
+      if (running) interruptFor(connection, record);
+   };
+   signal.addEventListener("abort", onAbort, { once: true });
+   try {
+      const result = await run();
+      // Rows an aborted statement finished anyway are not answered: the
+      // caller asked for it to stop, and a timeout is a 504, not a late 200.
+      if (signal.aborted) throw statementCancelled(signal);
+      return result;
+   } catch (error) {
+      if (signal.aborted) throw abortedFailure(signal, error);
+      throw error;
+   } finally {
+      running = false;
+      signal.removeEventListener("abort", onAbort);
+   }
+}
+
 /** Idempotent; installed once per process (connection.ts). */
 export function installDuckDBStatementGate(): void {
    if (installed) return;
@@ -402,19 +491,60 @@ export function installDuckDBStatementGate(): void {
       return;
    }
    const proto = DuckDBConnection.prototype as unknown as Internals;
+   // DuckDBCommon's, replaced there so DuckDBConnection gains no own member
+   // (duckdb_hard_close.ts audits both prototypes' member lists).
+   const common = Object.getPrototypeOf(proto) as Internals;
    const runDuckDBQuery = proto.runDuckDBQuery;
+   const setup = proto.setup;
+   const runSQL = common.runSQL;
+
+   // Shared by every caller of the connection, so no caller's signal reaches
+   // the statements it runs.
+   proto.setup = function (this: Internals) {
+      return outsideStatementAbort(() => setup.call(this));
+   };
+
+   // `runSQL` takes the signal its caller (Malloy's runner, the raw SQL route)
+   // passes, and its statements run under it.
+   common.runSQL = function (this: Internals, sql: string, options?: unknown) {
+      const signal = (options as { abortSignal?: AbortSignal } | undefined)
+         ?.abortSignal;
+      if (!signal || !(this instanceof DuckDBConnection)) {
+         return runSQL.call(this, sql, options);
+      }
+      return withStatementAbort(signal, () => runSQL.call(this, sql, options));
+   };
 
    proto.runDuckDBQuery = function (this: Internals, sql: string) {
+      const signal = statementAbortSignal();
       const hold = holding.getStore();
       if (hold?.held && hold.connection === this) {
-         // A stream's split-off statement runs inside a pull already counted.
-         return hold.stream
-            ? runDuckDBQuery.call(this, sql)
-            : nativeCall(() => runDuckDBQuery.call(this, sql));
+         // A stream's split-off statement runs inside a pull already counted,
+         // and the stream's own signal interrupts it.
+         if (hold.stream) return runDuckDBQuery.call(this, sql);
+         const run = () => nativeCall(() => runDuckDBQuery.call(this, sql));
+         return signal ? interruptible(this, signal, run) : run();
       }
-      return exclusive(this, () =>
-         nativeCall(() => runDuckDBQuery.call(this, sql)),
-      );
+      if (!signal) {
+         return exclusive(this, () =>
+            nativeCall(() => runDuckDBQuery.call(this, sql)),
+         );
+      }
+      return (async () => {
+         const release = await acquireUnlessAborted(this, signal);
+         // Aborted while it waited: it never ran.
+         if (!release) throw statementCancelled(signal);
+         try {
+            return await interruptible(this, signal, () =>
+               nativeCall(() => runDuckDBQuery.call(this, sql)),
+            );
+         } finally {
+            // Not awaited: the caller does not wait for the work after the
+            // statement, which holds the session until it is done. That work
+            // (the storage read log) is shared, so it runs outside the signal.
+            void outsideStatementAbort(release);
+         }
+      })();
    };
 
    proto.runSQLStream = async function* (
@@ -425,12 +555,20 @@ export function installDuckDBStatementGate(): void {
       // Before the gate: the first statements run the connection's setup, which
       // would queue behind a stream that is waiting for it.
       await this.setup();
-      const signal = (options as { abortSignal?: AbortSignal } | undefined)
-         ?.abortSignal;
+      const signal =
+         (options as { abortSignal?: AbortSignal } | undefined)?.abortSignal ??
+         statementAbortSignal();
       const release = await acquireUnlessAborted(this, signal);
       // A signal that fired while waiting: end without running the statement.
       if (!release) return;
       const hold = { connection: this, held: true, stream: true };
+      // From the gate to the stream's end, its first chunk included: the
+      // statement runs inside `stream()` and the fetches, not between rows.
+      const record = currentCancelRecord();
+      const onAbort = () => {
+         if (hold.held) interruptFor(this, record);
+      };
+      signal?.addEventListener("abort", onAbort, { once: true });
       try {
          // The abort can win the same tick as the gate.
          if (signal?.aborted) return;
@@ -447,14 +585,25 @@ export function installDuckDBStatementGate(): void {
                if (step.done) return;
                yield step.value;
             }
+         } catch (error) {
+            // An aborted stream ends quietly, as db-duckdb's does, whether the
+            // interrupt failed its fetch or not; its caller reads the signal
+            // (stream_helpers.ts answers the abort). A fatal error stays.
+            const failure = signal?.aborted
+               ? abortedFailure(signal, error)
+               : error;
+            if (failure instanceof QueryCancelledError) return;
+            throw failure;
          } finally {
             await holding.run(hold, () => inner.return?.(undefined));
          }
       } finally {
+         signal?.removeEventListener("abort", onAbort);
          hold.held = false;
          // Not awaited: the stream's caller does not wait for the work after
-         // it, which holds the session until it is done.
-         void release();
+         // it, which holds the session until it is done; shared, so outside
+         // any statement signal.
+         void outsideStatementAbort(release);
       }
    };
    active = true;

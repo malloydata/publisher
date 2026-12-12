@@ -5,7 +5,11 @@ import { unrecordedAudit } from "../service/access_record";
 import type * as Malloy from "@malloydata/malloy-interfaces";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import sinon from "sinon";
-import { BadRequestError, ModelNotFoundError } from "../errors";
+import {
+   BadRequestError,
+   ModelNotFoundError,
+   QueryCancelledError,
+} from "../errors";
 import {
    loadTempPackage,
    type LoadedTempPackage,
@@ -249,7 +253,10 @@ describe("QueryController.getQuery", () => {
             return { result: plain, serializedResult: "S" };
          },
       );
-      await run(controller, { clientSignal: client.signal });
+      // Answered as cancelled although the run resolved: nobody reads it.
+      await expect(
+         run(controller, { clientSignal: client.signal }),
+      ).rejects.toBeInstanceOf(QueryCancelledError);
       expect(seen?.aborted).toBe(true);
       expect(seen?.reason).toBe("client gone");
    });

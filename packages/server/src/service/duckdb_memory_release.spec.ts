@@ -539,6 +539,75 @@ describe("a squeeze and the instance's own sessions", () => {
    });
 });
 
+describe("a squeeze and an aborted statement", () => {
+   it("lets a statement queued behind the squeeze end at its abort, and the squeeze go on", async () => {
+      installDuckDBStatementGate();
+      installDuckDBInstanceSharing();
+      installDuckDBHardClose();
+      const spill = fs.mkdtempSync(path.join(os.tmpdir(), "squeeze-abort-"));
+      const connection = new DuckDBConnection({
+         name: "aborted",
+         databasePath: ":memory:",
+         tempDirectory: spill,
+      });
+      try {
+         await connection.runSQL(
+            "CREATE TABLE t AS SELECT range AS id, md5(range::VARCHAR) AS s FROM range(2000000)",
+         );
+         const shareKey = (connection as unknown as { shareKey: string })
+            .shareKey;
+         const activeDB = DuckDBConnection.activeDBs[shareKey];
+         const target = openSqueezeTargets().find(
+            (t) => t.id === instanceIdOf(activeDB),
+         )!;
+         const events: string[] = [];
+         let queued: Promise<void> | undefined;
+         const original = activeDB.instance.connect.bind(activeDB.instance);
+         const connect = spyOn(activeDB.instance, "connect").mockImplementation(
+            async () => {
+               const fresh = await original();
+               const run = fresh.run.bind(fresh);
+               fresh.run = ((sql: string) => {
+                  if (sql.includes("'32MB'") && !queued) {
+                     // A caller's statement queues at its gate, then its
+                     // caller gives up while the squeeze holds the gate.
+                     const controller = new AbortController();
+                     queued = connection
+                        .runSQL("SELECT 1", { abortSignal: controller.signal })
+                        .then(
+                           () => {
+                              events.push("statement ran");
+                           },
+                           () => {
+                              events.push("statement ended at its abort");
+                           },
+                        );
+                     controller.abort();
+                  }
+                  return run(sql);
+               }) as typeof fresh.run;
+               return fresh;
+            },
+         );
+         const squeezed = target.squeeze().then(
+            (result) => events.push(`squeeze done, partial=${result.partial}`),
+            (error: unknown) => events.push(`squeeze failed: ${String(error)}`),
+         );
+         await Promise.all([squeezed, queued]);
+         connect.mockRestore();
+         // The abort ended the wait without the gate; the interrupt it may
+         // send goes to the session's own connection, never the squeeze's.
+         expect(events).toEqual([
+            "statement ended at its abort",
+            "squeeze done, partial=false",
+         ]);
+      } finally {
+         await connection.close();
+         fs.rmSync(spill, { recursive: true, force: true });
+      }
+   });
+});
+
 describe("a squeeze and a lockdown of the same instance", () => {
    it("waits for a lockdown in the instance's lane, then leaves the locked instance alone", async () => {
       installDuckDBInstanceSharing();
