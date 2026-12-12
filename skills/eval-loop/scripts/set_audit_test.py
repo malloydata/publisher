@@ -317,5 +317,17 @@ class Cli(unittest.TestCase):
         self.assertIn("line 2 is not a case (a JSON list). Fix: make it an object", err.getvalue())
         self.assertEqual(err.getvalue().count("line 2 is not a case"), 2, err.getvalue())
 
+class ShippedQualitySets(unittest.TestCase):
+    """The quality sets shipped under examples/ run through R as shipped: the
+    set audit finds no gap R begin refuses on (collect_rules.stopping_gaps)."""
+
+    def test_no_gap_stops_a_recorded_run(self):
+        from boxes.collect_rules import gap_line, stopping_gaps
+        root = pathlib.Path(__file__).resolve().parents[3] / "examples"
+        for d in (root / "storefront-evals" / "storefront-tour", root / "feederwatch-evals" / "quality"):
+            gaps = stopping_gaps(A.audit(A.read_cases(d))["gaps"])
+            self.assertEqual([gap_line(g) for g in gaps], [], d.name)
+
+
 if __name__ == "__main__":
     unittest.main()
