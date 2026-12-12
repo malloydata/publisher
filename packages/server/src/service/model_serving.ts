@@ -76,6 +76,7 @@ import {
    ExtractUnavailableError,
    IndexSourceUnbuiltError,
    ModelCompilationError,
+   ModelRefusedError,
    PayloadTooLargeError,
    SourceRefusedError,
 } from "../errors";
@@ -788,10 +789,12 @@ export class ModelServing {
    private assertCompiled(): void {
       const compilationError = this.host.compilationError();
       if (compilationError) {
-         // Re-throw MalloyError and ModelCompilationError as-is (they map to 400/424)
+         // Re-throw MalloyError and ModelCompilationError as-is (they map to
+         // 400/424), and a file the load refused (409 MODEL_REFUSED).
          if (
             compilationError instanceof MalloyError ||
-            compilationError instanceof ModelCompilationError
+            compilationError instanceof ModelCompilationError ||
+            compilationError instanceof ModelRefusedError
          ) {
             throw compilationError;
          }

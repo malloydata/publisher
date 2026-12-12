@@ -4134,6 +4134,157 @@
       ]
     }
   },
+  "ModelRefusedError": {
+    "class": "ModelRefusedError",
+    "http": {
+      "status": 409,
+      "json": {
+        "code": 409,
+        "message": "Model broken.malloy is refused: Model file broken.malloy did not compile, so it is refused. 'no_such_field' is not defined",
+        "reason": "MODEL_REFUSED",
+        "finding": {
+          "id": "5b1e0c2a9d4f7e31",
+          "scope": "model",
+          "cause": "model_text",
+          "code": "load-model-refused",
+          "severity": "error",
+          "message": "Model file broken.malloy did not compile, so it is refused.",
+          "why": "'no_such_field' is not defined",
+          "location": {
+            "sourceName": "broken.malloy"
+          },
+          "phase": "load",
+          "detectedAt": "2026-12-12T00:00:00.000Z"
+        }
+      },
+      "logged": false,
+      "logs": []
+    },
+    "mcp": {
+      "message": "Model broken.malloy is refused: Model file broken.malloy did not compile, so it is refused. 'no_such_field' is not defined",
+      "suggestions": [
+        "The query is fine. Do not rewrite it: this model file of the published version did not compile when the version loaded, or a file it imports did not, so the file is refused. The finding says which file and why.",
+        "Query another model of the package: the rest of the version still answers. The file answers once a version that compiles is published."
+      ],
+      "reason": "MODEL_REFUSED",
+      "details": {
+        "finding": {
+          "id": "5b1e0c2a9d4f7e31",
+          "scope": "model",
+          "cause": "model_text",
+          "code": "load-model-refused",
+          "severity": "error",
+          "message": "Model file broken.malloy did not compile, so it is refused.",
+          "why": "'no_such_field' is not defined",
+          "location": {
+            "sourceName": "broken.malloy"
+          },
+          "phase": "load",
+          "detectedAt": "2026-12-12T00:00:00.000Z"
+        }
+      },
+      "logs": []
+    },
+    "mcpSetup": {
+      "message": "Model broken.malloy is refused: Model file broken.malloy did not compile, so it is refused. 'no_such_field' is not defined",
+      "suggestions": [
+        "The query is fine. Do not rewrite it: this model file of the published version did not compile when the version loaded, or a file it imports did not, so the file is refused. The finding says which file and why.",
+        "Query another model of the package: the rest of the version still answers. The file answers once a version that compiles is published."
+      ],
+      "reason": "MODEL_REFUSED",
+      "details": {
+        "finding": {
+          "id": "5b1e0c2a9d4f7e31",
+          "scope": "model",
+          "cause": "model_text",
+          "code": "load-model-refused",
+          "severity": "error",
+          "message": "Model file broken.malloy did not compile, so it is refused.",
+          "why": "'no_such_field' is not defined",
+          "location": {
+            "sourceName": "broken.malloy"
+          },
+          "phase": "load",
+          "detectedAt": "2026-12-12T00:00:00.000Z"
+        }
+      },
+      "logs": [
+        [
+          "warn",
+          "[MCP Tool executeQuery] model setup refused"
+        ]
+      ]
+    }
+  },
+  "VersionLoadRefusedError": {
+    "class": "VersionLoadRefusedError",
+    "http": {
+      "status": 422,
+      "json": {
+        "code": 422,
+        "message": "The version is refused: The version's curation file index.malloy did not compile, so the version is refused. 'no_such_field' is not defined",
+        "reason": "VERSION_LOAD_REFUSED",
+        "inputFindings": [
+          {
+            "id": "9a0c3d1e2b4f5a67",
+            "scope": "model",
+            "cause": "model_text",
+            "code": "load-curation-refused",
+            "severity": "error",
+            "message": "The version's curation file index.malloy did not compile, so the version is refused.",
+            "why": "'no_such_field' is not defined",
+            "location": {
+              "sourceName": "index.malloy"
+            },
+            "phase": "load",
+            "detectedAt": "2026-12-12T00:00:00.000Z"
+          }
+        ]
+      },
+      "logged": false,
+      "logs": []
+    },
+    "mcp": {
+      "message": "The version is refused: The version's curation file index.malloy did not compile, so the version is refused. 'no_such_field' is not defined",
+      "suggestions": [
+        "The version's index.malloy, which decides what it publishes, did not compile when it loaded, so nothing of the version serves. The findings say why.",
+        "Publish a version whose index.malloy compiles."
+      ],
+      "reason": "VERSION_LOAD_REFUSED",
+      "details": {
+        "inputFindings": [
+          {
+            "id": "9a0c3d1e2b4f5a67",
+            "scope": "model",
+            "cause": "model_text",
+            "code": "load-curation-refused",
+            "severity": "error",
+            "message": "The version's curation file index.malloy did not compile, so the version is refused.",
+            "why": "'no_such_field' is not defined",
+            "location": {
+              "sourceName": "index.malloy"
+            },
+            "phase": "load",
+            "detectedAt": "2026-12-12T00:00:00.000Z"
+          }
+        ]
+      },
+      "logs": []
+    },
+    "mcpSetup": {
+      "message": "An unexpected internal error occurred during executeQuery (Setup).: The version is refused: The version's curation file index.malloy did not compile, so the version is refused. 'no_such_field' is not defined",
+      "suggestions": [
+        "Try the request again later.",
+        "If the problem persists, check server logs or contact support."
+      ],
+      "logs": [
+        [
+          "error",
+          "[MCP Server Error] Error accessing package/model for query"
+        ]
+      ]
+    }
+  },
   "ExtractRefinementRefusedError": {
     "class": "ExtractRefinementRefusedError",
     "http": {

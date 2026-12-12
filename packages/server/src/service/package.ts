@@ -7,6 +7,7 @@ import { settings } from "../settings";
 import {
    contractUnreadable,
    finishFinding,
+   modelRefused,
    nothingServable,
    inputCheckMode,
    type LoadFinding,
@@ -144,6 +145,8 @@ import {
    isDuckDBRefusal,
    type LoadRefusal,
    ModelCompilationError,
+   ModelRefusedError,
+   VersionLoadRefusedError,
    PackageManifestError,
    PackageNotFoundError,
    ServiceUnavailableError,
@@ -1692,6 +1695,97 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
    }
 
    /**
+    * Refuse each model file of an accepted version's load that did not
+    * compile, where no previous model keeps serving (docs/inputs.md, §5,
+    * decided item 27): its placeholder in `models` answers 409
+    * `MODEL_REFUSED` with the finding, `load-import-refused` when what failed
+    * is a file it imports (a problem located in another file), and the rest
+    * of the version serves. A failed curation file (`index.malloy`, or a
+    * file `explores` names) refuses the version whole: 422
+    * `VERSION_LOAD_REFUSED`, `load-curation-refused`. Returns the findings.
+    */
+   private static refuseFailedModels(
+      outcome: LoadPackageOutcome,
+      models: Map<string, Model>,
+      packageConfig: ApiPackage,
+      packagePath: string,
+      modelPolicy: PackageModelPolicy,
+      where: { environment: string; package: string; versionId?: string },
+      detectedAt: Date,
+   ): LoadFinding[] {
+      const curation = new Set(
+         (packageConfig.explores ?? []).map((e) => e.toLowerCase()),
+      );
+      curation.add(INDEX_MODEL_NAME);
+      const relative = (url: unknown): string | undefined => {
+         if (typeof url !== "string") return undefined;
+         try {
+            const file = path.relative(packagePath, fileURLToPath(url));
+            return file.split(path.sep).join("/");
+         } catch {
+            return undefined;
+         }
+      };
+      const findings: LoadFinding[] = [];
+      const curationFindings: LoadFinding[] = [];
+      for (const sm of outcome.models) {
+         if (!sm.compilationError) continue;
+         const placeholder = models.get(sm.modelPath);
+         const compileMessage =
+            placeholder?.getCompilationError()?.message ??
+            sm.compilationError.message;
+         const imported = (sm.compilationError.malloyProblems ?? [])
+            .map((p) => relative((p as { at?: { url?: unknown } })?.at?.url))
+            .find((file) => file !== undefined && file !== sm.modelPath);
+         const isCuration = curation.has(sm.modelPath.toLowerCase());
+         const finding = finishFinding(
+            modelRefused(
+               sm.modelPath,
+               compileMessage,
+               isCuration
+                  ? { code: "load-curation-refused" }
+                  : imported !== undefined
+                    ? { code: "load-import-refused", imported }
+                    : { code: "load-model-refused" },
+            ),
+            where,
+            detectedAt,
+         );
+         if (isCuration) {
+            curationFindings.push(finding);
+            continue;
+         }
+         findings.push(finding);
+         models.set(
+            sm.modelPath,
+            Model.fromCompilationError(
+               where.package,
+               sm.modelPath,
+               sm.modelType,
+               new ModelRefusedError(sm.modelPath, finding),
+               { policy: modelPolicy.forModel(sm.modelPath) },
+            ),
+         );
+      }
+      if (curationFindings.length > 0) {
+         logger.warn("A published version's curation file did not compile", {
+            packageName: where.package,
+            versionId: where.versionId,
+         });
+         throw new VersionLoadRefusedError(curationFindings);
+      }
+      if (findings.length > 0) {
+         logger.warn("A published version's model files are refused", {
+            packageName: where.package,
+            versionId: where.versionId,
+            refused: findings.map((f) => f.location?.sourceName),
+            codes: [...new Set(findings.map((f) => f.code))],
+         });
+      }
+      return findings;
+   }
+
+   /**
     * Turn the worker's compiled models into live `Model`s and validate their
     * render tags (here, because the renderer is too heavy for the worker). A
     * bad tag never fails the load; its findings become non-fatal `warnings`.
@@ -2194,7 +2288,10 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          outcome,
       );
 
-      // Any model compile failure aborts the load (reload keeps placeholders).
+      // Any model compile failure aborts the load (reload keeps
+      // placeholders), but for an accepted version's load with no previous
+      // model, which refuses the file instead (docs/inputs.md, §5).
+      const refuseFailed = inputs?.refuseFailedModels === true;
       const modelPolicy = new PackageModelPolicy();
       let models: Map<string, Model>;
       let renderTagWarnings: ApiPackageWarning[];
@@ -2214,7 +2311,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
                modelPolicy,
                buildManifest,
             },
-            "throw",
+            refuseFailed ? "placeholder" : "throw",
             async (sm) => {
                // An unquoted or unsafe `#@ persist name=`, read from the raw
                // source, the ground truth for quoting; the load gate fails
@@ -2245,6 +2342,18 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          throw err;
       }
 
+      const detectedAt = new Date();
+      const modelRefusals = refuseFailed
+         ? Package.refuseFailedModels(
+              outcome,
+              models,
+              packageConfig,
+              packagePath,
+              modelPolicy,
+              { environment: environmentName, package: packageName, versionId },
+              detectedAt,
+           )
+         : [];
       // `malloy_package_load_duration` measures up to here, before discovery.
       const executionTime = performance.now() - startTime;
       const pkg = new Package(
@@ -2264,16 +2373,22 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          ? { contract: inputs.contract }
          : outcome.inputs;
       pkg.capturedContract = outcome.inputs?.contract !== undefined;
-      // The binding check's findings (docs/inputs.md, §4). Observe mode:
-      // reported on the load's answer and /status, never refused.
-      const detectedAt = new Date();
-      pkg.inputFindings = (outcome.inputs?.findings ?? []).map((draft) =>
-         finishFinding(
-            draft,
-            { environment: environmentName, package: packageName, versionId },
-            detectedAt,
+      // The binding check's findings (docs/inputs.md, §4), and each model
+      // file the load refused: reported on the load's answer and /status.
+      pkg.inputFindings = [
+         ...modelRefusals,
+         ...(outcome.inputs?.findings ?? []).map((draft) =>
+            finishFinding(
+               draft,
+               {
+                  environment: environmentName,
+                  package: packageName,
+                  versionId,
+               },
+               detectedAt,
+            ),
          ),
-      );
+      ];
       // A contract that could not be read (docs/inputs.md, decided
       // 2026-12-12): the version compiles live and nothing is checked.
       if (inputs?.unreadable !== undefined) {

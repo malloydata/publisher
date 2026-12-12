@@ -251,6 +251,12 @@ export type ErrorReason =
    // 409: a host's binding-record push no newer than the generation the
    // version has applied (docs/inputs.md, §3, I13); nothing was applied.
    | "INPUTS_GENERATION_STALE"
+   // 409: a query read a model file of a published version refused at load
+   // because it, or a file it imports, did not compile (docs/inputs.md, §5).
+   | "MODEL_REFUSED"
+   // 422: a published version refused whole at load because its curation
+   // file (`index.malloy`) did not compile (docs/inputs.md, §4).
+   | "VERSION_LOAD_REFUSED"
    // A build manifest a request named could not be fetched or bound, and
    // nothing of it was applied (ManifestBindFailedError). The status says
    // whose it is: 400 nothing is at the location, 422 what is there does not
@@ -711,9 +717,9 @@ export interface ErrorDetailFields {
    unbuiltReason?: IndexSourceUnbuiltReason;
    /** With an `EXTRACT_*` reason: the extract that refused the query. */
    extract?: ExtractUnavailableDetails;
-   /** With `SOURCE_REFUSED`: the finding that refused the source. */
+   /** With `SOURCE_REFUSED` or `MODEL_REFUSED`: the finding that refused it. */
    finding?: LoadFinding;
-   /** With `INPUTS_REFUSED`: every finding of the strict load. */
+   /** With `INPUTS_REFUSED` or `VERSION_LOAD_REFUSED`: the load's findings. */
    inputFindings?: LoadFinding[];
    /** With `INPUTS_GENERATION_STALE`: the generation the version has applied. */
    appliedGeneration?: number;
@@ -2687,6 +2693,53 @@ export class InputsGenerationStaleError extends Error {
    }
 }
 
+/**
+ * A query that reaches a model file a published version's load refused
+ * (docs/inputs.md, §5): 409 `MODEL_REFUSED`, with the finding. A file is
+ * refused only when it, or a file it imports (`load-import-refused`), did not
+ * compile on a load with no previous model to keep serving; the rest of the
+ * version serves. Not retried on another replica.
+ */
+export class ModelRefusedError extends Error {
+   get kind(): "model_refused" {
+      return "model_refused";
+   }
+
+   constructor(
+      /** The refused file, package-relative. */
+      readonly modelPath: string,
+      /** The finding that refused it, in the caller's form (no `detail`). */
+      readonly finding: LoadFinding,
+   ) {
+      super(`Model ${modelPath} is refused: ${finding.message} ${finding.why}`);
+      this.name = "ModelRefusedError";
+   }
+}
+
+/**
+ * A published version refused whole at load (docs/inputs.md, §4): 422
+ * `VERSION_LOAD_REFUSED`, with its findings. Its curation file
+ * (`index.malloy`) did not compile (`load-curation-refused`), so what the
+ * version publishes is unknown and nothing of it serves.
+ */
+export class VersionLoadRefusedError extends Error {
+   get kind(): "version_load_refused" {
+      return "version_load_refused";
+   }
+
+   constructor(
+      /** The findings that refuse the version, in the caller's form. */
+      readonly findings: readonly LoadFinding[],
+   ) {
+      super(
+         `The version is refused: ${findings
+            .map((f) => `${f.message} ${f.why}`)
+            .join(" ")}`,
+      );
+      this.name = "VersionLoadRefusedError";
+   }
+}
+
 export class MaterializationConflictError extends Error {
    get kind(): "materialization_conflict" {
       return "materialization_conflict";
@@ -3444,6 +3497,8 @@ interface ErrorByKind {
    source_refused: SourceRefusedError;
    inputs_refused: InputsRefusedError;
    inputs_generation_stale: InputsGenerationStaleError;
+   model_refused: ModelRefusedError;
+   version_load_refused: VersionLoadRefusedError;
    materialized_table_drop_refused: MaterializedTableDropRefusedError;
    write_conflict: WriteConflictError;
    installed_from_location: InstalledFromLocationError;
@@ -3571,6 +3626,8 @@ const ERROR_CLASSES: {
    source_refused: SourceRefusedError,
    inputs_refused: InputsRefusedError,
    inputs_generation_stale: InputsGenerationStaleError,
+   model_refused: ModelRefusedError,
+   version_load_refused: VersionLoadRefusedError,
    materialized_table_drop_refused: MaterializedTableDropRefusedError,
    write_conflict: WriteConflictError,
    installed_from_location: InstalledFromLocationError,
@@ -3682,9 +3739,9 @@ export interface ErrorMapping<E> {
    capType?: (error: E) => QueryCapType | undefined;
    /** The HTTP body's `cause`, beside `reason: QUERY_RESOURCES_EXHAUSTED`. */
    cause?: (error: E) => QueryResourcesExhaustedCause | undefined;
-   /** The HTTP body's `inputFindings`, beside `reason: INPUTS_REFUSED`. */
+   /** The HTTP body's `inputFindings`, beside `reason: INPUTS_REFUSED` or `VERSION_LOAD_REFUSED`. */
    inputFindings?: (error: E) => LoadFinding[] | undefined;
-   /** The HTTP body's `finding`, beside `reason: SOURCE_REFUSED`. */
+   /** The HTTP body's `finding`, beside `reason: SOURCE_REFUSED` or `MODEL_REFUSED`. */
    finding?: (error: E) => LoadFinding | undefined;
    /** The HTTP body's `appliedGeneration`, beside `reason: INPUTS_GENERATION_STALE`. */
    appliedGeneration?: (error: E) => number | undefined;
@@ -4361,6 +4418,32 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
          advice: "fixed",
          suggestions: [
             "This is a host's write, not a query: the version has applied a newer binding record. Send the record as it now stands, with a newer generation.",
+         ],
+      },
+   },
+   model_refused: {
+      status: 409,
+      reason: "MODEL_REFUSED",
+      finding: (error) => error.finding,
+      // Raised as a query runs, never while its model is set up.
+      mcpSetup: "resource",
+      mcp: {
+         advice: "fixed",
+         suggestions: [
+            "The query is fine. Do not rewrite it: this model file of the published version did not compile when the version loaded, or a file it imports did not, so the file is refused. The finding says which file and why.",
+            "Query another model of the package: the rest of the version still answers. The file answers once a version that compiles is published.",
+         ],
+      },
+   },
+   version_load_refused: {
+      status: 422,
+      reason: "VERSION_LOAD_REFUSED",
+      inputFindings: (error) => [...error.findings],
+      mcp: {
+         advice: "fixed",
+         suggestions: [
+            "The version's index.malloy, which decides what it publishes, did not compile when it loaded, so nothing of the version serves. The findings say why.",
+            "Publish a version whose index.malloy compiles.",
          ],
       },
    },

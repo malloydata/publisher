@@ -546,8 +546,11 @@ and one alert; the rest of the package serves. There are no field-level partial 
 rather than refusing a handle.
 
 **A file is refused only for a compile failure.** `MODEL_REFUSED` (the file, plus every file that
-imports it, `load-import-refused`) applies only to a compile failure on a non-strict reload of an
-accepted version: the compile error is the file's finding, and the rest of the package serves. A
+imports it, `load-import-refused`) applies only to a compile failure on a non-strict load of an
+accepted version with no previous model (a placement, a restart, a manifest bind's load; decided
+item 27): the compile error is the file's finding (`load-model-refused`), and the rest of the
+package serves. A failed `index.malloy` refuses the version whole (422 `VERSION_LOAD_REFUSED`,
+`load-curation-refused`). Built in 0.25.0. A
 strict publish still fails on any compile error. Drift never refuses a file: it refuses sources,
 as above.
 
@@ -976,6 +979,7 @@ code upper-cased.
 | `load-virtual-source-bound-twice` | error | the package provides the handle and the environment binds it too | the load |
 | `load-virtual-source-unbound` | error | an author's literal `conn.virtual()` handle whose binding the runtime could not apply (Malloy's `runtime-virtual-map-missing` or `-invalid`). Never a `conn.table()` handle, and never a handle left without a binding | the sources on the handle |
 | `load-dependency-refused` | error | a source depends on a refused source | that source |
+| `load-model-refused` | error | a model file did not compile on a load of an accepted version with no previous model (a placement, a restart, a manifest bind's load); Malloy's message is its `why` (built in 0.25.0) | the file (`MODEL_REFUSED`), with its importers |
 | `load-import-refused`, `load-curation-refused` | error | an imported file, or `index.malloy`, is refused; a file is refused only for a compile failure on a non-strict reload of an accepted version ([§5](#5-serving-and-refusal)), never for drift | the importer (`MODEL_REFUSED`); the whole version for curation |
 | `load-nothing-servable` | error | every part is refused | nothing more: the version stays loaded |
 | `load-contract-large` | warn | an inferred contract is above the size threshold; names its column and table counts | nothing |

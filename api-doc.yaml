@@ -5171,6 +5171,11 @@ components:
             says which, and why. Checked after the gates and before anything
             runs. It answers again, with no reload, once the check passes;
             the rest of the version serves meanwhile.
+          * MODEL_REFUSED: a query read a model file of a published version
+            that its load refused (docs/inputs.md, §5): the file, or a file it
+            imports (`load-import-refused`), did not compile on a load with no
+            previous model to keep serving. `finding` carries the compile
+            error. The rest of the version serves.
           * SIMULATION_ACTIVE: the server runs simulated materialization, and
             the request is a materialization write (see `SimulationActive`).
       content:
@@ -6643,7 +6648,12 @@ components:
             so the version compiles live and is not checked) or
             `load-check-incomplete` (warn: the check could not read all of
             an input by the load's deadline; the source keeps the verdict it
-            had). An open set.
+            had), `load-model-refused` (a model file of an accepted version
+            did not compile on a load with no previous model: the file
+            answers 409 `MODEL_REFUSED`), `load-import-refused` (a file it
+            imports did not compile: the same) or `load-curation-refused`
+            (its `index.malloy` did not compile: the version is refused,
+            422 `VERSION_LOAD_REFUSED`). An open set.
         severity:
           type: string
           enum: [error, warn]
@@ -12663,7 +12673,9 @@ components:
           type: array
           description: >-
             With `reason: INPUTS_REFUSED` (a 424): every finding of the strict
-            load, in the caller's form. Absent otherwise.
+            load, in the caller's form. With `reason: VERSION_LOAD_REFUSED` (a
+            422): the `load-curation-refused` finding of a version whose
+            `index.malloy` did not compile. Absent otherwise.
           items:
             $ref: "#/components/schemas/LoadFinding"
         appliedGeneration:
@@ -12677,7 +12689,10 @@ components:
           description: >-
             With `reason: SOURCE_REFUSED` (a 409): the binding-check finding
             that refused the source, in the caller's form (no operator
-            `detail`). Absent otherwise.
+            `detail`). With `reason: MODEL_REFUSED` (a 409): the finding that
+            refused the model file (`load-model-refused` or
+            `load-import-refused`), Malloy's message in `why`. Absent
+            otherwise.
         extract:
           $ref: "#/components/schemas/ExtractUnavailableDetails"
           description: >-
@@ -13081,7 +13096,8 @@ components:
             CONNECTION_POOL_EXHAUSTED, QUERY_RESOURCES_EXHAUSTED, DATABASE_BUSY, ACCESS_DENIED,
             INHERITED_FILTER_UNVERIFIED, INDEX_SOURCE_UNBUILT,
             EXTRACT_AWAITING_BUILD, EXTRACT_REFUSED, EXTRACT_EXPIRED,
-            SOURCE_REFUSED, INPUTS_REFUSED, INPUTS_GENERATION_STALE, EXTRACT_REFINEMENT_REFUSED, EXTRACT_TIMEZONE_REFUSED,
+            SOURCE_REFUSED, INPUTS_REFUSED, INPUTS_GENERATION_STALE, MODEL_REFUSED,
+            VERSION_LOAD_REFUSED, EXTRACT_REFINEMENT_REFUSED, EXTRACT_TIMEZONE_REFUSED,
             EXTRACT_TARGET_REFUSED, EXTRACT_DESCRIBE_ORIGIN_REFUSED,
             MATERIALIZATION_REFUSED, TABLE_OWNED_ELSEWHERE,
             TABLE_OWNERSHIP_UNVERIFIED, TABLE_IN_USE, BUILD_INSTRUCTIONS_INVALID,

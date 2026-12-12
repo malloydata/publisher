@@ -631,6 +631,14 @@ export interface PackageLoadInputs {
     * not finish keeps its verdict (docs/inputs.md, decided 2026-12-12).
     */
    previousVerdicts?: ReadonlyMap<string, InputVerdict>;
+   /**
+    * A non-strict load of an accepted version with no previous model to keep
+    * serving (a placement, a restart, a manifest bind): a model file that
+    * does not compile is refused, with its importers, and the rest serves;
+    * a failed `index.malloy` refuses the version (docs/inputs.md, §5).
+    * Absent, any compile failure fails the load.
+    */
+   refuseFailedModels?: boolean;
 }
 
 /**

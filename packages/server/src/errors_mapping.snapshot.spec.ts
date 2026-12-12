@@ -61,6 +61,8 @@ import {
    SourceRefusedError,
    InputsRefusedError,
    InputsGenerationStaleError,
+   ModelRefusedError,
+   VersionLoadRefusedError,
    MaterializationEligibilityError,
    MaterializedTableDropRefusedError,
    TableOwnershipError,
@@ -715,6 +717,42 @@ const CASES: Array<[string, () => unknown]> = [
             phase: "load",
             detectedAt: "2026-12-12T00:00:00.000Z",
          }),
+   ],
+   [
+      "ModelRefusedError",
+      () =>
+         new ModelRefusedError("broken.malloy", {
+            id: "5b1e0c2a9d4f7e31",
+            scope: "model",
+            cause: "model_text",
+            code: "load-model-refused",
+            severity: "error",
+            message:
+               "Model file broken.malloy did not compile, so it is refused.",
+            why: "'no_such_field' is not defined",
+            location: { sourceName: "broken.malloy" },
+            phase: "load",
+            detectedAt: "2026-12-12T00:00:00.000Z",
+         }),
+   ],
+   [
+      "VersionLoadRefusedError",
+      () =>
+         new VersionLoadRefusedError([
+            {
+               id: "9a0c3d1e2b4f5a67",
+               scope: "model",
+               cause: "model_text",
+               code: "load-curation-refused",
+               severity: "error",
+               message:
+                  "The version's curation file index.malloy did not compile, so the version is refused.",
+               why: "'no_such_field' is not defined",
+               location: { sourceName: "index.malloy" },
+               phase: "load",
+               detectedAt: "2026-12-12T00:00:00.000Z",
+            },
+         ]),
    ],
    [
       "ExtractRefinementRefusedError",

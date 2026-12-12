@@ -202,6 +202,22 @@ function wording(
             message: "The version's input contract could not be read.",
             why: "The contract stored for the version, or kept by its host, could not be read. The version compiles against its tables as they are, and its inputs are not checked. Send the version's contract again, or capture it with a reload that sets strict=true.",
          };
+      case "load-model-refused":
+         return {
+            message: "A model file of the version did not compile.",
+            why: "The file is refused, and every file that imports it; the rest of the version serves. Publish a version whose files compile.",
+         };
+      case "load-import-refused":
+         return {
+            message:
+               "A model file of the version imports a file that did not compile.",
+            why: "The file is refused with the file it imports; the rest of the version serves. Publish a version whose files compile.",
+         };
+      case "load-curation-refused":
+         return {
+            message: "The version's index.malloy did not compile.",
+            why: "What the version publishes is unknown, so nothing of it serves. Publish a version whose index.malloy compiles.",
+         };
       case "load-connection-unavailable":
          return {
             message: `The input of source ${source} could not be read: its connection is unavailable.`,
@@ -454,6 +470,39 @@ export function nothingServable(): FindingDraft {
       severity: "error",
       message: "Every source of the version is refused.",
       why: "Each source reads an input that fails its binding check, or depends on one that does. The version stays loaded and serves again, with no reload, as its inputs pass their check.",
+   } as FindingDraft;
+}
+
+/**
+ * The finding that refuses one model file of a published version whose load
+ * had no previous model to keep serving (docs/inputs.md, §5, decided item
+ * 27): `load-model-refused` when the file itself did not compile,
+ * `load-import-refused` when what failed is a file it imports (`imported`,
+ * package-relative), and `load-curation-refused` when the file is the
+ * version's curation file, which refuses the whole version. Malloy's message
+ * goes in `why` as written.
+ */
+export function modelRefused(
+   modelPath: string,
+   compileMessage: string,
+   kind:
+      | { code: "load-model-refused" | "load-curation-refused" }
+      | { code: "load-import-refused"; imported: string },
+): FindingDraft {
+   const message =
+      kind.code === "load-import-refused"
+         ? `Model file ${modelPath} imports ${kind.imported}, which did not compile.`
+         : kind.code === "load-curation-refused"
+           ? `The version's curation file ${modelPath} did not compile, so the version is refused.`
+           : `Model file ${modelPath} did not compile, so it is refused.`;
+   return {
+      scope: "model",
+      cause: "model_text",
+      code: kind.code,
+      severity: "error",
+      message,
+      why: compileMessage,
+      location: { sourceName: modelPath },
    } as FindingDraft;
 }
 

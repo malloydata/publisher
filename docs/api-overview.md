@@ -255,6 +255,8 @@ read a value you do not know as the status's generic case. Every value the serve
 | `INPUTS_REFUSED`                  | 424                | A strict publish whose inputs fail their binding check ([inputs](inputs.md#4-the-binding-check)); `inputFindings` lists every finding. |
 | `INPUTS_GENERATION_STALE`         | 409                | A host's binding-record push (`PUT …/versions/{v}/inputs`) no newer than the generation the version has applied ([inputs](inputs.md#the-binding-record)); `appliedGeneration` gives it, and nothing was applied. |
 | `SOURCE_REFUSED`                  | 409                | An input the queried source reads fails its binding check ([inputs](inputs.md#5-serving-and-refusal)); `finding` says which. The rest of the package serves. |
+| `MODEL_REFUSED`                   | 409                | The queried model file of a published version was refused at load: it, or a file it imports, did not compile on a load with no previous model ([inputs](inputs.md#5-serving-and-refusal)); `finding` carries the compile error. The rest of the version serves. |
+| `VERSION_LOAD_REFUSED`            | 422                | A published version refused whole at load: its `index.malloy` did not compile ([inputs](inputs.md#4-the-binding-check)); `inputFindings` holds the `load-curation-refused` finding. |
 | `EXTRACT_TARGET_REFUSED`          | 400                | A package-scoped read of a table the package declares an extract target. |
 | `EXTRACT_REFINEMENT_REFUSED`      | 400                | A refinement of an extract's target that its stored copy cannot answer. |
 | `EXTRACT_TIMEZONE_REFUSED`        | 400                | A `timezone:` query reads a stored zone-dependent truncation of an extract. |

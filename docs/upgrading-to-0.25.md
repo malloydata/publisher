@@ -85,6 +85,14 @@ table it reads to it ([inputs](inputs.md#5-serving-and-refusal)).
 A version published before 0.25.0 has its contract captured on its first load, from the tables as
 they are then.
 
+### A published model file that no longer compiles (inputs PR 2b)
+
+| Change after publish | 0.24.x | 0.25.0 | What to do |
+| --- | --- | --- | --- |
+| A model file of a published version does not compile when the version is loaded with no copy of it serving (a placement, a restart, a manifest bind's load), say after a Malloy upgrade | The version failed to load; none of it served | That file is refused (`load-model-refused`), and every file that imports it (`load-import-refused`): queries against them answer `409 MODEL_REFUSED` with the compile error in `finding`. The rest of the version serves. A reload with a copy serving keeps serving that copy, as before | Publish a version whose files compile |
+| The version's `index.malloy` does not compile on such a load | As above | **Stricter in what it says, same outcome:** the version is refused whole, `422 VERSION_LOAD_REFUSED`, with `load-curation-refused` in `inputFindings` | As above |
+| A publish whose file does not compile | Failed | Fails, unchanged | Fix the file |
+
 ### A BigQuery build that reads two dataset locations (#2452)
 
 | Written | 0.24.x | 0.25.0 | What to do |
@@ -105,6 +113,8 @@ they are then.
 | Request | 0.24.x | 0.25.0 | PR |
 | --- | --- | --- | --- |
 | A query that reaches a refused source (section 1) | Answered, or a compile error (424) | `409`, `reason: SOURCE_REFUSED`, with `finding` (the caller's form, no operator `detail`). Checked after the access boundary and the gates: a caller a gate denies still gets the gate's 403 | #2501 |
+| A query against a model file a published version's load refused (section 1) | The version had failed to load | `409`, `reason: MODEL_REFUSED`, with `finding` (the compile error in `why`) | inputs PR 2b |
+| A load of a published version whose `index.malloy` does not compile (section 1) | The load failed with the compile error | `422`, `reason: VERSION_LOAD_REFUSED`, with the `load-curation-refused` finding in `inputFindings` | inputs PR 2b |
 | `POST …/packages` with `strict` (default: the `strictPublish` setting, on) | No `strict` | A strict publish whose inputs fail their binding check answers `424`, `reason: INPUTS_REFUSED`, with every finding in `inputFindings`; a warning never refuses. `strict=false` publishes anyway, with those sources refused | #2501 |
 | `GET …/versions/{v}/inputs` | Not served | One row per input, with `verdict` (`bound` or `refused`) and the check's findings | #2501 |
 | `POST …/versions/{v}/checks` with `{"mode": "refused"}` | Not served | Checks the version's inputs again, reading each fresh; a refused input that passes heals with no reload. `mode: gates` answers 400 in this release | #2501 |

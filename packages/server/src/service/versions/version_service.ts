@@ -56,6 +56,10 @@ export interface VersionHost<P> {
     * `manifestPath` when one is set. A `hostOwned` version with no manifest
     * serves live, never this server's own run store. Throws when it does not
     * load. `refreshSchemas`: a publish refetches the schemas it reads.
+    * `accepted`: the load of a version already published, with no copy of
+    * it loaded (a placement, a restart, a manifest bind's load), which
+    * refuses a model file that does not compile rather than failing
+    * (docs/inputs.md, §5); a publish's load is strict, and fails.
     */
    loadVersion(
       packageName: string,
@@ -65,7 +69,11 @@ export interface VersionHost<P> {
          "versionId" | "manifestPath" | "sourceLocation" | "hostOwned"
       > &
          Partial<Pick<Version, "contentHash">>,
-      options?: { refreshSchemas?: boolean; contractLocation?: string },
+      options?: {
+         refreshSchemas?: boolean;
+         contractLocation?: string;
+         accepted?: boolean;
+      },
    ): Promise<P>;
    /** Release a loaded version's connections; it is no longer served. */
    releaseVersion(packageName: string, versionId: string, loaded: P): void;
@@ -1797,10 +1805,13 @@ export class VersionService<P = unknown> {
       await this.withFilesLock(packageName, row.dirName, () =>
          this.restoreIfMissing(row),
       );
+      // A registered version was accepted when it was published; the cache
+      // loads it only when no copy of it is loaded.
       return host.loadVersion(
          packageName,
          store.versionPath(packageName, row.dirName),
          row,
+         { accepted: true },
       );
    }
 

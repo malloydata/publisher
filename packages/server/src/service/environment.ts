@@ -3586,6 +3586,7 @@ export class Environment {
                      version,
                      options?.refreshSchemas === true,
                      options?.contractLocation,
+                     options?.accepted === true,
                   ),
                ),
             trackPublish: (packageName, fn) =>
@@ -4520,6 +4521,8 @@ export class Environment {
       },
       refreshSchemas: boolean = false,
       contractLocation?: string,
+      /** The version was accepted at publish, and no copy of it is loaded. */
+      accepted = false,
    ): Promise<Package> {
       // A failed load names the version's files package-relative, as a
       // failed reload does, never this server's version folder.
@@ -4565,7 +4568,14 @@ export class Environment {
                versionPath,
                version,
                refreshSchemas,
-               inputs.load,
+               {
+                  ...inputs.load,
+                  // An accepted version with no copy serving here refuses a
+                  // file that does not compile, with its importers, and
+                  // serves the rest. A publish's load is strict and fails
+                  // (docs/inputs.md, §5, decided item 27).
+                  ...(accepted ? { refuseFailedModels: true } : {}),
+               },
                manifest,
                stored,
             );
