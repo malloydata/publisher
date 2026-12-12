@@ -200,7 +200,9 @@ source: daily is orders -> {
             fixture.runAsIs(
                "run: daily -> { group_by: region; aggregate: t is total.sum() }",
             ),
-         ).rejects.toThrow(/because schema "lost_catalog\.main" does not exist/);
+         ).rejects.toThrow(
+            /because schema "lost_catalog\.main" does not exist/,
+         );
       }
    });
 

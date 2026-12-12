@@ -258,7 +258,10 @@ describe("describeExtractColumns on DuckDB", () => {
    it("stores DuckDB 2.0's NULL type, an untyped NULL, as the INTEGER DuckDB 1.x called it", async () => {
       const d = await describeExtractColumns(
          duck,
-         { sql: "SELECT NULL AS a, [NULL] AS l, {'x': NULL} AS s", columns: [] },
+         {
+            sql: "SELECT NULL AS a, [NULL] AS l, {'x': NULL} AS s",
+            columns: [],
+         },
          { target: { queryName: "q" } },
       );
       expect(d.findings).toEqual([]);

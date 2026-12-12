@@ -74,7 +74,10 @@ describe("DuckDB async I/O threads", () => {
          const instances = 5;
          try {
             for (let i = 0; i < instances; i++) {
-               const instance = await DuckDBInstance.create(":memory:", options);
+               const instance = await DuckDBInstance.create(
+                  ":memory:",
+                  options,
+               );
                const connection = await instance.connect();
                held.push({
                   instance,
@@ -120,7 +123,9 @@ describe("DuckDB storage compatibility pin", () => {
       const file = path.join(dir, "publisher.db");
       const store = new StoreConnection(file);
       await store.initialize();
-      await store.run("CREATE TABLE kept AS SELECT range AS id FROM range(100)");
+      await store.run(
+         "CREATE TABLE kept AS SELECT range AS id FROM range(100)",
+      );
       await store.run("CHECKPOINT");
       await store.close();
       const version = storageVersionOf(file);

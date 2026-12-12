@@ -459,7 +459,10 @@ describe("the query pipeline over a fake leg list", () => {
       ],
       [
          "a bare missing-catalog binder error keeps a binding with no fallback failing",
-         () => new Error('Catalog Error: Table with name "credible.main.t" does not exist because schema "credible.main" does not exist.'),
+         () =>
+            new Error(
+               'Catalog Error: Table with name "credible.main.t" does not exist because schema "credible.main" does not exist.',
+            ),
          false,
       ],
    ] as const) {

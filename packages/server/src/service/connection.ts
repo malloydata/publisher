@@ -92,10 +92,7 @@ import {
    instanceSecretRenewers,
 } from "./cloud_storage_secret";
 import { connectionDialectOf, type CoreConnectionEntry } from "./dialects";
-import {
-   DUCKLAKE,
-   managedSearchPathSql,
-} from "./dialects/ducklake";
+import { DUCKLAKE, managedSearchPathSql } from "./dialects/ducklake";
 import type { DestinationAttachMode } from "./dialects/types";
 import {
    applyExtensionSessionSettings,
