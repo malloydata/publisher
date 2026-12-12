@@ -41,8 +41,9 @@ means: its own `#@` lines read together (a later `-key` clears an earlier key), 
 `materialize`), the refusals and warnings (`materialize-not-built`, `materialize-invalid` and the
 rest), the readable table name, freshness, `query_metadata`, the served copy and the schedule. A
 keyed line still warns `deprecated-persist-keys`, and does not fail the load. A source that carries
-both `#@ persist` and `#(materialize)` still fails the load (`materialize-invalid`). `#@ persist` on
-a view or a named query is unchanged.
+both `#@ persist` and `#(materialize)` still fails the load (`materialize-invalid`). A `#@ persist`
+with `storage=` is not read this way: it is rewritten at load into an extract, answered only from
+its copy, never live. `#@ persist` on a view or a named query is unchanged.
 
 **Nothing rebuilds.** A query-shaped `#@ persist` source stores its query's output, as its table
 always held it, and the dimensions its `extend` block adds are computed when it is read. Its build is

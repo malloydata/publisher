@@ -33,7 +33,8 @@ declaration in a model's own file always did. Remove one of the two annotations 
 ### `#@ persist` on a source is `#(materialize)` (#2395)
 
 A `#@ persist` on a source, bare or keyed, is read as the `#(materialize)` line it means, and every
-`#(materialize)` rule applies to it. A keyed line still warns `deprecated-persist-keys` and does not
+`#(materialize)` rule applies to it. A `storage=` declaration is the exception: it is rewritten at
+load into an extract, answered only from its copy, as on 0.24.x. A keyed line still warns `deprecated-persist-keys` and does not
 fail the load. `#@ persist` on a view or a named query is unchanged.
 [materialization-migration.md](materialization-migration.md#upgrading-to-0250-persist-on-a-source-is-materialize)
 has the detail.
