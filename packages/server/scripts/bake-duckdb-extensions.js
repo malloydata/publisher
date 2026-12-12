@@ -27,8 +27,9 @@
  * of DuckDB's two repositories inside their own network), each extension is
  * installed from `<mirror>/core` or `<mirror>/community` first, once, and from
  * the CDN as before if that fails. DuckDB checks an extension's signature when it loads it,
- * whichever repository it came from, and the runtime's plain INSTALL no-ops
- * against an extension the mirror installed.
+ * whichever repository it came from. DuckDB 2.0 refuses the runtime's plain
+ * INSTALL over an extension the mirror installed ("the origin is
+ * different"); installAndLoadExtension logs that and LOADs the baked copy.
  * With DUCKDB_BAKE_STRICT=1, which the Docker image's stage sets, the script
  * still tries every extension but exits non-zero if any failed: that stage's
  * output is cached across builds, so a skipped extension would not come back
