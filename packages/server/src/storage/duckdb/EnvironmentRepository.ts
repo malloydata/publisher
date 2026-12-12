@@ -124,6 +124,7 @@ export class EnvironmentRepository {
    ): Promise<void> {
       await this.db.transaction(async (tx) => {
          for (const table of [
+            "version_contracts",
             "incremental_ledger",
             "materializations",
             "connections",
