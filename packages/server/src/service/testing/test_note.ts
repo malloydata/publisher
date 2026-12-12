@@ -195,7 +195,8 @@ function flatRow(
 
 /** A duration such as `24h`, `30m`, `7d`, `1w` or `90s`, in milliseconds. */
 export function parseDuration(text: string): number | undefined {
-   const match = /^\s*(\d+(?:\.\d+)?)\s*(s|m|h|d|w)\s*$/i.exec(text);
+   // A whole number and one unit (annotation-rules.md): `1.5h` is no duration.
+   const match = /^\s*(\d+)\s*(s|m|h|d|w)\s*$/i.exec(text);
    if (!match) return undefined;
    const n = Number(match[1]);
    const unit: Record<string, number> = {
@@ -902,7 +903,7 @@ function readChecks(
             );
          } else if (ms === undefined) {
             invalid(
-               'recency takes its bound as a duration: `recency.max_age="24h"` (s, m, h, d or w)',
+               'recency takes its bound as a duration, a whole number and one unit: `recency.max_age="24h"` (s, m, h, d or w)',
             );
          } else {
             checks.push({

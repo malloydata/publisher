@@ -316,11 +316,22 @@ describe("readTestNote: every key form parses", () => {
       expect(parseDuration("24h")).toBe(86_400_000);
       expect(parseDuration("7d")).toBe(604_800_000);
       expect(parseDuration("1w")).toBe(604_800_000);
-      expect(parseDuration("1.5h")).toBe(5_400_000);
+      // A duration is a whole number and one unit.
+      expect(parseDuration("1.5h")).toBeUndefined();
       expect(parseDuration("24")).toBeUndefined();
       expect(parseDuration("1y")).toBeUndefined();
       // Too long for a double: no duration, not Infinity.
       expect(parseDuration(`${"9".repeat(310)}h`)).toBeUndefined();
+   });
+
+   it("a fractional recency bound is refused as no whole number", () => {
+      const [f] = bad(
+         '#(test) recency.field="loaded_at" recency.max_age="1.5h"',
+         TEST_INVALID_CODE,
+         "source",
+         "o",
+      );
+      expect(f.message).toContain("a whole number and one unit");
    });
 
    it("parseInstant refuses a day the calendar does not have", () => {
