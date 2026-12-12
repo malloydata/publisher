@@ -82,8 +82,10 @@ export interface MemoryGovernorProbes {
    /** Open DuckDB instances by owner, for the stuck warnings. */
    duckdbInstances?: () => Map<string, number>;
    /**
-    * Ends the process. `process.exit` until the composition root installs
-    * its graceful shutdown with {@link PackageMemoryGovernor.setExit}.
+    * Ends the process. Until it is given, or installed with
+    * {@link PackageMemoryGovernor.setExit} (the composition root does so once
+    * its listeners and graceful shutdown exist), the exit is not armed: a
+    * stuck governor fails readiness and waits.
     */
    exit?: (code: number) => void;
 }
@@ -147,7 +149,8 @@ export class PackageMemoryGovernor {
    private inFlight: () => number;
    private starting: () => number;
    private readonly duckdbInstances: () => Map<string, number>;
-   private exit: (code: number) => void;
+   /** Null until the composition root installs its graceful shutdown. */
+   private exit: ((code: number) => void) | null;
    private readonly highWaterBytes: number;
    private readonly lowWaterBytes: number;
    private timer: ReturnType<typeof setInterval> | null = null;
@@ -263,7 +266,7 @@ export class PackageMemoryGovernor {
       this.inFlight = probes.inFlight ?? (() => 0);
       this.starting = probes.starting ?? (() => 0);
       this.duckdbInstances = probes.duckdbInstances ?? (() => new Map());
-      this.exit = probes.exit ?? ((code) => process.exit(code));
+      this.exit = probes.exit ?? null;
       this.highWaterBytes = Math.floor(
          config.maxMemoryBytes * config.highWaterFraction,
       );
@@ -402,6 +405,10 @@ export class PackageMemoryGovernor {
          );
          return;
       }
+      // Read before the work in flight: a query just begun under pressure
+      // that crosses its first second between the two reads is then in one
+      // of them, never in neither (the clock only moves forward).
+      const starting = this.workStarting();
       let inFlight: number;
       try {
          inFlight = this.inFlight();
@@ -425,7 +432,7 @@ export class PackageMemoryGovernor {
 
       if (this.stuckSince === null) {
          if (now - stuckWindow.since < readinessAfterMs) return;
-         if (this.workStarting()) return;
+         if (starting) return;
          this.stuckSince = now;
          logger.warn(
             `PackageMemoryGovernor: stuck on native memory; /health/readiness now fails so traffic routes elsewhere. Back-pressured for ${now - stuckWindow.since}ms with nothing in flight and RSS not falling (rss=${rss}B, heapUsed=${heapUsed}B, native=${nativeBytes}B).` +
@@ -437,9 +444,9 @@ export class PackageMemoryGovernor {
          return;
       }
       const exitAfterMs = this.config.stuckExitAfterMs;
-      if (exitAfterMs === 0 || this.exited) return;
+      if (exitAfterMs === 0 || this.exited || this.exit === null) return;
       if (now - this.stuckSince < exitAfterMs) return;
-      if (this.workStarting()) return;
+      if (starting) return;
       this.exited = true;
       logger.error(
          `PackageMemoryGovernor: still stuck on native memory ${now - this.stuckSince}ms after readiness failed; exiting with code ${MEMORY_STUCK_EXIT_CODE} so the orchestrator restarts the process (rss=${rss}B, heapUsed=${heapUsed}B, native=${nativeBytes}B).`,

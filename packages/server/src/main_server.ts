@@ -97,7 +97,10 @@ import {
 } from "./service/simulation";
 import type { Environment } from "./service/environment";
 import { MaterializationService } from "./service/materialization/run/materialization_service";
-import { backgroundWorkInFlight } from "./service/background_work";
+import {
+   backgroundWorkInFlight,
+   trackBackgroundWork,
+} from "./service/background_work";
 import {
    inFlightProbe,
    PackageMemoryGovernor,
@@ -478,10 +481,13 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
    // Archiving a version reclaims the tables it alone owns, in the background.
    environmentStore.setVersionArchivedHook(
       (environmentName, packageName, versionId) => {
-         void materializationService.reclaimer.reclaimVersionTables(
-            environmentName,
-            packageName,
-            versionId,
+         // Counted for the memory governor until its drops settle.
+         void trackBackgroundWork(() =>
+            materializationService.reclaimer.reclaimVersionTables(
+               environmentName,
+               packageName,
+               versionId,
+            ),
          );
       },
    );
@@ -493,10 +499,12 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
    // background, once its row is gone.
    environmentStore.setVersionDeletedHook(
       (environmentName, packageName, versionId) => {
-         void materializationService.reclaimer.cleanUpDeletedVersion(
-            environmentName,
-            packageName,
-            versionId,
+         void trackBackgroundWork(() =>
+            materializationService.reclaimer.cleanUpDeletedVersion(
+               environmentName,
+               packageName,
+               versionId,
+            ),
          );
       },
    );

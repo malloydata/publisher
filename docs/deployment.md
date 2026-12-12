@@ -105,7 +105,8 @@ The governor counts itself stuck when all of these hold for `memory.stuckReadine
 - native memory (RSS less the heap in use, `publisher_memory_native_bytes`) outweighs the heap;
 - no work is in flight at any sample: a query, until its handler ends the response or settles (even
   after its client went away), a package load, dry run, build-plan
-  re-derivation, container check or manifest bind, an environment being added, an admin table load,
+  re-derivation, container check or read, manifest bind, a version's table reclaim, an environment
+  being added, an admin table load,
   a materialization run from its create until it settles, or a retrieval index build. A query that
   begins under back-pressure counts once it has run a second: admission refuses queries and loads
   within milliseconds, so traffic a load balancer keeps sending does not hold the pod in the window,
@@ -127,7 +128,9 @@ began to hold, not from when back-pressure set in. Stuck, it:
    same figures and shuts down as SIGTERM does, minus the drain (access records and telemetry
    flushed, the store closed), exiting with code `1`; a shutdown that hangs is cut off 60 seconds
    past `PUBLISHER_SHUTDOWN_GRACEFUL_CLOSE_TIMEOUT_SECONDS`. Liveness stays `200` throughout: the
-   exit is the restart. A SIGTERM shutdown already under way is left to finish.
+   exit is the restart. A SIGTERM shutdown already under way is left to finish, and until the server
+   has bound its listeners the exit is not armed: a governor stuck during startup only fails
+   readiness.
 
 **Something has to restart it.** Kubernetes does, and so does Docker with a restart policy
 (`--restart unless-stopped`). A server started by hand, or under a supervisor that does not restart

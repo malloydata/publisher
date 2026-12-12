@@ -634,6 +634,60 @@ describe("PackageMemoryGovernor stuck rule", () => {
       rig.at(10 * MINUTE);
       expect(rig.gov.isStuck()).toBe(false);
    });
+
+   it("does not exit before an exit is installed, and stays unready", () => {
+      const exit = spyOn(process, "exit").mockImplementation((() => {
+         throw new Error("must not exit");
+      }) as never);
+      try {
+         const state = { now: 0 };
+         const gov = new PackageMemoryGovernor(
+            makeConfig({
+               stuckReadinessAfterMs: 10 * MINUTE,
+               stuckExitAfterMs: 20 * MINUTE,
+            }),
+            () => 0.9 * ONE_GB,
+            { heapUsedSampler: () => 0.1 * ONE_GB, now: () => state.now },
+         );
+         gov.tick();
+         state.now += 10 * MINUTE;
+         gov.tick();
+         state.now += 60 * MINUTE;
+         gov.tick();
+         expect(gov.isStuck()).toBe(true);
+         expect(exit).not.toHaveBeenCalled();
+         const installed: number[] = [];
+         gov.setExit((code) => installed.push(code));
+         gov.tick();
+         expect(installed).toEqual([MEMORY_STUCK_EXIT_CODE]);
+      } finally {
+         exit.mockRestore();
+      }
+   });
+
+   it("never misses a query crossing its first second between the governor's two reads", () => {
+      for (const deadline of ["readiness", "exit"] as const) {
+         const rig = stuckRig();
+         rig.at(0);
+         if (deadline === "exit") rig.at(10 * MINUTE);
+         // The slots' clock steps on each read, so a query begun under
+         // pressure is 999.5 ms old at the first read and 1000.5 at the next.
+         let reads = 0;
+         const slots = new QuerySlots({
+            now: () => (reads++ === 0 ? 0 : 999.5 + (reads - 2)),
+         });
+         slots.deferRunningWhile(() => true);
+         rig.gov.setStartingProbe(() => slots.starting);
+         rig.gov.setInFlightProbe(
+            inFlightProbe({ ...NO_WORK, queries: () => slots.running }),
+         );
+         const crossing = slots.tryAcquire("sqlSource");
+         rig.at(deadline === "readiness" ? 10 * MINUTE : 20 * MINUTE);
+         if (deadline === "readiness") expect(rig.gov.isStuck()).toBe(false);
+         else expect(rig.state.exits).toEqual([]);
+         crossing.release();
+      }
+   });
 });
 
 const NO_WORK: InFlightWork = {

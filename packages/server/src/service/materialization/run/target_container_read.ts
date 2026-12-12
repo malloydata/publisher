@@ -28,6 +28,7 @@
  * refuses nothing: it is logged, and the build finds out. Never throws.
  */
 
+import { trackBackgroundWork } from "../../background_work";
 import { runBounded } from "../domain/bounded_pool";
 import type { RunSQLOptions } from "@malloydata/malloy";
 import { errorCodeOf } from "../../../error_code";
@@ -84,13 +85,16 @@ export async function readTargetContainerOrUnread(
    options: { runOptions?: RunSQLOptions; timeoutMs?: number } = {},
 ): Promise<TargetContainerReading> {
    try {
+      // Counted for the memory governor until the read itself settles: the
+      // timeout answers without cancelling it.
       return await withTimeout(
-         (async () =>
+         trackBackgroundWork(async () =>
             readTargetContainer(
                await connection(),
                target.container,
                options.runOptions,
-            ))(),
+            ),
+         ),
          options.timeoutMs ?? CONTAINER_READ_TIMEOUT_MS,
       );
    } catch (err) {
