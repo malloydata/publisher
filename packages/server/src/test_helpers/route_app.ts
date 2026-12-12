@@ -10,7 +10,11 @@
  */
 
 import type express from "express";
-import { isQuerySlotMiddleware, QuerySlots } from "../query_concurrency";
+import {
+   isQuerySlotGuard,
+   isQuerySlotMiddleware,
+   QuerySlots,
+} from "../query_concurrency";
 import type { AppServices } from "../app_services";
 import { createMainApp } from "../routes/main_app";
 import { VersionRef } from "../service/identity";
@@ -99,6 +103,8 @@ export interface RegisteredRoute {
    method: string;
    path: string;
    gated: boolean;
+   /** Whether its handler is wrapped in QuerySlots.guard. */
+   guarded: boolean;
 }
 
 /** Every route the app registers, and whether the concurrency gate guards it. */
@@ -119,6 +125,9 @@ export function registeredRoutes(app: express.Express): RegisteredRoute[] {
               path: route.path,
               gated: route.stack.some((layer) =>
                  isQuerySlotMiddleware(layer.handle),
+              ),
+              guarded: route.stack.some((layer) =>
+                 isQuerySlotGuard(layer.handle),
               ),
            }))
          : [],

@@ -106,6 +106,7 @@ import { refuseUnderSimulation } from "./simulation";
 import { VersionStore } from "./versions/version_store";
 import { runStoreBindingResolverFor } from "./versions/materialization_scope";
 import { keptTablesResolverFor } from "./materialization";
+import { trackBackgroundWork } from "./background_work";
 import type { PackageMemoryGovernor } from "./package_memory_governor";
 import { SERVER_VERSION } from "../version";
 import { destinationSessionsReady } from "./destination_sessions";
@@ -775,6 +776,15 @@ export class EnvironmentStore
       for (const env of this.environments.values()) {
          env.setMemoryGovernor(governor);
       }
+   }
+
+   /** How many packages are loading now, across every environment. */
+   public packageLoadsInFlight(): number {
+      let loading = 0;
+      for (const env of this.environments.values()) {
+         loading += env.packageLoadsInFlight();
+      }
+      return loading;
    }
 
    /**
@@ -2885,7 +2895,16 @@ export class EnvironmentStore
     * load, and `request`, a failed request, otherwise. A read that loads or
     * reloads from config passes its own.
     */
-   public async addEnvironment(
+   public addEnvironment(
+      ...args: Parameters<EnvironmentStore["addEnvironmentUncounted"]>
+   ): ReturnType<EnvironmentStore["addEnvironmentUncounted"]> {
+      // Counted for the memory governor: its packages download and load
+      // before the environment joins the map packageLoadsInFlight reads.
+      return trackBackgroundWork(() => this.addEnvironmentUncounted(...args));
+   }
+
+   /** {@link addEnvironment}'s body. */
+   private async addEnvironmentUncounted(
       environment: ApiEnvironment,
       skipInitialization: boolean = false,
       {

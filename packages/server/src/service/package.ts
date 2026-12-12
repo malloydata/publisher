@@ -1,6 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import { trackBackgroundWork } from "./background_work";
 import { outsideQueryPin } from "./extracts/extract_pin";
 import type { ExtractReaderStoredSource } from "./materialization/domain/plan_input";
 import {
@@ -3358,7 +3359,9 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          waitMs?: number;
       } = {},
    ): Promise<boolean> {
-      const check = this.containerCheck(options);
+      // Counted for the memory governor until the check settles, not until a
+      // bounded request stops waiting for it.
+      const check = trackBackgroundWork(() => this.containerCheck(options));
       return options.waitMs === undefined
          ? check
          : boundedWait(

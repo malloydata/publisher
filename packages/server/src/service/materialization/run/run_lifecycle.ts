@@ -350,6 +350,19 @@ export class RunLifecycle {
       );
    }
 
+   /**
+    * Runs this process is running now, each from the moment it is handed to
+    * {@link runInBackground} until it settles: what the memory governor's
+    * stuck rule reads, so an extract-only run and a run still claiming its
+    * tables count too.
+    */
+   get runsInFlight(): number {
+      // A create counts from its registration, before its first await, too.
+      // One handed off and not yet `done` is counted twice for a moment,
+      // which the governor's "anything in flight" test does not mind.
+      return this.runningAbortControllers.size + this.creating.size;
+   }
+
    runInBackground(
       id: string,
       run: (signal: AbortSignal) => Promise<void>,

@@ -12,8 +12,10 @@ import {
    type TargetContainerConnection,
    targetContainerKey,
 } from "../domain/target_containers";
+import { backgroundWorkInFlight } from "../../background_work";
 import {
    readTargetContainer,
+   readTargetContainerOrUnread,
    readTargetContainers,
 } from "./target_container_read";
 
@@ -313,5 +315,27 @@ describe("DuckDB: duckdb_schemas()", () => {
       expect(await readTargetContainer(duckdb, "side.nope")).toEqual({
          notFound: true,
       });
+   });
+});
+
+describe("readTargetContainerOrUnread", () => {
+   it("answers unread at its timeout, and the read stays counted as work until it settles", async () => {
+      const before = backgroundWorkInFlight();
+      let fail!: (err: Error) => void;
+      const connection = () =>
+         new Promise<TargetContainerConnection>((_, reject) => (fail = reject));
+      const reading = await readTargetContainerOrUnread(
+         connection,
+         {
+            connectionName: "warehouse",
+            container: { kind: "schema", name: "analytics" },
+         } as unknown as Parameters<typeof readTargetContainerOrUnread>[1],
+         { timeoutMs: 1 },
+      );
+      expect(reading).toEqual({ unread: true });
+      expect(backgroundWorkInFlight()).toBe(before + 1);
+      fail(new Error("gone"));
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(backgroundWorkInFlight()).toBe(before);
    });
 });

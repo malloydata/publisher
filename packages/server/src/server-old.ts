@@ -177,11 +177,13 @@ export function registerLegacyRoutes(
    app.post(
       `${conn}/extractDescribe`,
       querySlots.middleware,
-      apiRoute((req) =>
-         connectionController.describeExtract(
-            req.params.projectName,
-            req.params.connectionName,
-            req.body,
+      querySlots.guard(
+         apiRoute((req) =>
+            connectionController.describeExtract(
+               req.params.projectName,
+               req.params.connectionName,
+               req.body,
+            ),
          ),
       ),
    );
@@ -298,12 +300,14 @@ export function registerLegacyRoutes(
       app.post(
          `${prefix}/sqlSource`,
          querySlots.middleware,
-         apiRoute((req) =>
-            connectionController.getConnectionSqlSource(
-               req.params.projectName,
-               req.params.connectionName,
-               req.body.sqlStatement as string,
-               packageName(req),
+         querySlots.guard(
+            apiRoute((req) =>
+               connectionController.getConnectionSqlSource(
+                  req.params.projectName,
+                  req.params.connectionName,
+                  req.body.sqlStatement as string,
+                  packageName(req),
+               ),
             ),
          ),
       );
@@ -311,46 +315,52 @@ export function registerLegacyRoutes(
       app.get(
          `${prefix}/queryData`,
          querySlots.middleware,
-         apiRoute((req) =>
-            connectionController.getConnectionQueryData(
-               req.params.projectName,
-               req.params.connectionName,
-               req.query.sqlStatement as string,
-               req.query.options as string,
-               packageName(req),
-               undefined,
-               undefined,
-               accessIdentityOf(req.headers),
+         querySlots.guard(
+            apiRoute((req) =>
+               connectionController.getConnectionQueryData(
+                  req.params.projectName,
+                  req.params.connectionName,
+                  req.query.sqlStatement as string,
+                  req.query.options as string,
+                  packageName(req),
+                  undefined,
+                  undefined,
+                  accessIdentityOf(req.headers),
+               ),
             ),
          ),
       );
       app.post(
          `${prefix}/sqlQuery`,
          querySlots.middleware,
-         apiRoute((req) =>
-            connectionController.getConnectionQueryData(
-               req.params.projectName,
-               req.params.connectionName,
-               req.body.sqlStatement as string,
-               (req.body?.options || req.query.options) as string,
-               packageName(req),
-               undefined,
-               undefined,
-               accessIdentityOf(req.headers),
+         querySlots.guard(
+            apiRoute((req) =>
+               connectionController.getConnectionQueryData(
+                  req.params.projectName,
+                  req.params.connectionName,
+                  req.body.sqlStatement as string,
+                  (req.body?.options || req.query.options) as string,
+                  packageName(req),
+                  undefined,
+                  undefined,
+                  accessIdentityOf(req.headers),
+               ),
             ),
          ),
       );
       app.post(
          `${prefix}/sqlTemporaryTable`,
          querySlots.middleware,
-         apiRoute((req) =>
-            connectionController.getConnectionTemporaryTable(
-               req.params.projectName,
-               req.params.connectionName,
-               req.body.sqlStatement as string,
-               packageName(req),
-               undefined,
-               accessIdentityOf(req.headers),
+         querySlots.guard(
+            apiRoute((req) =>
+               connectionController.getConnectionTemporaryTable(
+                  req.params.projectName,
+                  req.params.connectionName,
+                  req.body.sqlStatement as string,
+                  packageName(req),
+                  undefined,
+                  accessIdentityOf(req.headers),
+               ),
             ),
          ),
       );
@@ -446,21 +456,24 @@ export function registerLegacyRoutes(
    app.post(
       `${LEGACY_API_PREFIX}/projects/:projectName/packages/:packageName/models/*?/query`,
       querySlots.middleware,
-      apiRoute(async (req) => {
-         return queryController.getQuery({
-            environmentName: req.params.projectName,
-            packageName: req.params.packageName,
-            modelPath: wildcardParam(req),
-            sourceName: req.body.sourceName,
-            queryName: req.body.queryName,
-            query: req.body.query,
-            compactJson: req.body.compactJson === true,
-            filterParams: req.body.filterParams ?? req.body.sourceFilters,
-            bypassFilters: req.body.bypassFilters === true ? true : undefined,
-            versionId: queryVersionRefOf(req),
-            identity: accessIdentityOf(req.headers),
-         });
-      }),
+      querySlots.guard(
+         apiRoute(async (req) => {
+            return queryController.getQuery({
+               environmentName: req.params.projectName,
+               packageName: req.params.packageName,
+               modelPath: wildcardParam(req),
+               sourceName: req.body.sourceName,
+               queryName: req.body.queryName,
+               query: req.body.query,
+               compactJson: req.body.compactJson === true,
+               filterParams: req.body.filterParams ?? req.body.sourceFilters,
+               bypassFilters:
+                  req.body.bypassFilters === true ? true : undefined,
+               versionId: queryVersionRefOf(req),
+               identity: accessIdentityOf(req.headers),
+            });
+         }),
+      ),
       recordGateRefusal((req, error) =>
          queryController.recordRefusal(
             req.params.projectName,
@@ -477,15 +490,17 @@ export function registerLegacyRoutes(
       `${LEGACY_API_PREFIX}/projects/:projectName/packages/:packageName/models/:modelName/compile`,
       // Gated like the modern compile route.
       querySlots.middleware,
-      apiRoute(async (req) => {
-         return compileController.compile(
-            req.params.projectName,
-            req.params.packageName,
-            req.params.modelName,
-            req.body.source,
-            req.body.includeSql === true,
-         );
-      }),
+      querySlots.guard(
+         apiRoute(async (req) => {
+            return compileController.compile(
+               req.params.projectName,
+               req.params.packageName,
+               req.params.modelName,
+               req.body.source,
+               req.body.includeSql === true,
+            );
+         }),
+      ),
    );
 
    // ── databases ───────────────────────────────────────────────────────────

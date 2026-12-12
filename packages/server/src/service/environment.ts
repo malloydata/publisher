@@ -149,6 +149,7 @@ import {
    PackageLoadTracker,
    type StaleCompileError,
 } from "./package_lifecycle";
+import { trackBackgroundWork } from "./background_work";
 import type { PackageMemoryGovernor } from "./package_memory_governor";
 import {
    compileSource,
@@ -1356,13 +1357,16 @@ export class Environment {
          const retryFailed = this.planRefreshRetrying.delete(next);
          this.planRefreshesRunning++;
          const connections = this.lastChangedConnections;
-         next
-            .refreshBuildPlan({
+         // Counted for the memory governor: a re-derivation compiles in the
+         // load pool outside any package load.
+         trackBackgroundWork(() =>
+            next.refreshBuildPlan({
                retryFailed,
                // A version's files never change; only the unversioned package
                // a reload replaces can serve an older model than its files.
                isStale: () => this.servesOlderModel(next),
-            })
+            }),
+         )
             .then((derived) => {
                if (derived) {
                   const backoff = this.planRefreshBackoff.get(next);
@@ -2405,6 +2409,11 @@ export class Environment {
     */
    public setMemoryGovernor(governor: PackageMemoryGovernor | null): void {
       this.memoryGovernor = governor;
+   }
+
+   /** How many of this environment's packages are loading now. */
+   public packageLoadsInFlight(): number {
+      return this.loadsInFlight.size;
    }
 
    /**
@@ -4809,10 +4818,10 @@ export class Environment {
       }
       Environment.dryRunsInFlight++;
       try {
-         return await this.dryRunInstallAdmitted(
-            packageName,
-            downloader,
-            options,
+         // Counted for the memory governor: a dry run's load holds no query
+         // slot and no package-load entry.
+         return await trackBackgroundWork(() =>
+            this.dryRunInstallAdmitted(packageName, downloader, options),
          );
       } finally {
          Environment.dryRunsInFlight--;
@@ -5553,7 +5562,16 @@ export class Environment {
     * nothing, unless `recompile` is `always`: a PATCH, whose reload also
     * re-reads the publisher.json it just wrote.
     */
-   private async bindManifest(
+   private bindManifest(
+      ...args: Parameters<Environment["bindManifestUncounted"]>
+   ): Promise<void> {
+      // Counted for the memory governor: a bind can recompile the models, and
+      // its retry runs outside any package load.
+      return trackBackgroundWork(() => this.bindManifestUncounted(...args));
+   }
+
+   /** {@link bindManifest}'s body. */
+   private async bindManifestUncounted(
       pkg: Package,
       manifestLocation: string,
       recompile: "always" | "if-changed" = "if-changed",
