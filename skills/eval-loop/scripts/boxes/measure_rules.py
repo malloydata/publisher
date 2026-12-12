@@ -57,6 +57,17 @@ def cost_cap(questions: int, answer_usd: float) -> float:
     return round(max(CAP_FLOOR_USD, questions * answer_usd * CAP_MARGIN), 2)
 
 
+# A search item with no search targets sends nothing. It is stored with this
+# in its error column and read as skipped, not failed: a measurement is
+# finished without it, and Score leaves it undecided.
+NO_SEARCH_TARGETS = "no search targets"
+
+
+def skipped(item: dict) -> bool:
+    """An item Measure had nothing to send for (NO_SEARCH_TARGETS)."""
+    return item.get("error") == NO_SEARCH_TARGETS
+
+
 def calls_cap(calls: int) -> float:
     """The default cost cap for paid work that is not an answer run: a judge
     check's judgements, a diagnosis's agents. Each call is priced as one answer

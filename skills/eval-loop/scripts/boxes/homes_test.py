@@ -23,6 +23,7 @@ HOMES = {
     "pin_rules": ["CONFIRMATIONS", "STALL_WINDOW_S", "PROBE_PAUSE_S", "index_reading", "stale_refusal",
                   "unscorable_reason", "PIN_KEYS", "served_pins", "write_pins"],
     "measure_rules": ["MAX_TURNS", "ANSWER_TIMEOUT_S", "ABORT_AFTER_IN_A_ROW", "CAP_FLOOR_USD", "cost_cap", "calls_cap",
+                      "NO_SEARCH_TARGETS",
                       "SEARCH_TIMEOUT_S", "QUERY_TIMEOUT_S", "ROWS_KEPT", "repeats", "weighted_percentile",
                       "typical_ms", "VOID_KINDS", "TURN_CAP_ERROR", "void_kind", "void_kind_of_score",
                       "voided_in_run", "VOID_SHARE_LIMIT", "too_void", "run_status"],

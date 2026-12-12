@@ -107,6 +107,9 @@ def target_outcome(t: dict[str, Any]) -> dict[str, Any]:
 def verdict(item: dict[str, Any], key: dict[str, Any] | None,
             credits: list[str] | tuple[str, ...] = CREDITS) -> dict[str, Any]:
     qid = item["qid"]
+    from boxes import measure_rules
+    if measure_rules.skipped(item):
+        return undecided(qid, "the question has no search targets")
     if item.get("error"):
         return undecided(qid, "the request failed", item["error"])
     if key is None:

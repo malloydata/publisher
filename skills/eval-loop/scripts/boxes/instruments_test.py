@@ -54,5 +54,29 @@ class Registry(unittest.TestCase):
             self.assertTrue(said.endswith(": exact recall 0.500 -> 0.500; gained 0, lost 0\n"), said)
 
 
+    def test_a_search_measure_of_a_set_with_no_search_targets_says_so_once(self):
+        import json
+        with tempfile.TemporaryDirectory() as t:
+            root = pathlib.Path(t)
+            set_dir = fixtures.write_set(root)
+            (set_dir / "cases.jsonl").write_text("".join(
+                json.dumps({k: v for k, v in c.items() if k != "searchTargets"}) + "\n" for c in fixtures.CASES))
+            rec = root / "record"
+            st = Store(rec, "p")
+            w = pin.workload(set_dir)
+            st.write_workload(w)
+            st.write_subject(fixtures.SUBJECT)
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                code = box_cli.main(["measure", "--record", str(rec), "--instrument", "search", "--workload", w.id,
+                                     "--subject", fixtures.SUBJECT.id])
+            self.assertEqual(code, 1)
+            self.assertEqual(out.getvalue(), (
+                f"Refused: no question of workload {w.id} carries search targets, so the search check has "
+                f"nothing to send (4 skipped, none an error).\nFix: add them from an answer run's get_context "
+                f"calls: python3 skills/eval-import/scripts/targets_from_run.py --run <run-dir> --set <set-dir> "
+                f"--write, then pin again.\n"))
+
+
 if __name__ == "__main__":
     unittest.main()

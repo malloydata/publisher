@@ -30,6 +30,17 @@ class NoKeys(unittest.TestCase):
             self.assertEqual([i["error"] for i in m.items], [None, None, None, "OSError: connection refused"])
             self.assertFalse(m.finished)
 
+    def test_an_item_with_no_search_targets_is_skipped_not_an_error(self):
+        # Live: a set whose questions carry no search targets was recorded as "88 errors (not finished)".
+        from boxes import measure_rules, score_search
+        item = {"qid": "q1", "question": "how many?"}
+        m = measure_search.measure([item], fixtures.SUBJECT, "wl-1", fixtures.send)
+        self.assertEqual(([i["error"] for i in m.items], m.finished), ([measure_rules.NO_SEARCH_TARGETS], True))
+        self.assertEqual(measure_rules.NO_SEARCH_TARGETS, "no search targets")
+        v = score_search.verdict(m.items[0], {"qid": "q1", "targets": []})
+        self.assertEqual((v["status"], v["why"], v["error"]), ("undecided", "the question has no search targets", None))
+        self.assertEqual(measure_search.said(m.items), "0 measured, 1 skipped (no search targets), 0 errors")
+
     def test_an_item_carrying_a_key_is_refused(self):
         item = {**fixtures.CASES[0]}
         with self.assertRaises(ValueError) as e:

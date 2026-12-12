@@ -177,6 +177,11 @@ def cmd_measure(a: argparse.Namespace) -> int:
 
     old = st.measurement(a.finish) if a.finish else None
     todo = finish_box.unfinished(old, w) if old else w.items
+    if a.instrument == score_search.INSTRUMENT and todo and not any(it.get("searchTargets") for it in todo):
+        raise SystemExit(f"Refused: no question of workload {w.id} carries search targets, so the search check "
+                         f"has nothing to send ({len(todo)} skipped, none an error).\nFix: add them from an answer "
+                         f"run's get_context calls: python3 skills/eval-import/scripts/targets_from_run.py --run "
+                         f"<run-dir> --set <set-dir> --write, then pin again.")
     if old is not None and old.finished:
         raise SystemExit(f"Refused: measurement {old.id} finished every item; there is nothing to finish.")
     # An instrument that reads a finished run asks no server: the run says what it answered from.
@@ -191,9 +196,12 @@ def cmd_measure(a: argparse.Namespace) -> int:
         except finish_box.FinishRefused as e:
             raise SystemExit(str(e)) from None
     st.write_measurement(m, s, w)
+    from boxes import measure_search
     errors = sum(1 for i in m.items if i["error"])
     what = f"answer run {a.run.name}" if a.run else a.instrument
-    print(f"measured {m.id}: {what} on subject {s.id}, {len(m.items)} items, {errors} errors"
+    counted = (measure_search.said(m.items) if a.instrument == score_search.INSTRUMENT
+               else f"{len(m.items)} items, {errors} errors")
+    print(f"measured {m.id}: {what} on subject {s.id}, {counted}"
           + ("" if m.finished else " (not finished)")
           + (f"; finishes {old.id}, {len(todo)} item(s) measured again" if old else ""))
     return 0

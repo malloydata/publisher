@@ -15,7 +15,7 @@ import time
 import urllib.error
 from typing import Any, Callable
 
-from boxes import values
+from boxes import measure_rules, values
 
 import ledger  # noqa: E402
 from mcp_payload import (doc_tokens, entity_hits, entity_ids,  # noqa: E402
@@ -133,7 +133,7 @@ def measure(items: list[dict[str, Any]], subject: values.Subject, workload_id: s
     for n, it in enumerate(items, 1):
         if not it.get("searchTargets"):
             out.append({"qid": it["qid"], "request": None, "event": None, "latency_s": None,
-                        "error": "the item has no search targets"})
+                        "error": measure_rules.NO_SEARCH_TARGETS})
             continue
         args = request_for(it, scope)
         payload, error, latency = ask(args, send)
@@ -144,4 +144,12 @@ def measure(items: list[dict[str, Any]], subject: values.Subject, workload_id: s
     return values.Measurement(
         instrument=INSTRUMENT, workload_id=workload_id, subject_id=subject.id,
         search_mode=subject.search_mode, started_at=started, ended_at=ledger.now(),
-        finished=all(i["error"] is None for i in out), items=out, settings={"scope": scope, **(settings or {})})
+        finished=all(i["error"] is None or measure_rules.skipped(i) for i in out), items=out,
+        settings={"scope": scope, **(settings or {})})
+
+
+def said(items: list[dict[str, Any]]) -> str:
+    """"80 measured, 8 skipped (no search targets), 0 errors": a skipped item is not an error."""
+    skip = sum(1 for i in items if measure_rules.skipped(i))
+    err = sum(1 for i in items if i.get("error") and not measure_rules.skipped(i))
+    return f"{len(items) - skip - err} measured, {skip} skipped ({measure_rules.NO_SEARCH_TARGETS}), {err} errors"

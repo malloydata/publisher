@@ -16,7 +16,7 @@ from __future__ import annotations
 import dataclasses
 from typing import Any
 
-from boxes import values
+from boxes import measure_rules, values
 
 
 class FinishRefused(ValueError):
@@ -25,7 +25,7 @@ class FinishRefused(ValueError):
 
 def unfinished(m: values.Measurement, w: values.Workload) -> list[dict[str, Any]]:
     """The workload items with no result in `m`: an error, or not measured."""
-    done = {i["qid"] for i in m.items if i.get("error") is None}
+    done = {i["qid"] for i in m.items if i.get("error") is None or measure_rules.skipped(i)}
     return [it for it in w.items if it["qid"] not in done]
 
 
@@ -52,4 +52,4 @@ def finish(old: values.Measurement, part: values.Measurement, w: values.Workload
         elif kept is not None:
             items.append(kept)
     return dataclasses.replace(old, items=items, ended_at=part.ended_at, finishes=old.id,
-                               finished=all(i.get("error") is None for i in items))
+                               finished=all(i.get("error") is None or measure_rules.skipped(i) for i in items))
