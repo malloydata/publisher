@@ -62,8 +62,9 @@ export interface VersionHost<P> {
       version: Pick<
          Version,
          "versionId" | "manifestPath" | "sourceLocation" | "hostOwned"
-      >,
-      options?: { refreshSchemas?: boolean },
+      > &
+         Partial<Pick<Version, "contentHash">>,
+      options?: { refreshSchemas?: boolean; contractLocation?: string },
    ): Promise<P>;
    /** Release a loaded version's connections; it is no longer served. */
    releaseVersion(packageName: string, versionId: string, loaded: P): void;
@@ -156,6 +157,22 @@ export interface VersionHost<P> {
     * does. Runs in the background; must not throw.
     */
    onVersionDeleted?(packageName: string, versionId: string): void;
+   /** Forget the contract a publish refused after its load recorded. */
+   discardVersionContract?(
+      packageName: string,
+      versionId: string,
+   ): Promise<void>;
+   /**
+    * Record where a host keeps a version's contract, named on a placement of
+    * a version already published or on a manifest bind; read first, so a
+    * location holding no contract is refused and records nothing. Returns
+    * what restores the version's previous location.
+    */
+   recordContractLocation?(
+      packageName: string,
+      version: Version,
+      location: string,
+   ): Promise<() => Promise<void>>;
    /**
     * A publish is about to create a version's row: reclaim now what a
     * deleted version of the same id still owes (its own `scope: version`
@@ -189,6 +206,11 @@ export interface VersionHost<P> {
 export interface PublishOptions<P> {
    /** The location the version is fetched from, recorded as given. */
    sourceLocation: string;
+   /**
+    * Where the version's host keeps its input contract (docs/inputs.md,
+    * §2): the load reads it from there in place of capturing its own.
+    */
+   contractLocation?: string;
    /** A build manifest to bind the version to; null or absent serves live. */
    manifestLocation?: string | null;
    /** The create request's description: the PACKAGE's, when sent. */
@@ -729,8 +751,18 @@ export class VersionService<P = unknown> {
                   manifestPath: options.manifestLocation || null,
                   sourceLocation: options.sourceLocation,
                   hostOwned: false,
+                  contentHash: staged.contentHash,
                },
-               options.refreshSchemas ? { refreshSchemas: true } : undefined,
+               options.refreshSchemas || options.contractLocation
+                  ? {
+                       ...(options.refreshSchemas
+                          ? { refreshSchemas: true }
+                          : {}),
+                       ...(options.contractLocation
+                          ? { contractLocation: options.contractLocation }
+                          : {}),
+                    }
+                  : undefined,
             );
             const refusal = options.validate?.(loaded);
             if (refusal) throw new BadRequestError(refusal);
@@ -776,6 +808,8 @@ export class VersionService<P = unknown> {
             if (loaded !== undefined) {
                host.releaseVersion(packageName, versionId, loaded);
             }
+            // What its load recorded of its contract goes with it.
+            await host.discardVersionContract?.(packageName, versionId);
             await store.remove(packageName, dirName);
             if (held) {
                await store
@@ -821,7 +855,6 @@ export class VersionService<P = unknown> {
       options: PublishOptions<P>,
    ): Promise<PublishResult<P>> {
       const { packageName, versionId } = existing;
-      const store = this.requireStore();
       const host = this.requireHost();
       if (existing.contentHash !== staged.contentHash) {
          throw new PackageVersionError(
@@ -835,6 +868,46 @@ export class VersionService<P = unknown> {
             `Version ${versionId} of package ${packageName} is archived. Unarchive it instead of publishing it again.`,
          );
       }
+      // A placement of a version already published may name where its host
+      // keeps its contract, read at its next load (docs/inputs.md, §2):
+      // checked and recorded before anything else, so a location that is
+      // refused changes nothing, and put back when the placement fails.
+      const restoreContractLocation = options.contractLocation
+         ? await host.recordContractLocation?.(
+              packageName,
+              existing,
+              options.contractLocation,
+           )
+         : undefined;
+      try {
+         return await this.placeExistingLocked(
+            packageName,
+            versionId,
+            staged,
+            existing,
+            options,
+         );
+      } catch (error) {
+         await restoreContractLocation?.().catch((restoreError) =>
+            logger.error(
+               "Could not restore a version's contract location after its placement failed",
+               { packageName, versionId, error: restoreError },
+            ),
+         );
+         throw error;
+      }
+   }
+
+   /** The rest of a placement of a version already published, after its contract location. */
+   private async placeExistingLocked(
+      packageName: string,
+      versionId: string,
+      staged: StagedVersion,
+      existing: Version,
+      options: PublishOptions<P>,
+   ): Promise<PublishResult<P>> {
+      const host = this.requireHost();
+      const store = this.requireStore();
       await this.withFilesLock(packageName, existing.dirName, async () => {
          if (!(await store.isPlaced(packageName, existing.dirName))) {
             await store.place(staged);
@@ -1383,6 +1456,8 @@ export class VersionService<P = unknown> {
       packageName: string,
       rawVersion: unknown,
       manifestLocation: string | null,
+      /** Where the version's host keeps its input contract (docs/inputs.md, §2). */
+      contractLocation?: string,
    ): Promise<P> {
       refuseUnderSimulation("binding a version's manifest");
       const versionId = requiredVersionId(rawVersion);
@@ -1395,7 +1470,12 @@ export class VersionService<P = unknown> {
       // so the refusing bind would read it again.
       return this.withVersionWrite(packageName, versionId, () =>
          this.sharingManifestFetches(() =>
-            this.setManifestLocked(packageName, versionId, manifestLocation),
+            this.setManifestLocked(
+               packageName,
+               versionId,
+               manifestLocation,
+               contractLocation,
+            ),
          ),
       );
    }
@@ -1405,21 +1485,34 @@ export class VersionService<P = unknown> {
       packageName: string,
       versionId: string,
       manifestLocation: string | null,
+      contractLocation: string | undefined,
    ): Promise<P> {
       const host = this.requireHost();
       const current = await this.getVersion(packageName, versionId);
       if (current.archived) {
          throw versionArchived(packageName, versionId);
       }
-      await this.registry.setVersionManifestPath(
-         this.environmentId,
-         packageName,
-         versionId,
-         manifestLocation,
-      );
+      // Read and recorded before anything is bound: a location holding no
+      // contract is refused and binds nothing, and the bind's load (a
+      // version not loaded yet) reads the new location, not the old. A bind
+      // that then fails puts the previous location back with the manifest.
+      const restoreContractLocation =
+         contractLocation && host.recordContractLocation
+            ? await host.recordContractLocation(
+                 packageName,
+                 current,
+                 contractLocation,
+              )
+            : undefined;
       const resident = this.cache.peek(packageName, versionId);
       let loaded = resident;
       try {
+         await this.registry.setVersionManifestPath(
+            this.environmentId,
+            packageName,
+            versionId,
+            manifestLocation,
+         );
          // Not loaded: load it (through memory admission, like any load).
          // A load already running read the row before this write and binds
          // the previous manifest, so it is brought up to the row after.
@@ -1451,6 +1544,12 @@ export class VersionService<P = unknown> {
                   { packageName, versionId, error: restoreError },
                ),
             );
+         await restoreContractLocation?.().catch((restoreError) =>
+            logger.error(
+               "Could not restore a version's contract location after its bind failed",
+               { packageName, versionId, error: restoreError },
+            ),
+         );
          // A copy this request loaded bound the row's new manifest as it
          // loaded. It is cached, and other requests may hold it already (one
          // that joined the load, or read it since), so it is not evicted
