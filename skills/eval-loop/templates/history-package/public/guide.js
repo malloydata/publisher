@@ -215,7 +215,7 @@ export function latencySteps(q) {
   ]
 }
 
-// ---- The engine: the ring, the bubble, the keys ----
+// ---- The engine: the ring, the bubble, the goldens ----
 const KEY = 'history-app-guide'
 const WAIT_MS = 10000
 /** The guide named in the address, or null. */
@@ -458,7 +458,7 @@ export function createGuide(env, plans) {
     if (!plan) return
     const s = plan.steps[at]
     if (!onPage(s)) {
-      // The ringed thing opened its page another way (a key, a click beside a chart point): go on with the guide.
+      // The ringed thing opened its page another way (a key press, a click beside a chart point): go on with the guide.
       const n = plan.steps[at + 1]
       if (s.click && n && onPage(n)) return go(at + 1, 1)
       if (shown || !bubble.classList.contains('guide--docked')) { looking += 1; dock() }

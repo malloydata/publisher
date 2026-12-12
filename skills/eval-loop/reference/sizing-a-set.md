@@ -35,7 +35,7 @@ loop could learn from. With one group:
 - The loop sees every failure.
 - The keep rule keeps an edit when its net gain over all questions is above
   0, with its usual judgement checks: tries, churn, a lost question that
-  always passed, a doubted key. The holdout checks are skipped, and say so:
+  always passed, a doubted golden. The holdout checks are skipped, and say so:
   "No holdout: this set has one group".
 
 Without a holdout, three things guard against an edit that only fits these
@@ -97,7 +97,7 @@ can show about 96.6% (88 of 88) at 95% confidence, and its holdout about 88.7%
 ## "The set is too small" is never the end of the story
 
 When a set is too small for the claim someone wants, the answer is to grow it,
-below. It is cheap here: every key comes from a deterministic query, so a new
+below. It is cheap here: every golden comes from a deterministic query, so a new
 question costs a template, a few slot values and two derivations, not a
 person's afternoon.
 
@@ -133,8 +133,8 @@ Use the same pattern names across the set, and keep them short and literal.
 3. **Write 2 to 4 templates per pattern,** each a question shape with slots,
    and a few instances of each with different slot values. A template and its
    instances are one family.
-4. **Derive each key with two independent queries** over the truth package
-   (`skill:eval-import`, "Deriving a key yourself"). Keep a key only where
+4. **Derive each golden with two independent queries** over the truth package
+   (`skill:eval-import`, "Deriving a golden yourself"). Keep a golden only where
    both agree. `verify_goldens.py --promote` enforces this.
 5. **Add real questions from the logs** (`R begin --task sample-logs`). A
    logged question has no template, so the audit does not ask it for
@@ -160,7 +160,7 @@ proportions.
 
 **A question moves one way only:** from holdout or test to working, as a new
 revision of the set. Never back, and never between holdout and test: once the
-loop has read a key, it cannot be held out again. So a set that has outgrown
+loop has read a golden, it cannot be held out again. So a set that has outgrown
 one group gets its holdout from new questions, not by moving working ones.
 
 - The improve loop reads **working** failures only.
@@ -168,7 +168,7 @@ one group gets its holdout from new questions, not by moving working ones.
   so it slowly leaks into the edits.
 - The **test** group is measured and reported on every run, and never
   decides anything: no keep rule reads it, and the loop never reads its
-  keys or failures. It is the number for people. When anyone reads a test
+  goldens or failures. It is the number for people. When anyone reads a test
   failure while editing the model, move that family to working and write a
   replacement.
 
@@ -179,8 +179,8 @@ one group gets its holdout from new questions, not by moving working ones.
 `R begin` runs it before every new quality run (`measure-quality`,
 `improve-quality`, `sample-logs`), and `eval.py check` prints it. It reads
 each case's split, state, patterns, family, question, key query and needs, from the
-working copy (a sealed key is not there). It prints ids and pattern names,
-never a key. The checks:
+working copy (a sealed golden is not there). It prints ids and pattern names,
+never a golden. The checks:
 
 | Check | Passes when | The fix it names |
 |---|---|---|
@@ -189,16 +189,16 @@ never a key. The checks:
 | coverage | one group: every pattern has at least 2 questions. More groups: every pattern a holdout or test question has also has at least 2 working questions | "add questions on pattern X" |
 | pairs | with more than one group: every two patterns that appear together in a holdout or test question also appear together in a working question | "add a working question on A + B" |
 | families | no family has questions in two groups (a question from the logs is its own family) | move the family into working |
-| duplicates | no two questions share a key query, and no two ask one question (`collect_rules.near_duplicate`, the rule sample-logs merges wordings by; a changed number is a new question) | keep one, or list the other as a paraphrase |
+| duplicates | no two questions share a golden query, and no two ask one question (`collect_rules.near_duplicate`, the rule sample-logs merges wordings by; a changed number is a new question) | keep one, or list the other as a paraphrase |
 | parity | with more than one group, on the newest stored baseline, the first-try pass rate of working and of each held-out group do not differ (Fisher's exact test, p of 0.10 or more) | move held-out families into working, or grow the set, then measure a baseline again |
 | traffic | with real questions tagged by pattern: every pattern of 1% or more of traffic is in the set, and the mix is within 0.2 of traffic's (total variation distance) | add questions on the patterns traffic asks more than the set does |
-| needs | every question with a value key lists the fields its answer needs (`expectedEntities`); given the model's fields, each need names a field the model has | list the fields each key's query reads; name the field the model has now, or drop the need |
+| needs | every question with a value golden lists the fields its answer needs (`expectedEntities`); given the model's fields, each need names a field the model has | list the fields each golden's query reads; name the field the model has now, or drop the need |
 
 Parity needs a baseline, so it does not run on a new set; it runs from the
 first run after a baseline is stored. Traffic runs only with `--traffic`, a
 JSONL of real questions each with `patterns` and an optional `weight`.
 
-**Needs only notes.** A question with a value key and no needs has a search
+**Needs only notes.** A question with a value golden and no needs has a search
 nobody scores, and a need naming a field the model does not have reads as a
 retrieval miss on every run. The audit prints each as a note marked `~`,
 which never stops a run and does not change the exit code. The second half

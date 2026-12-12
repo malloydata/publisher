@@ -18,7 +18,7 @@ export const resultOf = (status) => (KEPT_STATUSES.includes(status) ? 'kept' : [
 export const droppedSlower = (c) => c?.status === 'dropped' && c.reason === 'slower'
 /** A latency change dropped because an answer changed or a query failed with its tables. */
 export const droppedAnswers = (c) => c?.status === 'dropped' && ['rows_changed', 'query_failed'].includes(c.reason)
-/** A change left undecided because an agent of its run read a held-out key: not measured. */
+/** A change left undecided because an agent of its run read a held-out golden: not measured. */
 export const voided = (c) => c?.status === 'undecided' && c.reason === 'golden_read'
 /** A result in words ("tried, not kept"), and a reason code in words. */
 export const resultWords = (result) => RULES?.outcomes?.[result] ?? result
@@ -34,7 +34,7 @@ export const GLOSSARY = [
   { term: 'Check', match: ['checks', 'try 1', 'try 2', 'tries'], plain: 'The same model measured twice, try 1 and try 2, so a lucky answer is not taken for a real change. A number from a check is the average of its two tries.' },
   { term: 'Verdict', plain: 'The judge’s call on one answer: right, wrong, a near match, or, when the judges disagreed or were not sure, left for a person to decide. The share right is right answers over right and wrong ones: a near match and one left for a person are neither, and are counted on their own.' },
   { term: 'Near match', match: ['near matches'], plain: 'The judge found the answer close to the right one, but not the same. It is neither right nor wrong: left out of the share right, and counted on its own.' },
-  { term: 'Right answer', match: ['key', 'keys', 'answer key', 'golden'], plain: 'The answer a question should get: a value worked out ahead of time by two different queries on the raw data, without the model. The judge compares each answer’s result with it.' },
+  { term: 'Right answer', match: ['key', 'keys', 'golden', 'golden'], plain: 'The answer a question should get: a value worked out ahead of time by two different queries on the raw data, without the model. The judge compares each answer’s result with it.' },
   { term: 'Split', match: ['working questions', 'test split'], plain: 'Each question’s one use, chosen once: a working question (the loop reads it to choose a change) or a holdout question.' },
   { term: 'Holdout', match: ['held-out', 'holdout questions'], plain: 'Questions the loop never looks at while choosing a change. They check that a change helps beyond the questions it studied.' },
   { term: 'Search found', match: ['search missed', 'not checkable'], plain: 'How much of what a question needs (the fields, sources and views its right answer uses) the search tool returned to the agent.' },
@@ -68,7 +68,7 @@ export const GLOSSARY = [
 export const TERMS = [
   { re: /\b(holdout|held-out)\b/i, term: 'Holdout' },
   { re: /\bkeep rule\b/i, term: 'Keep rule' },
-  { re: /\b(answer keys?|golden|keys?)\b/i, term: 'Right answer' },
+  { re: /\b(goldens?|golden|keys?)\b/i, term: 'Right answer' },
   { re: /\bcandidates?\b/i, term: 'Change' },
   { re: /\bnear match(es)?\b/i, term: 'Near match' },
   { re: /\bAfter(?=:|\)| replay| check)/, term: 'After' },
@@ -212,7 +212,7 @@ export function passedOver(v) {
   }).join(' ')
 }
 /** What one call of a replay was for (history.malloy's timing_calls `role`). */
-/** Why search did not deliver a need the key names (search_rows.py). */
+/** Why search did not deliver a need the golden names (search_rows.py). */
 export const MISS_REASON = {
   never_asked: 'Never asked: no search of its kind was sent, so it could not come back. The agent’s search wording (phrase detection) is the place to look.',
   undecided: 'Asked, not returned: a search of its kind was sent and it did not come back. Either the model’s docs do not say what the question asks, or the search wording was off.',
@@ -226,7 +226,7 @@ export function targetLine(t) {
   const n = Number(t.entities_returned)
   if (!n) return `${what} · nothing came back`
   const need = Number(t.required_returned) || 0
-  return `${what} · ${plural(n, 'result', 'results')} back${need ? `, ${need} the key needs` : ''}`
+  return `${what} · ${plural(n, 'result', 'results')} back${need ? `, ${need} the golden needs` : ''}`
 }
 export const CALL_ROLE = { warmup: 'Warm-up, not timed', timed: 'Timed', other: 'Sent again: a cache-buster, or an --as-of form that did not run' }
 /** A count of tokens as "950", "45k" or "1.2M"; null for none. */
@@ -360,7 +360,7 @@ export function changeLine(rows, name = (q) => q) {
 /**
  * The quality headline from each question's stability over every run of the model people use now (the
  * question_stability source's totals): "15 questions: 11 always pass, 2 always fail, 2 unstable". 100% is every
- * question always passing. Held questions (no scored try, or a doubted key) are said last, when there are any.
+ * question always passing. Held questions (no scored try, or a doubted golden) are said last, when there are any.
  */
 export function stabilityLine(t) {
   if (!t || !t.question_count) return ''
@@ -441,7 +441,7 @@ export function parse(text) {
 }
 /** Why a question is not scored, and what a person does about it: { why, todo }; null when it is scored. */
 /**
- * Whether a question's answers are scored: its key is verified, or an agent repaired it. A repaired key is scored
+ * Whether a question's answers are scored: its golden is verified, or an agent repaired it. A repaired golden is scored
  * from the next run on (reference/repair-agent.md); a person still reviews the repair.
  */
 /**
@@ -497,12 +497,12 @@ export function keptLatencyLine(c) {
 }
 /** A refused change in a table row: how many queries it broke, never their error, which its own page shows. */
 export const refusedShort = (n) => (n ? `Not kept: ${n === 1 ? 'one query' : `${n} queries`} broke once its tables existed. Open it for the error.` : null)
-/** Whether a run scores a question's key: Key's rule (golden_rules.SCORED), as rules.json says it. */
+/** Whether a run scores a question's key: Golden's rule (golden_rules.SCORED), as rules.json says it. */
 export const isScored = (q) => (RULES?.keys?.scored || []).includes(q?.effective_status)
-/** Why a key needs a review, in Key's words (golden_rules.NEEDS_REVIEW_BECAUSE), by the reason stored with it. */
+/** Why a golden needs a review, in Golden's words (golden_rules.NEEDS_REVIEW_BECAUSE), by the reason stored with it. */
 const reviewBecause = (because) => RULES?.keys?.needs_review_because?.[because] ?? null
 /**
- * The line for questions whose key an agent repaired and no person has reviewed yet. They are scored, and they count
+ * The line for questions whose golden an agent repaired and no person has reviewed yet. They are scored, and they count
  * in every number. A person approves the repair in the run's pull request; until then, `R check` also prints each
  * run's number without them. Null when there are none.
  */
@@ -514,15 +514,15 @@ export function repairedLine(n) {
 export function notScored(q, latest) {
   if (!q || isScored(q)) return null
   const disagreed = latest && latest.agree === false
-  if (q.effective_status === 'no_golden') return { why: 'it has no key', todo: 'A key has to be derived for it. No workflow does that yet for a question already in the set: ask for one, or retire the question with the review-set workflow so runs stop listing it.' }
-  if (q.effective_status === 'invalid') return { why: 'a person rejected its key in review', todo: 'Accept the key instead with the review-set workflow (R review --accept), ask for a new key to be derived, or retire the question (R review --retire).' }
+  if (q.effective_status === 'no_golden') return { why: 'it has no golden', todo: 'A golden has to be derived for it. No workflow does that yet for a question already in the set: ask for one, or retire the question with the review-set workflow so runs stop listing it.' }
+  if (q.effective_status === 'invalid') return { why: 'a person rejected its golden in review', todo: 'Accept the golden instead with the review-set workflow (R review --accept), ask for a new key to be derived, or retire the question (R review --retire).' }
   // Why it needs a review is what Key stored with it (needs_review_because), never worked out here.
   const g = (latest && parse(latest.golden_json)) || {}
   const because = latest?.needs_review_because
-  const why = reviewBecause(because) || 'a person has to decide its key'
+  const why = reviewBecause(because) || 'a person has to decide its golden'
   if (q.effective_status === 'needs_review' && because === 'held') return { why, todo: `Read why below${g.repair?.reason ? ` (“${g.repair.reason}”)` : ''}. Then decide it: reword or retire it with the review-set workflow, or let an agent decide (ask your agent to run the repair agent on this question with R repair --decide; it records that it chose).` }
-  if (q.effective_status === 'needs_review') return { why, todo: 'Read the key below. If it is right, accept it with the review-set workflow (R review --accept); if not, reject it (R review --reject). An accepted key is scored from the next run on.' }
-  return { why: disagreed ? 'the two ways of deriving its answer disagreed, so no key was trusted' : 'nobody has checked its key (it is provisional)', todo: 'A provisional key is scored only once a new revision of it is derived and verified. No workflow does that yet for a question already in the set: ask for it to be derived again, or retire the question with the review-set workflow (R review --retire) so runs stop listing it.' }
+  if (q.effective_status === 'needs_review') return { why, todo: 'Read the golden below. If it is right, accept it with the review-set workflow (R review --accept); if not, reject it (R review --reject). An accepted key is scored from the next run on.' }
+  return { why: disagreed ? 'the two ways of deriving its answer disagreed, so no golden was trusted' : 'nobody has checked its golden (it is provisional)', todo: 'A provisional golden is scored only once a new revision of it is derived and verified. No workflow does that yet for a question already in the set: ask for it to be derived again, or retire the question with the review-set workflow (R review --retire) so runs stop listing it.' }
 }
 
 // ---- Did search find what each answer needed (score_retrieval.SPLIT) ----
@@ -533,10 +533,10 @@ export function notScored(q, latest) {
 export const SEARCH_GROUPS = [
   { key: 'found_right', label: 'Right, and search found everything it needed', who: 'Nothing to fix.' },
   { key: 'found_wrong', label: 'Wrong, though search found everything it needed', who: 'The agent had the data and built or read the answer wrong.' },
-  { key: 'missed_right', label: 'Right, though search missed something', who: 'The agent found the data another way, or the key names more than the answer needs.' },
+  { key: 'missed_right', label: 'Right, though search missed something', who: 'The agent found the data another way, or the golden names more than the answer needs.' },
   { key: 'missed_wrong', label: 'Wrong, and search missed something', who: 'The model’s docs did not let search find what the question needs. The model owner can fix this.' },
 ]
-export const SEARCH_WORDS = { ...Object.fromEntries(SEARCH_GROUPS.map((g) => [g.key, g.label])), not_checkable: 'Not checked: the key names nothing in the model', not_scored: 'Not scored' }
+export const SEARCH_WORDS = { ...Object.fromEntries(SEARCH_GROUPS.map((g) => [g.key, g.label])), not_checkable: 'Not checked: the golden names nothing in the model', not_scored: 'Not scored' }
 /** "k of n entities found", for one answer or pooled over many. Null when nothing was needed. */
 export function entitiesFound(found, needed) {
   if (!needed) return null
@@ -869,7 +869,7 @@ export function keptQualityWords(edit, undone) {
 /** The Overview's "Kept" for latency: "Two summary tables. Every answer stayed the same." */
 export const keptLatencyWords = (edit) => (edit ? `${cap1(keptWhat(edit.diff))}. Every answer stayed the same.` : null)
 /**
- * What quality is measured on: "40 questions with answer keys (26 to improve on, 7 holdout, 7 test)". `c` is the
+ * What quality is measured on: "40 questions with goldens (26 to improve on, 7 holdout, 7 test)". `c` is the
  * app's count of the questions: { scorable, live, splits: [{ split, n, scorable }] }.
  */
 export function measuredOnQuality(c) {
@@ -877,7 +877,7 @@ export function measuredOnQuality(c) {
   const name = { dev: 'to improve on', holdout: 'holdout', test: 'test', none: 'with no split' }
   const parts = (c.splits || []).filter((x) => x.scorable).map((x) => `${x.scorable} ${name[x.split] || x.split}`)
   const without = c.live - c.scorable
-  return `${plural(c.scorable, 'question')} with answer keys${parts.length ? ` (${parts.join(', ')})` : ''}${without ? `; ${without} more ${without === 1 ? 'has' : 'have'} no usable key yet` : ''}`
+  return `${plural(c.scorable, 'question')} with goldens${parts.length ? ` (${parts.join(', ')})` : ''}${without ? `; ${without} more ${without === 1 ? 'has' : 'have'} no usable golden yet` : ''}`
 }
 /** What latency is measured on: "the 18 queries people ran, 104 times a day, on 3 sources" (a workload's runs are a day's). */
 export function measuredOnLatency({ queries = 0, runs = 0, sources = 0 } = {}) {
@@ -966,7 +966,7 @@ export function qualityRules(c) {
     c?.live && !n('holdout') && !n('test') ? `${NO_HOLDOUT_WORDS} What guards against an edit that only fits these questions: a person reviews each kept change in its pull request, a check refuses a doc that pastes an answer in, and a change is always measured on the whole set.` : null,
     'Every model is measured twice, so a lucky answer is not taken for a real change.',
     'Keep rule: a change is kept only when the working questions, taken together, pass more often with it, and more of them gain than lose. The questions it was aimed at count like any other: they do not decide by themselves.',
-    'A change is tried and not kept when a holdout question that passed every try before fails with it. It is left undecided when either of its two measurements was abandoned or never finished, or when a doubted answer key decides it.',
+    'A change is tried and not kept when a holdout question that passed every try before fails with it. It is left undecided when either of its two measurements was abandoned or never finished, or when a doubted golden decides it.',
     'Losing a question that passed every try before, losing one marked critical, losing at least as many questions as it gains overall (its net), or undoing an earlier kept change needs a written reason from the agent running the loop before the change is kept.',
     `A rate is never shown over fewer than ${MIN_HEADLINE} questions.`,
   ].filter(Boolean)
@@ -1395,7 +1395,7 @@ const outOf = (c) => `of ${c.out_of}${isTrue(c.screened_on_focus) ? ' focus ques
  */
 export function qualitySentence(c, what = null) {
   if (!c) return null
-  if (voided(c)) return 'Not counted: its run was voided, because an agent read a held-out answer key.'
+  if (voided(c)) return 'Not counted: its run was voided, because an agent read a held-out golden.'
   if (c.base_a == null || c.cand_a == null || !c.out_of) return 'Not measured yet.'
   const moved = `from ${triesRange(c.base_a, c.base_b)} to ${triesRange(c.cand_a, c.cand_b)} ${outOf(c)}`
   if (KEPT_STATUSES.includes(c.status)) return `${cap1(what || 'This candidate')} took answers right ${moved}.`
@@ -1733,7 +1733,7 @@ export function candidatesCard(tried, kept) {
 // ---- Over time: every measurement, in run order ----
 /**
  * The answer-key repairs, as marks on a quality chart: "2 keys repaired", at the first measurement after them. A
- * score can move because a key changed rather than the model, and the chart says so. `events` are set_events.by_day.
+ * score can move because a golden changed rather than the model, and the chart says so. `events` are set_events.by_day.
  */
 export function repairMarks(events) {
   const by = new Map()
@@ -1747,7 +1747,7 @@ export function repairMarks(events) {
 /**
  * Where each repair mark goes on a quality chart: the first point of the workflow run the repair was made in, else
  * the first point on or after its day. A mark on the chart's first point is dropped: every point was scored under
- * that key, so it explains no change.
+ * that golden, so it explains no change.
  */
 export function placeRepairs(points, marks) {
   const byRun = (m) => (m.workflow_run_id ? points.findIndex((p) => p.workflow_run_id === m.workflow_run_id) : -1)

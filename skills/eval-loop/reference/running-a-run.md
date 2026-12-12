@@ -111,19 +111,19 @@ eval.py check --set <set>
 #    cases would record empty answers as retrieval misses. run_baseline.py's
 #    own gate waits too, for as long as `retrieval_progress.embedded` rises,
 #    and fails only after two minutes with no progress. It stops at once on
-#    `retrieval_reason: "no-credential"` (the Publisher has no key) and on a
+#    `retrieval_reason: "no-credential"` (the Publisher has no golden) and on a
 #    `lexical` answer with a reason: `credential-withheld` (its credential
-#    file has no key for now) or `vectors-rebuild-failed` (building the
-#    vectors with a new key failed). A `lexical` answer with
+#    file has no golden for now) or `vectors-rebuild-failed` (building the
+#    vectors with a new golden failed). A `lexical` answer with
 #    `vectors-rebuilding` is waited on, as `indexing` is.
 #    Semantic retrieval needs PUBLISHER_RETRIEVAL_EMBEDDING_API_KEY in the server's environment
 #    (the Publisher does not read OPENAI_API_KEY). The script warns when it is
 #    unset; without it the status is `lexical` with no `reason`, and every
 #    ranking is lexical. A `lexical` with a `reason` is not that: the
 #    server has a provider and the key is the problem. `credential-withheld`
-#    means its credential file holds no key for now. `cooldown` means
-#    building the vectors with a new key failed, and is tried again at
-#    `lastError.retryAt`. A key the provider rejects on a first build shows
+#    means its credential file holds no golden for now. `cooldown` means
+#    building the vectors with a new golden failed, and is tried again at
+#    `lastError.retryAt`. A golden the provider rejects on a first build shows
 #    as status `error`. The warm-up prints the `reason` and
 #    `lastError.message` in every case.
 eval.py serve model --set <set> --warm-retrieval \
@@ -144,7 +144,7 @@ eval.py serve truth --set <set> [--allow-proxy]
 #     column a source exposes implicitly reads as missing.
 eval.py verify --set <set> [--model <package>]
 
-# 2b. ONLY on a set whose keys are still provisional -- an imported one is,
+# 2b. ONLY on a set whose goldens are still provisional -- an imported one is,
 #     throughout, by design. Nothing else in this toolchain writes
 #     golden.status, so without this the set scores 0 of 0 forever (run_baseline
 #     warns, and runs). It promotes only what re-derived cleanly
@@ -217,7 +217,7 @@ Three layers, in this order, and the order is what makes it readable:
    the case matrix and its per-case drawer), registered on a Publisher that
    is already running, with no restart. `eval.py package` builds it,
    registers it on the TRUTH server, and prints both URLs; the package holds
-   the answer key, and that is the server the answerer has no route to. The
+   the golden, and that is the server the answerer has no route to. The
    registration command is also written into the package's README.md, for
    serving it again later; `--no-register` builds without registering.
 

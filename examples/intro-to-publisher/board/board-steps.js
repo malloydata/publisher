@@ -3,7 +3,7 @@
 //
 // The tour bar's data: the steps of the intro to Publisher and the progress file the agent
 // writes. This file is the one home of the step list; the intro-to-publisher skill uses exactly
-// these ids. There is no answer key, and the tour bar expects no particular source, field or
+// these ids. There is no golden, and the tour bar expects no particular source, field or
 // given name.
 
 export const TOUR = {

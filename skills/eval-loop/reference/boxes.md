@@ -27,8 +27,8 @@ and the rest of the verdict as JSON.
 | Box | In | Out | Module |
 | --- | --- | --- | --- |
 | Pin | the set folder, the served model | a Workload and a Subject (and the model's fields) | `pin.py` |
-| Measure | the Workload's items (no keys), a Subject | a Measurement | `measure_<instrument>.py` |
-| Score | a Measurement and the Keys | a Scorecard | `score_<instrument>.py` |
+| Measure | the Workload's items (no goldens), a Subject | a Measurement | `measure_<instrument>.py` |
+| Score | a Measurement and the Goldens | a Scorecard | `score_<instrument>.py` |
 | Diagnose | a Scorecard (its Measurement, its Subject's fields) | Findings | `diagnose_<instrument>.py` |
 | Propose | Findings, the model | a Candidate | not built |
 | Compare | two Scorecards | a Comparison | `compare.py` |
@@ -42,15 +42,15 @@ back by id.
 
 `values.py` is the one definition of each.
 
-- **Workload**: what is measured. The set's items with every key field left
+- **Workload**: what is measured. The set's items with every golden field left
   out. Each item has two hashes: `item_sha`, over what Measure reads (the
   item as it is), and `golden_sha`, over everything else on the case, which only
   Score reads. `items_version` hashes every item_sha and `goldens_version` every
-  golden_sha. Its id is made from the items alone, so a key repair keeps the
+  golden_sha. Its id is made from the items alone, so a golden repair keeps the
   Workload and every Measurement of it. `version` is still the set's content
   hash (`ledger.dataset_sha`). An item may carry `context.priorQuestions`, the
-  earlier questions a follow-up depends on; it is not a key.
-- **Key**: the answer for each item. For the search check, each target's
+  earlier questions a follow-up depends on; it is not a golden.
+- **Golden**: the answer for each item. For the search check, each target's
   `expectedEntities`, the case's own, and its `coverage`.
 - **Subject**: what it is measured on. The served package's content hash
   (`sourceContentSha`), the server, and how the server searches (`semantic`
@@ -78,7 +78,7 @@ back by id.
   statuses in order, best first, so Compare can rank them without knowing
   the instrument. It names its Scorer, which is part of its id, so one
   Measurement scored two ways gives two Scorecards. It records the
-  workload's items and keys versions as Score read them, and each verdict
+  workload's items and goldens versions as Score read them, and each verdict
   carries its item's two hashes. A Scorecard with no Measurement of its own (the
   simulation's) names the Candidate it scores in `candidate_id`.
 - **Finding**: items that miss or are shaky on one needed field for one
@@ -88,7 +88,7 @@ back by id.
   and the subject it applies to. A latency Candidate holds the stored tables
   it adds in `tables`.
 - **Comparison**: two scorecards paired item by item: each item gained,
-  lost, the same, undecided, or set aside (its item or key changed between
+  lost, the same, undecided, or set aside (its item or golden changed between
   the sides), and the totals side by side. A pooled one
   (several scorecards a side) lists them in `base_scorecard_ids` and
   `candidate_scorecard_ids`.
@@ -103,9 +103,9 @@ the same Subject.
 ## The four rules
 
 1. One value in, one value out. A box reads its input and nothing else.
-2. One job. Measure never scores. Score never changes a key. Compare never
+2. One job. Measure never scores. Score never changes a golden. Compare never
    decides. Decide reads only the comparison.
-3. Keys are read only in Score. The model is changed only in Propose. No box
+3. Goldens are read only in Score. The model is changed only in Propose. No box
    changes the workload.
 4. Only Measure and Score have code per instrument. Pin, Compare, Decide and
    the record are the same for every instrument.
@@ -114,14 +114,14 @@ the same Subject.
 
 Measure sends one `get_context` per item, as `retrieval_replay.py` does: the
 request, the call and its event were moved into `boxes/measure_search.py`,
-and that script now calls them there. It refuses an item that carries a key.
+and that script now calls them there. It refuses an item that carries a golden.
 
 Score uses the skill's own scoring (`retrieval_replay.score`,
 `search_rows.needs`) and gives each item a status: `ready` (every needed
 field returned under its exact id, and every target's first hit is needed),
 `shaky` (all returned, but some only under a sibling source or in a
 description, or a first hit was wrong), `miss` (a needed field did not come
-back), or `undecided` (the request failed, or there is no key). An
+back), or `undecided` (the request failed, or there is no golden). An
 undecided item still counts in `items`. The total `recall_exact` is the
 search-only run's own number.
 
@@ -204,7 +204,7 @@ once it has a full measurement of R's. The boxes' own sources are
 ## The answer run, the quality loop's full instrument
 
 A blind agent answers each question and a judge compares the answer with the
-key. Each question is tried several times a side, because its verdict varies
+golden. Each question is tried several times a side, because its verdict varies
 from try to try.
 
 Measure (`boxes/measure_answer.py`) reads a run `run_baseline.py` finished:
@@ -219,22 +219,22 @@ checks, its recovery of voided cases and its cost cap.
 
 Score (`boxes/score_answer.py`) settles each verdict with the answer run's
 own code: `run_judge` (its gates, the rule-based scorer, the saved judge
-replies) and `settle_verdict` (the `mustNotUse` veto, the key status the case
+replies) and `settle_verdict` (the `mustNotUse` veto, the golden status the case
 declares, the void of a contaminated attempt). It reads saved replies only.
 The status is `record.answer_outcome`'s: `pass`, `near`, `fail`, or
-`undecided` when there is no verdict. A doubted key is flagged on the verdict
+`undecided` when there is no verdict. A doubted golden is flagged on the verdict
 (`doubted`) and still counted. Totals: the pass rate over the judged working
 items and over the judged held-out items.
 
 Compare pools the tries (`compare.pool`): several scorecards a side, each
 side of one subject. Each item carries, per side, how many tries were judged,
 how many passed, how many scorecards held it, and whether any doubted its
-key. The search check still uses `compare.compare`, unchanged.
+golden. The search check still uses `compare.compare`, unchanged.
 
 The keep rule is accept.py's, unchanged: its body moved to
 `boxes/keep_answer.py`, and accept.py and Decide both call it.
 `decide.answer_rule()` lists one condition per rule it checks, then two more:
-a doubted key must not decide it, and a trigger (much movement, a working
+a doubted golden must not decide it, and a trigger (much movement, a working
 question lost, a critical question lost) needs a written reason
 (`--explanation`) before it is kept. Pass `--final` when no more reruns are
 allowed.
@@ -266,14 +266,14 @@ module, and that script now imports it. Each item keeps the replay's row
 whole: times, the median, a hash of the rows, the first 500 rows, and what
 answered it.
 
-The Key for a query is the rows it returned on the base model, and its
-source is the base replay's own Measurement (`score --keys-from <base
+The Golden for a query is the rows it returned on the base model, and its
+source is the base replay's own Measurement (`score --goldens-from <base
 measurement>`). Score (`boxes/score_replay.py`) checks each answer against
-its key row with the replay's own comparison (`answer`, moved out of
+its golden row with the replay's own comparison (`answer`, moved out of
 `query_replay.compare`, which now calls it). Statuses, best first: `same`,
 `unstable`, `data_moved`, `unverifiable`, `changed`, `failed`, `missing`, and
-`undecided` when there is no key (the base query failed, or the text is not
-the key's). A verdict's score is minus its median time in ms, for a query
+`undecided` when there is no golden (the base query failed, or the text is not
+the golden's). A verdict's score is minus its median time in ms, for a query
 whose answer held and whose time is its own. The total `weighted_ms` is the
 replay's own (`query_replay.summarize`).
 
@@ -281,7 +281,7 @@ The keep rule is `decide.replay_rule(band, min_delta_ms)`, today's
 `confirm_outcome`: read in order, the first condition that fails decides.
 Nothing compared refuses; a changed, failed, missing or unverifiable answer
 refuses; moved data makes it undecided; a query slower by more than the band
-and the floor refuses. A comparison with no key read is undecided. The band
+and the floor refuses. A comparison with no golden read is undecided. The band
 and floor come from `decide --latency-band` and `--min-delta-ms`.
 
 **The simulation, the quick instrument.** It builds nothing and runs no query,
@@ -302,8 +302,8 @@ fit the set's `[performance]` budget. `decide --latency-band` and
 ```
 python3 box.py pin       --queries <workload.jsonl> --record <dir> --publisher <url> --environment <env> --package <pkg>
 python3 box.py measure   --instrument replay --record <dir> --workload <id> --subject <id>
-python3 box.py score     --record <dir> --measurement <base> --keys-from <base>
-python3 box.py score     --record <dir> --measurement <after> --keys-from <base>
+python3 box.py score     --record <dir> --measurement <base> --goldens-from <base>
+python3 box.py score     --record <dir> --measurement <after> --goldens-from <base>
 python3 box.py score     --instrument simulation --record <dir> --measurement <base> [--candidate <id>]
 ```
 
@@ -316,17 +316,17 @@ route left out reads as not returned, so a need delivered only that way is
 a miss), and `--tally` and `--no-veto` for the answer run, which only re-read
 the saved judge replies. The defaults score as before.
 
-## Items and keys
+## Items and goldens
 
 Pin hashes each item twice (see Workload). A Measurement depends on the
 items only; a Scorecard on both. So:
 
-- `box.py score` scores a stored Measurement with the keys as they are now
-  when only keys changed since it was pinned, says which, and stores the
+- `box.py score` scores a stored Measurement with the goldens as they are now
+  when only goldens changed since it was pinned, says which, and stores the
   Workload pinned again beside the first. It refuses when an item changed:
   that needs measuring again.
-- Compare sets aside an item whose item or key changed between the two
-  sides, as accept.py sets aside a question whose question or key changed
+- Compare sets aside an item whose item or golden changed between the two
+  sides, as accept.py sets aside a question whose question or golden changed
   since the baseline. A set-aside item is not a gain or a loss. Each side's
   totals are then the instrument's own totals over the rest
   (`totals_over: "the rest"`, with `set_aside`). The replay's and the
@@ -411,7 +411,7 @@ speed does to the forecast for candidate `<cd>`:
    --a <A> --b <B>`.
 4. Once the candidate's tables are built and replayed, check the forecast
    against what happened: `python3 box.py score --record <dir> --measurement
-   <after replay> --keys-from <base replay>` prints Scorecard C, then
+   <after replay> --goldens-from <base replay>` prints Scorecard C, then
    `python3 box.py agree --record <dir> --a <B> --b <C> --b-reading stored`.
 
 **A judge prompt.** The answer run's Score reads the judge replies saved
@@ -442,7 +442,7 @@ nothing else. It takes:
    returns a Measurement with its `settings`. Call the existing engine; do
    not copy it. An instrument with no Measure of its own leaves `measure`
    out, as the simulation does.
-2. `boxes/score_<name>.py` with `keys(...)`, `scorer(...)`, `score(...)` and
+2. `boxes/score_<name>.py` with `goldens(...)`, `scorer(...)`, `score(...)` and
    its `STATUSES`, best first. Every verdict has a `status` and a `score`
    (higher is better, or None). `score` takes the Scorer, stamps each
    verdict with its item's hashes (`values.stamp`) and names the Scorer and
@@ -469,7 +469,7 @@ nothing else. It takes:
 ## What is built, and what is still the old code
 
 Built: the values, the record, Pin (with the model's fields, the item and
-key hashes, and what it takes to serve a Subject again), all four
+golden hashes, and what it takes to serve a Subject again), all four
 instruments' Measure and Score with their Scorers (the simulation has no
 Measure of its own), finishing a Measurement, the search check's Diagnose,
 Compare (pairs, pooled tries, and set-aside items), Decide with a rule per

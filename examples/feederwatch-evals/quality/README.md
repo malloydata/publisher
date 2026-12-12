@@ -5,12 +5,12 @@ SPDX-License-Identifier: MIT
 
 # feederwatch-quality
 
-88 questions over the `feederwatch` reference model, with verified answer keys, for the eval
+88 questions over the `feederwatch` reference model, with verified goldens, for the eval
 loop (`skill:eval-loop`): counts, ranks, ratios, maxima and distinct counts by season, month, state
 and species, plus joins to the site descriptions, subspecies and the dates the data covers. They
 are in two groups: 63 working and 25 holdout.
 
-This directory is the **questions and their answer key, and nothing else**. What a run produces
+This directory is the **questions and their golden, and nothing else**. What a run produces
 stays out of the repository (`../.gitignore`).
 
 ## Before a run
@@ -22,17 +22,17 @@ into both the model package and the truth package:
 examples/feederwatch/scripts/fetch.sh
 ```
 
-The keys hold only for the default fetch: the May 2024 release, seasons 2020-21 to 2023-24.
+The goldens hold only for the default fetch: the May 2024 release, seasons 2020-21 to 2023-24.
 
 ## What is here
 
 | | |
 |---|---|
 | `as-received/questions.jsonl` | the first 40 questions as authored, unchanged |
-| `cases.jsonl` | one case per question: the sealed question text, its group, tags, and the model fields an answer depends on; the key, for a working question |
-| `gold/` | both derivations of every working value key, and their agreement |
+| `cases.jsonl` | one case per question: the sealed question text, its group, tags, and the model fields an answer depends on; the golden, for a working question |
+| `gold/` | both derivations of every working value golden, and their agreement |
 | `held-out/` | the holdout questions' keys and derivations. A conducting agent never opens it; the scoring scripts read it |
-| (`examples/feederwatch-truth/`) | the raw tables the keys are derived from, with the model's one scope filter (valid rows only) and no modelling. It lives outside the model package because Publisher serves every `.malloy` under a package directory |
+| (`examples/feederwatch-truth/`) | the raw tables the goldens are derived from, with the model's one scope filter (valid rows only) and no modelling. It lives outside the model package because Publisher serves every `.malloy` under a package directory |
 | `eval.toml` | where each step finds its servers |
 
 74 keys hold a value. Each was derived twice in Malloy over the truth package's raw tables, by two
@@ -56,7 +56,7 @@ patterns. The two pairs behind failing holdout questions were `place-count` + `t
 new working questions in new families fill those two holdout questions' four missing pairs: two
 count states and provinces over a threshold, one ranks seasons over a range the data does not
 hold, and one ranks the seasons it does hold. The other 9 new questions cover the remaining 14
-missing pairs. Each value key was derived twice on the truth package, the two agreed, and
+missing pairs. Each value golden was derived twice on the truth package, the two agreed, and
 `verify_goldens.py --promote` verified it. These 13 join from the next run: the baseline of
 2026-12-10 answered the 75 before them.
 
@@ -67,7 +67,7 @@ Each case has `patterns` (what it exercises, such as `rank`, `bird-sum` or `seas
 by pattern:
 
 - **63 working** (`dev`) questions. The improve loop reads only their failures.
-- **25 holdout** questions. Their keys are in `held-out/`, and a kept edit must not break one that
+- **25 holdout** questions. Their goldens are in `held-out/`, and a kept edit must not break one that
   passed before. A holdout pass shows that an edit carries over to questions the loop never read.
 
 Every pattern has at least 4 questions, every pattern a holdout question has also has at
@@ -93,7 +93,7 @@ first 40 questions, split 26 dev, 7 holdout and 7 test, and their keep decisions
 split. They keep those decisions, and they were not rescored onto the 35 new questions, which they
 never answered. They are in git history.
 
-## Conventions the keys assume
+## Conventions the goldens assume
 
 - A season is named by the year it starts: the 2023-24 season is season 2023.
 - Only rows FeederWatch marks valid count.
@@ -102,41 +102,41 @@ never answered. They are in git history.
 
 ## Keys revised
 
-- `feederwatch-top-species-birds-2023`, revision 2 (2026-12-09). The first key counted species by
+- `feederwatch-top-species-birds-2023`, revision 2 (2026-12-09). The first golden counted species by
   code, so subspecies groups such as Oregon Junco were left out of their parent. Counted as full
   species, Dark-eyed Junco goes from 853,001 to 881,238, and Northern Cardinal from 401,732 to
   401,741. The ten species and their order do not change. Two queries on the truth package and one
-  direct DuckDB query agree. The key's status is `repaired`: a person approves the change in its
+  direct DuckDB query agree. The golden's status is `repaired`: a person approves the change in its
   pull request.
 - `feederwatch-widespread-species-2023`, revision 2 (2026-12-10). The baseline of 2026-12-10
   passed it on one run and failed it on the other, and flip triage classed it `key_wrong`, on
-  grain. The first key counted sites by species code, so subspecies groups such as Oregon Junco
+  grain. The first golden counted sites by species code, so subspecies groups such as Oregon Junco
   were not counted with their parent. Counted as full species, Dark-eyed Junco goes from 13,951
   sites to 14,180, and Northern Cardinal from 12,172 to 12,173. The five species and their order
   do not change. Two queries on the truth package, one direct DuckDB query, and an agent that saw
   only the question, the conventions and the raw tables all give the same five rows. The old
-  value is kept in the repair note. The key's status is `repaired`: a person approves the change
+  value is kept in the repair note. The golden's status is `repaired`: a person approves the change
   in its pull request.
 - `feederwatch-top-species-checklists-2023`, revision 2 (2026-12-10). The judge check of
-  2026-12-10 graded its answer inconsistently: one answer counted full species, and the key
+  2026-12-10 graded its answer inconsistently: one answer counted full species, and the golden
   counted species codes, against the set's rule. Counted as full species, Dark-eyed Junco goes
   from 150,231 checklists to 154,160, and Northern Cardinal from 142,659 to 142,664. The five
   species and their order do not change. Derived and checked the same four ways as above, and
   all agree. Status `repaired`: a person approves it in its pull request.
 - `feederwatch-mallard-2022`, rubric revision 2 (2026-12-10). The judge check graded its answer
   inconsistently. The rubric said "wrong if it gives another number", and both answers led with
-  21,155 (the plain name Mallard) and offered 23,103 as an alternative. The key, 23,103, is
+  21,155 (the plain name Mallard) and offered 23,103 as an alternative. The golden, 23,103, is
   Mallard plus Mallard (Domestic type) on the truth package, and does not change. The rubric now
   says the headline figure must be 23,103, with 21,155 allowed only as a labelled part of it.
   Both stored answers were judged again under it and still fail. Status `repaired`: a person
   approves it in its pull request.
-- `feederwatch-states-count-2023`, revision 2 (2026-12-10). The first key, 65, counted every
+- `feederwatch-states-count-2023`, revision 2 (2026-12-10). The first golden, 65, counted every
   state code on valid 2023-24 rows. Two of those are not states or provinces: XX- (location
   unknown) and PM- (Saint Pierre and Miquelon). Counting only US and Canadian codes gives 63.
   The rubric still accepts 65 when the answer names the extra two and gives 63 for the states
   and provinces. Two queries on the truth package and an agent that saw only the question and
   the raw tables all give 63. Status `repaired`.
-- `feederwatch-woodpecker-share-2023`, revision 2 (2026-12-10). The first key said the question
+- `feederwatch-woodpecker-share-2023`, revision 2 (2026-12-10). The first golden said the question
   cannot be answered, because the model has no bird family field. Woodpeckers are one family the
   scientific name settles: the genus is Melanerpes, Sphyrapicus, Picoides, Dryobates, Dryocopus
   or Colaptes, or the name is "Picidae sp.". That is 500,116 of 8,739,298 birds on valid 2023-24
@@ -147,5 +147,5 @@ never answered. They are in git history.
 
 `On average, how many feeders did a FeederWatch site describe for the 2023-24 season?` A search
 for "avg feeders" ranks the `observations` join to `sites` above `sites.avg_feeders`. Through the
-join the average covers only sites that submitted a valid count: 6.43, against the key's 6.216
+join the average covers only sites that submitted a valid count: 6.43, against the golden's 6.216
 over every site description. It is left in on purpose, as a miss for the improve step to find.

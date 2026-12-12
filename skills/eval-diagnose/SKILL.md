@@ -97,7 +97,7 @@ shared skill by editing one package's copy hides it from every other package.
   model edit aimed at it is wasted work.
 - **Yes, but the docs are wrong, missing, or contradict each other** ->
   `model`.
-- **The agent did the right thing and the key called it wrong** -> `dataset`.
+- **The agent did the right thing and the golden called it wrong** -> `dataset`.
 
 **A missing or silent doc counts against the model.** If a doc line or a named
 field would have prevented the wrong query, the owner is `model`, even when the
@@ -108,7 +108,7 @@ the rule is not: name the missing field or line.
 
 Do not treat `model` as the default for anything else just because the thing
 under evaluation is a model. On one measured 35-case run, **nine of the first ten fixes were
-`agent-skill` and one was `model`**, and more answer keys were wrong than the
+`agent-skill` and one was `model`**, and more goldens were wrong than the
 model had defects. Assign `model` only for a fact about the data -- grain,
 units, what a metric means, which of two metrics an ambiguous phrase could
 denote, whether a breakout exists. Assign `agent-skill` for how the agent
@@ -196,7 +196,7 @@ Use these codes verbatim. Re-wording them destroys the cross-answer pattern.
 | Code | When | Owner |
 |---|---|---|
 | `BAD-GOLDEN` | the golden itself is wrong, and you can name the defect | dataset |
-| `AMBIGUOUS-GOLDEN` | the key is untrustworthy as a score, but a replacement is not uniquely determined (two honest replays disagree; later cases may confirm a convention) | dataset |
+| `AMBIGUOUS-GOLDEN` | the golden is untrustworthy as a score, but a replacement is not uniquely determined (two honest replays disagree; later cases may confirm a convention) | dataset |
 | `BAD-QUESTION` | the question has no single answer even with every term defined: ties, a rank with no order, a figure the data does not hold | dataset |
 | `UNDERSPECIFIED` | a term in the question has no agreed meaning yet, because the business has not decided it: "adjusted sales" that never says what the adjustment is, or whether revenue includes tax. Not a model gap: once someone decides, a model that lacks the meaning is `UNDEFINED-TERM` | dataset: the asker, or whoever owns the definition, decides. Never scored against the model |
 | `CORRECT-SUPERSET` | every expected row present, plus extra context, and the judge failed it | dataset: the rubric should accept it |
@@ -208,7 +208,7 @@ fanout alone proves nothing.
 
 **BAD-GOLDEN and AMBIGUOUS-GOLDEN are first-class outcomes, not awkward
 misses.** Goldens often encode assumptions we want in the model. They can also
-be wrong. Flag the case when the key is defective or when two justified
+be wrong. Flag the case when the golden is defective or when two justified
 replays disagree: do not edit the model to match a bad or unsettled key, and
 do not invent a replacement number. `BAD-GOLDEN` goes to Repair a bad
 golden. `AMBIGUOUS-GOLDEN` goes to Hold an ambiguous golden. Do not leave
@@ -218,7 +218,7 @@ This skill **classifies and hands off**. Write the issue with
 `owner: dataset` and stop for that case. The conductor (`skill:eval-loop`)
 either repairs the golden or holds it as `ambiguous`. Do not capture a
 replacement golden from inside diagnosis if you are not also conducting; a
-diagnosis that writes a new key without a version bump silently changes what
+diagnosis that writes a new golden without a version bump silently changes what
 earlier scores meant.
 
 Prior `score` events are not rewritten. They keep the old `golden_revision`.
@@ -345,7 +345,7 @@ is the improve step's (`skill:eval-loop`, `workflows/improve-latency.md`).
 | Extremes match, means do not | Population, filter, or join scope |
 | Same row count, values differ | Wrong column or literal, not joins |
 | Row count differs, all expected rows present | Superset; often not an error |
-| Right keys, wrong aggregates on a minority | Undeclared or wrong-cardinality relationship |
+| Right goldens, wrong aggregates on a minority | Undeclared or wrong-cardinality relationship |
 | Off by a clean integer multiple | Fanout; which side of the join is non-unique |
 | Zero errors, few calls, fast, confidently wrong | The model steered it |
 | Identical high-precision values across entities that should differ | Cross-contamination join |

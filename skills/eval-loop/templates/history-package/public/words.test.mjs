@@ -52,7 +52,7 @@ test('a candidate effect says whether it was measured or predicted', () => {
   assert.equal(effectText({ effect_kind: 'measured', effect_from: 'confirm', effect_unit: 'questions', effect_before: 9, effect_before_of: 10, effect_after: 10, effect_after_of: 10 }), '9 of 10 → 10 of 10 on the published version')
   assert.equal(effectText({ effect_kind: 'predicted', effect_unit: 'ms', effect_before: 600, effect_after: 240 }), 'predicted 600 ms → 240 ms')
 })
-test('an answer key splits into its measurement and question', () => {
+test('an golden splits into its measurement and question', () => {
   assert.deepEqual(answerKey('q-w-1a|some-question|0'), { run: 'q-w-1a', qid: 'some-question', attempt: '0' })
 })
 test('every verdict has words', () => {
@@ -117,7 +117,7 @@ test('the histogram counts each query as often as it runs, and skips a query wit
 test('a question that is not scored says why, and what to do', () => {
   assert.equal(notScored({ effective_status: 'verified' }), null)
   assert.match(notScored({ effective_status: 'provisional' }, { agree: false }).why, /disagreed/)
-  // Why a key needs a review is what Key stored with it, in Key's words from rules.json.
+  // Why a golden needs a review is what Key stored with it, in Golden's words from rules.json.
   const disagreed = notScored({ effective_status: 'needs_review' }, { needs_review_because: 'disagreed' })
   assert.equal(disagreed.why, 'the two derivations disagreed on the truth model')
   assert.match(disagreed.todo, /R review --accept/)
@@ -126,7 +126,7 @@ test('a question that is not scored says why, and what to do', () => {
   assert.equal(held.why, 'the repair agent could not settle it during a run')
   assert.match(held.todo, /R repair --decide/)
   assert.match(held.todo, /two fair readings/)
-  assert.match(notScored({ effective_status: 'no_golden' }).why, /no key/)
+  assert.match(notScored({ effective_status: 'no_golden' }).why, /no golden/)
 })
 test('a measurement says which questions it answered, and why focus fell back', () => {
   assert.equal(selectionText({ selection: 'all', selection_label: 'every question in the set', selection_members: 40 }), 'Every question in the set (40 questions)')
@@ -279,7 +279,7 @@ test('a table the router passed over says its kind, its codes and the server’s
 })
 
 test('a search target reads as its type, its text and what came back', () => {
-  assert.equal(targetLine({ target_type: 'measure', search_text: 'revenue', entities_returned: 2, required_returned: 1 }), 'measure: “revenue” · 2 results back, 1 the key needs')
+  assert.equal(targetLine({ target_type: 'measure', search_text: 'revenue', entities_returned: 2, required_returned: 1 }), 'measure: “revenue” · 2 results back, 1 the golden needs')
   assert.equal(targetLine({ target_type: 'dimension', search_text: 'region', entities_returned: 0, required_returned: 0 }), 'dimension: “region” · nothing came back')
   assert.equal(targetLine({ target_type: 'measure', search_text: null, entities_returned: null }), 'measure: (no text: every one of the type)')
   assert.ok(MISS_REASON.never_asked.startsWith('Never asked'))
@@ -304,7 +304,7 @@ test('a candidate dropped on the score says what it gained and lost', () => {
     'Not kept: the working questions did not pass more often with it: it gained 2, lost 4, net -2.')
 })
 test('the gates a candidate went past read as words', () => {
-  assert.equal(gateWords('max_tries,doubted_target'), 'More than 3 candidates in one workflow run; a target whose key the judge doubted in the baseline check')
+  assert.equal(gateWords('max_tries,doubted_target'), 'More than 3 candidates in one workflow run; a target whose golden the judge doubted in the baseline check')
   assert.equal(gateWords(''), 'A gate')
 })
 test('a list cut to its newest rows says so, with the total', () => {
@@ -360,8 +360,8 @@ test('the trend names each point by its time, with seconds only where two share 
 })
 test('the Overview says what each loop is measured on, where it is now, and what was kept', () => {
   assert.equal(measuredOnQuality({ live: 40, scorable: 40, splits: [{ split: 'dev', n: 26, scorable: 26 }, { split: 'holdout', n: 7, scorable: 7 }, { split: 'test', n: 7, scorable: 7 }] }),
-    '40 questions with answer keys (26 to improve on, 7 holdout, 7 test)')
-  assert.equal(measuredOnQuality({ live: 41, scorable: 40, splits: [{ split: 'dev', n: 27, scorable: 26 }] }), '40 questions with answer keys (26 to improve on); 1 more has no usable key yet')
+    '40 questions with goldens (26 to improve on, 7 holdout, 7 test)')
+  assert.equal(measuredOnQuality({ live: 41, scorable: 40, splits: [{ split: 'dev', n: 27, scorable: 26 }] }), '40 questions with goldens (26 to improve on); 1 more has no usable golden yet')
   assert.equal(measuredOnQuality({ live: 0 }), null)
   assert.equal(measuredOnLatency({ queries: 18, runs: 104, sources: 3 }), 'the 18 queries people ran, 104 times a day, on 3 sources')
   assert.equal(measuredOnLatency({ runs: 0 }), null)
@@ -570,7 +570,7 @@ test('a run caveat reads as its first sentence, and a long one is cut', () => {
   assert.ok(long.length <= 90 && long.endsWith('…'))
 })
 
-test('a key an agent repaired is scored, and the line says a person still reviews it', () => {
+test('a golden an agent repaired is scored, and the line says a person still reviews it', () => {
   assert.equal(isScored({ effective_status: 'verified' }), true)
   assert.equal(isScored({ effective_status: 'repaired' }), true)
   assert.equal(isScored({ effective_status: 'needs_review' }), false)
@@ -586,8 +586,8 @@ test('"Show them" presses the chip of the named table and scrolls to that table,
   const block = { scrollIntoView: (o) => did.push(['scroll', 'block', o.block]) }
   const chip = (key) => ({ click: () => did.push(['click', key]) })
   const bar = (table, keys) => ({ dataset: { table }, closest: () => block, querySelector: (sel) => { const k = sel.match(/data-key="([^"]+)"/)[1]; return keys.includes(k) ? chip(k) : null } })
-  const root = { querySelectorAll: () => [bar('Every candidate', ['undecided']), bar('Every question and its key', ['all', 'unusable'])] }
-  assert.equal(showInTable(root, 'Every question and its key', 'unusable'), true)
+  const root = { querySelectorAll: () => [bar('Every candidate', ['undecided']), bar('Every question and its golden', ['all', 'unusable'])] }
+  assert.equal(showInTable(root, 'Every question and its golden', 'unusable'), true)
   assert.deepEqual(did, [['click', 'unusable'], ['scroll', 'block', 'start']])
   assert.equal(showInTable(root, 'No such table', 'unusable'), false)
 })
@@ -1100,7 +1100,7 @@ test('a try measured in parts reads every part, and rows without run_ids read th
 test('every word a page defines on first use has a plain meaning, and each jargon word is caught', () => {
   for (const t of TERMS) assert.ok(plainOf(t.term), `TERMS names "${t.term}", which GLOSSARY does not define`)
   const caught = (text) => TERMS.find((t) => t.re.test(text))?.term ?? null
-  for (const [text, term] of [['the holdout questions', 'Holdout'], ['held-out keys', 'Holdout'], ['the keep rule', 'Keep rule'], ['its golden', 'Right answer'], ['answer key', 'Right answer'],
+  for (const [text, term] of [['the holdout questions', 'Holdout'], ['held-out goldens', 'Holdout'], ['the keep rule', 'Keep rule'], ['its golden', 'Right answer'], ['golden', 'Right answer'],
     ['a candidate', 'Change'], ['a near match', 'Near match'], ['After: built and replayed', 'After'], ['(After)', 'After'], ['the After replay', 'After'], ['p50', 'Typical query'], ['p95', 'Slowest 5%'],
     ['a rollup', 'Stored table'], ['#@ persist', 'Persist'], ['#(materialize)', 'Materialize'], ['the baseline', 'Baseline'], ['voided', 'A voided run']]) assert.equal(caught(text), term, text)
   // "After" only where it names the measurement, never a sentence that starts with it.

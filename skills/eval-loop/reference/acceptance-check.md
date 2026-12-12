@@ -6,7 +6,7 @@
 
 You own the acceptance check. The improver does not accept its own edit.
 
-**Before any of it: is the answer key still valid?** An edit that changed what
+**Before any of it: is the golden still valid?** An edit that changed what
 an entity means can have moved goldens for cases nobody was working on, and a
 rerun against a stale key measures nothing -- it reads as a win or a regression
 with equal confidence and neither is real. `skill:eval-improve` Step 4 reports
@@ -16,7 +16,7 @@ lost, and leaves the edit undecided (reason `doubted_key`) when the decision
 hinges on it** (net above 0 only without it, or a holdout drop only on it). When the edit is kept
 anyway, the question is held for repair (`heldForRepair`, reason "doubted only
 with the edit"). Two exceptions. A judge's doubt on a golden that a candidate run matched: the
-key was reachable, so the doubt is the model's ambiguity, and the case counts
+golden was reachable, so the doubt is the model's ambiguity, and the case counts
 by its results (`doubtedButMatched` in the result). A baseline run's match
 does not clear it, since an edit can change what a golden means. And a doubt
 the judge also raised on a baseline run: it came before the edit, so the
@@ -52,7 +52,7 @@ Acceptance rules (replacing any vague "results improve"). `eval.py accept --run
 by default, and prints the checkpoint message. The rule is the table in
 `keep-rule.md`; this page does not restate it. Exit 4 asks for reruns
 (`rerun`); exit 5 is undecided, not dropped. The `test`
-split decides nothing. The judge's doubts about a key stay yours.
+split decides nothing. The judge's doubts about a golden stay yours.
 
 The result names every question it read, with its role, its failures of
 attempts on each side, and whether it was gained or lost. `R decide` stores

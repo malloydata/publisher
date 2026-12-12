@@ -6,7 +6,7 @@ description: 'Turn a list of questions into an eval set, whatever shape it arriv
 # Import questions into an eval set
 
 Questions arrive in whatever shape their author had. This turns them into
-`evals/<set>/`, ready for a run, and records what each key is actually worth.
+`evals/<set>/`, ready for a run, and records what each golden is actually worth.
 
 **Scope boundary:** cases only. This never answers a question, scores an
 answer, or edits a model. It is `skill:eval-loop`'s scrape step, expanded,
@@ -22,7 +22,7 @@ an arriving item maps to, and the four physical formats.
 Two separate rules, and "package" blurs them:
 
 - **The same git repository as the model it evaluates**, so one commit pins
-  the model and the answer key together. That is what a checkpoint is.
+  the model and the golden together. That is what a checkpoint is.
 - **Never inside the package directory.** Anything in it is part of the
   package: a published version's `contentHash` covers it, so a golden fix would
   force a new package version, and anyone who can read the version can read
@@ -38,9 +38,9 @@ are neither: they live in the set's workdir, outside git.
 Copy it verbatim into `evals/<set>/as-received/`, and never edit that copy.
 Not the encoding, not the line endings, not an obvious typo.
 
-It is there so a later disagreement is about the key and not about whether
+It is there so a later disagreement is about the golden and not about whether
 somebody transcribed the question correctly. That disagreement is guaranteed:
-`skill:eval-loop`'s `reference/auditing-an-answer-key.md` is about what happens
+`skill:eval-loop`'s `reference/auditing-a-golden.md` is about what happens
 when it arrives, and its first check is the question against this file.
 
 If the source cannot be committed, because it carries names, addresses,
@@ -57,7 +57,7 @@ scored as a fact.
 
 | what arrived | write | scorable on day one |
 |---|---|---|
-| the question only | a case with **no `golden`** | no. A run does not answer it until it has a key (it is counted as not scorable); derive one (below) |
+| the question only | a case with **no `golden`** | no. A run does not answer it until it has a golden (it is counted as not scorable); derive one (below) |
 | question + their query + a number | `golden.value`, their query as `canonicalQuery`, `verifiedBy: authored_query`, `status: provisional` | after step 3 agrees |
 | question + a number, no query | `golden.value`, `status: provisional`, no `verifiedBy` | no. Somebody typed a number |
 | question + prose criteria | see step 4 | depends on what the criterion is |
@@ -82,7 +82,7 @@ numbers, and the number it can honestly produce on day one is a coverage score.
 
 The exception is a golden that holds no value at all, and there are two
 kinds. Prose criteria (`kind: criteria`, step 4) have nothing to re-derive:
-the author's words ARE the key. So does a case whose stated answer is that the
+the author's words ARE the golden. So does a case whose stated answer is that the
 data is not there (`kind: unanswerable`), where the pass is a refusal that
 names what is missing and a confident number is the failure. Both import
 `verified` with `verifiedBy: authored_criteria` and score immediately, as long
@@ -102,9 +102,9 @@ refusal fail.
 back until somebody derives keys. A run does not answer a bare question (it
 is counted as not scorable; `--include-unscorable` answers it anyway, and
 scores nothing), but the set records what people asked, and it is where the
-keys get derived from.
+goldens get derived from.
 
-### Deriving a key yourself, when nothing arrived with the question
+### Deriving a golden yourself, when nothing arrived with the question
 
 The table above is about what ARRIVED. Sometimes nothing did, nobody knows the
 right number, and the set still needs keys. You may derive one, and the rules
@@ -118,12 +118,12 @@ are the ones already stated rather than new ones:
 - Record a second query that reaches the same number by another route as
   `golden.verification.verifyQuery`, with `primaryAxis` and `variesAxis`
   saying how the two differ. `verify --promote` runs it, records both, and
-  promotes the key only when they agree (`eval-loop`'s
+  promotes the golden only when they agree (`eval-loop`'s
   `reference/setting-up-a-set.md`, step 6).
   Two routes over the same raw parsing share its bugs: one deriver matched a
   delete event by its text, missed one, and both of its queries agreed on a
   wrong 4. Where an independent source exists, such as the model's own answer
-  (a check, never the key), compare with it, and find out why they disagree
+  (a check, never the golden), compare with it, and find out why they disagree
   before you promote.
 - Record the entities you used to get there as `expectedEntities.required`, in
   the `kind:source:name` form: the measures, dimensions and views the answer
@@ -167,7 +167,7 @@ are the ones already stated rather than new ones:
   same mistake, on the same field, that produced the only wrong answer in the
   run this set came from.
 
-  Had that proposal been written into the key, the case would have stopped
+  Had that proposal been written into the golden, the case would have stopped
   testing the thing it exists to test.
 
   So: an equivalence is a claim about DATA, and reading a definition is not
@@ -176,7 +176,7 @@ are the ones already stated rather than new ones:
   **But agreeing today is not a reason to demote the model's entity, and this
   is the part the probe got backwards.** `airport_count is count()` returns the
   same 984 as a bare `count()` right now, and stops doing so the moment anyone
-  adds a null filter or a deduplication to it. The key would not notice: it
+  adds a null filter or a deduplication to it. The golden would not notice: it
   would go on passing while testing nothing. That applies to every measure that
   is currently a thin wrapper, which is most of them until the day one is not.
 
@@ -210,7 +210,7 @@ are the ones already stated rather than new ones:
   numbers are computed against: whether the agent asked for the entity, and
   whether it came back. An id retrieval cannot deliver makes both fiction, and
   the case reports a retrieval miss on every run, which reads as a defect in
-  the model or the agent rather than in the key.
+  the model or the agent rather than in the golden.
 
   **Prefer the compiled model over a grep, and prefer it in both directions.**
   Measured on one package: `dimension:flights:flight_count` names a field the
@@ -232,10 +232,10 @@ are the ones already stated rather than new ones:
   cannot state that, the agent cannot be expected to guess it.
 - `status: provisional`, never `verified`, for the reason stated above: you
   derived it THROUGH the model under test, so a model bug would certify its
-  own key. `verify_goldens.py --promote` is still the only way out.
+  own golden. `verify_goldens.py --promote` is still the only way out.
 - **Where two readings are both defensible from the model, do not pick one.**
   A model that documents two conventions for the same population produces two
-  honest numbers, and choosing quietly is how a confident wrong key gets
+  honest numbers, and choosing quietly is how a confident wrong golden gets
   written. Go to Hold an ambiguous golden in `skill:eval-loop`'s
   `reference/golden-side-door.md`: record the competing candidates rather than
   a new number.
@@ -246,7 +246,7 @@ are the ones already stated rather than new ones:
 
 When you derive `expectedEntities`, also write the searches that find them, as
 `searchTargets` (`reference/ledger-schema.md` in `skill:eval-answer` has the
-shape). The answer key says what the answer needs; the targets say how a good
+shape). The golden says what the answer needs; the targets say how a good
 agent breaks the question into `get_context` calls. With both, a run reports
 whether the agent asked for the right things separately from whether search
 returned them.
@@ -267,7 +267,7 @@ searches a real agent sent. `targets_from_run.py --run <run> --set <set>`
 prints them per case, and `--write` copies them onto cases that have none.
 That is the request to hold fixed while retrieval changes
 (`reference/retrieval-replay.md` in `skill:eval-loop`). It is what one agent
-asked, not what a good agent asks, so the copied targets carry no key: key
+asked, not what a good agent asks, so the copied targets carry no golden: key
 each one as above before `score_targets.py` grades an agent against it.
 
 Then verify both halves against the served model:
@@ -277,7 +277,7 @@ python3 check_findable.py --set <set> --publisher <rest>
 ```
 
 It checks every target's ids against the compiled model, and sends each target
-exactly as written. A target whose own search does not return its key is a
+exactly as written. A target whose own search does not return its golden is a
 finding: either the wording is unlike anything in the model's docs, or the docs
 do not say what the words ask. Fix one before any run is scored against it.
 
@@ -315,7 +315,7 @@ Decide which, per criterion. The test:
 
 **If yes, it is a value in disguise.** "Should be about 4.2M." "The top
 category is Denim." "Should come back with twelve rows." There is one right
-answer, so the criterion is not the key, it describes one. Write it as
+answer, so the criterion is not the golden, it describes one. Write it as
 `golden.rubric`, derive the value, and until it is derived the case is
 `provisional` and unscorable. Grading such a criterion as prose is how an
 unverified number passes: the judge reads "about 4.2M", the answer says 4.2M,
@@ -371,7 +371,7 @@ both. That one was right. The rest were repaired afterwards, having failed
 correct answers in the meantime.
 
 **If the rubric accepts an alternative, the entity list must too.** The two
-halves of a key are read by different things: the rubric is prose for the judge,
+halves of a golden are read by different things: the rubric is prose for the judge,
 `expectedEntities.required` is ids for retrieval scoring. They can disagree
 without anything noticing. A rubric saying "either the full carrier name or the
 nickname is fine" beside a required list naming only `dimension:carriers:name`
@@ -394,7 +394,7 @@ The question is the stimulus. It is what a human asked, and it is not yours to
 tidy. Do not fix a typo, normalize casing, expand an abbreviation, or sharpen a
 vague phrase. Vagueness is often the thing the case tests, and narrowing a
 question to match what an answerer keeps doing deletes the test and hands the
-model a pass. `reference/auditing-an-answer-key.md` has the audit where that
+model a pass. `reference/auditing-a-golden.md` has the audit where that
 happened to four questions.
 
 At conversion, stamp `questionSha`: the SHA-256 of the exact question text, as
@@ -469,7 +469,7 @@ progress and is not.
 The three provisional buckets are three different amounts of work, which is
 why they are counted apart. "With their query" needs a re-run. "A number
 alone" needs a derivation. "Nothing to compare yet" is a case whose criteria
-describe a key nobody has derived, and it is the one most easily mistaken for
+describe a golden nobody has derived, and it is the one most easily mistaken for
 progress: measured on a real markdown thread, all three of its asks landed
 there.
 
@@ -490,7 +490,7 @@ too: 47 from 50 means three lines did not parse, and the findings say which.
 ## Related skills
 
 - `skill:eval-loop`: the conductor. Import is its scrape step; its
-  `reference/auditing-an-answer-key.md` is the procedure for a key you doubt,
+  `reference/auditing-a-golden.md` is the procedure for a golden you doubt,
   and its golden side door is where an unclassifiable item waits.
 - `skill:eval-answer`: `reference/ledger-schema.md` defines every file and
   field this skill writes.

@@ -16,10 +16,10 @@ ready when it prints `ready: nothing blocks a run`.
 Nothing here needs production. Two starting points, and where each goes:
 
 - **Questions only** ("these 20 questions, nothing launched"). Import them with
-  no key (step 2). A run already says something: the routine reports how
-  many the agent answered with a query that ran. To score them, derive each key
+  no golden (step 2). A run already says something: the routine reports how
+  many the agent answered with a query that ran. To score them, derive each golden
   from the raw tables, twice by different routes (`skill:eval-import`,
-  "Deriving a key yourself"), then step 6 promotes them.
+  "Deriving a golden yourself"), then step 6 promotes them.
 - **Answers a person checked** ("hill climb on these"). Import each number as a
   `provisional` value with the person's rubric. Then write the query over the
   truth package that reproduces each number, and promote with `--attest` naming
@@ -56,7 +56,7 @@ package it may sit. It holds:
 | `cases.jsonl` | one case per question: text, split, key | `skill:eval-import` |
 | `as-received/` | the questions exactly as they arrived | you, untouched |
 | `eval.toml` | where each step finds its servers | you |
-| `gold/<qid>.json` | a key's second derivation | you, when you derive one |
+| `gold/<qid>.json` | a golden's second derivation | you, when you derive one |
 
 `set.json`, at minimum (`reference/ledger-schema.md` in `skill:eval-answer`
 has every field):
@@ -94,7 +94,7 @@ answers none of them until keys exist: each is counted as not scorable.
 
 ## 3. Build the truth package, if any case holds a value
 
-A key holding a value is re-derived before every run from a truth package:
+A golden holding a value is re-derived before every run from a truth package:
 the raw tables your model reads, with no modelling, served on a second server
 the answerer cannot reach. Scaffold it OUTSIDE the model package, because
 Publisher serves every `.malloy` under a package directory:
@@ -149,7 +149,7 @@ own `<target>-opt` package still names that package: `pull_set.py` reads
 `truthPackage` `<target>-opt` and `truthModel` `truth/<file>` as
 `optimization` and `truth/<target>/<file>`. The truth model stays outside the
 answerer's workspace; verify with `--truth-mcp-url`
-(`reference/replaying-a-logged-session.md`, "Number keys against a hosted truth
+(`reference/replaying-a-logged-session.md`, "Number goldens against a hosted truth
 package").
 
 ## 4. Write eval.toml
@@ -211,8 +211,8 @@ publisher   = "http://localhost:4950"      # a second local server, for the trut
 ```
 
 Where no second server can run, leave `[truth]` out. A quality routine then
-scores against the keys as stored and says in its result that they were not
-re-derived (`keysVerified: false`), so a key that drifted with the data goes
+scores against the goldens as stored and says in its result that they were not
+re-derived (`keysVerified: false`), so a golden that drifted with the data goes
 uncaught until a run that has a truth server.
 
 Start both servers before a run. `check` notes a role named by address and does
@@ -233,13 +233,13 @@ eval.py serve truth --set <set>            # with a truth package
 eval.py verify --set <set>                 # free: re-derives every golden
 ```
 
-`verify` exits 0 when every key re-derives, 1 when one drifted, and 3 when it
+`verify` exits 0 when every golden re-derives, 1 when one drifted, and 3 when it
 could not check (no truth package, or no truth server). Read 3 as "not run",
 never as a pass.
 
-## 6. Turn provisional keys into scorable ones
+## 6. Turn provisional goldens into scorable ones
 
-An imported value is `provisional`, and a provisional key takes no verdict.
+An imported value is `provisional`, and a provisional golden takes no verdict.
 `--promote` marks one `verified` only when it re-derived cleanly through the
 truth package AND a second, differently shaped derivation agrees with it.
 
@@ -263,10 +263,10 @@ it did before.
 eval.py verify --set <set> --promote
 ```
 
-It prints why it left each key alone. `check` shows the scorable count.
+It prints why it left each golden alone. `check` shows the scorable count.
 Where a person has checked a value by hand instead of deriving it a second way,
 `--promote --attest "<who checked, when, how>"` promotes it and writes that text
-on the key, so a reader sees a person stood behind it rather than a query.
+on the golden, so a reader sees a person stood behind it rather than a query.
 
 ## 7. The first run
 
@@ -317,7 +317,7 @@ same 29-case key from scratch, because the first had committed
 nothing before it was deleted and the second had no way to know it existed.
 Roughly a working day was spent twice, and three specific things were
 rediscovered at cost: the MCP login flow, the retrieval gate's 401, and a
-judge-rendering bug that had already cost $17 of arm once. The two keys,
+judge-rendering bug that had already cost $17 of arm once. The two goldens,
 independently authored from the same questions, differ by about ten points
-on comparable answers -- which is the available measure of how much a key
+on comparable answers -- which is the available measure of how much a golden
 depends on its author, and a reason to reuse one rather than rebuild it.

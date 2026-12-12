@@ -115,7 +115,7 @@ three cases, and each case has its own owner:
 
 | Case | How you know | What to do |
 |---|---|---|
-| The key is wrong | flip triage says `key_wrong`, or the judge doubts the key | start the repair agent (`repair-agent.md`) |
+| The golden is wrong | flip triage says `key_wrong`, or the judge doubts the golden | start the repair agent (`repair-agent.md`) |
 | The judge grades it inconsistently | the judge check split on it: the same answer got different verdicts across its 3 judgements | fix the rubric with evidence (`repair-agent.md`, "The rubric") |
 | The model is ambiguous | the two answers took different readings: two measures both fit, an undocumented convention, an open period or population | a quality problem: diagnose it and make it a target |
 
@@ -139,7 +139,7 @@ The order `R` applies, first match wins:
 
 1. A holdout or test question: never diagnosed. Go to "Held-out questions"
    below.
-2. `key_wrong`: the key is wrong. Repair it.
+2. `key_wrong`: the golden is wrong. Repair it.
 3. The judge check split on it: the rubric is graded inconsistently. Fix the
    rubric, then `R judge-check --again`.
 4. `run_failed`: a timeout or an error. It says nothing about the model;
@@ -163,9 +163,9 @@ A split judge check means the rubric, not the answer, is the problem: the
 judge read one answer three times and could not agree with itself. Fix the
 rubric the way `repair-agent.md` says, with evidence:
 
-- read the answer the judge split on, the rubric and the key;
+- read the answer the judge split on, the rubric and the golden;
 - name the clause the judge read two ways;
-- rewrite that clause so one reading is plainly right, keeping the key's
+- rewrite that clause so one reading is plainly right, keeping the golden's
   value;
 - name the wrong answers the new rubric must still fail (`--still-wrong`).
 
@@ -182,7 +182,7 @@ or a measure that settles the convention.
 ### Held-out questions
 
 A holdout or test question that changes result is never diagnosed: the loop
-must not read its answer, its key or why it failed. Its coverage is still
+must not read its answer, its golden or why it failed. Its coverage is still
 checked, from tags only. After every check, `R check` prints, for each
 holdout or test question that failed on either run:
 
@@ -205,7 +205,7 @@ it. There are three kinds:
   (`scripts/boxes/measure_rules.py`, `void_kind`, reads the error first);
 - **out of turns**: it hit the turn limit in the middle of its answer;
 - **contaminated**: it had something it should not have, such as an extra
-  tool or a path into the answer key.
+  tool or a path into the golden.
 
 An answer that finished and was judged is never voided, however wrong it
 is. Flip triage reads `run_failed` from the run's own record, never from its
@@ -298,7 +298,7 @@ not carry a number over from another configuration or from another set.
 
 Retrieval is part of the configuration, and locally it changes without being
 asked to: with no embedding key the server is lexical, **silently**, and with a
-key a provider that fails partway leaves some calls returning `error` or
+golden a provider that fails partway leaves some calls returning `error` or
 `indexing` (no sources) while others rank semantically. Compared across that,
 the flips read as a model change.
 

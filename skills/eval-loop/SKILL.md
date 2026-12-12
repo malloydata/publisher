@@ -45,7 +45,7 @@ each read at the moment it is needed, not on every run.
 | scraping cases out of production traffic | `reference/log-scrape.md` |
 | scoring a session that ran on another host | `reference/replaying-a-logged-session.md` |
 | a golden is wrong, doubted, or out of step with the model | `reference/golden-side-door.md` |
-| auditing a key you doubt, or a set you did not author | `reference/auditing-an-answer-key.md` |
+| auditing a golden you doubt, or a set you did not author | `reference/auditing-a-golden.md` |
 | you are the repair agent an optimize workflow started | `reference/repair-agent.md` |
 | deciding whether an edit stays | `reference/acceptance-check.md` |
 | quoting a number, setting the band, or an unstable question | `reference/measurement.md` |
@@ -84,9 +84,9 @@ them in one breath.
 
 **Step d is `skill:eval-improve`, not a hand edit plus another arm.** This has
 happened: edits made by hand and published, then checked by re-running the
-whole arm, with the answer key repaired at the same time. The ledger had no
+whole arm, with the golden repaired at the same time. The ledger had no
 `candidate`, `acceptance_check` or `checkpoint` event, so the change could not
-be traced to the model, the key or the answerer. The acceptance check replaces
+be traced to the model, the golden or the answerer. The acceptance check replaces
 that re-run: it answers every question and scores the edit on the working
 ones, for less than the arm.
 
@@ -118,7 +118,7 @@ a time. Checkpoint only after the acceptance check **accepts**.
 |---|---|
 | **Answerer** | The question and the Malloy tools. Never the golden, `evals/`, the model file, or any hint it is being evaluated. |
 | **Judge** | The golden and the prediction. Never conducts, never answers, never edits. One fresh subagent per verdict (`skill:eval-judge`). |
-| **You (conductor / improver)** | In this five-step loop, everything. In an optimize workflow (`workflows/`), the dev questions' keys, rubrics and truth, never a holdout or test key: those are sealed in the set's `held-out/` folder (`workflows/concepts.md`, "Who reads which key"). |
+| **You (conductor / improver)** | In this five-step loop, everything. In an optimize workflow (`workflows/`), the dev questions' keys, rubrics and truth, never a holdout or test golden: those are sealed in the set's `held-out/` folder (`workflows/concepts.md`, "Who reads which golden"). |
 | **Acceptance check** | The edit and the evidence. Never the improver's self-assessment alone. |
 
 The answerer stays blind. That is not optional. A grader-visible answerer

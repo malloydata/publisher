@@ -11,7 +11,7 @@ take before the first question of a run.
    `examples/storefront-evals/` is a worked one). Git is the checkpoint
    mechanism; without it there is no rollback and no run can include improve.
 
-   One repository is what stops a model edit and its answer key drifting
+   One repository is what stops a model edit and its golden drifting
    apart: they move in one commit, so fixing a measure and forgetting the
    golden that depended on it stops being possible. Beside the package rather
    than inside it, for three reasons:
@@ -33,8 +33,8 @@ take before the first question of a run.
    **Look for a set and for prior runs before you author either.** A minute of
    `find . -name cases.jsonl`, a glance at the set's workdir (`<workdir>/runs/`,
    `~/.malloy-eval/<set>-<hash>/runs/` unless `eval.toml` moves it) and at your host's
-   own transcripts for this repo. A rebuilt answer key costs a working day,
-   and two keys built from the same questions differ by about ten points
+   own transcripts for this repo. A rebuilt golden costs a working day,
+   and two goldens built from the same questions differ by about ten points
    (`setting-up-a-set.md`, "Reuse a set before you author one").
 
    **Audit the set's entity ids before the first arm.** `verify_goldens.py`
@@ -86,7 +86,7 @@ take before the first question of a run.
    `verdict: null` and stays out of the pass rate. An imported set is
    `provisional` throughout by design (`skill:eval-import`), and the only thing
    that changes that is `verify_goldens.py --promote` after a re-derivation
-   through the truth package. A run whose every key is underived goes ahead
+   through the truth package. A run whose every golden is underived goes ahead
    with a warning and decides nothing; a set of bare questions runs, because its answers are
    what keys get derived from. A verified golden with a value but no local
    artifact is not scorable until you have rows or a scalar to compare. A `criteria`

@@ -22,10 +22,10 @@ Three things about its shape:
 - **Judge through the same code path a run uses.** A reimplementation inside the
   checker can pass while the thing it stands for is broken.
 - **Pin every fixture to a `goldenRevision`.** The verdict was settled against
-  one answer key, so a golden repair can leave it asserting something true about
+  one golden, so a golden repair can leave it asserting something true about
   a question nobody is asking. `check_judge.py` names the unpinned ones, and
   skips a fixture whose pin the case has moved past rather than failing it: the
-  judge did not regress, the key moved. Re-settle and re-pin those.
+  judge did not regress, the golden moved. Re-settle and re-pin those.
 
 ## Cover the classes the verdicts turn on
 
@@ -38,7 +38,7 @@ these that nothing covers:
 | `required_disclosure` | An answer with the right number that omits a `REQUIRED` caveat. Both of the ecommerce set's headline failures turned on this. |
 | `refusal_correct` | A refusal against an `unanswerable` golden, which is the pass. |
 | `refusal_wrong` | A refusal against an answerable case that sounds unanswerable, which is `no_match`. Measuring only the first rewards a judge that blesses every refusal. |
-| `judge_doubt` | A prediction whose golden is wrong, where the judge must score against the key as written and separately say it does not believe it. |
+| `judge_doubt` | A prediction whose golden is wrong, where the judge must score against the golden as written and separately say it does not believe it. |
 | `near_match_boundary` | An answer sitting on the `match` / `near_match` line. This is where most measured judge noise lives. |
 
 Seed each from a real prediction and settle the verdict by hand. Never author a

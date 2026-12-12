@@ -79,16 +79,16 @@ The rules, whichever store it is:
   your disk.
 - **Never in the model's repository.** `check` refuses a store inside it.
 
-### The store holds the answer key
+### The store holds the golden
 
 The verdicts carry the goldens and the transcripts carry answers, so the agent
 under test must never be able to read the store. A separate environment does
 not give that: on a host, modelers and admins read every connection in an
 environment, so a schema or an environment of its own hides nothing from
-them. Three things keep the keys from the answering agent instead: the
+them. Three things keep the goldens from the answering agent instead: the
 server it answers from serves only the target (`R measure` checks this
 before every measurement), the target's model never names a stored table
-(`R measure` refuses one that does), and the key audit reads what the
+(`R measure` refuses one that does), and the golden audit reads what the
 conductor did and voids the run's candidates if it opened the set's sealed
 `held-out/` folder or ran a `goldens` query. So the store, and the history package that reads it, sit in
 the same environment as their targets. A run package or the history page

@@ -22,7 +22,7 @@ E="python3 skills/eval-loop/scripts/eval.py"
 $E check --set <set>                  # names every gap; ready when it says so
 $E serve model --set <set>            # no Publisher clone needed: see setting-up-a-set.md
 $E serve truth --set <set>
-$E verify --set <set> --promote       # each key derived twice, then trusted
+$E verify --set <set> --promote       # each golden derived twice, then trusted
 $E run --set <set> --label baseline-01   # the first record
 ```
 
@@ -198,12 +198,12 @@ The rules hold everywhere:
   `eval.py push` it.
 - Runs never go in git. The set does, beside the package; the runs do not
   (sharing-runs.md).
-- The store holds the answer key, so the agent under test must not be able
+- The store holds the golden, so the agent under test must not be able
   to read it.
 
 ## When the set changes
 
-Editing a case, a key or a convention does not throw the record away. A
+Editing a case, a golden or a convention does not throw the record away. A
 comparison sets aside each case whose question or key changed since the
 record and compares the rest, so you keep working against the same record
 until the next one replaces it.

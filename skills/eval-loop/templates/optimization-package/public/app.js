@@ -240,7 +240,7 @@ function overview(root) {
         if (href) { const a = el("a", null, text); a.href = href; li.append(a); } else li.textContent = text;
         ul.append(li);
       };
-      item(`Built an eval set of ${t.questions} questions, and verified ${t.verified_keys} answer keys two ways`, "#questions");
+      item(`Built an eval set of ${t.questions} questions, and verified ${t.verified_keys} goldens two ways`, "#questions");
       if (t.holdout_questions) item(`Created a holdout test set of ${t.holdout_questions} questions you can trust`, "#questions");
       item(`Ran the agent on it ${t.eval_runs} times and judged ${num(t.answers_judged)} answers`, "#quality");
       item(`Read ${num(t.tool_calls_read)} tool calls to see how each answer was found`, "#quality");
@@ -259,7 +259,7 @@ function quality(root, path) {
   if (path[0] === "run" && path[1]) return qualityRun(root, path[1]);
   if (path[0] === "answer" && path[2]) return qualityAnswer(root, path[1], path[2]);
   root.append(el("h2", null, "Quality: is the agent right?"),
-    note("An agent answers every question in the eval set. A judge compares each answer with a verified key. Click a run to see every question, then a question to see what the agent did."));
+    note("An agent answers every question in the eval set. A judge compares each answer with a verified golden. Click a run to see every question, then a question to see what the agent did."));
   panel(root, "Score by run", "Right answers over answers the judge could decide, newest run first. The holdout column is the score on questions kept back from tuning.", async (body) => {
     const [r, t] = await Promise.all([q("run: answers -> by_run"), q("run: answers -> run_total")]);
     rowsOr(body, r, "No eval run yet.", (rows) => [...shownOf(rows.length, t, "eval_run_count", "eval runs"),
@@ -336,7 +336,7 @@ function qualityAnswer(root, run, qid) {
         ["Verdict", verdictPill(x.outcome)], ["Judge said", x.judge_reason],
         ["Judge confidence", has(x.confidence) ? `${x.confidence} of 10` : null],
         ["Split", x.split], ["Searches, queries", `${x.n_get_context ?? 0} searches, ${x.n_execute ?? 0} queries (${x.n_execute_errors ?? 0} failed)`],
-        ["Search recall", has(x.recall) ? `${pct(x.recall)} of what the key needs came back; ${pct(x.precision)} of what came back was needed` : null],
+        ["Search recall", has(x.recall) ? `${pct(x.recall)} of what the golden needs came back; ${pct(x.precision)} of what came back was needed` : null],
         ["Time", `${num(x.wall_seconds, 1)} s`]]),
         el("h3", null, "The agent's answer"), el("pre", null, x.answer || "(not captured)"),
         el("h3", null, "Its final query"), el("pre", null, x.final_query || "(none)")];
@@ -360,7 +360,7 @@ function qualityAnswer(root, run, qid) {
   });
   const two = el("div", "two");
   root.append(two);
-  panel(two, "The answer key", "What a right answer must say, and how the key itself was checked.", async (body) => {
+  panel(two, "The golden", "What a right answer must say, and how the golden itself was checked.", async (body) => {
     const r = await q(`run: questions -> key + { where: qid = ${lit(qid)} }`);
     rowsOr(body, r, "This question is not in the current eval set.", (rows) => {
       const x = rows[0];
@@ -392,7 +392,7 @@ function questions(root, path) {
     rowsOr(body, r, "No eval set yet.", (rows) => {
       const x = rows[0];
       const out = [facts([["Set", x.set_name], ["Where the questions came from", x.source_note],
-        ["Questions", x.question_count], ["Answer keys verified", `${x.verified_count} of ${x.question_count}: two queries written differently had to agree before a key was trusted`],
+        ["Questions", x.question_count], ["Goldens verified", `${x.verified_count} of ${x.question_count}: two queries written differently had to agree before a golden was trusted`],
         ["Dev questions", `${x.dev_count}: used to find causes and try fixes`],
         ["Holdout questions", `${x.holdout_count}: kept back`]])];
       if (x.holdout_count) out.push(note("We created a holdout test set for you. A fix is tuned on the dev questions, so its score there can flatter it. The holdout questions are never used to diagnose or edit, so their score tells you whether a change helps questions nobody tuned for."));
@@ -409,7 +409,7 @@ function questions(root, path) {
       ["Eval questions", (x) => x.eval_questions, 1], ["Workload queries", (x) => x.workload_queries, 1],
       ["", (x) => (x.eval_questions && x.workload_queries ? pill("both", "good") : x.workload_queries ? pill("workload only", "amber") : pill("eval only", "grey"))]]));
   });
-  panel(two, "Every eval question", "Click one to see its key and every answer to it.", async (body) => {
+  panel(two, "Every eval question", "Click one to see its golden and every answer to it.", async (body) => {
     const r = await q("run: questions -> list");
     rowsOr(body, r, "No eval set yet.", (rows) => table(rows, [
       ["Question", (x) => x.question], ["Split", (x) => pill(x.split, x.split === "holdout" ? "amber" : "grey")],

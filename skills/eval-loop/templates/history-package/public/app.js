@@ -13,7 +13,7 @@
 //   #/overview            Overview: answers right and query time, each from the first measurement to the latest
 //                         (the one before and after), with its chart over time and the kept changes marked on it;
 //                         each improve run; what needs a person
-//   #/quality             the rules; the questions and their keys; quality over time with every edit and why it was
+//   #/quality             the rules; the questions and their goldens; quality over time with every edit and why it was
 //                         kept or not; the reported number; why answers failed        -> question, measurement, candidate
 //   #/latency             the rules; the workload; latency over time with every change of tables; each change's
 //                         forecast and measured result; where the time goes; targets by source; the traffic
@@ -25,8 +25,8 @@
 //   Old addresses still open: #/set and #/questions open Quality; #/use and #/domains open Latency.
 //   #/run/<id>            one run: what search found, its story, timeline, checks, candidates, measurements, flips
 //   #/measurement/<id>    one eval run or replay: rates per split, every answer or query, issues
-//   #/answer/<key>        one answer: verdict, the judge's reason, the answer, the final query, its key, its search
-//   #/question/<qid>      one question over time: its key (value, both queries, each revision), its answers,
+//   #/answer/<key>        one answer: verdict, the judge's reason, the answer, the final query, its golden, its search
+//   #/question/<qid>      one question over time: its golden (value, both queries, each revision), its answers,
 //                         flips, issues, candidates
 //   #/candidate/<id>      one change: what and why, the keep rule's evidence, the forecast and how it was made, the
 //                         other sets of tables it was chosen over, its measurements, its life
@@ -34,7 +34,7 @@
 //   #/option/<key>        one set of tables the simulator scored: what it builds, what a refresh costs, each query
 //
 // Every number, status and label comes from a named view of history.malloy; this file lays them out and writes
-// sentences from them. It shows answer keys: the app is for the people optimizing, and only modelers can open the
+// sentences from them. It shows goldens: the app is for the people optimizing, and only modelers can open the
 // package. (The scripts an agent runs never print one.) DOM calls only: no model value passes through innerHTML.
 import { dataApp, block as kitBlock, dataTable, pageHead, blocks, h as kitH, query as kitQuery, S, C, store } from './kit/kit.js'
 import { GLOSSARY, when, clock, day, dur, secs, secsRange, secsChange, pairWords, CALL_ROLE, passedOver, MISS_REASON, SEARCH_MODE, targetLine, listedOf, count, bytes, tokenWords, pct, of, range, outcomeText, plural, effectText, effectWithTokens, tokenChangeText, answerKey, changeLine, errorText, sourceWords,
@@ -104,7 +104,7 @@ const Q = {
   answer: (key) => one('answers', 'one', '`key`', key),
   questionAnswers: (qid) => one('answers', 'by_run', 'qid', qid),
   question: (qid) => one('questions', 'one', 'qid', qid),
-  keyHistory: (qid) => one('key_history', 'revisions', 'qid', qid),
+  keyHistory: (qid) => one('golden_history', 'revisions', 'qid', qid),
   questionFlips: (qid) => one('flips', 'by_question', 'qid', qid),
   questionIssues: (qid) => one('issues', 'by_question', 'qid', qid),
   questionCandidates: (qid) => one('candidate_evidence', 'by_candidate', 'qid', qid),
@@ -386,7 +386,7 @@ function tableBlock({ kicker, what, queries, rows, columns, open, sort = null, f
     },
   })
 }
-// A trend over runs: the value at each point, a click opening that point's page. `also` adds a second line. A key
+// A trend over runs: the value at each point, a click opening that point's page. `also` adds a second line. A golden
 // above the chart names each line. `tip(point)` gives a point's hover lines: what it measured and its numbers.
 // `marks` ([{ index, text, page, tip }], words.js marksOn) put a labelled line at a point, a click opening `page`.
 function trendChart(body, points, { value, name = 'Value', meaning = '', also = null, low, high, format, page, what = 'measurement', marks = [], tip = null, extra = [], key = null }) {
@@ -425,7 +425,7 @@ function setCounts(qs) {
   const splits = ['dev', 'holdout', 'test', 'none'].map((split) => { const list = live.filter((q) => (q.split || 'none') === split); return { split, n: list.length, scorable: scorable(list) } }).filter((x) => x.n)
   const why = {}
   for (const q of live.filter((x) => !isScored(x))) why[q.effective_status_label] = (why[q.effective_status_label] || 0) + 1
-  // Scored, and waiting for a person to review an agent's repair of the key.
+  // Scored, and waiting for a person to review an agent's repair of the golden.
   const repaired = live.filter((q) => q.effective_status === 'repaired')
   return { all: qs.length, live: live.length, retired: qs.length - live.length, splits, scorable: scorable(live), why, repaired }
 }
@@ -446,11 +446,11 @@ function qualityWords(H) {
 }
 // ---- What search found ----
 // Each scored answer is in one of four groups (score_retrieval.SPLIT, history_model.py RETRIEVAL_POINTS): whether
-// search returned everything its key names, and whether it was right.
+// search returned everything its golden names, and whether it was right.
 const ANSWERS = 'Every answer'
 const NEEDED = 'What search missed most'
 const SEARCH_KICKER = 'Why answers failed'
-const SEARCH_WHAT = 'Each answer’s key names what the question needs from the model: sources, fields and views. Search found everything means the search tool returned all of them to the agent. The four groups point at who fixes a failure. Wrong although search found everything: the agent built or read the answer wrong. Wrong and search missed something: the model’s docs did not let search find it, which the model owner can fix. A key that names nothing in the model cannot be checked, and is never counted as found.'
+const SEARCH_WHAT = 'Each answer’s key names what the question needs from the model: sources, fields and views. Search found everything means the search tool returned all of them to the agent. The four groups point at who fixes a failure. Wrong although search found everything: the agent built or read the answer wrong. Wrong and search missed something: the model’s docs did not let search find it, which the model owner can fix. A golden that names nothing in the model cannot be checked, and is never counted as found.'
 // A link's click that scrolls to a block. On the page the block is on, the link only scrolls: following it would
 // draw the page again from its top. From another page the link opens it, and the block is scrolled to once drawn.
 // A block below the fold loads only once it is in view, so it is scrolled to again until it has drawn. Gives up after
@@ -481,7 +481,7 @@ function searchFigure(p) {
   return h('div', {}, groupBar(rows), groupLegend(),
     plainTable(rows, [{ label: 'Answers', cell: (r) => groupChip(r.key, r.label) }, { label: 'How many', cell: (r) => String(r.n), num: true }, { label: 'Who fixes it', cell: (r) => r.who },
       { label: 'Look', optional: true, cell: (r) => (r.n && into[r.key] ? into[r.key]() : '') }]),
-    p.not_checkable ? h('p', { class: 'missing', text: `${plural(p.not_checkable, 'answer')} could not be checked: the key names nothing in the model, or the search was not recorded.` }) : null,
+    p.not_checkable ? h('p', { class: 'missing', text: `${plural(p.not_checkable, 'answer')} could not be checked: the golden names nothing in the model, or the search was not recorded.` }) : null,
     p.not_scored ? h('p', { class: 'missing', text: `${plural(p.not_scored, 'answer')} had no verdict, so ${p.not_scored === 1 ? 'it is' : 'they are'} in no group.` }) : null)
 }
 
@@ -978,7 +978,7 @@ function qualityPage() {
 const qualityQuestionsPage = detailPage('quality-questions', 'The questions each measurement answers, where they came from, and the rules.', () => blocks(
       block({
         kicker: 'What it is measured on', span: 12, period: false, allowEmpty: true, reserve: 200, queries: () => [Q.questions, Q.setEvents, Q.setAudit, Q.searchModes],
-        what: 'The questions each measurement answers, and where they came from. A question is scored once its key is checked. Before each run, an audit checks the groups fit the set’s size.',
+        what: 'The questions each measurement answers, and where they came from. A question is scored once its golden is checked. Before each run, an audit checks the groups fit the set’s size.',
         headline: ([qs]) => (qs.length ? setLine(setCounts(qs)) : 'This package has no questions yet.'),
         draw: ([qs, events, audits, modes], body) => {
           if (!qs.length) return put(body, state('No question is stored for this package. A sample-logs run adds the questions people asked.'))
@@ -2049,9 +2049,9 @@ function measurementSearch(rows) {
   return needed ? `Search returned ${found} of the ${needed} things the ${plural(checked.length, 'checked answer')} needed (${pct(found / needed)}).${rest ? ` ${plural(rest, 'answer')} ${rest === 1 ? 'was' : 'were'} not checked: the right answer names nothing in the model, or no search was recorded.` : ''}` : null
 }
 
-// ---- A key, shown to the person ----
+// ---- A golden, shown to the person ----
 const show = (v) => (v === null || v === undefined ? '(empty)' : typeof v === 'number' ? v.toLocaleString('en-US', { maximumFractionDigits: 4 }) : typeof v === 'object' ? JSON.stringify(v) : String(v))
-// A key's value or a derivation's rows: one row as label and value pairs, several as a table, anything else as text.
+// A golden's value or a derivation's rows: one row as label and value pairs, several as a table, anything else as text.
 function valueView(value) {
   if (value === null || value === undefined) return missing('No value is stored.')
   const isRow = (r) => r && typeof r === 'object' && !Array.isArray(r)
@@ -2079,7 +2079,7 @@ const rightAnswer = (r) => (r ? [rightValue(r), h('p', { class: 'asked', text: i
   : missing('This question has no right answer recorded, so no answer to it could be scored.'))
 /**
  * How the right answer was worked out, folded: the two queries on the raw data (First way, Second way), what the judge
- * accepts, and the answer key's details. The judge compares an answer's result with the value, never its query.
+ * accepts, and the golden's details. The judge compares an answer's result with the value, never its query.
  */
 function workedOut(r) {
   if (!r) return null
@@ -2095,7 +2095,7 @@ function workedOut(r) {
     r.agreement_note ? h('p', { class: 'missing', text: `The comparison says: ${r.agreement_note}.` }) : null,
     arr(g.evidence).length ? part('Why the data cannot answer it', h('ul', { class: 'story' }, arr(g.evidence).map((e) => h('li', {}, h('pre', { class: 'text', text: String(e.query || '') }), h('p', { class: 'missing', text: `It returned: ${e.result ?? ''}` }))))) : null,
     g.rubric ? part('What the judge accepts', h('p', { class: 'text text--prose', text: String(g.rubric) })) : null,
-    more('Details of the answer key', facts([['Revision', r.revision], ['Kind', r.kind], ['Status', EFFECTIVE_STATUS_WORDS[r.status] || r.status], ['Worked out on', day(r.derived_at)], ['True of the data as of', r.data_as_of && r.data_as_of !== r.derived_at ? day(r.data_as_of) : null],
+    more('Details of the golden', facts([['Revision', r.revision], ['Kind', r.kind], ['Status', EFFECTIVE_STATUS_WORDS[r.status] || r.status], ['Worked out on', day(r.derived_at)], ['True of the data as of', r.data_as_of && r.data_as_of !== r.derived_at ? day(r.data_as_of) : null],
       ['Reviewed', r.review_decision ? `A person ${r.review_decision}ed it${r.reviewer ? ` (${r.reviewer})` : ''}${r.reviewed_at ? ` on ${day(r.reviewed_at)}` : ''}` : null], ['Worked out in', r.truth_package]]),
     Object.keys(rest).length ? h('pre', { class: 'text', text: JSON.stringify(rest, null, 2) }) : null))
 }
@@ -2269,7 +2269,7 @@ function answerPage(s) {
 const SET_EVENT = { added: (e) => `${plural(e.n, 'question')} added${sourceWords(e.source) ? `: ${sourceWords(e.source).replace(/^The logs/, 'from the logs').replace(/^Written/, 'written')}` : ''}`, retired: (e) => `${plural(e.n, 'question')} retired (kept, no longer measured)`,
   selected_again: (e) => `${plural(e.n, 'question')} selected again`, golden_revised: (e) => `${plural(e.n, 'key')} derived again (a new revision)`, golden_accepted: (e) => `${plural(e.n, 'key')} accepted in review`, golden_rejected: (e) => `${plural(e.n, 'key')} rejected in review` }
 // ---- Questions ----
-// Every question and its key, on the Quality page under the summary.
+// Every question and its golden, on the Quality page under the summary.
 function questionsTable() {
   const is = (...ss) => (q) => ss.includes(q.effective_status)
   const unusable = (q) => q.state === 'selected' && !isScored(q)
@@ -2278,7 +2278,7 @@ function questionsTable() {
     what: 'One row for each question: its split, whether it is measured, the status of its right answer, whether the two ways of working it out agreed, and how often it was answered right. Open one for its right answer and every answer to it.',
     rows: ([rows]) => rows.map((q) => ({ ...q, right: q.answers_scored ? `${q.answers_right} of ${q.answers_scored}` : 'Never scored', agreed: q.golden_agree == null ? '' : q.golden_agree ? 'Yes' : 'No', measured: q.state === 'selected' ? 'Yes' : 'No: retired' })),
     empty: 'This package has no questions yet. A sample-logs run adds the questions people asked.',
-    note: (on) => (on.key === 'unusable' ? 'These questions are measured, but their key is not verified, so no answer to them is scored. Open one to see its key and what to do.' : null),
+    note: (on) => (on.key === 'unusable' ? 'These questions are measured, but their golden is not verified, so no answer to them is scored. Open one to see its golden and what to do.' : null),
     filter: { label: 'Show', initial: 'all', none: (o) => `No question is in “${o.label}”.`,
       options: [{ key: 'all', label: 'All', test: () => true }, { key: 'needs_review', label: 'Right answer needs review', test: is('needs_review', 'repaired') }, { key: 'verified', label: 'Right answer verified', test: is('verified') }, { key: 'repaired', label: 'Right answer corrected, not reviewed', test: is('repaired') }, { key: 'unusable', label: 'Not scored', test: unusable },
         { key: 'unanswerable', label: 'Right answer is a refusal', test: (q) => ['refusal', 'unanswerable'].includes(q.golden_kind) }, { key: 'retired', label: 'Retired', test: (q) => q.state === 'retired' }] },
@@ -2319,10 +2319,10 @@ function questionPage(s) {
     fold('Details: where it came from, the tries that disagreed, the diagnosis', blocks(
       block({
         kicker: 'Where it came from', period: false, allowEmpty: true, reserve: 100, headline: null, queries: () => [Q.question(qid), Q.keyHistory(qid)],
-        what: 'How the question is used, where it came from, and the status of its answer key.',
+        what: 'How the question is used, where it came from, and the status of its golden.',
         draw: ([[q], revs], body) => (q ? put(body, facts([['Split', q.split ? `${SPLIT_LEAD[q.split] || q.split}` : null], ['What that means', q.split === 'holdout' ? HOLDOUT_WORDS : q.split === 'dev' ? 'The loop reads working questions, and their right answers, to choose a change.' : null], ['Measured', q.state === 'selected' ? 'Yes' : 'No: retired'], ['Came from', sourceWords(q.source)],
           ['Asked in the logs', q.asks ? `${plural(q.asks, 'time')}${q.users ? ` by ${plural(q.users, 'user')}` : ''}` : null], ['First and last asked', q.first_seen ? `${day(q.first_seen)} to ${day(q.last_seen)}` : null],
-          ['Answer key status', q.effective_status_label], ['Id', q.qid]])) : put(body, missing(`This recording holds answers to this question but no row describing it. Its id is ${qid}.`))),
+          ['Golden status', q.effective_status_label], ['Id', q.qid]])) : put(body, missing(`This recording holds answers to this question but no row describing it. Its id is ${qid}.`))),
       }),
       tableBlock({
         kicker: 'Runs where the two tries disagreed on it', queries: () => [Q.questionFlips(qid)], hideEmpty: true, open: { entity: 'run', key: 'workflow_run_id' },
@@ -2771,7 +2771,7 @@ function draw() {
       // Each card's detail page (words.js DETAIL_PAGES), reached from the Quality and Latency pages.
       ...DETAIL_PAGES.map((d) => page(d.id, crumbText(d), DETAIL_RENDER[d.id], { hidden: true })),
     ],
-    footer: 'Times are UTC. Readable by modelers only: this app shows every answer key.',
+    footer: 'Times are UTC. Readable by modelers only: this app shows every golden.',
   })
   recordingBanner()
   drawTheRest()

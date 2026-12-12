@@ -80,15 +80,15 @@ include {
   public: golden_status
   #(doc) Bumped whenever the golden value changes; pins what a verdict was judged against.
   public: golden_revision
-  #(doc) The reference answer in one readable line. What to show beside an arm's answer.
+  #(doc) The golden in one readable line. What to show beside an arm's answer.
   public: golden_display
-  #(doc) The reference answer verbatim, as JSON.
+  #(doc) The golden verbatim, as JSON.
   public: golden_value
   #(doc) What counts as right, close-but-wrong and wrong. The judge scored against this.
   public: rubric
   #(doc) Caveats an answer must carry to be fully correct, such as a truncated date window.
   public: must_state
-  #(doc) How many entities the reference answer needs. Zero for an unanswerable case.
+  #(doc) How many entities the golden needs. Zero for an unanswerable case.
   public: n_required
   #(doc) The entities a correct answer needs, pipe-separated. Recall is measured over these.
   public: required_entities
@@ -347,7 +347,7 @@ include {
   public: golden_revision
   #(doc) verified, verified_benign, suspect or verified_wrong.
   public: judge_doubt
-  #(doc) Whether this score belongs in the aggregates. False for a golden a person has established is WRONG (judge_doubt verified_wrong): the answer was scored against a key that does not hold, so its verdict says nothing about the model. Written by build_run_package.py from score_rules.counts, the same rule run_baseline.py applies before printing a pass rate -- this column exists so the two cannot drift, which they had.
+  #(doc) Whether this score belongs in the aggregates. False for a golden a person has established is WRONG (judge_doubt verified_wrong): the answer was scored against a golden that does not hold, so its verdict says nothing about the model. Written by build_run_package.py from score_rules.counts, the same rule run_baseline.py applies before printing a pass rate -- this column exists so the two cannot drift, which they had.
   public: counts
   #(doc) Fields from golden.mustNotUse found in the final query, pipe-separated.
   #(doc) A hit forces no_match: a script decides this, never the judge.
@@ -766,7 +766,7 @@ query: failed_everywhere is scores -> {
 
 #(doc) The matrix the app is built on: one row per case, one nested row per arm.
 #(doc) Everything needed to render and filter a case without opening it -- the
-#(doc) question, the reference answer, and each arm's verdict and where-to-fix.
+#(doc) question, the golden, and each arm's verdict and where-to-fix.
 #(doc) A one-arm run renders a one-column matrix, which is the single-ended view.
 #(doc) The limit is the server's row ceiling: a run with more cases fails with an
 #(doc) error instead of being cut at the default 1000 rows.
@@ -790,7 +790,7 @@ query: case_matrix is scores -> {
   limit: 100000
 }
 
-#(doc) Everything behind one cell, for the drawer: the reference answer and its
+#(doc) Everything behind one cell, for the drawer: the golden and its
 #(doc) rubric, what the arm answered, the Malloy it ran, and the judge's reasoning.
 #(doc) Filter to one qid in the app; unfiltered it is the whole run, long.
 query: case_drawer is scores -> {

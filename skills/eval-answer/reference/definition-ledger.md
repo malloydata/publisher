@@ -1,4 +1,4 @@
-<!-- Validating a model's definitions once, so answer keys need not be re-derived per case. Read before building or reading a ledger. -->
+<!-- Validating a model's definitions once, so goldens need not be re-derived per case. Read before building or reading a ledger. -->
 
 # The definition ledger
 
@@ -7,7 +7,7 @@
 The loop's standing rule is that a golden must never be derived through the model
 under test, because a model bug would otherwise certify its own golden. That rule
 is sound, and it does not scale: on a model with real transformation, deriving
-every key independently means reimplementing the model. You end up with two
+every golden independently means reimplementing the model. You end up with two
 implementations and no reason to trust either, and the eval task becomes *rebuild
 the model to verify the model*.
 
@@ -18,7 +18,7 @@ growing as cases are added.
 
 The rule this replaces:
 
-> A key must be independent of **the definitions the question tests**, not of the
+> A golden must be independent of **the definitions the question tests**, not of the
 > whole model.
 
 And the rule that makes that sound:
@@ -237,8 +237,8 @@ EVIDENCE
 
 | basis | meaning |
 |---|---|
-| `independent` | the key was established outside the model: two differently shaped derivations agree, or it holds no value at all (`criteria`, `unanswerable`) |
-| `definitions` | the key went through the model, and every definition it tests is validated |
+| `independent` | the golden was established outside the model: two differently shaped derivations agree, or it holds no value at all (`criteria`, `unanswerable`) |
+| `definitions` | the golden went through the model, and every definition it tests is validated |
 | `unchecked` | at least one tested definition is unvalidated, stale, or absent from the ledger |
 | `disagrees` | a definition the case depends on contradicts its own expression, so the model is wrong before the answer is |
 

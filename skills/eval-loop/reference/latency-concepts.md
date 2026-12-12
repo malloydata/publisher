@@ -49,7 +49,7 @@ table may be built. It is not yours to change.
    one grain: write `#(materialize)` on the source as it is written. It needs
    no rewrite.
 3. One view or named query, called as written, takes most of the time: write
-   `#(materialize)` on that view or query (`#@ persist` with a key fails the
+   `#(materialize)` on that view or query (`#@ persist` with a golden fails the
    load). It answers only a call of that view or query as written, not a
    refinement of it. A view or query whose result nests is never built, and
    neither is one that reaches a row-level gate or reads a given: the
@@ -73,7 +73,7 @@ score `#(materialize)` too.
 
 The only form is `#(extract) into="<managed connection>.<name>"`.
 `#(materialize)` (on a source, a view or a named query) and `#(rollup)` all
-build in the warehouse, so write none of them. How to write an extract, and the keys it takes, is
+build in the warehouse, so write none of them. How to write an extract, and the goldens it takes, is
 the `malloy-materialization` skill's `reference/serving.md`. Do not restate it
 here. `simulate` prints the line for each extract it proposes.
 

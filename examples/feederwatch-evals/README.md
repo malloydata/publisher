@@ -11,7 +11,7 @@ default.
 
 | Folder | What it is |
 |---|---|
-| `quality/` | The 88-question set for `examples/feederwatch`: questions and answer keys only. |
+| `quality/` | The 88-question set for `examples/feederwatch`: questions and goldens only. |
 | `latency/` | A slow dashboard (`feederwatch-slow/`), the same one made fast (`feederwatch-fast/`), the change between them (`slow-to-fast.diff`), the workload that drives the loop (`set/`) and what the loop printed (`reports/`). Its README tells the latency run. |
 | `recorded-run/` | The history app (`feederwatch-optimization/`) with both runs' rows, the quality run's records (`runs/`) and its kept edit (`edits/`). Its README tells the quality run. |
 
@@ -20,7 +20,7 @@ The two runs, as the app's Overview reports them:
 - **Quality**, two improve steps:
   - run `261210054637_6875a5`: answers right went from 74–81 to 83–84 of 88, after one edit to
     three field descriptions;
-  - run `261210152943_6f55a8`: a person repaired two answer keys and named three gaps in the
+  - run `261210152943_6f55a8`: a person repaired two goldens and named three gaps in the
     model, and one edit took answers right from 83–84 to 86–87 of 88.
 - **Latency**, two improve steps:
   - run `261210054255_5b8717`: the typical query went from 0.71 s to 0.03 s, and the slowest 5%
@@ -64,7 +64,7 @@ after `#`.
 | Quality over time, both improve steps | `#/quality` |
 | The first quality run: measure, improve, measure after | `#/run/261210054637_6875a5` |
 | Its one candidate, kept | `#/candidate/261210054637_6875a5_c1` |
-| The second quality run: two keys repaired, then improve | `#/run/261210152943_6f55a8` |
+| The second quality run: two goldens repaired, then improve | `#/run/261210152943_6f55a8` |
 | Its one candidate, kept | `#/candidate/261210152943_6f55a8_c1` |
 | The latency run: measure, simulate, candidate, then after: built and replayed | `#/run/261210054255_5b8717` |
 | Its one candidate, with query-by-query times | `#/candidate/261210054255_5b8717_c1` |
@@ -75,5 +75,5 @@ latency results. The latency run was recorded on a package named `feederwatch-da
 rows are filed here under `feederwatch`, the quality run's target, so one Overview shows both.
 That is the only change to its rows.
 
-The app shows answer keys and answers to the person reading it. That is fine here: every key is
+The app shows goldens and answers to the person reading it. That is fine here: every golden is
 already in `quality/`.

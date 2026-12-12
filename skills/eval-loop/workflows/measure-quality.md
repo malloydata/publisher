@@ -8,12 +8,12 @@ Before step 1, your host's setup has pulled the set into `<set>` with its
 `eval.toml` (`pull_set.py`), and `R` defined. After `sample-logs`, pull it
 again: the new questions are in this run's rows.
 
-**Were the keys written in this session?** If this session wrote, imported
+**Were the goldens written in this session?** If this session wrote, imported
 or derived the set's keys (`eval-import`, `sample-logs`, `derive_keys.py`),
 or you cannot tell, say so in the reply: measuring is fine, but an
 `improve-quality` run on this set must start in a fresh session, because
-its conductor must never have seen a holdout or test key ("Who reads which
-key" in `concepts.md`).
+its conductor must never have seen a holdout or test golden ("Who reads which
+golden" in `concepts.md`).
 
 1. Unless the instruction says to use the set as it is, run `sample-logs`
    first, inside this workflow run. It adds the questions people asked since
@@ -37,8 +37,8 @@ key" in `concepts.md`).
 5. **Decide whether the number stands.** INVALID: find the cause and clear
    what you can ("When something is stuck" in `concepts.md`), then measure
    again once. Still INVALID: say which test failed and who fixes it (the
-   flip table in `concepts.md`). A doubted key: start the repair agent
-   (`../reference/repair-agent.md`), and once it has repaired the key, measure again. Do not report an INVALID
+   flip table in `concepts.md`). A doubted golden: start the repair agent
+   (`../reference/repair-agent.md`), and once it has repaired the golden, measure again. Do not report an INVALID
    check as the target's quality. Many flips do not make a check INVALID:
    report their share and its range. `model_ambiguous` flips are model gaps
    worth naming; list them by question id.

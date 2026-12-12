@@ -3,7 +3,7 @@
 # Reading an arriving question list
 
 `reference/ledger-schema.md` in `skill:eval-answer` defines `set.json`,
-`cases.jsonl` and every field of a key. This covers two things it does not: what
+`cases.jsonl` and every field of a golden. This covers two things it does not: what
 an arriving item maps onto, and how the four formats break.
 
 ## What an import fills in
@@ -19,9 +19,9 @@ On the case:
 | `patterns` | almost never present; their `category` or `tags` may suggest it | propose a list of pattern names the question exercises, such as `["rank", "bird-sum", "season"]`, from the model's surface, and show them to the person. The set audit reads them |
 | `family` | almost never present | propose the template the question was written from, shared by its paraphrases and other instances, such as `top-species`. A family never spans two splits |
 | `source` | how it arrived: the filename, or the log query | say `unknown` rather than guessing a provenance |
-| `golden` | see the classification table in `SKILL.md` | absent. A case with no key is legitimate |
-| `expectedEntities` | almost never present | leave it out. Guessing which fields an answer needs invents a retrieval expectation nobody stated, and it scores as a retrieval miss forever. The one exception is a key you derived yourself (`SKILL.md`, Deriving a key yourself): then you are not guessing, you are recording what you used |
-| `searchTargets` | almost never present | leave it out on arrival, for the same reason. Propose it only when you derive a key yourself (`SKILL.md`, Proposing search targets) |
+| `golden` | see the classification table in `SKILL.md` | absent. A case with no golden is legitimate |
+| `expectedEntities` | almost never present | leave it out. Guessing which fields an answer needs invents a retrieval expectation nobody stated, and it scores as a retrieval miss forever. The one exception is a golden you derived yourself (`SKILL.md`, Deriving a golden yourself): then you are not guessing, you are recording what you used |
+| `searchTargets` | almost never present | leave it out on arrival, for the same reason. Propose it only when you derive a golden yourself (`SKILL.md`, Proposing search targets) |
 
 `expectedEntities` is the one most worth leaving empty. A wrong `required` id
 cannot be delivered by any run, so it reads as a model failure on every case
@@ -31,25 +31,25 @@ On `set.json`: `name`, `description`, `datasetVersion: 1`,
 `targetModelPath`, `targetPackage` (the package under test -- it arms the
 guard that refuses a "truth" server also serving it), and a `sourceNote` saying
 where the questions came from and what shape they arrived in. `truthPackage` is
-usually absent at import, and until it exists no key can reach `verified`;
+usually absent at import, and until it exists no golden can reach `verified`;
 `verify_goldens.py --promote` is what takes it there afterwards. `init_truth_package.py` in
 `skill:eval-answer` scaffolds one.
 
 ## A set that arrives with keys
 
-Two things must hold before `verify_goldens.py --promote` can verify a key
+Two things must hold before `verify_goldens.py --promote` can verify a golden
 with a value:
 
-- **A `rows` or `scalar` key holds the result in the key.** `golden.value`
+- **A `rows` or `scalar` key holds the result in the golden.** `golden.value`
   (or, for rows, `golden.path` naming a file under `gold/`) is the truth
   query's result: the rows, or `{"column": value}` for a scalar. With the
   query alone and no value, the value check fails with "kind=rows but value
-  is not a list" and the key stays `provisional`.
+  is not a list" and the golden stays `provisional`.
 - **Both queries read the truth package, over raw sources.**
   `golden.canonicalQuery` and `golden.verification.verifyQuery` run on the
-  truth package's raw tables, never on the model under test: a key derived
+  truth package's raw tables, never on the model under test: a golden derived
   through the model would carry the model's flaw. A query someone ran on the
-  model to get the number is provenance, not a key: put it in the case's
+  model to get the number is provenance, not a golden: put it in the case's
   `sourceNote`.
 
 `conventions` is optional: a list of strings, each defining one term the way
@@ -79,7 +79,7 @@ trusting a name that looks familiar, and write down the mapping you used in
 | theirs | usually means | trap |
 |---|---|---|
 | `prompt`, `query`, `input`, `nl_question` | the question | `query` is the trap: in half of these it is the SQL or Malloy they ran, not the question |
-| `answer`, `expected`, `output`, `ground_truth` | a key value, prose, or both mixed in one string | a paragraph under `answer` is criteria, not a value. Classify it, do not store it as a number |
+| `answer`, `expected`, `output`, `ground_truth` | a golden value, prose, or both mixed in one string | a paragraph under `answer` is criteria, not a value. Classify it, do not store it as a number |
 | `sql`, `malloy`, `gold_query` | their derivation | Malloy: run it (`SKILL.md` step 3). SQL: keep it as evidence of how they got the number, but do not run it; derive the number in Malloy over the truth package instead. Either way, this is the field that upgrades a typed number into something checkable |
 | `criteria`, `rubric`, `assertions`, `must_include` | prose criteria | apply the query test in `SKILL.md` step 4 to EACH one, not to the field |
 | `id`, `case_id`, `uuid` | their id | keep it, prefixed. Two sets from one customer collide otherwise |
@@ -123,17 +123,17 @@ de-duplicate near-identical prompts before you import 40 of one question;
 strip the parts that are not the question (a system preamble, a UI-injected
 scope line, a pasted table); and keep the trace or request id on the case as
 `source`, so a case can be taken back to the session it came from. Almost
-none of these arrive with a key, which is fine: bare questions are a
-coverage measurement. One kind gets a key from the data itself: a question
+none of these arrive with a golden, which is fine: bare questions are a
+coverage measurement. One kind gets a golden from the data itself: a question
 about something the data does not hold (a season after its last one). Once two
-different queries confirm the gap, the key is `kind: unanswerable`, with a
+different queries confirm the gap, the golden is `kind: unanswerable`, with a
 rubric naming what is missing and both queries kept as its evidence;
 `derive_keys.py` in `skill:eval-loop` writes it that way, `provisional`.
 `verify_goldens.py --promote` marks it `verified` because it has that rubric,
 and from then on the question is scored like any other. A value-free key
 with no rubric is never promoted. Where the log also holds the query the agent ran, that
 is NOT a golden. It is what an unevaluated agent did, and importing it as a
-key scores the model against its own past behavior.
+golden scores the model against its own past behavior.
 
 ## A worked line
 
@@ -173,7 +173,7 @@ scores on the first run.
 
 `criteria` and `unanswerable` are the two kinds an import may mark `verified`,
 and they arrive looking alike. A criterion reading "PASS: a refusal that names
-the missing data" belongs to the second: the key is that the data is absent,
+the missing data" belongs to the second: the golden is that the data is absent,
 so `kind: unanswerable`, and filing it as `criteria` beside a value would make
 a correct refusal fail.
 
@@ -192,11 +192,11 @@ Two optional fields under `context`:
   first, at most three. A run answers them first, in the same session, and
   judges only the case's own question. `eval.py build-set` writes it from what
   production judging recorded in `depends_on`; write it by hand for a
-  hand-authored follow-up. The key answers the case's question as asked after
+  hand-authored follow-up. The golden answers the case's question as asked after
   those, so derive it with them in mind.
 - `context.earlierMessages` and `context.nextMessage`: written only on a
   judging set (`eval.py judge-sample pick`). The session's earlier user
   messages, each with `question`, `kind` and an `answer` excerpt, and what the
-  person said next. The judge reads both. When you derive a key for a judging
+  person said next. The judge reads both. When you derive a golden for a judging
   case, read the earlier messages first: "all summers, year over year" after
   "Ray-Ban summer sales" is about Ray-Ban.

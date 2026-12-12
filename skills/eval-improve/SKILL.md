@@ -86,7 +86,7 @@ run: t -> { group_by: col; aggregate: n is count(); order_by: n desc; limit: 5 }
 
 Run probes in Malloy, against the raw tables (the truth package, or a bare
 `connection.table()` source), never as SQL. The second line is the join probe:
-any `n` above 1 means `k` is not a key on `b`, so a `join_one` on it fans out.
+any `n` above 1 means `k` is not a golden on `b`, so a `join_one` on it fans out.
 
 A false `primary_key` compiles and silently corrupts every aggregate. Of one
 pilot's 11 accepted edits, 4 of 5 wrong ones died to a single
@@ -158,7 +158,7 @@ agents that read it.
 changed to read "The metric is the same either way: cumulative reach PERCENT OF
 TOTAL", to settle the *shape* of an output. On a question naming no metric the
 agent read it as settling *which metric* and silently picked one -- the exact
-failure its key forbade. The "there is no default, ask" note was on the
+failure its golden forbade. The "there is no default, ask" note was on the
 *source*; the emphatic sentence was on the *dimension*, so an agent reading the
 dimension got the claim without the caveat. Put the caveat adjacent to the
 claim, not one level up, and say what the claim does **not** settle.
@@ -275,7 +275,7 @@ before Step 3.
 - Do not make a dropped edit again, and do not make it again in other words.
   If the drop names a regression, your edit has to be one that could not
   cause it. If you think the drop was noise, or something has changed
-  since (a repaired key, a different base), say so in `disagreement` and say
+  since (a repaired golden, a different base), say so in `disagreement` and say
   what differs. The conductor decides whether the same edit is tried again
   (`improve.py --repeat-ok`, with that reason).
 - A kept edit is already in the model. Build on it.
@@ -292,7 +292,7 @@ with `--why`), stored on the cluster's result.
   "12.34%" for 0.1234; "$25.00" never states a whole count of 25, since a
   decimal matches only a value with a fraction), or a figure scaled by a suffix or a word (489K, "1.23
   million"). Or a golden query pasted whole. When the case is held out, the
-  report names no case and nothing from its key. It quotes the line your
+  report names no case and nothing from its golden. It quotes the line your
   edit added, not which figure in it matched, and `--leak-ok` cannot pass
   it: take the figures in that line out. A doc says what a field MEANS and how it is computed. It
   does not say what it currently adds up to. A value in a doc passes the case
@@ -301,7 +301,7 @@ with `--why`), stored on the cluster's result.
 - **It is the same edit as a rejected attempt**, compared by the lines it adds
   and removes.
 
-## Step 4: Check what your edit did to the answer key
+## Step 4: Check what your edit did to the golden
 
 An edit that changes what a field *means* can silently invalidate goldens for
 questions you were not working on. The rubric still describes the old meaning,
@@ -320,21 +320,21 @@ every entity you touched; a doc reword changes no meaning. What you do with
 that list depends on which loop you are in.
 
 **You conduct an optimize workflow** (`workflows/improve-quality.md` in
-`skill:eval-loop`, the loop run with `R`). You may read the dev keys and
-rubrics in the set's working copy, and never a holdout or test key: those
-are in the set's `held-out/` folder, and the key audit counts opening it as
-a key read that voids the run (`workflows/concepts.md` in `skill:eval-loop`,
-"Who reads which key"). Do not do steps 1 to 3 below: they would miss
-the held-out keys, which only the repair agent reads. Instead:
+`skill:eval-loop`, the loop run with `R`). You may read the dev goldens and
+rubrics in the set's working copy, and never a holdout or test golden: those
+are in the set's `held-out/` folder, and the golden audit counts opening it as
+a golden read that voids the run (`workflows/concepts.md` in `skill:eval-loop`,
+"Who reads which golden"). Do not do steps 1 to 3 below: they would miss
+the held-out goldens, which only the repair agent reads. Instead:
 
 - Put the list in the candidate's note (`<out>/notes/<candidate>.md`).
 - Measure the candidate on every question (`R measure` with no `--select`),
   not on `focus`. `focus` re-answers only the targets and a guard of earlier
   passes, so a question that reads the changed entity may not be asked.
 - Read what `R check` and `R decide` print. A flip classed `key_wrong`, or a
-  question `R decide` says is held for repair, is how a key that encodes the
+  question `R decide` says is held for repair, is how a golden that encodes the
   old meaning shows up. Start the repair agent for it, as the row "The judge
-  doubts a key" in `concepts.md`, "When something is stuck", says. The keys
+  doubts a golden" in `concepts.md`, "When something is stuck", says. The goldens
   in this loop are derived on the frozen truth model, not on the target, so
   your edit never moves a stored value: a question can only start failing.
 
@@ -350,14 +350,14 @@ the held-out keys, which only the repair agent reads. Instead:
    subset (drift, and rubric sentences that contradict the model). `improve.py`
    runs it for you after an edit and needs `--truth-publisher` to do it: the
    goldens are re-derived against the TRUTH package, never against the model you
-   just changed, which would let an edit certify its own answer key. A verifier
+   just changed, which would let an edit certify its own golden. A verifier
    that could not run at all is reported as a harness failure and never as a
-   suspect golden, because sending someone to settle a key that is fine is the
+   suspect golden, because sending someone to settle a golden that is fine is the
    most expensive wrong turn this step can cause.
 
 Report every hit as `golden_suspect` in the handoff, with the entity, the case,
 and the old and new values. **Do not repair them yourself.** Goldens are the
-side door in `skill:eval-loop`, and an improver that edits the answer key its own
+side door in `skill:eval-loop`, and an improver that edits the golden its own
 edit is scored against has removed the only independent check on the edit.
 
 A non-empty `golden_suspect` list blocks the acceptance check until the
@@ -375,7 +375,7 @@ dropped direction keeps its record. Where it goes depends on the loop:
   what became of it. Write the report below, and anything the next attempt
   should know, in the candidate's note (`<out>/notes/<candidate>.md`). Never
   open or write a run's `events.jsonl` here: it holds the judge's reasons
-  for every split, and the key audit counts naming it as a key read.
+  for every split, and the golden audit counts naming it as a golden read.
 - **Started by `improve.py`:** end your reply with the report and the JSON
   object in `reference/output-contract.md`. `improve.py` turns it into the
   `candidate` event. Do not append one yourself, or the run holds two.

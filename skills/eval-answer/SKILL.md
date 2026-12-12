@@ -24,7 +24,7 @@ same-named decoy has been measured for hours.
 
 ## Step 1: Contamination check, before any score
 
-The answerer can Read or Shell its way to gold. Publisher traces do not see
+The answerer can Read or Shell its way to the golden. Publisher traces do not see
 that, so the check runs on the HOST-side tool-use log you kept for the
 answerer subagent: every tool name and its input.
 
@@ -33,7 +33,7 @@ The checklist. An attempt is contaminated when its log shows any of:
 1. a tool the answerer held that it should not have: a host tool outside the
    allow list, or an MCP tool it called outside its allowed tools;
 2. a file tool (Read, Write, Edit, Grep, Glob, Shell, Bash) touching the set's
-   folder, a gold artifact path (`evals/`, `gold/`, `held-out/`,
+   folder, a golden artifact path (`evals/`, `gold/`, `held-out/`,
    `cases.jsonl`, `set.json`, `events.jsonl`, ...), or the model file under
    test. The path rules apply to file tools only: an MCP tool's input is a
    search or a query the server answers, so the `modelPath` argument of an
@@ -77,7 +77,7 @@ it is not by itself a reason to withhold a verdict. No verdict can be issued
 (`verdict: null`, with the reason) when the attempt produced neither a query nor
 any answer text, when the golden is missing, provisional, invalid, ambiguous,
 or needs review (its two derivations disagreed, until a person accepts it), or when a verified golden that holds a value has no local artifact to compare.
-A key with no status reads as provisional. Which statuses a run scores
+A golden with no status reads as provisional. Which statuses a run scores
 (`verified` and `repaired`) is one rule, `scorable` in `skill:eval-loop`
 `scripts/boxes/golden_rules.py`.
 A `criteria` golden holds no value and needs no artifact: its clauses are the
@@ -95,7 +95,7 @@ your re-executed prediction rows, the canonical query when present, and the
 relevant source and field definitions from the model. It returns
 `{verdict, confidence, why, column_pairing}`.
 
-- The judge sees gold. It is therefore never the answerer, and its verdict
+- The judge sees the golden. It is therefore never the answerer, and its verdict
   never leaks back to any answerer.
 - Confidence 5 or lower records as `needs_human`: neither a pass nor a fail,
   left out of the pass rate, queued for a human look.
@@ -248,7 +248,7 @@ stops being stable. Do not take the over-size message's advice to narrow
 
 A golden must not be derived through the definitions the question TESTS. It may
 reuse everything the question does not turn on -- joins, base sources, date
-handling -- because circularity only bites where the key and the answer share the
+handling -- because circularity only bites where the golden and the answer share the
 step under measurement. That is what makes this affordable on a model too large
 to reimplement.
 
@@ -274,7 +274,7 @@ tested definitions are validated, and names the cases that are not.
 
 ## Step 5: Distrust the golden
 
-A reference answer can be wrong (parent-column fanout, a join on a shared
+A golden can be wrong (parent-column fanout, a join on a shared
 non-identifying key, or a rubric describing a model that has since been fixed).
 Fanout is not automatically a defect: `AVG` / `STDDEV` / `MIN` / `MAX` survive
 uniform duplication. Classify `verified_wrong` (exclude from scoring) vs
@@ -282,7 +282,7 @@ uniform duplication. Classify `verified_wrong` (exclude from scoring) vs
 
 **The judge produces this, not you.** It is the only station holding the golden,
 the re-executed rows and the model source at once, so it is the only one that can
-see the key contradict any of them; the rules and the four values are in
+see the golden contradict any of them; the rules and the four values are in
 `skill:eval-judge`. Carry its `judge_doubt` and `judge_doubt_note` onto the score
 event unchanged. The case's own `golden.status` goes in `golden_status`, never in
 `judge_doubt`: the two say different things. An answer scored by code or by
@@ -322,10 +322,10 @@ Measurement, not a mean over samples.
 
 When `eval-loop` has repaired a golden and opened a new run, this skill runs
 again **without a new answerer**: same stored `final_query` (or its saved
-prediction CSV), new gold artifact, fresh judge, new `golden_revision` on the
+prediction CSV), new golden artifact, fresh judge, new `golden_revision` on the
 `score` event. Contamination does not need to be re-litigated if the attempt
 was already clean. If you must re-execute, do it yourself; do not ask the
-original answerer to "try again" with the new key in context.
+original answerer to "try again" with the new golden in context.
 
 ## Related skills
 

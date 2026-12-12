@@ -123,9 +123,9 @@ run begins.
    run's page needs, filtered to this run: `workflows -> run_row`,
    `retrieval_points -> in_run`, `timeline -> by_time` and
    `measurements -> in_run`, each with
-   `+ { where: workflow_run_id = '<W>' }`. Never run `key_history`,
-   `goldens` or `answers`: they hold the holdout and test keys beside the
-   dev ones (`concepts.md`, "Who reads which key").
+   `+ { where: workflow_run_id = '<W>' }`. Never run `golden_history`,
+   `goldens` or `answers`: they hold the holdout and test goldens beside the
+   dev ones (`concepts.md`, "Who reads which golden").
    `recently_asked -> by_check` holds counts only: its row for this run's
    last valid check of every question is the recently-asked headline a
    quality workflow reports (`concepts.md`, "Recently asked").
