@@ -15,6 +15,7 @@ import {
    writeTempPackage,
 } from "../../test_helpers/temp_package";
 import {
+   checkDeclaredPrecision,
    checkInferred,
    INPUT_CHECK_MODE,
    loadFindingId,
@@ -266,6 +267,30 @@ describe("the binding check's rules", () => {
             (f) => f.code,
          ),
       ).toEqual(["load-type-field-mismatch"]);
+   });
+
+   it("warns a declared number over a wide Snowflake NUMBER, not a narrow one", () => {
+      const input = {
+         connectionName: "wh",
+         handle: "amounts",
+         kind: "virtual" as const,
+         origin: "declared" as const,
+         columns: [{ name: "amt", type: "number" }],
+      };
+      const live = (native: string) => ({
+         schema: {
+            fields: [{ name: "amt", type: "number", numberType: "float" }],
+         },
+         nativeTypes: new Map([["amt", native]]),
+      });
+      expect(
+         checkDeclaredPrecision(input, live("NUMBER(38,2)"), ["s"]).map(
+            (f) => f.code,
+         ),
+      ).toEqual(["load-type-field-precision"]);
+      expect(
+         checkDeclaredPrecision(input, live("NUMBER(10,2)"), ["s"]),
+      ).toEqual([]);
    });
 
    it("sees a change inside an array of records", () => {

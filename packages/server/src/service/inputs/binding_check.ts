@@ -73,9 +73,12 @@ function normalizeNative(t: string): string {
    return t.replace(/\s+/g, "").toUpperCase();
 }
 
-/** A decimal's precision and scale, for the declared-number precision check. */
+/**
+ * A decimal's precision and scale, for the declared-number precision check;
+ * Snowflake spells its decimals `NUMBER(p,s)`.
+ */
 function decimalOf(t: string): { p: number; s: number } | undefined {
-   const m = /^(?:DECIMAL|NUMERIC)\((\d+),(\d+)\)$/.exec(t);
+   const m = /^(?:DECIMAL|NUMERIC|NUMBER)\((\d+),(\d+)\)$/.exec(t);
    return m ? { p: Number(m[1]), s: Number(m[2]) } : undefined;
 }
 

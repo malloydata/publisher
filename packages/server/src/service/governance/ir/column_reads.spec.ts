@@ -112,6 +112,23 @@ query: by_name is o -> { group_by: cc.name; aggregate: n is count() }`,
       });
    });
 
+   it("widens a relation a dimension chain past the depth limit reads", async () => {
+      const dims = Array.from({ length: 70 }, (_, i) =>
+         i === 0
+            ? "dimension: d0 is amount"
+            : `dimension: d${i} is d${i - 1} + 1`,
+      ).join("\n   ");
+      expect(
+         await readsOf(
+            `source: o is lake.table('orders') extend {
+   ${dims}
+   where: d69 > 0
+}`,
+            new Set(),
+         ),
+      ).toEqual({ "lake orders": "all" });
+   });
+
    it("covers a join a later stage's extend: adds", async () => {
       expect(
          await readsOf(

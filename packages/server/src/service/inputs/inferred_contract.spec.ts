@@ -81,6 +81,12 @@ describe("a published version's inferred contract", () => {
    it("covers what the version depends on, and no more", async () => {
       const contract = (await load("1.0.0")).getInputContract();
       expect(contract).toBeDefined();
+      // Each input once: byHandle below would fold a repeated handle.
+      expect(contract!.inputs.map((i) => i.handle).sort()).toEqual([
+         "audit",
+         "customers",
+         "orders",
+      ]);
       expect(byHandle(contract!)).toEqual({
          // The surface after accept: (note is not on it).
          orders: ["id", "amount", "cid"],

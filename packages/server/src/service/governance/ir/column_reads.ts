@@ -339,7 +339,10 @@ export class ColumnReads {
    ): void {
       if (path.length === 0) return;
       if (depth > MAX_DEPTH) {
+         // A chain past the limit is kept conservatively: its relation is
+         // read whole rather than its columns dropped.
          this.depthCuts++;
+         this.widen(struct, sourceName, 0);
          return;
       }
       const key = JSON.stringify([sourceName, path]);
