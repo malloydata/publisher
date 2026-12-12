@@ -104,8 +104,9 @@ eval.py check --set <set>
 #    exit cannot take it down, and returns only once it answers a query. The
 #    script writes each server's publisher.config.json from eval.toml, and
 #    refuses a truth server on the model server's ports.
-#    --warm-retrieval also waits for the embedding index to settle and exits 3
-#    if it does not reach `ready`: while the index builds, get_context returns
+#    --warm-retrieval also waits for the embedding index to settle, by the
+#    same readiness check every runner uses (scripts/boxes/pin_rules.py), and
+#    exits 3 if it is not ready: while the index builds, get_context returns
 #    `retrieval: "indexing"` with no sources, so without the wait the first
 #    cases would record empty answers as retrieval misses. run_baseline.py's
 #    own gate waits too, for as long as `retrieval_progress.embedded` rises,

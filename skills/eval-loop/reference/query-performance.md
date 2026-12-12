@@ -43,8 +43,9 @@ work even after the answer run has been superseded: fresh answers word their
 queries differently, and a replay of a new run's queries compared only 5 of 18
 with the record it followed. `eval.py routine --kind speed` replays the last
 record replay's queries for this reason, and `--baseline record` names that
-replay. A replay in which every query errored is marked `aborted`: it timed
-nothing, so it is never the record and is not shared. Nor is a replay of part
+replay. A replay in which more than half the queries errored is marked `incomplete`
+(`scripts/boxes/measure_rules.py`, the same line for every runner): it timed
+the harness, not the model, so it is never the record and is not shared. Nor is a replay of part
 of the queries (`--only`, `--slice`, `--tag`), one of a workload file
 (`--queries`), or one in which a stored answer changed rows or broke against
 its `--baseline`: it would become the next replay's baseline, and the change
@@ -152,7 +153,7 @@ Set it in `eval.toml`. It is not part of the set, so it does not move
 ```toml
 [performance]
 budget_ms    = 2000   # a query slower than this is marked slow; unset, nothing is
-repeats      = 5      # timed calls per query, after one warm-up
+repeats      = 3      # timed calls per query, after one warm-up (scripts/boxes/measure_rules.py reads it)
 latency_band = 0.2    # a change under 20% is noise
 serving      = "lake"       # where stored tables live: "lake" or "warehouse"
 freshness_hours = 24  # how old any domain's data may be

@@ -297,12 +297,12 @@ that these are NOT evidence about the model:
 |---|---|---|
 | Answerer ran out of turns | `reason: answerer_truncated`, and `run.json` `truncated` | answer them again in place with `eval.py run --set <set> --label <run> --rebuild --recover`; if one is cut off twice, raise `--max-turns` for the set |
 | Isolation breached | `reason: contaminated`, `contamination_reasons` on the attempt | harness config; the answerer held a tool it should not |
-| Harness or server failed | `reason: environment_failure: <what>` | fix the environment, re-run the arm |
+| Harness or server failed | `reason: environment_failure: <what>`, and `run.json` `failed` | fix the environment, then answer them again in place with `--rebuild --recover` |
 | Answer key not established | `reason: golden_provisional` / `_invalid` / `_ambiguous` / `_missing` | derive the key (`skill:eval-import`), or the golden side door |
 | Judge reply unreadable | `reason: judge_unparseable` | it already retried; read `artifacts/<qid>/judge.md` |
 | Judge doubted the key | `gold_status` `suspect` / `verified_wrong`, `run.json` `doubtedGoldens` | the golden side door in `skill:eval-loop`, NOT improve |
 | Rubric quoted a stale figure | `verify_goldens.py` check 2 review items | repair the rubric against its own golden rows |
-| Arm stopped early | `run.json` `status: aborted` | four consecutive dead attempts; fix and re-run |
+| Arm stopped early | `run.json` `status: aborted` | four answers in a row failed, were cut off at the turn cap or found the server dead (`abortReason: four_strikes`), or the cost cap was reached (`max_cost`); fix and re-run |
 
 **If any of the first three occurred, there is no pass rate to quote.** The
 harness prints `INCOMPLETE` and withholds the percentage; the report does the

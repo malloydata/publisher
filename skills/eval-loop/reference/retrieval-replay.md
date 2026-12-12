@@ -85,8 +85,10 @@ Start the server with `PUBLISHER_RETRIEVAL_EMBEDDING_API_KEY` set, or every rank
 (the run records `retrievalMode`). Before the first case the replay waits for
 two semantic answers in a row, as an answer run does; a call answered
 `indexing` or `error` mid-run is counted as an error, not scored as a miss. A
-replay in which every request errored is marked `aborted` and exits 1: it
-measured nothing, so it is never a record.
+replay in which more than half the requests errored is marked `incomplete` and
+exits 1: it measured the harness, not search, so it is never a record (the
+same line for every runner, `scripts/boxes/measure_rules.py`). Like every
+runner it refuses a package the server says is stale.
 
 Another MCP server works too: pass `--mcp-url`, and `--target platform` with
 `--environment` and `--package` when its names are not the ones in

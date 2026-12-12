@@ -67,8 +67,11 @@ take before the first question of a run.
 
 3. Health-check: your host's status check until it reports serving, and inspect
    `loadErrors`. A dead database that still answers HTTP is an environment
-   failure, not a model failure. Stop and fix it. Four consecutive
-   environment or no-result attempts means stop the run.
+   failure, not a model failure. Stop and fix it. Every runner refuses a
+   package whose `loadErrors` entry says `stale: true` (only a latency replay
+   may time one, with `--allow-stale`), and an answer run stops itself after
+   four answers in a row that failed, were cut off at the turn cap, or found
+   the server dead (`scripts/boxes/measure_rules.py`).
 
 4. Load the set: scrape/import (SKILL.md, "Scrape, minimally"), or reuse an
    existing `evals/<set>/`.
@@ -93,12 +96,20 @@ take before the first question of a run.
    improve, and not a sixth step.
 
 6. `eval.py run` creates `<workdir>/runs/<runId>/run.json` with the attribution pins
-   (`eval-answer`'s `reference/ledger-schema.md`): mode, dataset version, **the target and the
-   version it served** (a local target pins a commit, so commit or stash first;
-   answering from a dirty tree pins nothing), server version, judge version and
-   rubric sha, answerer model, call budget, trace mode. Freeze those for the
-   whole run. Raising a call budget mid-run moved mean outcomes on an unchanged
-   model.
+   (`eval-answer`'s `reference/ledger-schema.md`). Every runner writes them
+   through one writer (`scripts/boxes/pin_rules.py`, `write_pins`), so an
+   answer run, a search check and a latency replay carry the same core: the
+   set (`datasetSha`), the package version that answered (`packageVersion`),
+   what the server says it served (`packageSha`, `servedRevision`), the
+   served model file's bytes (`modelSha`), and the harness (`harnessVersion`).
+   An answer run adds the target and its version, the model repo's commit
+   (`modelGitSha`, when you pass `--model-repo`; it ends `-dirty` when the
+   model's folder has uncommitted edits, so commit first), the judge version,
+   rubric and prompt shas, the answerer model, its turn cap and timeout
+   (`maxTurns`, `answererTimeout`), the cost cap (`maxCostUsd`), how many ran
+   at once (`parallel`), and what the readiness check found (`retrievalGate`).
+   Freeze those for the whole run. Raising a call budget mid-run moved mean
+   outcomes on an unchanged model.
 
    Size the call budget (`--max-turns`) from a pilot, and never move the
    model and the measuring instrument (key, judge, answerer model, skills) in

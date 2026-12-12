@@ -167,8 +167,13 @@ confirm replay once there is one. Count each source's rows first
   nor confirmed, until both are replayed on the same data. When the counts
   are equal and the rows differ, the answer changed, and the candidate is
   refused. A count that could not be read is not assumed to have moved.
-- **Noise is measured, not assumed.** Each query is replayed 3 times cold; the
-  spread is its band. A change smaller than the band is "within noise".
+- **Noise is measured, not assumed.** Each query is replayed cold: one warm-up,
+  then `[performance] repeats` timed calls (3 unless the set's eval.toml says
+  otherwise; `scripts/boxes/measure_rules.py`, `repeats`). A query's time is
+  the median of its timed calls, and a replay's typical time (p50) and
+  slowest 5% (p95) count each query as often as the workload runs it
+  (`typical_ms`), the same figures the history app shows. Whether a change is
+  bigger than the noise is the keep rule's band (`keep-rule.md`).
 - **Compare like with like.** A confirm run counts only against a baseline
   replayed the same way (cold, same workload, same repeats).
 - Every number says how it is known: **exact** (counted), **predicted**
