@@ -200,8 +200,10 @@ def decide(c: values.Comparison, rule: dict[str, Any], aims: list[str] | None = 
     aims = list(aims or [])
     conds = []
     for cond in rule["conditions"]:
-        held, detail = evaluate(cond, c, aims)
-        conds.append({"name": cond["name"], "held": held, "detail": detail})
+        got = evaluate(cond, c, aims)
+        # A condition that applies a rule with its own reason codes
+        # (latency_keep) adds the code R records beside its words.
+        conds.append({"name": cond["name"], "held": got[0], "detail": got[1], **({"code": got[2]} if len(got) > 2 else {})})
     # Which items count as lost is the rule's: the answer rule counts only the
     # working questions its score reads (keep_answer.lost); every other rule,
     # every item that moved lost.
@@ -249,9 +251,8 @@ def replay_rule(band: float = decide_rules.LATENCY_BAND,
 def latency_condition(cond: dict[str, Any], c: values.Comparison, aims: list[str]) -> tuple[bool | None, str]:
     """decide_rules.latency_keep over a replay Comparison: each item's
     candidate status says what query_replay.compare lists it under. An item
-    whose data moved is set aside, and is not timed. The Comparison does not
-    say what answered each query, so the stored-table check is not read
-    here (the measurement's rows hold it)."""
+    whose data moved is set aside, and is not timed. What answered each query
+    is the candidate Scorecard's `answered` total, which Compare carries."""
     def by(*statuses: str) -> list[str]:
         return [i["qid"] for i in c.items if i["candidate_status"] in statuses]
     aside = by("data_moved")
@@ -263,17 +264,21 @@ def latency_condition(cond: dict[str, Any], c: values.Comparison, aims: list[str
         "rows_changed": by("changed"), "broke": by("failed"), "missing": by("missing"),
         "rows_unverifiable": by("unverifiable"), "set_aside": aside, "slower": slow,
         "compared": compared - len(aside)}
-    result, reason = decide_rules.latency_keep(cmp_, aimed=aims)
+    result, reason = decide_rules.latency_keep(cmp_, answered=c.candidate_totals.get("answered"), aimed=aims)
     named = {"rows_changed": cmp_ and cmp_["rows_changed"], "query_failed": cmp_ and cmp_["broke"],
              "slower": slow, "answers_unchecked": cmp_ and cmp_["missing"] + cmp_["rows_unverifiable"],
-             "data_moved": [q for q in aside if q in aims]}.get(reason or "") or []
+             "data_moved": [q for q in aside if q in aims],
+             "none_from_storage": [q for q, k in (c.candidate_totals.get("answered") or {}).items()
+                                   if k == "live" and (not aims or q in aims)],
+             "answerer_unknown": [q for q, k in (c.candidate_totals.get("answered") or {}).items()
+                                  if k is None and (not aims or q in aims)]}.get(reason or "") or []
     bound = f"{cond['band']:.0%} and {cond['min_delta_ms']:g} ms"
     if result == "kept":
         return True, (f"no answer changed, every answer checked, no query slower by more than {bound}"
-                      + (f"; set aside, data moved: {', '.join(aside)}" if aside else ""))
+                      + (f"; set aside, data moved: {', '.join(aside)}" if aside else "")), None
     return ({"dropped": False, "undecided": None}[result],
             decide_rules.REASON_WORDS[reason] + (f" ({bound})" if reason == "slower" else "")
-            + (f": {', '.join(named)}" if named else ""))
+            + (f": {', '.join(named)}" if named else ""), reason)
 
 
 def simulation_rule(band: float, min_delta_ms: float) -> dict[str, Any]:

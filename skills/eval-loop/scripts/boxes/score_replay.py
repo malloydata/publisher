@@ -40,15 +40,23 @@ STATUS of an item, best first (STATUSES), and its `score`:
 
 `score` is minus the typical (median) time in ms, so higher is better, for
 an item whose answer held and whose time is the query's own (`timed`); None
-otherwise. Totals: `items`, each status's count, `compared` (the items an
-answer was compared on, as `query_replay.compare` counts them; None when
-the goldens hold nothing, so no comparison could be read), and the replay's
-own summary of the measurement (`query_replay.summarize`: `weighted_ms`,
-the workload's time weighted by how often each query runs, and p50, p95,
-total, errors).
+otherwise. Each verdict also says what answered the query (`answered`,
+`answered_from`: a stored table, live, or None when the server did not say).
+Totals: `items`, each status's count, `compared` (the items an answer was
+compared on, as `query_replay.compare` counts them; None when the goldens
+hold nothing, so no comparison could be read), `answered` (each query that
+ran without error, and what answered it: what the keep rule reads to see a
+stored table answered an aimed query), `rewritten` (the queries compared
+across a declared rewrite), `narrowed_to` (the queries a narrowed replay set
+out to run, else None), and the replay's own summary of the measurement
+(`query_replay.summarize`: `weighted_ms`, the workload's time weighted by
+how often each query runs, and p50, p95, total, errors).
 
-THE SCORER (`scorer`) records the float tolerance two answers are held to
-and the sources the edit touched (`touched`, None for every source). The
+THE SCORER (`scorer`) records the float tolerance two answers are held to,
+the sources the edit touched (`touched`, None for every source), the
+queries whose callers the candidate rewrote on purpose (`rewritten`), and
+the queries a narrowed replay set out to run (`expected`, None when it ran
+the whole workload: then every keyed query it did not run is missing). The
 row hash's digits are the Measurement's (`rows_sha_digits` in its
 settings), and the latency band and floor are the keep rule's: neither is
 applied here.
@@ -160,6 +168,17 @@ def answer(a: dict[str, Any], b: dict[str, Any], moved: dict[str, list[int]],
     return "same", rewrote
 
 
+def answered_from(row: dict[str, Any]) -> str | None:
+    """What answered one replay row: "table" when the server says a stored
+    table did (its path, or servedFrom storage, extract or database), "live"
+    when it says the query ran live, None when it said neither."""
+    kind = (row.get("served_by") or {}).get("kind")
+    froms = [f for f in row.get("served_from") or [] if f not in (None, "none")]
+    if kind not in (None, "live") or any(f in ("storage", "extract", "database") for f in froms):
+        return "table"
+    return "live" if (kind is not None or froms) else None
+
+
 def timed(r: dict[str, Any]) -> bool:
     """Whether a row's time is its query's: not a table timed on live (simulated
     materialization), and not a result cache that answered every call."""
@@ -190,17 +209,26 @@ def counts(rows: list[dict[str, Any]]) -> dict[str, Any]:
 
 
 def verdict(row: dict[str, Any] | None, key: dict[str, Any] | None, moved: dict[str, list[int]],
-            touched: set[str] | None) -> dict[str, Any]:
+            touched: set[str] | None, rewritten: set[str] | None = None,
+            expected: set[str] | None = None) -> dict[str, Any]:
     qid = (row or key or {}).get("qid")
     if row is None:
+        if expected is not None and qid not in expected:
+            return {"qid": qid, "status": UNDECIDED, "score": None, "answer": None, "median_ms": None,
+                    "finished": False, "error": None, "answered": None,
+                    "why": "this replay was narrowed to other queries, so it did not set out to run this one"}
         return {"qid": qid, "status": "missing", "score": None, "answer": None, "median_ms": None,
-                "finished": False, "error": None, "why": "the golden has this query and the measurement does not"}
+                "finished": False, "error": None, "answered": None,
+                "why": "the golden has this query and the measurement does not"}
     base = {"qid": qid, "median_ms": row.get("median_ms"), "finished": not row.get("error"),
-            "error": row.get("error"), "served_by": (row.get("served_by") or {}).get("kind")}
+            "error": row.get("error"), "served_by": (row.get("served_by") or {}).get("kind"),
+            "answered": None if row.get("error") else answered_from(row)}
     if key is None:
         return {**base, "status": UNDECIDED, "score": None, "answer": None,
                 "why": "no golden: the base replay did not run this query"}
-    kind, _ = answer(key, row, moved, touched)
+    kind, rewrote = answer(key, row, moved, touched, rewritten)
+    if rewrote:
+        base["rewritten"] = True
     if kind not in NOT_SET_ASIDE and compare_rules.set_aside({qid: row.get("source") or key.get("source")}, moved):
         # Its source's data moved between the replays: set aside, its rows
         # and its time read on different data (query_replay.compare does the
@@ -235,23 +263,32 @@ def totals(verdicts: list[dict[str, Any]], rows: list[dict[str, Any]], k: values
             "compared": sum(1 for v in verdicts if v.get("answer") in COMPARED) if k.items else None,
             "finished": sum(1 for v in verdicts if v["finished"]),
             **{f: summary[f] for f in ("weighted_ms", "total_ms", "p50_ms", "p95_ms", "max_ms", "errors")},
-            "goldens_from": froms[0] if len(froms) == 1 else froms}
+            "goldens_from": froms[0] if len(froms) == 1 else froms,
+            "answered": {v["qid"]: v["answered"] for v in verdicts if v["finished"]},
+            "rewritten": [v["qid"] for v in verdicts if v.get("rewritten")]}
 
 
-def scorer(touched: set[str] | None = None) -> values.Scorer:
+def scorer(touched: set[str] | None = None, rewritten: set[str] | None = None,
+           expected: set[str] | None = None) -> values.Scorer:
     """The replay's Scorer: what an answer is checked against its golden with."""
     return values.Scorer(instrument=INSTRUMENT, settings={
-        "float_rel_tol": FLOAT_REL_TOL, "touched": sorted(touched) if touched is not None else None})
+        "float_rel_tol": FLOAT_REL_TOL, "touched": sorted(touched) if touched is not None else None,
+        "rewritten": sorted(rewritten or ()), "expected": sorted(expected) if expected is not None else None})
 
 
 def score(m: values.Measurement, k: values.Golden, workload: values.Workload,
-          touched: set[str] | None = None, by: values.Scorer | None = None) -> values.Scorecard:
+          touched: set[str] | None = None, by: values.Scorer | None = None,
+          rewritten: set[str] | None = None, expected: set[str] | None = None) -> values.Scorecard:
     """One verdict per measured query, in the measurement's order, then one
-    `missing` for each keyed query it did not measure: none is dropped. `by`
-    is the Scorer; its `touched` is used when given."""
-    if by is not None and by.settings.get("touched") is not None:
-        touched = set(by.settings["touched"])
-    by = by or scorer(touched)
+    for each keyed query it did not measure (`missing`, or undecided when a
+    narrowed replay did not set out to run it): none is dropped. `by` is the
+    Scorer; its settings are used when given."""
+    if by is not None:
+        s = by.settings
+        touched = set(s["touched"]) if s.get("touched") is not None else touched
+        rewritten = set(s.get("rewritten") or ()) or rewritten
+        expected = set(s["expected"]) if s.get("expected") is not None else expected
+    by = by or scorer(touched, rewritten, expected)
     if m.instrument != INSTRUMENT:
         raise ValueError(f"Refused: this scorer is for the {INSTRUMENT} instrument, got a {m.instrument} "
                          f"measurement ({m.id}).")
@@ -262,10 +299,11 @@ def score(m: values.Measurement, k: values.Golden, workload: values.Workload,
     moved = data_moved(counts(k.items), counts(rows))
     by_qid = {x["qid"]: x for x in k.items}
     measured = {it["qid"] for it in m.items}
-    verdicts = [verdict(it["event"], by_qid.get(it["qid"]), moved, touched) for it in m.items]
-    verdicts += [verdict(None, x, moved, touched) for x in k.items if x["qid"] not in measured]
+    verdicts = [verdict(it["event"], by_qid.get(it["qid"]), moved, touched, rewritten) for it in m.items]
+    verdicts += [verdict(None, x, moved, touched, rewritten, expected) for x in k.items if x["qid"] not in measured]
     t = totals(verdicts, rows, k)
     t["moved_sources"] = moved
+    t["narrowed_to"] = sorted(expected) if expected is not None else None
     return values.Scorecard(
         instrument=INSTRUMENT, measurement_id=m.id, golden_id=k.id, workload_id=workload.id,
         workload_version=workload.version, subject_id=m.subject_id, search_mode=m.search_mode,

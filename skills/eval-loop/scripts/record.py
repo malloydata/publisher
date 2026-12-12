@@ -4491,16 +4491,14 @@ def answered_by(run: pathlib.Path) -> dict[str, str | None]:
         lines = (run / "results.jsonl").read_text().splitlines()
     except OSError:
         return out
+    from boxes.score_replay import answered_from
     for line in lines:
         if not line.strip():
             continue
         r = json.loads(line)
         if r.get("error") or not r.get("qid"):
             continue
-        kind = (r.get("served_by") or {}).get("kind")
-        froms = [f for f in r.get("served_from") or [] if f not in (None, "none")]
-        table = kind not in (None, "live") or any(f in ("storage", "extract", "database") for f in froms)
-        out[r["qid"]] = "table" if table else "live" if (kind is not None or froms) else None
+        out[r["qid"]] = answered_from(r)
     return out
 
 

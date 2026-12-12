@@ -78,6 +78,9 @@ def decision_reason(d: values.Decision) -> str:
         final = bool(((d.rule["conditions"][0].get("params")) or {}).get("final"))
         return keep_answer.reason_code(d.conditions, final) or ""
     want = {"dropped": False, "undecided": None}.get(d.result, "")
+    coded = next((x for x in d.conditions if "code" in x and x.get("held") is want), None) if want != "" else None
+    if coded is not None:
+        return coded["code"] or ""  # the reason code of a rule that has its own (latency_keep)
     return next((x["name"] for x in d.conditions if x.get("held") is want), "") if want != "" else ""
 
 
