@@ -303,7 +303,7 @@ class Mode(unittest.TestCase):
         self.assertEqual([n.split()[0] for n, _ in R.ran],
                          ["improve", "experiment", "run", "run", "accept", "stop"])
 
-    def real_accept(self, judge_fails=None, cost=None, fails=(), answer=None):
+    def real_accept(self, judge_fails=None, cost=None, fails=(), answer=None, doubted=()):
         """Steps whose runs are written to disk and whose acceptance check is
         accept.py itself. The edit fixes `fix` every time it is asked.
 
@@ -354,6 +354,8 @@ class Mode(unittest.TestCase):
             bad = bool(judge_fails and judge_fails(label))
             write(runs / label, {} if bad else got, model, "incomplete" if bad else "complete",
                   {"judgeErrors": qids if bad else [],
+                   **({"doubtedGoldens": [{"qid": q} for q in doubted if q in qids]}
+                      if doubted and "#(doc) net" in text else {}),
                    **({"answererCostUsd": cost, "judgeCostUsd": 0} if cost else {})})
             return 1 if label in fails else 0
 
@@ -402,6 +404,40 @@ class Mode(unittest.TestCase):
         self.assertIn("needs a written reason", e["why"])
         line = json.loads(sh(self.repo, "show", "eval/night:evals/attempts.jsonl").splitlines()[-1])
         self.assertEqual(line["outcome"], "undecided")
+
+    def four_cases(self):
+        (self.cfg.set_dir / "cases.jsonl").write_text("".join(json.dumps(c) + "\n" for c in (
+            {"qid": "fix", "split": "dev", "tags": ["returns"]},
+            {"qid": "fix2", "split": "dev", "tags": ["returns"]},
+            {"qid": "near", "split": "dev", "tags": ["returns", "dates"]},
+            {"qid": "held", "split": "holdout", "tags": ["geo"]})))
+        sh(self.repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qam", "cases")
+
+    def test_a_doubted_key_that_decides_the_edit_leaves_it_undecided_unattended(self):
+        # The edit fixes fix and loses near, whose key the judge doubts only
+        # with the edit: net 0 counted as a loss, +1 without it. The doubt
+        # decides, so the edit is undecided (doubted_key), never dropped.
+        def answer(q, edited):
+            if q == "near":
+                return "no_match" if edited else "match"
+            return "match" if edited or q != "fix" else "no_match"
+        self.four_cases()
+        R = FakeRoutine(self.cfg, "night", self.real_accept(answer=answer, doubted=("near",)))
+        e = im.improve_quality(R)["edits"][0]
+        self.assertEqual((e["outcome"], e["acceptance"]["reason"]), ("undecided", "doubted_key"), e.get("why"))
+
+    def test_an_edit_that_has_already_lost_is_dropped_at_the_first_check_unattended(self):
+        # The edit fixes nothing and loses near: no rerun can raise the score.
+        def answer(q, edited):
+            if q == "near":
+                return "no_match" if edited else "match"
+            return "match" if q not in ("fix", "fix2") else "no_match"
+        self.four_cases()
+        R = FakeRoutine(self.cfg, "night", self.real_accept(answer=answer))
+        e = im.improve_quality(R)["edits"][0]
+        self.assertEqual(e["outcome"], "dropped")
+        self.assertIn("already lost", e["why"])
+        self.assertEqual([n.split()[0] for n, _ in R.ran].count("accept"), 1)
 
     def test_reruns_are_bounded_and_the_last_check_is_final_and_recorded(self):
         R = FakeRoutine(self.cfg, "night", self.real_accept())
@@ -721,6 +757,13 @@ class Speed(Base):
         ok = self.compare()
         self.assertEqual(im.speed_verdict([ok, ok], [answers, answers], ["a", "b"]),
                          ("undecided", {f"replay {n}": decide_rules.REASON_WORDS["answerer_unknown"] for n in (1, 2)}))
+
+    def test_moved_data_under_the_aimed_query_leaves_a_speed_edit_undecided(self):
+        # The source of the query it was made for moved between the replays:
+        # that query is set aside, so nothing shows the edit held.
+        r, _ = self.go(self.compare(set_aside=["a"], data_moved=["a"]), kinds=["rollup", "rollup"])
+        self.assertEqual(r["edits"][0]["outcome"], "undecided")
+        self.assertIn(decide_rules.REASON_WORDS["data_moved"], r["edits"][0]["why"])
 
     def test_a_speed_edit_that_changes_rows_is_taken_off_and_recorded(self):
         r, _ = self.go(self.compare(rows_changed=["a"]))

@@ -42,11 +42,19 @@ class World(FakeEval):
         self.void_once = {"q4"}
         self.attempt = {"cost_usd": 0.1}
         self.real_accept = True
+        # A planted stop: what the base and the edit answer instead of the
+        # default (base fails q1; the edit fixes it and fails q7, whose key
+        # the judge doubts).
+        self.base_verdicts: dict[str, str] = {}
+        self.edit_verdicts: dict[str, str] | None = None
 
     def model(self):
         v = {q: "match" for q in QIDS}
         if self.serving == "baseline":
             v["q1"] = "no_match"
+            v.update(self.base_verdicts)
+        elif self.edit_verdicts is not None:
+            v.update(self.edit_verdicts)
         elif "q7" not in self.repaired:
             v["q7"] = "no_match"
         return v
@@ -78,7 +86,7 @@ class World(FakeEval):
             elif not (d / "run.json").is_file():
                 self.verdicts[label] = self.model()
                 self.run_meta[label] = {"modelSha": self.serving, "modelGitSha": self.serving}
-                if self.serving == "candidate" and "q7" not in self.repaired:
+                if self.serving == "candidate" and "q7" not in self.repaired and self.edit_verdicts is None:
                     self.doubted[label] = ["q7"]
                 if label.endswith("-1a") and self.void_once:
                     q = self.void_once.pop()
@@ -217,6 +225,31 @@ class OptimizeTest(OptimizeBase):
         self.assertNotIn("rejected", events)
         self.assertEqual(events["inconclusive"]["reason"], "reruns_not_served")
         self.assertIn("set [optimize] serve or [model] repo in eval.toml", self.err)
+
+    def test_a_trigger_asks_the_conductor_for_its_reason_and_the_edit_is_kept_with_it(self):
+        # Planted: the base fails q1 and q2; the edit fixes both and loses q3,
+        # which passed every try before. Net +1, but a lost stable pass and a
+        # lot of movement: R decide asks for a written reason, and optimize
+        # asks the conductor for it. With it, the edit is kept.
+        self.fake.base_verdicts = {"q2": "no_match"}
+        self.fake.edit_verdicts = {"q3": "no_match"}
+        self.assertEqual(self.optimize(), optimize.EXIT_DONE, self.err)
+        self.assertIn(("conductor", "explain"), [(r["role"], r.get("task")) for r in self.agent_calls])
+        d = [r for r in self.rows("opt_decision__") if r["result"] == "kept"]
+        self.assertEqual((len(d), d[0]["explain_triggers"]), (1, "movement,easy_lost"))
+        self.assertEqual(self.state()["candidates"]["1"]["last"], "kept")
+
+    def test_an_edit_that_has_already_lost_is_dropped_without_reruns(self):
+        # Planted: the edit fixes q1 and loses q3 and q4. Even if every rerun
+        # went its way net stays below 1, so it is dropped on the first
+        # decision and no rerun is paid for.
+        self.fake.edit_verdicts = {"q3": "no_match", "q4": "no_match"}
+        self.assertEqual(self.optimize(), optimize.EXIT_DONE, self.err)
+        c = self.state()["candidates"]["1"]
+        self.assertEqual((c["last"], c.get("reruns")), ("rejected", None))
+        self.assertEqual([r["result"] for r in self.rows("opt_decision__")], ["rejected"])
+        (ev,) = [e for e in self.rows("opt_candidate_event__") if e["event"] == "rejected"]
+        self.assertEqual(ev["reason"], "score_rises")
 
     def test_every_run_lands_in_the_workdir_it_was_given(self):
         # The eval run writes where it is told (--out), or else under eval.toml's
