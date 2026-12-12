@@ -31,13 +31,11 @@ import publisher_rest  # noqa: E402
 INSTRUMENT = "replay"
 ROWS_KEPT = 500
 
-# Significant digits a float keeps in `rows_sha`. It was 9, which hashed two
-# answers that differ in the 10th digit as the same rows, so compare() never
-# looked at them. A difference past 12 digits is summation-order noise; one
-# between 9 and 12 is decided by rows_close, which needs the rows. Recorded on
-# each replay row (`rows_sha_digits`): a hash made at another precision is not
-# compared with this one.
-ROWS_SHA_DIGITS = 12
+# Significant digits a float keeps in `rows_sha`: Score's rule
+# (score_rules.ROWS_SHA_DIGITS). Recorded on each replay row
+# (`rows_sha_digits`): a hash made at another precision is not compared with
+# this one.
+from boxes.score_rules import ROWS_SHA_DIGITS  # noqa: E402
 
 
 def canon(v: Any) -> Any:

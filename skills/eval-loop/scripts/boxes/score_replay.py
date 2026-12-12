@@ -11,7 +11,7 @@ script now calls it. It says how a query's answer on a measurement stands
 against its key row:
 
   same                    the rows hash the same (`same_sha`)
-  within_float_tolerance  different hashes, the same rows to a relative 1e-9
+  within_float_tolerance  different hashes, the same rows (score_rules.rows_close)
   data_moved              other rows, and the query's source held another
                           number of rows than in the base replay (`data_moved`)
   unstable                other rows, and the query gave different rows
@@ -79,43 +79,9 @@ KEY_FIELDS = ("qid", "query", "givens", "error", "rows_capped", "served_by", "so
               "rows_sha_digits", "rows", "n_rows", "unstable_rows", "source_rows")
 
 
-FLOAT_REL_TOL = 1e-9   # two floats this close are the same answer
-
-
-def rows_close(a: list[Any], b: list[Any]) -> bool:
-    """The same rows, in any order, with floats equal to a relative 1e-9: a
-    stored table can sum in another order and land a hair off the live sum,
-    and rounding both to a number of digits can still split two such values
-    across a rounding boundary."""
-    if len(a) != len(b):
-        return False
-
-    def key(r: Any) -> str:     # orders rows by everything but float noise
-        return json.dumps(canon_coarse(r), sort_keys=True, default=str)
-
-    def close(x: Any, y: Any) -> bool:
-        if isinstance(x, bool) or isinstance(y, bool) or x is None or y is None:
-            return x == y
-        if isinstance(x, (int, float)) and isinstance(y, (int, float)):
-            return math.isclose(x, y, rel_tol=FLOAT_REL_TOL, abs_tol=0.0) or x == y
-        if isinstance(x, dict) and isinstance(y, dict):
-            return set(x) == set(y) and all(close(x[k], y[k]) for k in x)
-        if isinstance(x, list) and isinstance(y, list):
-            return len(x) == len(y) and all(close(p, q) for p, q in zip(x, y))
-        return x == y
-    return all(close(x, y) for x, y in zip(sorted(a, key=key), sorted(b, key=key)))
-
-
-def canon_coarse(v: Any) -> Any:
-    """A value with floats rounded to 6 significant digits: only for sorting
-    rows before `rows_close` compares them exactly enough."""
-    if isinstance(v, float):
-        return float(f"{v:.6g}")
-    if isinstance(v, dict):
-        return {str(k): canon_coarse(x) for k, x in v.items()}
-    if isinstance(v, list):
-        return [canon_coarse(x) for x in v]
-    return v
+# The same-rows rule and its tolerance live in score_rules; imported here, where
+# query_replay reads them.
+from boxes.score_rules import FLOAT_REL_TOL, canon_coarse, rows_close  # noqa: E402,F401
 
 
 def data_moved(before: dict[str, Any] | None, after: dict[str, Any] | None) -> dict[str, list[int]]:

@@ -87,10 +87,13 @@ relevant source and field definitions from the model. It returns
 - The judge sees gold. It is therefore never the answerer, and its verdict
   never leaks back to any answerer.
 - Confidence 5 or lower records as `needs_human`: neither a pass nor a fail,
-  excluded from acceptance arithmetic, queued for a human look.
+  left out of the pass rate, queued for a human look.
 - `near_match` is also neither. It means defensibly different, not "nearly a
-  pass", and it stays out of the pass rate and the acceptance check for the same reason
-  `needs_human` does. Report the count; do not fold it into either column.
+  pass", and it stays out of the pass rate for the same reason `needs_human`
+  does. Report the count; do not fold it into either column. The pass rate is
+  passes over passes plus fails, over the answers that count
+  (eval-loop `scripts/boxes/score_rules.py`, which every report reads). The
+  keep rule counts its own tries (eval-loop `reference/acceptance-check.md`).
 - When a human overrules a verdict, append the case to
   `evals/<set>/judge-regressions.jsonl`.
 - For a scalar golden, the same protocol applies to a one-value prediction.
@@ -102,9 +105,10 @@ relevant source and field definitions from the model. It returns
 - `golden.mustNotUse` is the exception, and it is not the judge's. It names the
   similar-but-wrong field, and using one is a failure however good the number
   looks, which is a question about query TEXT. Run
-  `scripts/check_must_not_use.py` over the final query: a named field found
-  there forces `no_match` and records `must_not_use_hits`, keeping the judge's
-  own verdict beside it as `judge_verdict`. Only a BARE name vetoes. An entry
+  `scripts/check_must_not_use.py` over the final query BEFORE the judge is
+  asked: a named field found there forces `no_match` and records
+  `must_not_use_hits`, and no judge is paid for that answer, so
+  `judge_verdict` stays empty. Only a BARE name vetoes. An entry
   with a connective (`weekly_active_users as a cumulative series`, `product.cost
   through the order_items join`) objects to a use of the field rather than to
   the field, so it goes to the judge as prose, as does an entry that names no
@@ -117,11 +121,11 @@ relevant source and field definitions from the model. It returns
 Per attempt, mechanically, from the ledger -- `scripts/score_retrieval.py`. Each
 case names the entities its answer depends on (`expectedEntities.required`, and
 `requiredAnyOf` groups where the model offers more than one route). An entity
-was delivered if the attempt's `get_context` calls returned it as a ranked entity
-under its id, under the same type and name on a sibling source, or by name inside
-a returned source's documentation -- text the answerer reads and acts on. Only
-`missing` is a retrieval miss; the route per entity is recorded so the strict
-count is still there.
+was delivered by one rule (`score_rules.delivered`): returned as a ranked entity
+under its id (`exact`), under the same type and name on a sibling source
+(`alias`), or by name inside a returned source's documentation (`in_docs`),
+text the answerer reads and acts on. Only `missing` is a retrieval miss. Exact
+recall is the headline; credited recall (all three routes) is shown beside it.
 
 Recall 1.0 with a wrong answer exonerates retrieval: everything arrived. Whether
 the agent misused it or the docs never said how to use it is `eval-diagnose`'s
@@ -269,8 +273,9 @@ uniform duplication. Classify `verified_wrong` (exclude from scoring) vs
 the re-executed rows and the model source at once, so it is the only one that can
 see the key contradict any of them; the rules and the four values are in
 `skill:eval-judge`. Carry its `gold_status` and `gold_note` onto the score
-event unchanged, and where it says nothing, fall back to the case's standing
-`golden.status`.
+event unchanged. The case's own `golden.status` goes in `key_status`, never in
+`gold_status`: the two say different things. An answer scored by code or by
+the veto has no `gold_status`, since no judge read it.
 
 Do not encode a rewrite of a bad golden into the model. A `suspect` or
 `verified_wrong`, or a no_match whose why indicts the golden rather than the

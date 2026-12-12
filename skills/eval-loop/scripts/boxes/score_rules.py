@@ -1,0 +1,346 @@
+"""Score's rules, each in one place. Stdlib only.
+
+Score is the box that turns what was measured into verdicts and totals
+(reference/boxes.md). Every rule below is defined here and nowhere else;
+the scripts that need one import it. A doc that states one of these rules
+points here instead of restating its number.
+
+What is here:
+
+  outcome, passed       a verdict as pass, fail or neither.
+  counts                whether a scored answer belongs in the totals.
+  tally, pass_rate      the totals and the one pass rate.
+  delivered             whether search delivered a field the key needs.
+  rows_close, same_sha  whether two replays of one query gave the same rows.
+  the judging numbers   votes, the confidence floors, the code scorer's limit.
+  the check's limits    unscored share, doubted keys, mixed judge verdicts.
+
+This module imports nothing from the skill, so any script, in any of the
+eval skills, can import it.
+"""
+from __future__ import annotations
+
+import json
+import math
+from typing import Any, Iterable
+
+# ------------------------------------------------------------ the verdicts
+# The four verdicts the judge's prompt allows (run_baseline.JUDGE_PROMPT).
+JUDGE_VERDICTS = ("match", "near_match", "no_match", "needs_human")
+# A pass. Only `match`.
+PASS = ("match",)
+# A fail. `wrong` and `refused_wrongly` are older spellings a stored run may
+# still hold; the judge no longer writes them.
+FAIL = ("no_match", "wrong", "refused_wrongly")
+# A near match: the answer took a reading the rubric allows but did not
+# prefer. Neither a pass nor a fail, and counted on its own.
+NEAR = "near_match"
+# The judges were not sure (a vote at or under UNSURE_CONFIDENCE, a split
+# vote, or a verdict its own reasoning contradicts). Neither a pass nor a
+# fail, and counted on its own.
+UNSURE = "needs_human"
+NEITHER = (NEAR, UNSURE)
+
+
+def outcome(verdict: str | None) -> str:
+    """"pass", "fail" or "neither": the one reading of a verdict.
+
+    A near match and "judges not sure" are neither: a verdict whose content
+    is "this is arguable" must not move a pass rate or a keep rule. Anything
+    unrecognised is neither too, never a fail: a word this module does not
+    know is not evidence that an answer was wrong.
+    """
+    if verdict in PASS:
+        return "pass"
+    if verdict in FAIL:
+        return "fail"
+    return "neither"
+
+
+def passed(verdict: str | None) -> bool | None:
+    """True for a pass, False for a fail, None for neither."""
+    return {"pass": True, "fail": False}.get(outcome(verdict))
+
+
+# ------------------------------------------------------------ what counts
+# What the judge says about the key, in its own four words (the `gold_status`
+# of a score event). Any other word is dropped and reported, never stored.
+JUDGE_DOUBTS = ("verified", "verified_benign", "suspect", "verified_wrong")
+# The two that say the judge does not believe the key. A doubted key is
+# flagged and still counted, except as below.
+DOUBTED = ("suspect", "verified_wrong")
+# The judge says the key is wrong: the answer was scored against a key that
+# does not hold, so its verdict says nothing about the model and it leaves
+# every total.
+WRONG_KEY = "verified_wrong"
+
+try:
+    from boxes.key_rules import scorable as _key_scorable
+except ImportError:  # TEMPORARY, until the Key box's key_rules.py is merged: today's rule.
+    def _key_scorable(status: str | None) -> bool:
+        return status not in ("provisional", "invalid", "ambiguous", "needs_review", "verified_wrong")
+
+
+def judge_doubt(row: dict[str, Any]) -> str | None:
+    """The judge's word about the key, from a score event or a verdict.
+
+    `gold_status` holds it. A row written before `key_status` existed may
+    hold the key's own status there instead (the old fallback copied it in
+    when the judge gave none); both vocabularies share `verified` and
+    `verified_wrong`, so it reads the same either way."""
+    v = row.get("gold_status")
+    return v if v in JUDGE_DOUBTS else None
+
+
+def counts(row: dict[str, Any]) -> bool:
+    """Does this scored answer belong in the totals?
+
+    No when the judge says the key is verified wrong, or when the key's own
+    status (`key_status`, the Key box's word) says it cannot be scored.
+    Everywhere a total or a rate is computed, this decides."""
+    if judge_doubt(row) == WRONG_KEY:
+        return False
+    status = row.get("key_status")
+    return status in (None, "") or _key_scorable(status)
+
+
+def row_outcome(row: dict[str, Any]) -> str | None:
+    """pass, fail or neither for a row that counts; None for one that does
+    not (its key is wrong) or that has no verdict."""
+    if row.get("verdict") in (None, "") or not counts(row):
+        return None
+    return outcome(row["verdict"])
+
+
+def row_passed(row: dict[str, Any]) -> bool | None:
+    """True for a pass, False for a fail, None for neither, no verdict, or
+    an answer that does not count."""
+    return {"pass": True, "fail": False}.get(row_outcome(row))
+
+
+def tally(rows: Iterable[dict[str, Any]]) -> dict[str, int]:
+    """The counts every report shows beside its pass rate.
+
+    `passed` and `failed` are the rate's two parts. `near` and `unsure` are
+    neither, each shown on its own. `not_counted` is a verdict against a key
+    the judge says is wrong. `no_verdict` has none (voided, unscorable key,
+    unreadable judge)."""
+    t = {"passed": 0, "failed": 0, "near": 0, "unsure": 0, "other": 0,
+         "not_counted": 0, "no_verdict": 0}
+    for r in rows:
+        v = r.get("verdict")
+        if v in (None, ""):
+            t["no_verdict"] += 1
+        elif not counts(r):
+            t["not_counted"] += 1
+        elif outcome(v) == "pass":
+            t["passed"] += 1
+        elif outcome(v) == "fail":
+            t["failed"] += 1
+        elif v == NEAR:
+            t["near"] += 1
+        elif v == UNSURE:
+            t["unsure"] += 1
+        else:
+            t["other"] += 1
+    t["decided"] = t["passed"] + t["failed"]
+    return t
+
+
+def pass_rate(rows: Iterable[dict[str, Any]]) -> float | None:
+    """Passes over passes plus fails, over the rows that count. None when
+    no row passed or failed. The one pass rate."""
+    t = tally(rows)
+    return t["passed"] / t["decided"] if t["decided"] else None
+
+
+# ------------------------------------------------------------ judging
+# How many judge votes an answer gets when one is not enough to trust.
+# Chosen by judgement, not measured: the smallest odd number with a majority.
+JUDGE_VOTES = 3
+# A first vote at or under this confidence earns the two more votes. Chosen by
+# judgement, not measured.
+LOW_CONFIDENCE = 7
+# A vote at or under this confidence is "judges not sure" (needs_human), and
+# so is a majority whose every vote is. The judge skill's rule 6 says the same
+# number to the judge.
+UNSURE_CONFIDENCE = 5
+# The code scorer leaves a key with more numbers than this to the judge.
+# Chosen by judgement, not measured: past it, matching each number to a cell
+# by value alone starts to pair the wrong columns.
+CODE_SCORE_MAX_VALUES = 12
+
+try:
+    from boxes.key_rules import close_enough as _key_close_enough
+except ImportError:  # TEMPORARY, until the Key box's key_rules.py is merged: today's comparison.
+    def _key_close_enough(a: Any, b: Any) -> bool:
+        import verify_goldens
+        return verify_goldens.close_enough(a, b, None)
+
+
+def states_value(key_value: Any, got: Any) -> bool:
+    """Does a re-executed cell hold this key value? The one number
+    comparison (the Key box's `close_enough`), so the code scorer and the
+    judge's rule 5 use the same tolerance."""
+    return _key_close_enough(key_value, got)
+
+
+def rejudge_reason(first: dict[str, Any], previous: str | None) -> str | None:
+    """Why a first vote needs JUDGE_VOTES - 1 more, or None.
+
+    `low_confidence` when its confidence is at or under LOW_CONFIDENCE.
+    `verdict_changed` when its outcome (pass, fail or neither) differs from
+    the outcome the last judged run gave the same question on the same key
+    revision (`previous`, None when there is none). An unreadable vote gets
+    none: nothing to vote on."""
+    conf = first.get("confidence")
+    if first.get("raw_verdict") is None:
+        return None
+    if isinstance(conf, int) and conf <= LOW_CONFIDENCE:
+        return "low_confidence"
+    if previous is not None and outcome(first.get("raw_verdict")) != previous:
+        return "verdict_changed"
+    return None
+
+
+# ------------------------------------------------------------ the check
+# A check is INVALID when more than this share of the questions with a key
+# have no verdict. Chosen by judgement, not measured.
+MAX_UNSCORED_SHARE = 0.05
+# A check is INVALID when the judge doubted more than this many keys that no
+# run of the check matched. Chosen by judgement, not measured.
+MAX_DOUBTED = 2
+# `R candidate` refuses while more than this share of the answers the judge
+# check judged got mixed outcomes. Chosen by judgement, not measured.
+JUDGE_MIXED_MAX = 0.10
+
+
+def mixed(outcomes: Iterable[str | None]) -> bool:
+    """Did the judge's votes on one answer land on different outcomes (pass,
+    fail or neither)? A match against a near match is mixed: one is a pass,
+    the other neither. Two different neither verdicts are not."""
+    return len({outcome(v) for v in outcomes if v is not None}) > 1
+
+
+# ------------------------------------------------------------ search
+# How a needed field reached the answerer, best first. Only `exact` is the
+# headline (exact recall); `alias` and `in_docs` are credited beside it
+# (credited recall).
+#   exact    returned under its own id.
+#   alias    returned under another source with the same kind and name (a
+#            sibling source: the set names one source and the model has
+#            several). Stored as `alias`, the value the record has always held.
+#   in_docs  its name appears in a returned source's documentation.
+#   missing  none of these.
+DELIVERY = ("exact", "alias", "in_docs", "missing")
+CREDITED = ("exact", "alias", "in_docs")
+
+
+def split_id(eid: str) -> tuple[str, str, str]:
+    """(kind, source, name) of an entity id `kind:source:name`."""
+    parts = (eid or "").split(":")
+    if len(parts) >= 3:
+        return parts[0], parts[1], ":".join(parts[2:])
+    if len(parts) == 2:
+        return parts[0], "", parts[1]
+    return "", "", eid or ""
+
+
+def delivered(need: str, returned: Iterable[str], docs: Iterable[str] = ()) -> str:
+    """exact, alias, in_docs or missing: the one rule for "search delivered it"."""
+    returned = set(returned)
+    if need in returned:
+        return "exact"
+    kind, _, name = split_id(need)
+    for r in returned:
+        rk, _, rn = split_id(r)
+        if rk == kind and rn == name:
+            return "alias"
+    if name and name in set(docs):
+        return "in_docs"
+    return "missing"
+
+
+def best_route(routes: Iterable[str]) -> str:
+    """The best route among a group's members (a group of alternatives is one need)."""
+    routes = list(routes)
+    return next((r for r in CREDITED if r in routes), "missing")
+
+
+# Coverage values that were MEASURED and found nothing to surface: the authored
+# labels `derivable` and `absent`, and check_coverage.py's four gap verdicts
+# (they must match `check_coverage.FAIL_VERDICTS`; score_retrieval_test pins it).
+MEASURED_GAPS = ("derivable", "absent", "MISSING", "AMBIGUOUS", "RULE_UNWRITTEN", "UNDERSPECIFIED")
+# Coverage values that say the entity exists: the authored label and
+# check_coverage.py's verdict.
+COVERED = ("covered", "MODELLED")
+
+
+def miss_cause(coverage: str | None, missing_kinds: Iterable[str], asked_kinds: Iterable[str]) -> str:
+    """Why search did not deliver a need, as far as the response can say.
+    The one rule `score_retrieval.attribute` and `search_rows`' `miss_reason`
+    both read:
+
+      no_coverage       coverage was measured as a gap: there is nothing to return.
+      never_asked       no target of the missing kind was sent, so nothing of
+                        that kind could come back. Certain.
+      not_returned      the field exists and a search of its kind was sent;
+                        the docs or the search wording are at fault, and a
+                        person decides which.
+      coverage_unknown  nobody measured whether the field exists.
+    """
+    if coverage in MEASURED_GAPS:
+        return "no_coverage"
+    if set(missing_kinds) - set(asked_kinds):
+        return "never_asked"
+    if coverage in COVERED:
+        return "not_returned"
+    return "coverage_unknown"
+
+
+# ------------------------------------------------------------ latency: same rows
+# A float is rounded to this many significant digits before a replay's rows
+# are hashed, so summation-order noise past it does not change the hash.
+# Earned: measured on real replays, a difference past 12 digits was always
+# summation order.
+ROWS_SHA_DIGITS = 12
+# Two rows whose hashes differ are still the same answer when every float
+# agrees to this relative tolerance. Earned on the same replays: a difference
+# between 9 and 12 digits was summation order too.
+FLOAT_REL_TOL = 1e-9
+
+
+def rows_close(a: list[Any], b: list[Any]) -> bool:
+    """The same rows, in any order, with floats equal to FLOAT_REL_TOL: a
+    stored table can sum in another order and land a hair off the live sum,
+    and rounding both to a number of digits can still split two such values
+    across a rounding boundary."""
+    if len(a) != len(b):
+        return False
+
+    def key(r: Any) -> str:     # orders rows by everything but float noise
+        return json.dumps(canon_coarse(r), sort_keys=True, default=str)
+
+    def close(x: Any, y: Any) -> bool:
+        if isinstance(x, bool) or isinstance(y, bool) or x is None or y is None:
+            return x == y
+        if isinstance(x, (int, float)) and isinstance(y, (int, float)):
+            return math.isclose(x, y, rel_tol=FLOAT_REL_TOL, abs_tol=0.0) or x == y
+        if isinstance(x, dict) and isinstance(y, dict):
+            return set(x) == set(y) and all(close(x[k], y[k]) for k in x)
+        if isinstance(x, list) and isinstance(y, list):
+            return len(x) == len(y) and all(close(p, q) for p, q in zip(x, y))
+        return x == y
+    return all(close(x, y) for x, y in zip(sorted(a, key=key), sorted(b, key=key)))
+
+
+def canon_coarse(v: Any) -> Any:
+    """A value with floats rounded to 6 significant digits: only for sorting
+    rows before `rows_close` compares them exactly enough."""
+    if isinstance(v, float):
+        return float(f"{v:.6g}")
+    if isinstance(v, dict):
+        return {str(k): canon_coarse(x) for k, x in v.items()}
+    if isinstance(v, list):
+        return [canon_coarse(x) for x in v]
+    return v

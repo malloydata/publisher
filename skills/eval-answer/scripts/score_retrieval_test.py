@@ -273,16 +273,25 @@ class Attribution(unittest.TestCase):
         # not exist" -- a model gap asserted on no evidence. A set that arrives
         # as bare questions has no labels, so every retrieval failure in it was
         # attributed to the model.
+        # A measure WAS asked for: a miss nobody asked for is never_asked,
+        # whatever the coverage (score_rules.miss_cause).
         c = {"qid": "q", "expectedEntities": {"required": [M_SALES]}}
-        r = score_case(c, calls([]), KEY, "no_match")
+        r = score_case(c, calls_with_targets([], [{"target_type": "measure", "search_text": "sales"}]), KEY, "no_match")
         self.assertEqual(r["where_to_fix"], "coverage not measured")
         self.assertEqual(r["owner"], "unknown")
         self.assertNotEqual(r["component"], "get_context/model")
         self.assertTrue(r["failed"], "still a failure; only the owner is undecided")
 
     def test_an_explicit_unknown_label_is_also_unmeasured(self):
-        r = score_case(case(coverage="unknown"), calls([]), KEY, "no_match")
+        r = score_case(case(coverage="unknown"), calls_with_targets([], [{"target_type": "measure", "search_text": "sales"}]), KEY, "no_match")
         self.assertEqual(r["where_to_fix"], "coverage not measured")
+
+    def test_a_kind_nobody_asked_for_is_never_asked_whatever_the_coverage(self):
+        # The one rule search_rows' miss_reason reads too: certain, so it does
+        # not wait for coverage.
+        c = {"qid": "q", "expectedEntities": {"required": [M_SALES]}}
+        r = score_case(c, calls([]), KEY, "no_match")
+        self.assertEqual(r["where_to_fix"], "never asked")
 
     def test_a_miss_is_attributed_even_when_the_answer_was_right(self):
         # An answer that came out right WITHOUT a required entity was right by
@@ -290,7 +299,11 @@ class Attribution(unittest.TestCase):
         # inline, which holds only while the measure is trivial. Attributing
         # the miss anyway is what makes it visible: measured on one run, 4 of 5
         # undelivered entities sat on passing cases.
-        for verdict in ("match", "near_match"):
+        # A near match is neither a pass nor a fail (score_rules.outcome), so
+        # it is not attributed, like a null verdict.
+        r = score_case(case(), calls([]), KEY, "near_match")
+        self.assertEqual((r["where_to_fix"], r["failed"]), ("", False))
+        for verdict in ("match",):
             r = score_case(case(), calls([]), KEY, verdict)
             self.assertTrue(r["where_to_fix"],
                             f"{verdict} with an undelivered entity must attribute")
@@ -399,7 +412,7 @@ class MeasuredCoverage(unittest.TestCase):
 
     def test_no_label_and_no_measurement_charges_nobody(self):
         c = {"qid": "q", "expectedEntities": {"required": [M_SALES]}}
-        r = score_case(c, calls([]), KEY, "no_match")
+        r = score_case(c, calls_with_targets([], [{"target_type": "measure", "search_text": "sales"}]), KEY, "no_match")
         self.assertEqual(r["coverage_source"], "none")
         self.assertEqual(r["where_to_fix"], "coverage not measured")
 
@@ -679,7 +692,7 @@ class Summary(unittest.TestCase):
         # "Every failure is attributed somewhere" must hold for this bucket too,
         # or a bare-question set's failures vanish from the where-to-fix totals.
         c = {"qid": "q", "expectedEntities": {"required": [M_SALES]}}
-        s = summarise([score_case(c, calls([]), KEY, "no_match")])
+        s = summarise([score_case(c, calls_with_targets([], [{"target_type": "measure", "search_text": "sales"}]), KEY, "no_match")])
         self.assertEqual(s["failures"], 1)
         self.assertEqual(s["failures_by_where_to_fix"],
                          {"coverage not measured": 1})

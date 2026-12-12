@@ -163,7 +163,7 @@ export function annotationFor(diff, builds, queryId) {
 // pick one of several (`query` too), `title: true` for its block's headline; or { diff: { file, from, to } } for lines
 // of a change's diff.
 const ofN = (p) => `${avgText(p.right_avg)} of ${p.answers}`
-const VERDICT = { wrong: 'wrong', near: 'a near match, which counts as not right', human: 'left for a person to decide, so not right yet' }
+const VERDICT = { wrong: 'wrong', near: 'a near match, which is neither right nor wrong', human: 'left for a person to decide, so neither right nor wrong yet' }
 
 /** The quality guide's steps. `p` is pickQuestion's pick plus { first, latest, missed, addition }. */
 export function qualitySteps(p) {

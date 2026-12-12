@@ -387,13 +387,14 @@ class CountsTowardScore(unittest.TestCase):
         # test in that file is a different question -- whether a case is
         # scorable at all, from the golden's own status, before an attempt --
         # and is correctly separate.
-        self.assertIn('counts_toward_score(v.get("gold_status"))', src)
+        # Now score_rules.tally, which reads score_rules.counts.
+        self.assertIn("score_rules.tally(", src)
         self.assertNotIn('v.get("gold_status") == "verified_wrong"', src)
 
     def test_the_flattener_writes_it_as_a_column(self):
         src = (pathlib.Path(__file__).resolve().parent
                / "build_run_package.py").read_text()
-        self.assertIn('"counts": counts_toward_score(', src)
+        self.assertIn('"counts": counts(s)', src)
         self.assertIn('"counts", "reason"', src)
 
     def test_the_malloy_measures_filter_on_that_column(self):

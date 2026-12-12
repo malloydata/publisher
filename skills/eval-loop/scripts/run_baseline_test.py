@@ -756,11 +756,7 @@ class ContaminatedVerdict(unittest.TestCase):
     def void(self, verdict, breaches, *, vetoed=False):
         """The real nulling, not a copy of it: `main` calls this same
         function, so a change there cannot pass these tests by drifting."""
-        v = dict(verdict)
-        if vetoed:
-            # What the mustNotUse veto does just above the call site.
-            v["judge_verdict"] = v["verdict"]
-            v["verdict"] = "no_match"
+        v = rb.vetoed(["X"]) if vetoed else dict(verdict)
         return rb.void_contaminated(v, breaches)
 
     def test_a_voided_verdict_names_contamination(self):
@@ -773,13 +769,14 @@ class ContaminatedVerdict(unittest.TestCase):
         # here and the null looked like a bug.
         self.assertEqual(v["judge_verdict"], "match")
 
-    def test_a_veto_that_is_also_contaminated_keeps_the_judges_read(self):
-        # Two overrides on one case. `judge_verdict` is for what the JUDGE
-        # said, so the veto's own `no_match` must not displace it.
-        v = self.void({"verdict": "match", "reason": "ok", "confidence": 8},
-                      ["mcp server 'malloy' failed"], vetoed=True)
+    def test_a_veto_that_is_also_contaminated_names_no_judge(self):
+        # The veto decides before any judge is asked, so there is no judge's
+        # read to keep: `judge_verdict` stays empty rather than taking the
+        # veto's own `no_match`.
+        v = self.void({}, ["mcp server 'malloy' failed"], vetoed=True)
         self.assertIsNone(v["verdict"])
-        self.assertEqual(v["judge_verdict"], "match")
+        self.assertEqual(v["reason"], "contaminated")
+        self.assertIsNone(v["judge_verdict"])
 
     def test_a_clean_attempt_keeps_its_verdict_and_reason(self):
         v = self.void({"verdict": "match", "reason": "the figures agree",
@@ -831,9 +828,10 @@ class GoldenStatusGate(unittest.TestCase):
         v = self.judge({"status": "provisional", "value": 4200000})
         self.assertIsNone(v["verdict"])
         self.assertEqual(v["reason"], "golden_provisional")
-        # NOT carried into `gold_status`: that field is documented in the
-        # judge's vocabulary, which has no `provisional`. The reason says it.
-        self.assertIsNone(v["gold_status"])
+        # The key's own status goes in `key_status`, never in `gold_status`,
+        # which holds only the judge's word about the key.
+        self.assertEqual(v["key_status"], "provisional")
+        self.assertNotIn("gold_status", v)
 
     def test_invalid_and_ambiguous_are_refused(self):
         for st in ("invalid", "ambiguous"):
@@ -3504,6 +3502,44 @@ class RunJudgeVoting(unittest.TestCase):
         ledger.event("score", qid="q", sample=None, phase="baseline", **sc)
 
 
+class VetoBeforeTheJudge(unittest.TestCase):
+    """A `mustNotUse` hit decides the answer before any judge is asked."""
+
+    def setUp(self):
+        self.tmp = pathlib.Path(tempfile.mkdtemp())
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_a_hit_is_no_match_with_no_judge_and_no_saved_vote_read(self):
+        (self.tmp / "q").mkdir()
+        # A saved judge vote that says match: a rebuild must not reuse it.
+        (self.tmp / "q" / "judge.md").write_text('{"why": "ok", "verdict": "match", "confidence": 9}')
+        a = argparse.Namespace(rebuild=True, rejudge=False)
+        v = rb.run_judge({"qid": "q", "question": "?",
+                          "golden": {"status": "verified", "value": 1, "mustNotUse": ["gross_sales"]}},
+                         {"answer_text": "1", "submitted": True,
+                          "final_query": "run: orders -> { aggregate: gross_sales }"},
+                         a, self.tmp, "", "", False)
+        self.assertEqual(v["verdict"], "no_match")
+        self.assertEqual(v["scorer"], "veto")
+        self.assertIsNone(v["judge_verdict"])
+        self.assertTrue(v["reason"].startswith("[must not use: gross_sales]"))
+
+    def test_settle_reports_the_hits_and_the_key_status(self):
+        v = {"verdict": "no_match"}
+        hits = rb.settle_verdict(v, {"golden": {"status": "verified", "mustNotUse": ["gross_sales"]}},
+                                 {"final_query": "run: orders -> { aggregate: gross_sales }"})
+        self.assertEqual(hits, ["gross_sales"])
+        # The key's status in its own field; the judge's field untouched.
+        self.assertEqual(v["key_status"], "verified")
+        self.assertNotIn("gold_status", v)
+
+    def test_a_gold_status_outside_the_four_is_kept_apart_not_dropped(self):
+        v = rb.parse_verdict('{"why": "x", "verdict": "match", "confidence": 9, "gold_status": "dubious"}')
+        self.assertIsNone(v["gold_status"])
+        self.assertEqual(v["gold_status_unknown"], "dubious")
+
 class PreviousOutcomes(unittest.TestCase):
     def setUp(self):
         self.tmp = pathlib.Path(tempfile.mkdtemp())
@@ -3531,8 +3567,9 @@ class PreviousOutcomes(unittest.TestCase):
         got = rb.previous_outcomes(a, [{"qid": "a", "goldenRevision": 1},
                                        {"qid": "b", "goldenRevision": 2},
                                        {"qid": "c", "goldenRevision": 1}])
-        # b's key moved, and c's verdict was neither pass nor fail.
-        self.assertEqual(got, {"a": "pass"})
+        # b's key moved. c's verdict was neither, which is an outcome too: a
+        # first vote that passes or fails it is a changed verdict.
+        self.assertEqual(got, {"a": "pass", "c": "neither"})
 
 class ProgressLine(unittest.TestCase):
     """A rebuilt attempt has no wall time; the line must not read `Nones`."""

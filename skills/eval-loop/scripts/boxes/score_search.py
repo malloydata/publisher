@@ -27,7 +27,8 @@ out reads as not returned, so a need delivered only that way is a miss.
 Totals: `items` (every item, undecided included), the count and share of
 each status, and `recall_exact`, the search-only run's own number
 (`retrieval_replay.pooled`): the mean over the judged items of the share of
-needs returned under their exact id.
+needs returned under their exact id. `recall` beside it credits a sibling
+source and a name in a description too (score_rules.delivered).
 """
 from __future__ import annotations
 
@@ -157,8 +158,10 @@ def totals(verdicts: list[dict[str, Any]]) -> dict[str, Any]:
     # retrieval_replay.pooled reads `recall_exact` off rows that have a recall.
     judged = [{"recall_exact": v["score"], "recall": v.get("recall"), "precision": None,
                "n_returned": 0} for v in verdicts if v["score"] is not None]
+    pooled = rr.pooled(judged)
+    # Exact recall is the headline; credited recall (score_rules.delivered) beside it.
     return {"items": n, **count, **{f"{s}_share": (count[s] / n if n else None) for s in count},
-            "recall_exact": rr.pooled(judged)["recall_exact"], "judged": len(judged)}
+            "recall_exact": pooled["recall_exact"], "recall": pooled["recall"], "judged": len(judged)}
 
 
 def score(m: values.Measurement, k: values.Key, workload: values.Workload,

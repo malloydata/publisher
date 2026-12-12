@@ -11,25 +11,24 @@ It scores from the judge replies saved beside each item's transcript, as
 no saved reply is `undecided` (reason `no_saved_verdict`). Judging afresh
 still happens only in run_baseline.py.
 
-STATUS of an item, best first (STATUSES), by `record.answer_outcome`, the
-one reading of a verdict the record uses:
+STATUS of an item, best first (STATUSES), by `score_rules.outcome`:
 
   pass       the verdict is `match`.
-  near       `near_match` or `needs_human`: not a pass, and not a fail.
-  fail       `no_match` (and the other fail words flip_table knows).
+  near       neither (`near_match` or `needs_human`): not a pass, and not a fail.
+  fail       `no_match` (and the older fail words score_rules knows).
   undecided  no verdict: the attempt was voided (out of turns, an
              environment failure, contaminated), the key is not
              established, the judge's reply could not be read, or there is
-             none. Never a pass, and never left out of `items`.
+             none; or the judge says the key is wrong (score_rules.counts).
+             Never a pass, and never left out of `items`.
 
 `score` is 1.0 for a pass, 0.0 for any other judged verdict, None when
 undecided: what accept.py counts, where an attempt is any verdict and a
 failure any verdict that is not a pass.
 
-A key the judge doubts (`gold_status` suspect or verified_wrong) is flagged
-on the verdict (`doubted`) and still counted in every total. The old run
-summary drops a verified_wrong key from its pass rate; Decide applies
-accept.py's doubted-key rule from the flags.
+A key the judge doubts (`gold_status` suspect) is flagged on the verdict
+(`doubted`) and still counted in every total. A key the judge says is
+verified wrong is flagged too, and is in no total (score_rules.counts).
 
 THE SCORER (`scorer`) records how the verdicts were made: the judge's
 model, version and prompt hashes as the run pinned them, how many votes a
@@ -41,8 +40,8 @@ and that a saved code-scorer verdict is read when there is no saved reply
 `FREE_SETTINGS`.
 
 Totals: `items`, the count of each status, `doubted`, and the pass rate
-over the judged working (dev, or no split) items and over the judged
-held-out (holdout) items. `settings` names how the answerer and the judge
+(score_rules.pass_rate: passes over passes plus fails) over the working
+(dev, or no split) items and over the held-out (holdout) items. `settings` names how the answerer and the judge
 ran, so Decide can tell two runs that changed more than the model.
 """
 from __future__ import annotations
@@ -52,16 +51,15 @@ import json
 import pathlib
 from typing import Any
 
-from boxes import values
+from boxes import score_rules, values
 
 import ledger  # noqa: E402
-import record  # noqa: E402
 import run_baseline as rb  # noqa: E402
 
 INSTRUMENT = "answer"
 STATUSES = ["pass", "near", "fail"]
 UNDECIDED = "undecided"
-DOUBTED = ("suspect", "verified_wrong")
+DOUBTED = score_rules.DOUBTED
 # The run's pins that say how the judge ran. Measure records the answerer's.
 JUDGE_SETTINGS = ("judgeModel", "judgeVersion", "rubricSha", "judgePromptSha")
 TALLIES = ("majority", "first")
@@ -127,8 +125,8 @@ def verdict(m_item: dict[str, Any], key: dict[str, Any] | None, w_item: dict[str
         one = rb.saved_votes(pathlib.Path(att["artifacts"]) / qid)[0]
         v = {**one, "judge_votes": one.get("raw_verdict"), "judge_agree": None}
     hits = rb.settle_verdict(v, case, att)
-    outcome = record.answer_outcome(v.get("verdict"))
-    status = UNDECIDED if outcome == "none" else outcome
+    outcome = score_rules.row_outcome(v)
+    status = {"pass": "pass", "fail": "fail", "neither": "near"}.get(outcome, UNDECIDED)
     return {"qid": qid, "status": status,
             "score": None if status == UNDECIDED else 1.0 if status == "pass" else 0.0,
             "verdict": v.get("verdict"), "reason": v.get("reason"), "gold_status": v.get("gold_status"),
@@ -149,10 +147,11 @@ def judge_settings(m: values.Measurement) -> dict[str, Any]:
 
 
 def rate(vs: list[dict[str, Any]], prefix: str) -> dict[str, Any]:
-    judged = [v for v in vs if v["status"] != UNDECIDED]
-    passes = sum(1 for v in judged if v["status"] == "pass")
-    return {f"{prefix}_passes": passes, f"{prefix}_tries": len(judged),
-            f"{prefix}_pass_rate": passes / len(judged) if judged else None}
+    """score_rules' pass rate over these items: `tries` is passes plus fails."""
+    rows = [{"verdict": v["verdict"], "gold_status": v["gold_status"]} for v in vs if v["status"] != UNDECIDED]
+    t = score_rules.tally(rows)
+    return {f"{prefix}_passes": t["passed"], f"{prefix}_tries": t["decided"],
+            f"{prefix}_pass_rate": score_rules.pass_rate(rows)}
 
 
 def totals(verdicts: list[dict[str, Any]], settings: dict[str, Any]) -> dict[str, Any]:

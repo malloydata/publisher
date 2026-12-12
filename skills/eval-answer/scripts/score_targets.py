@@ -74,7 +74,7 @@ import re
 import sys
 from typing import Any
 
-from score_retrieval import (KINDS_BY_TARGET, PASSING, UNSCORED,  # noqa: E402
+from score_retrieval import (KINDS_BY_TARGET,  # noqa: E402
                              attempt_key, delivery, groups, read_jsonl,
                              target_hits)
 
@@ -82,7 +82,7 @@ from score_retrieval import (KINDS_BY_TARGET, PASSING, UNSCORED,  # noqa: E402
 # attempts are the same ones (a `verified_wrong` golden is left out).
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent.parent
                        / "eval-loop" / "scripts"))
-from flip_table import counts_toward_score  # noqa: E402
+from boxes import score_rules  # noqa: E402
 
 # Words that carry no concept. Short on purpose: a word like "total" or
 # "count" can be the whole difference between two measures, so it stays.
@@ -152,11 +152,13 @@ def score_attempt(case: dict[str, Any], calls: list[dict[str, Any]],
     asked: list[dict[str, Any]] = []
     pooled: set[str] = set()
     tokens: set[str] = set()
+    call_tokens: dict[int, set[str]] = {}
     read_from = set()
     for n, call in enumerate(calls, 1):
         rs = call.get("rankedSummary") or {}
         pooled |= set(rs.get("entityIds") or [])
-        tokens |= set(rs.get("docTokens") or [])
+        call_tokens[n] = set(rs.get("docTokens") or [])
+        tokens |= call_tokens[n]
         targets, src = agent_targets(call)
         read_from.add(src)
         # A response that was not recorded (`rankedSummary` null on a call
@@ -192,7 +194,11 @@ def score_attempt(case: dict[str, Any], calls: list[dict[str, Any]],
             used.add(j)
         own = set().union(*(asked[j]["returned"] for j in cover)) if cover else set()
         rule = sorted({asked[j]["attribution"] for j in cover})
-        hit = satisfied(req, own)
+        # Credited by Score's one rule (score_rules.delivered), with the docs
+        # of the calls that covered this target; exact beside it, the headline.
+        own_docs = set().union(*(call_tokens.get(asked[j]["call"], set()) for j in cover)) if cover else set()
+        hit = satisfied(req, own, own_docs)
+        hit_exact = [bool(own & set(g)) for g in req]
         # Short, and precision, only where every covering response was
         # recorded. A full recall is still full: more responses only add.
         recorded = not any(asked[j]["unmeasured"] for j in cover)
@@ -222,6 +228,8 @@ def score_attempt(case: dict[str, Any], calls: list[dict[str, Any]],
             # Retrieval is scored only where the agent asked. A target nobody
             # searched for is a decomposition miss, not a ranking one.
             "recall": (sum(hit) / len(req)) if (cover and req and known)
+            else None,
+            "recall_exact": (sum(hit_exact) / len(req)) if (cover and req and known)
             else None,
             "precision": (len(own & ok) / len(own))
             if (cover and req and own and recorded) else None,
@@ -255,9 +263,10 @@ def score_attempt(case: dict[str, Any], calls: list[dict[str, Any]],
                 all_req.append(grp)
         all_ok |= ok
     hit = satisfied(all_req, pooled, tokens)
+    hit_exact = [bool(pooled & set(g)) for g in all_req]
     recorded = not any(a["unmeasured"] for a in asked)
     known = recorded or all(hit)
-    passed = None if verdict in UNSCORED else verdict in PASSING
+    passed = score_rules.passed(verdict)
     return {
         "qid": case.get("qid"), "sample": key[1], "phase": key[2],
         "verdict": verdict, "passed": passed,
@@ -271,6 +280,7 @@ def score_attempt(case: dict[str, Any], calls: list[dict[str, Any]],
         "extras": extras,
         "targets": rows,
         "recall": (sum(hit) / len(all_req)) if (all_req and known) else None,
+        "recall_exact": (sum(hit_exact) / len(all_req)) if (all_req and known) else None,
         "precision": (len(pooled & all_ok) / len(pooled))
         if (all_req and pooled and recorded) else None,
         "n_returned": len(pooled),
@@ -280,8 +290,8 @@ def score_attempt(case: dict[str, Any], calls: list[dict[str, Any]],
 def summarise(rows: list[dict[str, Any]]) -> dict[str, Any]:
     mean = lambda xs: (sum(xs) / len(xs)) if xs else None
     targets = [t for r in rows for t in r["targets"]]
-    decided = [r for r in rows if r["verdict"] in ("match", "no_match")
-               and counts_toward_score(r.get("gold_status"))]
+    # The pass rate's rows (score_rules): pass or fail, over the answers that count.
+    decided = [r for r in rows if score_rules.row_outcome(r) in ("pass", "fail")]
     full = [r for r in decided if r["n_covered"] == r["n_golden"]]
     part = [r for r in decided if r["n_covered"] < r["n_golden"]]
     return {
@@ -296,19 +306,23 @@ def summarise(rows: list[dict[str, Any]]) -> dict[str, Any]:
         "values_missing": sum(1 for t in targets if t["values_missing"]),
         "target_recall": mean([t["recall"] for t in targets
                                if t["recall"] is not None]),
+        "target_recall_exact": mean([t["recall_exact"] for t in targets
+                                     if t.get("recall_exact") is not None]),
         "target_precision": mean([t["precision"] for t in targets
                                   if t["precision"] is not None]),
         "targets_scored": sum(1 for t in targets if t["recall"] is not None),
         "attempt_recall": mean([r["recall"] for r in rows
                                 if r["recall"] is not None]),
+        "attempt_recall_exact": mean([r["recall_exact"] for r in rows
+                                      if r.get("recall_exact") is not None]),
         "attempt_precision": mean([r["precision"] for r in rows
                                    if r["precision"] is not None]),
         "decided": len(decided),
-        "passed": sum(1 for r in decided if r["verdict"] == "match"),
+        "passed": sum(1 for r in decided if score_rules.passed(r["verdict"])),
         "decided_full_cover": len(full),
-        "passed_full_cover": sum(1 for r in full if r["verdict"] == "match"),
+        "passed_full_cover": sum(1 for r in full if score_rules.passed(r["verdict"])),
         "decided_part_cover": len(part),
-        "passed_part_cover": sum(1 for r in part if r["verdict"] == "match"),
+        "passed_part_cover": sum(1 for r in part if score_rules.passed(r["verdict"])),
     }
 
 
@@ -352,9 +366,11 @@ def summary_lines(s: dict[str, Any]) -> list[str]:
              + (f"; {s['values_missing']} left out an example value"
                 if s["values_missing"] else ""),
              f"    2. returned?  over the {s['targets_scored']} asked targets "
-             f"with a key: recall {pct(s['target_recall'])}, precision "
+             f"with a key: recall {pct(s.get('target_recall_exact'))} exact "
+             f"({pct(s['target_recall'])} credited), precision "
              f"{pct(s['target_precision'])}; per attempt: recall "
-             f"{pct(s['attempt_recall'])}, precision "
+             f"{pct(s.get('attempt_recall_exact'))} exact "
+             f"({pct(s['attempt_recall'])} credited), precision "
              f"{pct(s['attempt_precision'])}",
              f"    3. correct?   {s['passed']} of {s['decided']} decided"]
     if s["decided"]:

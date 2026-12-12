@@ -333,11 +333,11 @@ include {
   public: phase
   #(doc) match, near_match, no_match, needs_human, or empty when not scorable.
   public: verdict
-  #(doc) pass, fail or neither: the verdict classified by the same function the acceptance check uses (flip_table.outcome). Read this, never re-derive it from verdict - a second definition is how this package and the flip table came to disagree about what a flip is.
+  #(doc) pass, fail or neither: the verdict classified by Score's one rule (eval-loop scripts/boxes/score_rules.py, outcome). Read this, never re-derive it from verdict - a second definition is how this package and the flip table came to disagree about what a flip is.
   public: outcome
   #(doc) The judge's one-line why. Read this before re-running anything.
   public: reason
-  #(doc) Judge confidence, 1 to 10. Five or below is forced to needs_human.
+  #(doc) Judge confidence, 1 to 10. At or below score_rules.UNSURE_CONFIDENCE it is forced to needs_human.
   public: confidence
   #(doc) Which judge produced the verdict.
   public: judge_version
@@ -347,7 +347,7 @@ include {
   public: golden_revision
   #(doc) verified, verified_benign, suspect or verified_wrong.
   public: gold_status
-  #(doc) Whether this score belongs in the aggregates. False for a golden a person has established is WRONG (gold_status verified_wrong): the answer was scored against a key that does not hold, so its verdict says nothing about the model. Written by build_run_package.py from flip_table.counts_toward_score, the same rule run_baseline.py applies before printing a pass rate -- this column exists so the two cannot drift, which they had.
+  #(doc) Whether this score belongs in the aggregates. False for a golden a person has established is WRONG (gold_status verified_wrong): the answer was scored against a key that does not hold, so its verdict says nothing about the model. Written by build_run_package.py from score_rules.counts, the same rule run_baseline.py applies before printing a pass rate -- this column exists so the two cannot drift, which they had.
   public: counts
   #(doc) Fields from golden.mustNotUse found in the final query, pipe-separated.
   #(doc) A hit forces no_match: a script decides this, never the judge.

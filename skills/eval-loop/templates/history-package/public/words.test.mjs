@@ -1155,9 +1155,9 @@ test('a measurement is titled from its label, and its answers add up', async () 
   const h = verdictParts([{ outcome: 'right' }, { outcome: 'near match', verdict: 'needs_human' }, { outcome: 'near match', verdict: 'near_match' }])
   assert.equal(addsUpLine(h), '1 right + 1 near match + 1 left for a person = 3')
   // Votes that agreed but were not sure are not a disagreement.
-  assert.equal(verdictText({ outcome: 'judges disagreed', verdict: 'needs_human', judge_agree: false }), '? Left for a person to decide, because the judges disagreed (not counted as right)')
-  assert.equal(verdictText({ outcome: 'judges not sure', verdict: 'needs_human', judge_agree: true }), '? Left for a person to decide, because the judges agreed but were not sure (not counted as right)')
-  assert.equal(verdictText({ outcome: 'left for a person', verdict: 'needs_human' }), '? Left for a person to decide, because the judges disagreed, or were not sure (not counted as right)')
+  assert.equal(verdictText({ outcome: 'judges disagreed', verdict: 'needs_human', judge_agree: false }), '? Left for a person to decide, because the judges disagreed (neither right nor wrong)')
+  assert.equal(verdictText({ outcome: 'judges not sure', verdict: 'needs_human', judge_agree: true }), '? Left for a person to decide, because the judges agreed but were not sure (neither right nor wrong)')
+  assert.equal(verdictText({ outcome: 'left for a person', verdict: 'needs_human' }), '? Left for a person to decide, because the judges disagreed, or were not sure (neither right nor wrong)')
   // A person's override wins over the judges' verdict.
   assert.equal(verdictKey({ outcome: 'right', verdict: 'needs_human' }), 'right')
   assert.equal(verdictText({ outcome: 'wrong', no_golden: true }), '– Not scored: no right answer to compare with')

@@ -232,7 +232,7 @@ from agent_harness import (ALWAYS_BLOCKED, NO_EDITS, NO_SHELL,  # noqa: E402
                            manifest_skills, no_events, no_text,
                            package_skill_dirs, package_skills_sha,
                            run_cli, skills_roots)
-from flip_table import counts_toward_score, outcome, passed as verdict_passed  # noqa: E402
+from boxes import score_rules  # noqa: E402
 
 # `--restricted` used to do two jobs at once: hide the settings that load
 # skills, AND strip the host toolset down to nothing. Turning it off to get
@@ -1872,23 +1872,23 @@ def evidence_lines(evidence: dict | None) -> list[str]:
 
 
 def tag_breakdown(cases: list[dict[str, Any]],
-                  scored: dict[str, dict[str, Any]]) -> dict[str, tuple[int, int]]:
-    """tag -> (passed, decided), over the same `scored` verdicts as the headline.
-
-    Decided means `match` or `no_match`, as in the headline, so the tag rows
-    add up to it wherever every case carries one tag. A case with several tags
-    counts under each.
-    """
-    out: dict[str, list[int]] = {}
+                  verdicts: dict[str, dict[str, Any]]) -> dict[str, tuple[int, int]]:
+    """tag -> (passed, decided), by score_rules: decided is passed plus
+    failed over the answers that count, as in the headline, so the tag rows
+    add up to it wherever every case carries one tag. A case with several
+    tags counts under each."""
+    out: dict[str, list[dict[str, Any]]] = {}
     for c in cases:
-        v = (scored.get(c["qid"]) or {}).get("verdict")
-        if v not in ("match", "no_match"):
-            continue
+        v = verdicts.get(c["qid"])
         for t in c.get("tags") or []:
-            row = out.setdefault(t, [0, 0])
-            row[0] += v == "match"
-            row[1] += 1
-    return {t: (p, d) for t, (p, d) in sorted(out.items())}
+            out.setdefault(t, []).append(v or {})
+    return {t: (n["passed"], n["decided"]) for t, rows in sorted(out.items())
+            for n in (score_rules.tally(rows),) if n["decided"]}
+
+
+def score_totals(verdicts: dict[str, dict[str, Any]]) -> dict[str, int]:
+    """The run summary's counts: score_rules.tally over every verdict."""
+    return score_rules.tally(verdicts.values())
 
 
 # Flags whose value run.json records as what the run measured. A `--rebuild`
@@ -3284,7 +3284,7 @@ def parse_verdict(text: str) -> dict[str, Any]:
     verdict, conf = v.get("verdict"), v.get("confidence")
     raw = verdict if verdict in ("match", "near_match", "no_match", "needs_human") else None
     reason = v.get("why", "")
-    if isinstance(conf, int) and conf <= 5:
+    if isinstance(conf, int) and conf <= score_rules.UNSURE_CONFIDENCE:
         verdict = "needs_human"
     # Against the raw verdict for the vote, and against the verdict after the
     # confidence floor for this vote's own answer, as before votes existed.
@@ -3297,11 +3297,11 @@ def parse_verdict(text: str) -> dict[str, Any]:
         # doing so invents work for whoever is told to fix it.
         verdict = "needs_human"
         reason = f"[verdict contradicted its own reasoning] {reason}"
-    # Only the four defined values survive. A judge inventing a fifth would
-    # otherwise write it straight into the ledger and nothing downstream would
-    # match on it.
+    # Only the judge's four words survive in `gold_status`. Another word is
+    # kept apart as `gold_status_unknown`, so it is reported rather than lost.
     gs = v.get("gold_status")
-    if gs not in ("verified", "verified_benign", "suspect", "verified_wrong"):
+    unknown = gs if gs not in (None, "") and gs not in score_rules.JUDGE_DOUBTS else None
+    if gs not in score_rules.JUDGE_DOUBTS:
         gs = None
     dep = v.get("depends_on")
     dep = sorted({d for d in dep if isinstance(d, int) and d > 0}) if isinstance(dep, list) else []
@@ -3312,6 +3312,7 @@ def parse_verdict(text: str) -> dict[str, Any]:
             "raw_verdict": raw, "contradicted": contradicted,
             "column_pairing": v.get("column_pairing"),
             "gold_status": gs, "gold_note": v.get("gold_note"),
+            **({"gold_status_unknown": str(unknown)[:40]} if unknown else {}),
             **({"depends_on": dep} if dep else {}),
             **({"model_gap": gaps} if gaps else {})}
 
@@ -3364,66 +3365,42 @@ def void_contaminated(verdict: dict[str, Any],
     return verdict
 
 
+def veto_hits(case: dict[str, Any], att: dict[str, Any]) -> list[str]:
+    """The `golden.mustNotUse` fields the final query uses. A hit makes the
+    answer `no_match`, decided by a script before any judge is asked."""
+    return list(must_not_use_check((case.get("golden") or {}).get("mustNotUse"),
+                                   att.get("final_query"))["hits"])
+
+
+def vetoed(hits: list[str]) -> dict[str, Any]:
+    """The verdict of an answer the `mustNotUse` veto decides. No judge was
+    asked, so `judge_verdict` is empty."""
+    return {"verdict": "no_match", "confidence": None, "scorer": "veto",
+            "reason": f"[must not use: {'; '.join(hits)}] the final query uses a field the key forbids"[:500],
+            "judge_verdict": None, "judge_votes": None, "judge_agree": None}
+
+
 def settle_verdict(v: dict[str, Any], case: dict[str, Any], att: dict[str, Any]) -> list[str]:
-    """The judge's verdict, settled as the run records it: the `mustNotUse`
-    veto, the case's declared key status when the judge gave none, and the
-    void of a contaminated attempt. Mutates `v`; returns the veto's hits.
+    """The verdict, settled as the run records it: the key's own status
+    (`key_status`) beside it, and the void of a contaminated attempt.
+    Mutates `v`; returns the veto's hits, which `run_judge` already applied
+    before any judge was asked.
 
     One function, so the answer run and the boxes' Score (boxes/score_answer.py)
     settle a verdict the same way.
     """
-    # `golden.mustNotUse` names the similar-but-wrong field, and using
-    # one is a failure however good the number looks. That is a
-    # question about query TEXT, so a script decides it and the judge
-    # is never asked (eval-program.md: "a script checks this, not the
-    # judge"). Applied to the verdict itself, not only to the ledger
-    # row, so the run summary and the retrieval attribution see the
-    # same outcome a reader of events.jsonl does. The judge's own
-    # verdict is kept beside the override, which keeps a veto auditable
-    # and the judge's agreement rate measurable.
-    mnu = must_not_use_check((case.get("golden") or {}).get("mustNotUse"),
-                             att.get("final_query"))
-    if mnu["hits"] and v.get("verdict") not in (None, "no_match"):
-        v["judge_verdict"] = v["verdict"]
-        v["reason"] = (f"[must not use: {'; '.join(mnu['hits'])}] "
-                       + (v.get("reason") or ""))[:500]
-        v["verdict"] = "no_match"
-
-    # The judge's read when it has one, the case's standing status
-    # when it does not -- and written into the verdict, the way the
-    # `mustNotUse` override above is, so the run summary and the
-    # retrieval attribution see the same outcome a reader of
-    # events.jsonl does. Assigning it into the `sc` copy meant
-    # `wrong_gold` below, which reads `verdicts`, never saw a status
-    # the set had declared: a key marked `verified_wrong` in the case
-    # file stayed in the aggregates unless the judge said so too.
-    #
-    # Only a status in the JUDGE's vocabulary falls back, because that
-    # is the vocabulary this field is documented in. The case file's
-    # own vocabulary overlaps it on `verified` and `verified_wrong`
-    # and diverges on `provisional`/`invalid`/`ambiguous`, and letting
-    # those through wrote a value into `gold_status` that its schema
-    # row does not list and nothing downstream matches on. The refusal
-    # reason already carries them, spelled `golden_<status>`.
-    if not v.get("gold_status"):
-        declared = (case.get("golden") or {}).get("status")
-        if declared in JUDGE_GOLD_STATUS:
-            v["gold_status"] = declared
-            v["gold_status_from"] = "set"
-    # `gold_status_from` is for this run's own report and is not a
-    # ledger field: a score event's schema does not have it.
+    hits = veto_hits(case, att)
+    # The key's own status, in its own field. `gold_status` is the judge's
+    # word about the key only: it used to take the set's status when the judge
+    # gave none, which mixed the two vocabularies in one field.
+    declared = (case.get("golden") or {}).get("status")
+    if declared:
+        v.setdefault("key_status", declared)
     # The schema: a score copies the attempt's contamination flag and
-    # a contaminated attempt carries no verdict. This was hardcoded
-    # "false" until 2026-09-01, so a flagged attempt could still pass.
-    #
-    # Written into the verdict rather than the `sc` copy, for the same
-    # reason gold_status is: the run summary reads `verdicts`, so a
-    # nulling that only reached the ledger left a flagged attempt
-    # counting as a pass in the printed score. A fully contaminated
-    # 33-case run reported `12 of 21 decided (57%)` while every score
-    # event in its own ledger carried `verdict: null`.
+    # a contaminated attempt carries no verdict. Written into the verdict, not
+    # only the ledger row, so the run summary reads what the ledger says.
     void_contaminated(v, att.get("breaches"))
-    return list(mnu["hits"])
+    return hits
 
 
 def prior_judge_cost(out: pathlib.Path) -> float | None:
@@ -3665,10 +3642,9 @@ def case_model_src(a, case: dict[str, Any], default: str) -> str:
 # (eval-loop's set_store.py). Until then it is not scored.
 GOLDEN_UNSCORABLE = ("provisional", "invalid", "ambiguous", "needs_review")
 
-# What `gold_status` is documented to hold (ledger-schema.md). The case file's
-# `golden.status` is a DIFFERENT vocabulary that happens to share two values;
-# only the shared ones may travel into this field.
-JUDGE_GOLD_STATUS = ("verified", "verified_benign", "suspect", "verified_wrong")
+# What `gold_status` holds: the judge's four words (score_rules.JUDGE_DOUBTS).
+# The case file's `golden.status` is the key's own status, in `key_status`.
+JUDGE_GOLD_STATUS = score_rules.JUDGE_DOUBTS
 
 
 def golden_refusal(golden: dict[str, Any] | None) -> str | None:
@@ -3700,8 +3676,8 @@ def golden_refusal(golden: dict[str, Any] | None) -> str | None:
         return f"golden_{status}"
     if status == "verified_wrong":
         # Kept separate from the three above: this one is a key the set has
-        # established IS wrong, and `wrong_gold` drops it from the aggregates
-        # entirely rather than counting it as undecided.
+        # established IS wrong, and score_rules.counts drops it from every
+        # total rather than counting it as having no verdict.
         return "golden_verified_wrong"
     return None
 
@@ -3909,7 +3885,6 @@ def conversation_for_judge(case: dict[str, Any]) -> str:
 # be a different column layout, so anything short of every value found goes to
 # the judge, which is where disagreement belongs.
 CODE_SCORE_MAX_ROWS = 500      # rows kept in prediction.json for it
-CODE_SCORE_MAX_VALUES = 12     # a key with more numbers than this is the judge's
 
 
 def _figure_of(n: float) -> "verify_goldens.Figure | None":
@@ -3953,7 +3928,7 @@ def code_score(case: dict[str, Any], att: dict[str, Any],
     except golden_rows.GoldenRowsError:
         return None
     numbers = verify_goldens.golden_numbers(key)
-    if not numbers or len(numbers) > CODE_SCORE_MAX_VALUES:
+    if not numbers or len(numbers) > score_rules.CODE_SCORE_MAX_VALUES:
         return None
     figures = [_figure_of(n) for n in numbers]
     if any(f is None for f in figures):
@@ -3963,7 +3938,7 @@ def code_score(case: dict[str, Any], att: dict[str, Any],
     # 5,000), never looser: the rows already pin the exact value.
     prose = verify_goldens.quoted_figures(att.get("answer_text") or "")
     for n in numbers:
-        if not any(verify_goldens.close_enough(n, x, None) for x in cells):
+        if not any(score_rules.states_value(n, x) for x in cells):
             return None
         if not any(abs(p.value - n) <= p.tol for p in prose):
             return None
@@ -3973,28 +3948,20 @@ def code_score(case: dict[str, Any], att: dict[str, Any],
             "judge_votes": None, "judge_agree": None}
 
 
-# Judge again when one verdict is not enough to trust, up to JUDGE_VOTES in
-# all: when the judge says it is unsure, or when this question's verdict
-# differs from the previous run's. Judging every answer three times triples
-# the judge's cost for the answers it was sure of; judging only the unsure ones
-# misses a sure verdict that flips, which the previous-run comparison catches.
-JUDGE_VOTES = 3
+# Judge again when one verdict is not enough to trust: score_rules.rejudge_reason
+# says when, and score_rules.JUDGE_VOTES how many votes in all. Judging every
+# answer three times triples the judge's cost for the answers it was sure of;
+# judging only the unsure ones misses a sure verdict that flips, which the
+# previous-run comparison catches.
+JUDGE_VOTES = score_rules.JUDGE_VOTES
+LOW_CONFIDENCE = score_rules.LOW_CONFIDENCE
 # Fields a parsed vote carries for `tally_votes` and nothing else.
 VOTE_ONLY_KEYS = ("raw_verdict", "contradicted")
-LOW_CONFIDENCE = 7   # a vote at or below this is "unsure" and earns a rejudge
 
 
 def wants_rejudge(first: dict[str, Any], previous: str | None) -> str | None:
-    """Why a first vote needs two more, or None. `previous` is the outcome
-    (`flip_table.outcome`) the previous run recorded for this question."""
-    conf = first.get("confidence")
-    if first.get("raw_verdict") is None:
-        return None     # unreadable: nothing to vote on, and retries are run_cli's
-    if isinstance(conf, int) and conf <= LOW_CONFIDENCE:
-        return "low_confidence"
-    if previous is not None and outcome(first.get("raw_verdict")) != previous:
-        return "verdict_changed"
-    return None
+    """score_rules.rejudge_reason: why a first vote needs two more, or None."""
+    return score_rules.rejudge_reason(first, previous)
 
 
 def tally_votes(votes: list[dict[str, Any]]) -> dict[str, Any]:
@@ -4002,9 +3969,9 @@ def tally_votes(votes: list[dict[str, Any]]) -> dict[str, Any]:
 
     A vote is its raw verdict, the one the judge wrote, except a verdict its own
     reasoning contradicts, which stays `needs_human`. With no majority, or a
-    majority whose every vote was at confidence 5 or lower (the floor a single
-    vote is held to), the answer is `needs_human`: the judge could not settle
-    it, which is judge noise and is reported as such."""
+    majority whose every vote was at score_rules.UNSURE_CONFIDENCE or lower
+    (the floor a single vote is held to), the answer is `needs_human`: the
+    judges were not sure. That is all a split does; it writes no other state."""
     def vote(v: dict[str, Any]) -> str | None:
         return "needs_human" if v.get("contradicted") else v.get("raw_verdict")
     seen = [vote(v) for v in votes]
@@ -4018,7 +3985,7 @@ def tally_votes(votes: list[dict[str, Any]]) -> dict[str, Any]:
                "reason": f"[judge split: {','.join(map(str, seen))}] {votes[0].get('reason') or ''}"[:2000]}
     else:
         pick = next(v for v, s in zip(votes, seen) if s == best)
-        low = all(isinstance(v.get("confidence"), int) and v["confidence"] <= 5
+        low = all(isinstance(v.get("confidence"), int) and v["confidence"] <= score_rules.UNSURE_CONFIDENCE
                   for v, s in zip(votes, seen) if s == best)
         out = {**pick, "verdict": "needs_human" if low else best}
     out["judge_votes"] = ",".join(str(s) for s in seen)
@@ -4106,11 +4073,15 @@ def run_judge(case: dict[str, Any], att: dict[str, Any], a: argparse.Namespace,
     if refusal:
         declared = (case.get("golden") or {}).get("status")
         return {"verdict": None, "reason": refusal, "confidence": None,
-                # Same rule as the fallback below: the reason already says
-                # `golden_provisional`, so the status field stays in its own
-                # vocabulary rather than carrying a second one.
-                "gold_status": (declared if declared in JUDGE_GOLD_STATUS
-                                else None)}
+                **({"key_status": declared} if declared else {})}
+
+    # The `mustNotUse` veto, before any judge is paid for and before a saved
+    # verdict is reused: using a forbidden field is a failure however good the
+    # number looks, and that is a question about query TEXT, so a script
+    # decides it. The judge's verdict field stays empty: no judge was asked.
+    hits = veto_hits(case, att)
+    if hits:
+        return vetoed(hits)
 
     if a.rebuild and not a.rejudge:
         saved = saved_votes(art / case["qid"])
@@ -4232,7 +4203,7 @@ def previous_run(a: argparse.Namespace) -> pathlib.Path | None:
 
 def previous_outcomes(a: argparse.Namespace,
                       cases: list[dict[str, Any]]) -> dict[str, str]:
-    """qid -> the outcome (`flip_table.outcome`) the previous run recorded,
+    """qid -> the outcome (`score_rules.outcome`) the previous run recorded,
     for questions whose key has not changed since. A verdict against another
     key revision is not the same question's verdict."""
     run = previous_run(a)
@@ -4245,7 +4216,7 @@ def previous_outcomes(a: argparse.Namespace,
         return {}
     rev = {c["qid"]: c.get("goldenRevision") for c in cases}
     return {q: r["outcome"] for q, r in prev.items()
-            if q in rev and r.get("outcome") in ("pass", "fail")
+            if q in rev and r.get("verdict") is not None
             and (r.get("golden_revision") is None or rev[q] is None
                  or str(r["golden_revision"]) == str(rev[q]))}
 
@@ -5373,8 +5344,7 @@ def main(argv: list[str] | None = None) -> int:
             # verdict is exactly the one worth finding. `gold_status_from` is
             # still stripped: it is for this run's own report and the score
             # schema has no row for it.
-            sc = {k: x for k, x in v.items()
-                  if k != "gold_status_from" and k not in VOTE_ONLY_KEYS}
+            sc = {k: x for k, x in v.items() if k not in VOTE_ONLY_KEYS}
             events.append(ledger.event("score", **base, **sc,
                           judge_version=JUDGE_VERSION,
                           rubric_sha=RUBRIC_SHA,
@@ -5385,25 +5355,13 @@ def main(argv: list[str] | None = None) -> int:
 
     store_events(a.out / "events.jsonl", events, {c["qid"] for c in cases})
 
-    # near_match is neither a pass nor a fail: see flip_table.py. Reported on
-    # its own line, because a set whose near_match count is climbing has rubrics
-    # going vague, and folding it into either column hides that.
-    # A demonstrably wrong key is not evidence about the model either way, so it
-    # leaves the aggregates entirely rather than counting as a failure.
-    # The rule lives in one place and three things read it: here, the
-    # `counts` column build_run_package.py writes, and the measures in
-    # eval_run.malloy that filter on that column. Restated in two of them, it
-    # drifted -- this printed 91.67% while the notebook's pass_rate read
-    # 92.31% off the same run, with nothing to say which was right.
-    wrong_gold = {q for q, v in verdicts.items()
-                  if not counts_toward_score(v.get("gold_status"))}
-    scored = {q: v for q, v in verdicts.items() if q not in wrong_gold}
-
-    ok = sum(1 for v in scored.values() if v.get("verdict") == "match")
-    near = sum(1 for v in scored.values() if v.get("verdict") == "near_match")
-    conf = sum(1 for v in scored.values() if v.get("verdict") in
-               ("match", "no_match"))
-    human = sum(1 for v in scored.values() if v.get("verdict") == "needs_human")
+    # The counts and the pass rate are score_rules': passes over passes plus
+    # fails, over the answers that count. A near match and "judges not sure"
+    # are neither, each on its own line; an answer whose key the judge says is
+    # wrong is in no total.
+    totals = score_totals(verdicts)
+    ok, conf = totals["passed"], totals["decided"]
+    near, human = totals["near"], totals["unsure"]
     # A recovered case was paid for twice, and the run spent both.
     cost = sum((a.get("cost_usd") or 0)
                + ((a.get("recovered_from") or {}).get("cost_usd") or 0)
@@ -5411,9 +5369,18 @@ def main(argv: list[str] | None = None) -> int:
     # Printed rather than left in the ledger: a doubted answer key sends the
     # next agent to fix a model that is already right, and the whole point of
     # asking the judge was to catch that before anyone acts on the run.
-    doubted = sorted((q, v.get("gold_status"), v.get("gold_status_from") or "judge")
-                     for q, v in verdicts.items()
-                     if v.get("gold_status") in ("suspect", "verified_wrong"))
+    # The judge's doubts, and the keys the set itself says are wrong.
+    doubted = sorted([(q, v.get("gold_status"), "judge") for q, v in verdicts.items()
+                      if v.get("gold_status") in score_rules.DOUBTED]
+                     + [(q, v.get("key_status"), "set") for q, v in verdicts.items()
+                        if v.get("key_status") == score_rules.WRONG_KEY
+                        and v.get("gold_status") not in score_rules.DOUBTED])
+    unknown_doubts = sorted((q, v["gold_status_unknown"]) for q, v in verdicts.items()
+                            if v.get("gold_status_unknown"))
+    if unknown_doubts:
+        print("! the judge wrote a gold_status outside its four words (verified, verified_benign, "
+              "suspect, verified_wrong), so none was recorded: "
+              + ", ".join(f"{q} ({w})" for q, w in unknown_doubts))
 
     # Retrieval was always recorded and never read: the entity IDs go onto every
     # tool_call event, but scoring them only happened in build_run_package, so a
@@ -5432,7 +5399,9 @@ def main(argv: list[str] | None = None) -> int:
     funnel = cascade(retr)
     # The retrieval split, over the pass rate's own reading of each verdict
     # (a near match is neither), so its counts add up to the `passed` line.
-    split = split_counts((r["recall"], verdict_passed(r["verdict"]), r.get("n_found"), r.get("n_required"))
+    split = split_counts((r["recall"], score_rules.row_passed(verdicts.get(r["qid"]) or {}),
+                          r.get("n_found"), r.get("n_required"),
+                          r.get("n_found_exact"))
                          for r in retr)
     skill_uses = {
         "attempts": len(attempts),
@@ -5523,7 +5492,7 @@ def main(argv: list[str] | None = None) -> int:
             retrieval_mode=mode, tally=tally, rs=rs, evidence=evidence,
             coverage_report=coverage_report, cascade=funnel,
             skill_uses=skill_uses, source=source, queried=queried,
-            by_tag=tag_breakdown(cases, scored), split=split,
+            by_tag=tag_breakdown(cases, verdicts), split=split,
             answerer_cost=cost, judge_cost=judge_cost,
             targets=score_targets.summarise(score_targets.score(
                 events, {c["qid"]: c for c in cases})),

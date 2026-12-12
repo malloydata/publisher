@@ -30,13 +30,18 @@ Ranks are positions, never scores: get_context sends no score, and the
 response order is the ranking (sources best first, each card's entities best
 first).
 
-`miss_reason` on a need search did not deliver:
+`miss_reason` on a need search did not deliver, by `score_rules.miss_cause`,
+the rule score_retrieval's attribution reads too:
 
+  no_coverage  coverage was measured as a gap: the model has nothing to
+               return (since 2026-12-11; a row stored before says
+               never_asked or undecided).
   never_asked  no target of that entity's kind was sent, so nothing of that
                kind could come back. Certain.
   undecided    a target of the right kind was sent and the entity did not come
-               back. The response cannot say whether the model's docs or the
-               agent's wording is at fault; a person decides on the page.
+               back, or coverage was never measured. The response cannot say
+               whether the model's docs or the agent's wording is at fault; a
+               person decides on the page.
 
 A call whose response was not recorded (a result spilled to a file) is a
 `tool_call` row with `unmeasured` set and no hits. A need is then not called
@@ -52,9 +57,10 @@ from typing import Any
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent.parent / "eval-answer" / "scripts"))
 import score_retrieval as sr  # noqa: E402
+from boxes import score_rules  # noqa: E402
 
 MODES = ("ranked", "enumerated", "listing", "")
-MISS_REASONS = ("never_asked", "undecided", "")
+MISS_REASONS = ("never_asked", "undecided", "", "no_coverage")
 
 
 def targets_of(e: dict[str, Any]) -> list[dict[str, Any]]:
@@ -165,14 +171,17 @@ def needs(case: dict[str, Any], events: list[dict[str, Any]], key: tuple) -> lis
     for g in req_groups:
         routes = [route.get(e, "missing") for e in g]
         found = any(r != "missing" for r in routes)
-        best = next((r for r in ("exact", "alias", "in_docs") if r in routes), "missing")
+        best = score_rules.best_route(routes)
         kinds = sorted({sr.split_entity(e)[0] for e in g})
         if found:
             reason, f = "", True
         elif unknown:
             reason, f, best = "", None, ""
         else:
-            reason, f = ("undecided" if set(kinds) & asked else "never_asked"), False
+            # The kinds of every member, as score_retrieval's attribution
+            # reads them, so the two say the same of one miss.
+            cause = score_rules.miss_cause(scored["coverage"], kinds, asked)
+            reason, f = {"never_asked": "never_asked", "no_coverage": "no_coverage"}.get(cause, "undecided"), False
         out.append({"need": " | ".join(g), "kind": ",".join(kinds), "found": f, "delivery": best,
                     "miss_reason": reason, "unmeasured": bool(unknown)})
     return out

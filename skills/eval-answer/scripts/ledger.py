@@ -167,7 +167,12 @@ EVENTS: dict[str, dict[str, set[str]]] = {
                      # Who scored it (`llm` or `code`), every judge vote in
                      # order, whether they agreed, and why the judge was asked
                      # again (`low_confidence` or `verdict_changed`).
-                     "scorer", "judge_votes", "judge_agree", "rejudge_reason"},
+                     "scorer", "judge_votes", "judge_agree", "rejudge_reason",
+                     # The key's own status as the set states it, apart from
+                     # the judge's word about the key (`gold_status`); and a
+                     # `gold_status` word outside the judge's four, dropped
+                     # from `gold_status` and kept here so it is reported.
+                     "key_status", "gold_status_unknown"},
     },
     "retrieval_score": {
         "required": {"intentId", "term"},

@@ -3820,8 +3820,8 @@ class RetrievalSplitTest(unittest.TestCase):
         got = {r["qid"]: (r["retrieval_group"], r["recall"])
                for r in self.sql("answer_detail", "qid, retrieval_group, recall", "where run_id = 'r_a'")}
         self.assertEqual(got, {"q1": ("found_right", 1.0), "q2": ("found_wrong", 1.0), "q3": ("missed_right", 0.5),
-                               # A near match is scored and not right, as the pass rate reads it.
-                               "q4": ("missed_wrong", 0.0), "q5": ("not_checkable", None),
+                               # A near match is neither, so outside the split, as the pass rate reads it.
+                               "q4": ("not_scored", 0.0), "q5": ("not_checkable", None),
                                "q6": ("not_scored", 1.0), "q7": ("missed_wrong", 0.5), "q8": ("found_right", 1.0),
                                "q9": ("not_checkable", None), "q10": ("not_scored", 1.0)})
         self.assertEqual(set(history_model.SPLIT) | {"not_checkable", "not_scored"}, {g for g, _ in got.values()})
@@ -3831,9 +3831,9 @@ class RetrievalSplitTest(unittest.TestCase):
         p = rows["r_a"]
         self.assertEqual([p[k] for k in ("found_right", "found_wrong", "missed_right", "missed_wrong", "not_checkable",
                                          "not_scored", "checked", "found", "scored", "passed")],
-                         [2, 1, 1, 2, 2, 2, 6, 3, 8, 5])
-        self.assertAlmostEqual(p["mean_recall"], 4 / 6)
-        self.assertAlmostEqual(p["found_share"], 0.5)
+                         [2, 1, 1, 1, 2, 3, 5, 3, 7, 5])
+        self.assertAlmostEqual(p["mean_recall"], 4 / 5)
+        self.assertAlmostEqual(p["found_share"], 0.6)
         # The DuckDB CLI writes a boolean as text in JSON.
         flags = lambda r: (r["in_use"], r["is_latest"])  # noqa: E731
         self.assertEqual(flags(p), ("true", "false"))
@@ -4322,14 +4322,17 @@ class StabilityTest(Base):
 
 
 class OutcomeTest(Base):
-    """One definition of scored: a near match is scored and did not pass,
-    in the check's numbers and in every view of the history model."""
+    """One pass rate (score_rules.pass_rate): passes over passes plus fails.
+    A near match is neither, in the check's numbers and in every view of the
+    history model."""
 
     def test_each_verdict_has_one_outcome(self):
         self.assertEqual([record.answer_outcome(v) for v in ("match", "no_match", "near_match", "needs_human", None, "")],
-                         ["pass", "fail", "near", "near", "none", "none"])
+                         ["pass", "fail", "near", "unsure", "none", "none"])
+        # A verdict against a key the judge says is wrong is in no total.
+        self.assertEqual(record.answer_outcome("match", counts=False), "not_counted")
 
-    def test_every_view_counts_a_near_match_as_scored(self):
+    def test_every_view_leaves_a_near_match_out_of_the_rate(self):
         if not shutil.which("duckdb"):
             self.skipTest("no DuckDB CLI")
         self.R("begin", "--task", "measure-quality", "--target", TARGET)
@@ -4346,9 +4349,9 @@ class OutcomeTest(Base):
             self.assertEqual(r.returncode, 0, r.stderr)
             return r.stdout.strip()
         n = len(QIDS)
-        self.assertEqual(one(f"select passed, decided, not_scored from ({src['measurement_totals']})"), f"{n - 3}|{n - 1}|1")
-        self.assertEqual(one(f"select passed, scored from ({src['measurement_splits']}) where split = 'all'"), f"{n - 3}|{n - 1}")
-        self.assertEqual(one(f"select sum(answers_scored) from ({src['question_status']})"), str(n - 1))
+        self.assertEqual(one(f"select passed, decided, not_scored from ({src['measurement_totals']})"), f"{n - 3}|{n - 2}|2")
+        self.assertEqual(one(f"select passed, scored from ({src['measurement_splits']}) where split = 'all'"), f"{n - 3}|{n - 2}")
+        self.assertEqual(one(f"select sum(answers_scored) from ({src['question_status']})"), str(n - 2))
 
 
 class DecisionTest(Base):
