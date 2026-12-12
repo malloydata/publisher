@@ -3,7 +3,11 @@
 
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { registerTool } from "../register_tool";
-import { InvalidQueryRequestError, modelNotQueryable } from "../../errors";
+import {
+   InvalidArgumentError,
+   InvalidQueryRequestError,
+   modelNotQueryable,
+} from "../../errors";
 import { ErrorCode, McpError } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod/v3";
 import type { GivenValue } from "@malloydata/malloy";
@@ -29,6 +33,10 @@ import { buildQueryEnvelope } from "../query_envelope";
 import { compactQueryPath, type QueryProvenance } from "../query_provenance";
 import { bigIntReplacer } from "../../json_utils";
 import { recordDeprecatedFilterUsage } from "../../filter_deprecation";
+import {
+   MAX_REQUEST_TIMEOUT_MS,
+   requestTimeoutMs,
+} from "../../query_request_timeout";
 
 /**
  * Malloy's two ways of saying a name is not in the model's namespace: a bare
@@ -92,6 +100,15 @@ const executeQueryShape = {
       .optional()
       .describe(
          "Per-query given values that override model defaults. Keys are given names declared in the model's given: block.",
+      ),
+   timeoutMs: z
+      .number()
+      .int()
+      .positive()
+      .max(MAX_REQUEST_TIMEOUT_MS)
+      .optional()
+      .describe(
+         "This query's timeout in milliseconds, in place of the server's default, up to the server's query.maxTimeoutMs; more is refused. Only for a query known to scan a lot; omit it otherwise.",
       ),
    includeHiddenFilesAndSources: z
       .boolean()
@@ -186,6 +203,29 @@ export function registerExecuteQueryTool(
 
          logger.debug("[MCP Tool executeQuery] Received params", { params });
 
+         // A timeoutMs over query.maxTimeoutMs (or not a whole number of
+         // milliseconds) is the caller's to fix: refused as a bad argument.
+         let timeoutMs: number | undefined;
+         try {
+            timeoutMs = requestTimeoutMs(params.timeoutMs);
+         } catch (error) {
+            const message = (error as Error).message;
+            // An argument the handler refuses still writes its access record
+            // (docs/access-record.md), as a bad request.
+            await queryUseCase.recordRefusal(
+               {
+                  environmentName,
+                  packageName,
+                  modelPath,
+                  sourceName,
+                  queryName,
+                  query,
+                  identity: accessIdentityOf(extra?.requestInfo?.headers),
+               },
+               new InvalidArgumentError(message),
+            );
+            throw new McpError(ErrorCode.InvalidParams, message);
+         }
          let refusal: ErrorDetails | undefined;
          let pkg: Package | undefined;
          try {
@@ -202,6 +242,7 @@ export function registerExecuteQueryTool(
                   includeHiddenFilesAndSources,
                   // A cancelled call stops the query at the driver.
                   clientSignal: extra?.signal,
+                  ...(timeoutMs !== undefined ? { timeoutMs } : {}),
                   identity: accessIdentityOf(extra?.requestInfo?.headers),
                },
                {

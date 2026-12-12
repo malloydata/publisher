@@ -707,6 +707,8 @@ export interface ErrorDetailFields {
    problems?: ReturnType<typeof toQueryTextProblem>[];
    /** A 413 for a result over a cap: which cap. */
    capType?: QueryCapType;
+   /** With `CONNECTION_POOL_EXHAUSTED`: the session broker's account of the wait. */
+   pool?: SessionPoolExhaustion;
 }
 
 /** What {@link internalErrorToHttpError} answers with. */
@@ -867,6 +869,9 @@ export function errorDetailFields(
    if (row.problems) fields.problems = row.problems(e);
    const capType = row.capType?.(e);
    if (capType !== undefined) fields.capType = capType;
+   if (e instanceof ConnectionPoolExhaustedError && e.pool) {
+      fields.pool = { ...e.pool };
+   }
    return Object.keys(fields).length > 0 ? fields : undefined;
 }
 
@@ -1404,6 +1409,28 @@ export class ConnectionFailedError extends ConnectionError {
 }
 
 /**
+ * A caller's own login to its database did not finish within
+ * `sessions.waitMs`: the database is slow or unreachable, not short of
+ * sessions, so it is answered as the database being unreachable
+ * (`CONNECTION_FAILED`), with this server-authored message, rather than as
+ * `CONNECTION_POOL_EXHAUSTED`. The login carries on; its session goes to the
+ * pool if it succeeds.
+ */
+export class SessionLoginTimeoutError extends ConnectionError {
+   override get kind(): "session_login_timeout" {
+      return "session_login_timeout";
+   }
+
+   constructor(connectionName: string, waitMs: number) {
+      super(
+         `Connection '${connectionName}' did not finish logging in to its database within ${waitMs / 1000} s (sessions.waitMs)`,
+         { callerSafe: true },
+      );
+      this.name = "SessionLoginTimeoutError";
+   }
+}
+
+/**
  * The database reported more rows than it returned, and no row limit cut
  * them: BigQuery returns one results page of about 10 MB, and the connector
  * reads only that page (malloydata/malloy#3243). A short answer is a wrong
@@ -1474,10 +1501,62 @@ export class ConnectionPoolExhaustedError extends ConnectionError {
       return "connection_pool_exhausted";
    }
 
-   constructor(message: string) {
+   /** The session broker's account of the wait, the body's `pool`. */
+   readonly pool?: SessionPoolExhaustion;
+
+   /** Seconds a caller should wait before retrying, sent as Retry-After. */
+   readonly retryAfterSeconds: number = 5;
+
+   constructor(
+      message: string,
+      pool?: SessionPoolExhaustion,
+      retryAfterSeconds?: number,
+   ) {
       super(message, { callerSafe: true });
       this.name = "ConnectionPoolExhaustedError";
+      if (pool) this.pool = pool;
+      if (retryAfterSeconds !== undefined) {
+         this.retryAfterSeconds = retryAfterSeconds;
+      }
    }
+
+   /** The session broker's refusal, worded from its account of the wait. */
+   static forSessions(
+      pool: SessionPoolExhaustion,
+      retryAfterSeconds?: number,
+   ): ConnectionPoolExhaustedError {
+      return new ConnectionPoolExhaustedError(
+         noFreeDatabaseSessionMessage(pool),
+         pool,
+         retryAfterSeconds,
+      );
+   }
+}
+
+/**
+ * Why the session broker had no session for a statement
+ * (docs/database-sessions.md §5): the connection and lane it asked for, its
+ * database's cap now, the sessions in use and the statements waiting there,
+ * how long it waited, and what it was waiting on (`cause`): `queue_full`,
+ * `cap`, `breaker` (the cap lowered after a refused login), `lane` (its
+ * lane's ceiling, or another lane's floor), `statements`, `login_rate` or
+ * `total` (the server-wide cap).
+ */
+export interface SessionPoolExhaustion {
+   connection: string;
+   lane: "query" | "metadata" | "build";
+   cap: number;
+   inUse: number;
+   waiting: number;
+   waitedMs: number;
+   cause:
+      | "queue_full"
+      | "cap"
+      | "breaker"
+      | "lane"
+      | "statements"
+      | "login_rate"
+      | "total";
 }
 
 /**
@@ -1605,13 +1684,23 @@ export class StoreUnrecoverableError extends DuckDBInstanceUnrecoverableError {
  */
 const NO_FREE_DATABASE_SESSION = "has no free database session";
 
-/** The message a {@link ConnectionPoolExhaustedError} for connection `name` carries. */
+/** The message a {@link ConnectionPoolExhaustedError} for `pool.connection` carries. */
 export function noFreeDatabaseSessionMessage(
-   name: string,
-   max: number,
-   waitSeconds: number,
+   pool: SessionPoolExhaustion,
 ): string {
-   return `Connection '${name}' ${NO_FREE_DATABASE_SESSION}: this server opens at most ${max} at a time for it, and none came free within ${waitSeconds} s. Retry once fewer queries are running on this connection.`;
+   const head = `Connection '${pool.connection}' ${NO_FREE_DATABASE_SESSION} for its ${pool.lane} lane`;
+   const why =
+      pool.cause === "queue_full"
+         ? `${pool.waiting} statements were already waiting for one`
+         : pool.cause === "breaker" && pool.waitedMs === 0
+           ? "the database refused this server's last login for lack of connections, so no other is tried until its cool-down ends"
+           : `none came free within ${pool.waitedMs / 1000} s`;
+   if (pool.cause === "total") {
+      // Other databases hold this server's sessions: fewer statements on
+      // this one would not help.
+      return `${head}: this server's sessions across every database (sessions.total, PUBLISHER_SESSIONS_TOTAL) are all in use, and ${why}. Retry once other databases' work finishes, or ask the operator to raise PUBLISHER_SESSIONS_TOTAL.`;
+   }
+   return `${head}: this server opens at most ${pool.cap} on its database, across every connection that reaches it, and ${why}. Retry once fewer statements are running on that database.`;
 }
 
 /**
@@ -3235,6 +3324,7 @@ type BadRequestKind =
 type ConnectionKind =
    | "connection"
    | "connection_failed"
+   | "session_login_timeout"
    | "connection_pool_exhausted"
    | "query_resources_exhausted"
    | "duckdb_instance_unrecoverable"
@@ -3289,6 +3379,7 @@ interface ErrorByKind {
    table_not_found: TableNotFoundError;
    connection: ConnectionError;
    connection_failed: ConnectionFailedError;
+   session_login_timeout: SessionLoginTimeoutError;
    unconfigured_connection: UnconfiguredConnectionError;
    connection_pool_exhausted: ConnectionPoolExhaustedError;
    query_resources_exhausted: QueryResourcesExhaustedError;
@@ -3413,6 +3504,7 @@ const ERROR_CLASSES: {
    table_not_found: TableNotFoundError,
    connection: ConnectionError,
    connection_failed: ConnectionFailedError,
+   session_login_timeout: SessionLoginTimeoutError,
    unconfigured_connection: UnconfiguredConnectionError,
    connection_pool_exhausted: ConnectionPoolExhaustedError,
    query_resources_exhausted: QueryResourcesExhaustedError,
@@ -4021,6 +4113,25 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
          log: "Database unreachable",
       },
    },
+   // A login of this server's that outlasted sessions.waitMs: the database is
+   // slow or unreachable, answered as connection_failed is, with the
+   // server's own message, which names no host.
+   session_login_timeout: {
+      status: 502,
+      message: (error) => error.message,
+      reason: "CONNECTION_FAILED",
+      log: { summary: "Database login did not finish in time", level: "warn" },
+      mcp: {
+         advice: "fixed",
+         message: (error, { identifier }) =>
+            `${error.message}, so the query for ${identifier} never ran: the database is slow to accept a login, or unreachable.`,
+         suggestions: [
+            "The query and the model are fine. Do not rewrite them.",
+            "Retry once. If it fails again, report that the database is not accepting logins in time rather than changing the query.",
+         ],
+         log: "Database login did not finish in time",
+      },
+   },
    unconfigured_connection: {
       status: 424,
       reason: "CONNECTION_NOT_FOUND",
@@ -4066,12 +4177,15 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
       ...CONNECTION,
       status: 503,
       reason: "CONNECTION_POOL_EXHAUSTED",
-      headers: () => ADMISSION_RETRY_AFTER,
+      // The breaker's refusal names the cool-down left; the rest, 5 s.
+      headers: (error: ConnectionPoolExhaustedError) => ({
+         "Retry-After": String(error.retryAfterSeconds),
+      }),
       mcp: {
          advice: "fixed",
          suggestions: [
             "Retry shortly; this clears as other queries on the connection finish.",
-            "If it persists, run fewer queries at once on this connection, or ask the operator to raise PUBLISHER_POSTGRES_POOL_MAX.",
+            "If it persists, run fewer queries at once on that database, or ask the operator to raise the limit that binds: the cap for one database is the lowest of PUBLISHER_SESSIONS_PER_DATABASE and every sessionLimit of the connections that reach it, and PUBLISHER_SESSIONS_TOTAL caps the server; raising one that is not the lowest changes nothing.",
          ],
       },
    },
@@ -4254,7 +4368,7 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
          advice: "fixed",
          suggestions: [
             "Retry in a minute or two: the package's database was busy, and the package itself may be fine.",
-            "If this persists, reduce the load on that database, or raise PUBLISHER_POSTGRES_POOL_MAX when the message says this server opened all the sessions it may.",
+            "If this persists, reduce the load on that database. When the message says this server opened all the sessions it may, the cap is the lowest of PUBLISHER_SESSIONS_PER_DATABASE and every sessionLimit of the connections that reach the database, within PUBLISHER_SESSIONS_TOTAL: raise the one that binds.",
          ],
       },
       mcpSetup: "resource",

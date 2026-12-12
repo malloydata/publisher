@@ -1801,6 +1801,51 @@
       ]
     }
   },
+  "SessionLoginTimeoutError": {
+    "class": "SessionLoginTimeoutError",
+    "http": {
+      "status": 502,
+      "json": {
+        "code": 502,
+        "message": "Connection 'pg' did not finish logging in to its database within 10 s (sessions.waitMs)",
+        "reason": "CONNECTION_FAILED"
+      },
+      "logged": true,
+      "logs": [
+        [
+          "warn",
+          "Database login did not finish in time"
+        ]
+      ]
+    },
+    "mcp": {
+      "message": "Connection 'pg' did not finish logging in to its database within 10 s (sessions.waitMs), so the query for env/pkg/m.malloy never ran: the database is slow to accept a login, or unreachable.",
+      "suggestions": [
+        "The query and the model are fine. Do not rewrite them.",
+        "Retry once. If it fails again, report that the database is not accepting logins in time rather than changing the query."
+      ],
+      "reason": "CONNECTION_FAILED",
+      "logs": [
+        [
+          "warn",
+          "Database login did not finish in time during executeQuery"
+        ]
+      ]
+    },
+    "mcpSetup": {
+      "message": "An unexpected internal error occurred during executeQuery (Setup).: Connection 'pg' did not finish logging in to its database within 10 s (sessions.waitMs)",
+      "suggestions": [
+        "Try the request again later.",
+        "If the problem persists, check server logs or contact support."
+      ],
+      "logs": [
+        [
+          "error",
+          "[MCP Server Error] Error accessing package/model for query"
+        ]
+      ]
+    }
+  },
   "UnconfiguredConnectionError": {
     "class": "UnconfiguredConnectionError",
     "http": {
@@ -1855,7 +1900,7 @@
       "message": "The connection pool is full.",
       "suggestions": [
         "Retry shortly; this clears as other queries on the connection finish.",
-        "If it persists, run fewer queries at once on this connection, or ask the operator to raise PUBLISHER_POSTGRES_POOL_MAX."
+        "If it persists, run fewer queries at once on that database, or ask the operator to raise the limit that binds: the cap for one database is the lowest of PUBLISHER_SESSIONS_PER_DATABASE and every sessionLimit of the connections that reach it, and PUBLISHER_SESSIONS_TOTAL caps the server; raising one that is not the lowest changes nothing."
       ],
       "reason": "CONNECTION_POOL_EXHAUSTED",
       "logs": []
@@ -4829,7 +4874,7 @@
       "message": "Connection 'pg' could not serve a schema read while this package loaded, so the load stopped instead of compiling without it: Connection 'pg' has no free database session: this server opens at most 10 at a time for it, and none came free within 30 s. Retry once fewer queries are running on this connection.",
       "suggestions": [
         "Retry in a minute or two: the package's database was busy, and the package itself may be fine.",
-        "If this persists, reduce the load on that database, or raise PUBLISHER_POSTGRES_POOL_MAX when the message says this server opened all the sessions it may."
+        "If this persists, reduce the load on that database. When the message says this server opened all the sessions it may, the cap is the lowest of PUBLISHER_SESSIONS_PER_DATABASE and every sessionLimit of the connections that reach the database, within PUBLISHER_SESSIONS_TOTAL: raise the one that binds."
       ],
       "reason": "CONNECTION_POOL_EXHAUSTED",
       "logs": []
@@ -4838,7 +4883,7 @@
       "message": "Connection 'pg' could not serve a schema read while this package loaded, so the load stopped instead of compiling without it: Connection 'pg' has no free database session: this server opens at most 10 at a time for it, and none came free within 30 s. Retry once fewer queries are running on this connection.",
       "suggestions": [
         "Retry in a minute or two: the package's database was busy, and the package itself may be fine.",
-        "If this persists, reduce the load on that database, or raise PUBLISHER_POSTGRES_POOL_MAX when the message says this server opened all the sessions it may."
+        "If this persists, reduce the load on that database. When the message says this server opened all the sessions it may, the cap is the lowest of PUBLISHER_SESSIONS_PER_DATABASE and every sessionLimit of the connections that reach the database, within PUBLISHER_SESSIONS_TOTAL: raise the one that binds."
       ],
       "reason": "CONNECTION_POOL_EXHAUSTED",
       "logs": [

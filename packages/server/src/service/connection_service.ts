@@ -146,7 +146,10 @@ export class ConnectionService {
             [...existingConnections, connection],
             environment.metadata.location || "",
             false,
-            { destinations: environment.listStorageDestinations() },
+            {
+               destinations: environment.listStorageDestinations(),
+               environmentName: parseEnvironmentName(environmentName),
+            },
          );
          refuseListedDestinationSchema(
             nextMalloyConfig.apiConnections,

@@ -58,6 +58,7 @@ import {
    parsePackageRef,
    VersionRef,
 } from "../service/identity";
+import { requestTimeoutMs } from "../query_request_timeout";
 
 // Caps long-lived SSE streams so they cannot exhaust sockets or memory.
 // Generous: legitimate use is one stream per open dashboard tab.
@@ -878,10 +879,12 @@ function registerQueryRoutes(
       querySlots.middleware,
       async (req: express.Request, res: express.Response) => {
          let includeHiddenFilesAndSources: boolean;
+         let timeoutMs: number | undefined;
          try {
             includeHiddenFilesAndSources =
                optionalBooleanParam(req, "includeHiddenFilesAndSources") ??
                false;
+            timeoutMs = requestTimeoutMs(req.body?.timeoutMs);
          } catch (error) {
             await recordRefusal(req, error as Error);
             sendRouteError(
@@ -929,6 +932,7 @@ function registerQueryRoutes(
                bypassAuthorize: readBypassAuthorize(req),
                includeHiddenFilesAndSources,
                clientSignal: disconnected.signal,
+               ...(timeoutMs !== undefined ? { timeoutMs } : {}),
                // For the access record: who the gateway says is asking, and the
                // trace this request belongs to. See docs/access-record.md.
                identity: accessIdentityOf(req.headers),

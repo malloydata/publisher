@@ -6,7 +6,6 @@ import {
    DEFAULT_MAX_QUERY_ROWS,
    DEFAULT_MAX_RESPONSE_BYTES,
    DEFAULT_PACKAGE_LOAD_SCHEMA_CACHE_BYTES,
-   DEFAULT_POSTGRES_POOL_MAX,
    DEFAULT_QUERY_ROW_LIMIT,
    DEFAULT_QUERY_TIMEOUT_MS,
 } from "../../constants";
@@ -58,6 +57,16 @@ export const query = [
       aliases: { env: ["PUBLISHER_QUERY_TIMEOUT_MS"] },
    }),
    setting({
+      key: "query.maxTimeoutMs",
+      // The longest timer the runtime keeps: a longer one fires at once.
+      type: integer({ min: 0, max: 2_147_483_647 }),
+      default: (resolving) => resolving.get("query.timeoutMs") as number,
+      description:
+         "Longest timeout a query request may ask for, in ms; 0 sets no cap.",
+      notes: "The most a query request's own `timeoutMs` may ask for (the REST query route and MCP `execute_query`); a request over it is refused with HTTP 400 (MCP `InvalidParams`) naming the cap. Defaults to {query.timeoutMs}, so nothing changes until an operator raises it, for long scans a caller asks for by name. The REST and MCP listeners keep a request's socket open for this long plus 30 s, never less than 10 minutes, so a query that asked for more than 10 minutes is not cut off; headers and keep-alive keep their 10 minutes. `0` sets no cap, and the sockets then set no timeout.",
+      defaultText: "{query.timeoutMs}",
+   }),
+   setting({
       key: "query.maxConcurrent",
       type: integer({ min: 0 }),
       default: DEFAULT_MAX_CONCURRENT_QUERIES,
@@ -75,14 +84,6 @@ export const query = [
          env: ["PUBLISHER_QUERY_METADATA"],
          today: { reads: "on-off" },
       },
-   }),
-   setting({
-      key: "postgres.poolMax",
-      type: integer({ min: 1 }),
-      default: DEFAULT_POSTGRES_POOL_MAX,
-      description: "Open sessions per plain Postgres connection.",
-      notes: "Per-process cap on open database sessions for each Postgres connection, including one reached through an SSH proxy. Each query uses its own session and closes it; when all are busy a query waits up to 30 s for one, then fails with HTTP 503 `CONNECTION_POOL_EXHAUSTED`, naming the connection. Across a fleet the ceiling is roughly this value times the pods serving the environment, so size it against the role's `CONNECTION LIMIT`. Must be a positive integer.",
-      aliases: { env: ["PUBLISHER_POSTGRES_POOL_MAX"] },
    }),
    setting({
       key: "snowflake.applicationName",

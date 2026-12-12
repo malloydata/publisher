@@ -19,6 +19,7 @@ import {
    type BigQueryTableResource,
 } from "../../../bigquery_table_get";
 import type { Collation } from "../../domain/collation";
+import { withSessionLane } from "../../../sessions/scope";
 
 export type { Collation };
 
@@ -139,13 +140,13 @@ async function catalogRead(
    )) as unknown as Rows & { totalRows?: unknown };
 }
 
-/** A {@link CatalogIO} whose statements share one database session. */
-export interface HeldCatalogIO extends CatalogIO {
-   /** Give the session back, and refuse every later statement. */
+/** A {@link CatalogIO} shared by one round's reads, until it is released. */
+export interface SharedCatalogIO extends CatalogIO {
+   /** Refuse every later statement. */
    release(): void;
 }
 
-/** A read sent after its {@link HeldCatalogIO} was released. */
+/** A read sent after its {@link SharedCatalogIO} was released. */
 export class CatalogReadReleasedError extends Error {
    constructor() {
       super("the catalog reads were stopped");
@@ -153,230 +154,29 @@ export class CatalogReadReleasedError extends Error {
    }
 }
 
-/** A `pg` client, as the held session uses it. */
-interface PgClient {
-   query(sql: string): Promise<PgResult | PgResult[]>;
-   release(destroy?: boolean): void;
-   on(event: "error", listener: (err: Error) => void): void;
-}
-type PgResult = { rows: Record<string, unknown>[] };
-
-/**
- * A connection that lends one session of its pool to be held across several
- * statements: Publisher's `EnvironmentPooledPostgresConnection.heldSession`
- * (`service/connection.ts`), which a spec checks satisfies this.
- */
-export interface HeldSessionSource {
-   heldSession(): Promise<{
-      client: PgClient;
-      waiting: () => number;
-      heldMs: () => number;
-   }>;
-}
-
-/** One Postgres session, opened on the first statement. */
-interface PostgresSession {
-   rows(sql: string): Promise<Record<string, unknown>[]>;
-   release(): void;
-}
-
-/**
- * How long a held session may sit idle before it is given back, and opened
- * again on the next statement: models compile between their statements, and
- * an idle session still takes one of the pool's few slots from user queries.
- */
-const SESSION_IDLE_MS = 1_000;
-
-/**
- * How long a held session is kept, once opened, before it is handed to a
- * query waiting for a session of the pool. Handing it over after every
- * statement made two rounds on a full pool each other's waiter, so each
- * reopened a session for every statement. With a slice, a waiter waits at
- * most this plus one statement, and a round opens at most one session per
- * slice. A collation statement takes milliseconds, so a quarter second keeps
- * a round on one session through dozens of them, and is short beside the
- * pool's 30 s wait for a session.
- */
-const SESSION_SLICE_MS = 250;
-
-/**
- * One session of a connection's pool ({@link HeldSessionSource}), or
- * undefined for a connection that lends none: each statement then runs
- * through `runSQL`.
- *
- * Each statement runs alone in a read-only transaction that is rolled
- * back, so no statement changes the session another one runs in: every
- * statement reads what it would read on a session of its own.
- *
- * Given back, and opened again on the next statement, after
- * {@link SESSION_IDLE_MS} idle, and while queries wait for a session of the
- * pool, once it has been held for {@link SESSION_SLICE_MS}: at the first
- * statement boundary after that, or when the slice ends if it is idle. So a
- * query already waiting when a statement ends waits at most a slice and one
- * statement. One that arrives while the session sits idle, with nobody
- * waiting at the last boundary, waits for the idle hand-back; one queued
- * behind other rounds' sessions waits a slice for each of them. A session that fails to open, that the
- * database ends (a terminated backend, a failover), or that cannot roll back
- * is given back at once and fails every later statement: nothing reconnects
- * to a database that is failing.
- */
-function postgresSession(connection: Connection): PostgresSession | undefined {
-   const source = connection as unknown as Partial<HeldSessionSource>;
-   if (typeof source.heldSession !== "function") return undefined;
-   const lend = source.heldSession.bind(connection);
-   /** Why every later statement fails, once the session failed. */
-   let failed: unknown;
-   /** How many queries wait for a session of the pool, once one was lent. */
-   let waiting = () => 0;
-   /** How long the session now held has been lent. */
-   let heldMs = () => 0;
-   /** Whether the session was last given back to queries waiting for it. */
-   let yielded = false;
-   const open = async (): Promise<{ client: PgClient; close(): void }> => {
-      // Handed to waiting queries: let them have it first. Asked for at
-      // once, this read's own request could take the slot just freed ahead
-      // of them. Waits while they wait, up to about a second.
-      if (yielded) {
-         yielded = false;
-         for (let i = 0; i < 50 && waiting() > 0; i++) {
-            await new Promise((resolve) => setTimeout(resolve, 20));
-         }
-      }
-      const lent = await lend();
-      const client = lent.client;
-      waiting = lent.waiting;
-      // pg-pool drops its own listener while a client is checked out, and a
-      // session the database ends while idle emits `error` with no query to
-      // fail: unheard, that is an uncaught exception, which ends the process.
-      client.on("error", (err) => {
-         failed ??= err;
-      });
-      // Destroyed, not returned: the pool keeps no session of ours.
-      heldMs = lent.heldMs;
-      return { client, close: () => client.release(true) };
-   };
-   let session: ReturnType<typeof open> | undefined;
-   /** The session once open, so giving it back is not a tick late. */
-   let opened: Awaited<ReturnType<typeof open>> | undefined;
-   let idle: ReturnType<typeof setTimeout> | undefined;
-   const giveBack = () => {
-      if (idle) clearTimeout(idle);
-      idle = undefined;
-      if (opened) {
-         // At once: a pool ended in the same tick would otherwise wait on a
-         // client it can no longer end (pg 8.7.3's end() can hang).
-         opened.close();
-      } else {
-         session?.then(
-            (s) => s.close(),
-            () => undefined,
-         );
-      }
-      session = undefined;
-      opened = undefined;
-   };
-   return {
-      async rows(sql) {
-         if (idle) clearTimeout(idle);
-         idle = undefined;
-         if (failed !== undefined) {
-            // Ended while idle: its slot goes back to the pool now.
-            giveBack();
-            throw failed;
-         }
-         const current = (session ??= open().then((s) => {
-            if (session === current) opened = s;
-            return s;
-         }));
-         try {
-            let client: PgClient;
-            try {
-               client = (await current).client;
-            } catch (err) {
-               failed ??= err;
-               throw err;
-            }
-            // Each statement in a read-only transaction rolled back after it:
-            // a source's SQL is the author's, and a `set_config(...,
-            // false)` in it would otherwise change the session (its
-            // `search_path`, say) for every later statement, which would then
-            // read a different table's collation.
-            await client.query("BEGIN READ ONLY");
-            let answered: PgResult | PgResult[];
-            try {
-               answered = await client.query(sql);
-            } finally {
-               await client.query("ROLLBACK").catch((err: unknown) => {
-                  // A session that cannot roll back is in a state unknown.
-                  failed ??= err;
-               });
-            }
-            const result = Array.isArray(answered) ? answered.at(-1) : answered;
-            // As Malloy's `runSQL` reads it: each row's one `row` column.
-            return (result?.rows ?? []).map(
-               (r) => r.row as Record<string, unknown>,
-            );
-         } finally {
-            // A statement's own error (bad SQL, a type with no collation)
-            // leaves the session usable; one that ended it, or kept it from
-            // opening or rolling back, fails the rest.
-            if (session === current) {
-               const sliceLeft = SESSION_SLICE_MS - heldMs();
-               if (failed !== undefined) {
-                  giveBack();
-               } else if (waiting() > 0 && sliceLeft <= 0) {
-                  yielded = true;
-                  giveBack();
-               } else {
-                  // A waiter takes it when the slice ends, if no statement
-                  // comes first and it is still waiting then (another slot
-                  // may have answered it); else the idle hand-back stands.
-                  // The next statement's end decides again.
-                  const armIdle = () => {
-                     idle = setTimeout(giveBack, SESSION_IDLE_MS);
-                     (idle as { unref?: () => void }).unref?.();
-                  };
-                  if (waiting() > 0) {
-                     idle = setTimeout(() => {
-                        if (waiting() === 0) return armIdle();
-                        yielded = true;
-                        giveBack();
-                     }, sliceLeft);
-                     (idle as { unref?: () => void }).unref?.();
-                  } else {
-                     armIdle();
-                  }
-               }
-            }
-         }
-      },
-      release: giveBack,
-   };
-}
-
 /**
  * The I/O of {@link catalogIO}, with every `rows` statement sent one at a
- * time, and, with `holdSession` (a Postgres connection), over one held
- * session ({@link HeldSessionSource}; Publisher's pool otherwise opens a
- * session per statement). A
- * statement sent again answers from its first send, failure included, so the
- * same read asked by many models reaches the database once. `completeRows`
- * and `datasetLocations` (BigQuery's reads) pass straight through. Release it
- * when its reads are done.
+ * time. A statement sent again answers from its first send, failure
+ * included, so the same read asked by many models reaches the database once.
+ * `completeRows` and `datasetLocations` (BigQuery's reads) pass straight
+ * through. Release it when its reads are done.
+ *
+ * On a brokered connection (Postgres) each statement takes its own session
+ * from the database's `metadata` lane (`service/sessions/broker.ts`), which
+ * the broker reuses between statements: no session is held across a round,
+ * so no round waits on another's, and a statement's session is read-only
+ * and reset before the next caller gets it, so a `set_config` in an
+ * author's SQL never reaches the next statement.
  */
-export function heldCatalogIO(
-   connection: Connection,
-   holdSession: boolean,
-): HeldCatalogIO {
+export function sharedCatalogIO(connection: Connection): SharedCatalogIO {
    const base = catalogIO(connection);
-   const session = holdSession ? postgresSession(connection) : undefined;
    const answers = new Map<string, Promise<Record<string, unknown>[]>>();
    let released = false;
    let queue: Promise<unknown> = Promise.resolve();
    const send = (sql: string) => {
       const sent = queue.then(() => {
          if (released) throw new CatalogReadReleasedError();
-         return session ? session.rows(sql) : base.rows(sql);
+         return withSessionLane("metadata", "collation", () => base.rows(sql));
       });
       queue = sent.catch(() => undefined);
       return sent;
@@ -393,7 +193,6 @@ export function heldCatalogIO(
       },
       release() {
          released = true;
-         session?.release();
       },
    };
 }

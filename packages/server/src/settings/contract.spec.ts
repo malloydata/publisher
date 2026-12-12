@@ -1362,6 +1362,19 @@ export const CONTRACT: Record<string, Case[]> = {
          expect: fails("PUBLISHER_QUERY_TIMEOUT_MS"),
       },
    ],
+   "query.maxTimeoutMs": [
+      { name: "unset: query.timeoutMs", expect: value(300_000) },
+      {
+         name: "follows query.timeoutMs",
+         env: { PUBLISHER_QUERY_TIMEOUT_MS: "60000" },
+         expect: value(60_000),
+      },
+      {
+         name: "PUBLISHER_QUERY_MAX_TIMEOUT_MS",
+         env: { PUBLISHER_QUERY_MAX_TIMEOUT_MS: "1200000" },
+         expect: value(1_200_000),
+      },
+   ],
    "query.maxConcurrent": [
       { name: "unset", expect: value(32) },
       {
@@ -1413,22 +1426,171 @@ export const CONTRACT: Record<string, Case[]> = {
          expect: fails("PUBLISHER_QUERY_METADATA"),
       },
    ],
-   "postgres.poolMax": [
+   "sessions.perDatabase": [
       { name: "unset", expect: value(5) },
       {
-         name: "PUBLISHER_POSTGRES_POOL_MAX",
+         name: "PUBLISHER_SESSIONS_PER_DATABASE",
+         env: { PUBLISHER_SESSIONS_PER_DATABASE: "10" },
+         expect: value(10),
+      },
+      {
+         name: "the deprecated PUBLISHER_POSTGRES_POOL_MAX",
+         env: { PUBLISHER_POSTGRES_POOL_MAX: "7" },
+         expect: value(7),
+      },
+      {
+         name: "the deprecated postgres.poolMax in the file",
+         file: { postgres: { poolMax: 3 } },
+         expect: value(3),
+      },
+      {
+         // Deployments set this today: it must read as exactly 10 per database.
+         name: "the deprecated postgres.poolMax: 10 in the file",
+         file: { postgres: { poolMax: 10 } },
+         expect: value(10),
+      },
+      {
+         name: "the deprecated PUBLISHER_POSTGRES_POOL_MAX=10",
          env: { PUBLISHER_POSTGRES_POOL_MAX: "10" },
          expect: value(10),
       },
       {
          name: "blank",
-         env: { PUBLISHER_POSTGRES_POOL_MAX: "" },
+         env: { PUBLISHER_SESSIONS_PER_DATABASE: "" },
          expect: value(5),
       },
       {
          name: "0 is refused",
-         env: { PUBLISHER_POSTGRES_POOL_MAX: "0" },
-         expect: fails("PUBLISHER_POSTGRES_POOL_MAX"),
+         env: { PUBLISHER_SESSIONS_PER_DATABASE: "0" },
+         expect: fails("PUBLISHER_SESSIONS_PER_DATABASE"),
+      },
+   ],
+   "sessions.total": [
+      { name: "unset", expect: value(64) },
+      {
+         name: "PUBLISHER_SESSIONS_TOTAL",
+         env: { PUBLISHER_SESSIONS_TOTAL: "20" },
+         expect: value(20),
+      },
+      {
+         name: "0 is refused",
+         env: { PUBLISHER_SESSIONS_TOTAL: "0" },
+         expect: fails("PUBLISHER_SESSIONS_TOTAL"),
+      },
+   ],
+   "sessions.waitMs": [
+      { name: "unset", expect: value(10_000) },
+      {
+         name: "PUBLISHER_SESSIONS_WAIT_MS",
+         env: { PUBLISHER_SESSIONS_WAIT_MS: "2500" },
+         expect: value(2500),
+      },
+   ],
+   "sessions.queueMax": [
+      { name: "unset", expect: value(100) },
+      {
+         name: "0 lets none wait",
+         env: { PUBLISHER_SESSIONS_QUEUE_MAX: "0" },
+         expect: value(0),
+      },
+   ],
+   "sessions.idleMs": [
+      { name: "unset", expect: value(10_000) },
+      {
+         name: "PUBLISHER_SESSIONS_IDLE_MS",
+         env: { PUBLISHER_SESSIONS_IDLE_MS: "0" },
+         expect: value(0),
+      },
+   ],
+   "sessions.maxLifetimeMs": [
+      { name: "unset", expect: value(1_800_000) },
+      {
+         name: "PUBLISHER_SESSIONS_MAX_LIFETIME_MS",
+         env: { PUBLISHER_SESSIONS_MAX_LIFETIME_MS: "60000" },
+         expect: value(60_000),
+      },
+   ],
+   "sessions.loginsPerSecond": [
+      { name: "unset", expect: value(5) },
+      {
+         name: "a fraction",
+         env: { PUBLISHER_SESSIONS_LOGINS_PER_SECOND: "0.5" },
+         expect: value(0.5),
+      },
+      {
+         name: "0 is refused",
+         env: { PUBLISHER_SESSIONS_LOGINS_PER_SECOND: "0" },
+         expect: fails("PUBLISHER_SESSIONS_LOGINS_PER_SECOND"),
+      },
+   ],
+   "sessions.loginBurst": [
+      { name: "unset", expect: value(5) },
+      {
+         name: "PUBLISHER_SESSIONS_LOGIN_BURST",
+         env: { PUBLISHER_SESSIONS_LOGIN_BURST: "2" },
+         expect: value(2),
+      },
+   ],
+   "sessions.statementsPerDatabase": [
+      { name: "unset: the session cap", expect: value(null) },
+      {
+         name: "PUBLISHER_SESSIONS_STATEMENTS_PER_DATABASE",
+         env: { PUBLISHER_SESSIONS_STATEMENTS_PER_DATABASE: "3" },
+         expect: value(3),
+      },
+   ],
+   "sessions.breaker": [
+      { name: "unset", expect: value(true) },
+      {
+         name: "false",
+         env: { PUBLISHER_SESSIONS_BREAKER: "false" },
+         expect: value(false),
+      },
+   ],
+   "sessions.queryStatementTimeoutMs": [
+      {
+         name: "unset: query.timeoutMs less 30 s",
+         expect: value(
+            "SET statement_timeout = 270000; SET idle_in_transaction_session_timeout = 60000; SET application_name = 'malloy-publisher/query/probe'",
+         ),
+      },
+      {
+         name: "follows query.timeoutMs, at least 1 s",
+         env: { PUBLISHER_QUERY_TIMEOUT_MS: "1000" },
+         expect: value(
+            "SET statement_timeout = 1000; SET idle_in_transaction_session_timeout = 60000; SET application_name = 'malloy-publisher/query/probe'",
+         ),
+      },
+      {
+         name: "PUBLISHER_SESSIONS_QUERY_STATEMENT_TIMEOUT_MS",
+         env: { PUBLISHER_SESSIONS_QUERY_STATEMENT_TIMEOUT_MS: "2000" },
+         expect: value(
+            "SET statement_timeout = 2000; SET idle_in_transaction_session_timeout = 60000; SET application_name = 'malloy-publisher/query/probe'",
+         ),
+      },
+   ],
+   "sessions.buildStatementTimeoutMs": [
+      { name: "unset: 60 min", expect: value(3_600_000) },
+      {
+         name: "PUBLISHER_SESSIONS_BUILD_STATEMENT_TIMEOUT_MS",
+         env: { PUBLISHER_SESSIONS_BUILD_STATEMENT_TIMEOUT_MS: "0" },
+         expect: value(0),
+      },
+   ],
+   "sessions.metadataStatementTimeoutMs": [
+      {
+         name: "unset",
+         expect: value(
+            "SET statement_timeout = 30000; " +
+               "SET lock_timeout = 5000; SET default_transaction_read_only = on; SET idle_in_transaction_session_timeout = 60000; SET application_name = 'malloy-publisher/metadata/probe'",
+         ),
+      },
+      {
+         name: "0 sets none",
+         env: { PUBLISHER_SESSIONS_METADATA_STATEMENT_TIMEOUT_MS: "0" },
+         expect: value(
+            "SET lock_timeout = 5000; SET default_transaction_read_only = on; SET idle_in_transaction_session_timeout = 60000; SET application_name = 'malloy-publisher/metadata/probe'",
+         ),
       },
    ],
    "snowflake.applicationName": [

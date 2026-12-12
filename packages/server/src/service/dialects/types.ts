@@ -93,8 +93,9 @@ export interface FederatedHandle {
    privateAlias?: string;
    /**
     * Releases what the federation holds outside the DuckDB session (the SSH
-    * tunnel of a proxied Postgres source), which disposing the session does not
-    * close. The build session calls this in its `finally`.
+    * tunnel of a proxied Postgres source, and a Postgres source's session
+    * reservation in the session broker), which disposing the session does
+    * not close. The build session calls this in its `finally`.
     */
    close?: () => Promise<void>;
 }
@@ -117,6 +118,8 @@ export interface FederationConfig {
     * bastion exists to keep unreachable.
     */
    proxy?: components["schemas"]["ConnectionProxy"];
+   /** The connection's `sessionLimit`: its attach is counted under it. */
+   sessionLimit?: number;
 }
 
 /** Injection seam for tests: how a proxied federation opens its tunnel. */

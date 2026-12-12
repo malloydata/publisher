@@ -34,6 +34,8 @@ import {
    ContractCaptureFailedError,
    SchemaIncompatibleError,
    UpstreamConnectionUnprovenError,
+   ConnectionPoolExhaustedError,
+   type SessionPoolExhaustion,
 } from "../../../errors";
 import {
    causeChain,
@@ -525,9 +527,47 @@ export function failedRunManifestOf(
    };
 }
 
-/** Whether retrying a whole run that threw `err` could succeed. */
+/**
+ * Whether retrying a whole run that threw `err` could succeed. The session
+ * broker's refusal is retryable wherever it is in the cause chain, so a
+ * wrapped one is not left unclassified.
+ */
 export function classifyRunFailure(err: unknown): BuildRetryable {
-   return err instanceof BuildRunFailedError
-      ? err.retryable
-      : classifyBuildError(err);
+   if (err instanceof BuildRunFailedError) return err.retryable;
+   if (brokerRefusalFields(err)) return true;
+   return classifyBuildError(err);
+}
+
+/**
+ * A build's failure that was the session broker refusing one of its
+ * statements (503 CONNECTION_POOL_EXHAUSTED), anywhere in its cause chain,
+ * as its SourceFailure reports it: `code` `connection_pool_exhausted`, the
+ * 503's `retryAfterSeconds` and `pool`, and always `retryable`. Undefined
+ * for any other failure.
+ */
+export function brokerRefusalFields(error: unknown):
+   | {
+        code: "connection_pool_exhausted";
+        retryAfterSeconds: number;
+        pool: SessionPoolExhaustion;
+        retryable: true;
+     }
+   | undefined {
+   const seen = new Set<unknown>();
+   for (
+      let current: unknown = error;
+      current instanceof Error && !seen.has(current);
+      current = (current as { cause?: unknown }).cause
+   ) {
+      seen.add(current);
+      if (current instanceof ConnectionPoolExhaustedError && current.pool) {
+         return {
+            code: "connection_pool_exhausted",
+            retryAfterSeconds: current.retryAfterSeconds,
+            pool: { ...current.pool },
+            retryable: true,
+         };
+      }
+   }
+   return undefined;
 }

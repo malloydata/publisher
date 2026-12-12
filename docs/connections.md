@@ -740,17 +740,123 @@ the connection's configuration. A refused login (`28xxx`), a database that does 
 (`3D000`), a full disk (`53100`) and a statement timeout (`57014`) are never transient, and
 fail at once.
 
-### Sizing the session pool for a small database
+### Sizing the session budget
 
-Each Postgres connection holds at most `PUBLISHER_POSTGRES_POOL_MAX` sessions (default 5) per
-Publisher process, and a query that finds them all taken waits up to 30 s for one. Every pod
-serving the environment holds its own pool, so the most sessions Publisher can open against one
-database is about that value times the number of pods. **Keep pool size × pods under the
-database's connection limit** (its `max_connections`, less what its other clients use, or the
-role's `CONNECTION LIMIT`), with room to spare: a small managed database with 20 or 25
-connections is run out by five pods at the default. Lower `PUBLISHER_POSTGRES_POOL_MAX` for such
-a database; queries beyond the pool then wait in Publisher instead of being refused by the
-database.
+Publisher keeps one budget of sessions per Postgres **database** (host, port and database name;
+behind an SSH tunnel, the database at the far end), shared by every connection and environment
+that names it, and by every kind of work: queries, schema and catalog reads, connection tests,
+builds, and the session DuckDB opens itself for a DuckDB connection's attached Postgres database.
+The design is in [#2456](https://github.com/malloydata/publisher/pull/2456).
+
+A connection test always logs in fresh, under its database's cap: it is never lent an idle session
+of a live connection with the same login, so it proves the credentials it was given, and its
+session is closed after the test. A `sessionLimit` on the connection being tested does not lower
+the cap while it runs.
+
+A build's or an extract's DuckDB attach of a Postgres source reserves 1 session from the build lane
+for as long as the build holds it (DuckDB's pool for the attach is capped at 1, waiting for it when
+a scan wants more), and the build's own statements on that database run under that reservation, so
+a build never waits behind its own attach. As many builds run at once on one database as the build
+lane's ceiling allows: 1 at the default cap of 5, 2 at 6 or 7, 3 from a cap of 8; one still runs
+beside a long-lived attach, borrowing the top slot of the query floor. A build's statements under
+its reservation are not held to `sessions.statementsPerDatabase`. Not counted against the cap yet, so budget them beside it: a DuckLake catalog kept in
+Postgres (DuckDB opens at most 2 sessions to it: at 1, a DuckLake transaction that
+reads its catalog again waits on itself; if DuckDB refuses that cap, the catalog keeps DuckDB's own
+pool and the log says so), the admin API's DuckLake table lock (one session per write on the admin
+catalog's database), and each admin catalog read running at once (one session each).
+
+- **The cap.** `sessions.perDatabase` (`PUBLISHER_SESSIONS_PER_DATABASE`, default 5) is the most
+  sessions one Publisher process opens on one database; `sessions.total` (default 64) the most
+  across all of them. A connection's `sessionLimit` can only lower the cap for its database, never
+  raise it, and when several connections name one database the lowest wins. `postgres.poolMax` is a deprecated alias
+  of `sessions.perDatabase`: it now applies per database, not per connection.
+- **Reuse.** A session goes back to the pool after each statement, reset (`ROLLBACK`, `DISCARD ALL`,
+  the connection's setup again), and closes after 10 s idle (`sessions.idleMs`) or 30 min of life
+  (`sessions.maxLifetimeMs`). A connection behind a transaction-mode pooler (PgBouncer in
+  transaction mode, a cloud proxy) sets `pooler: "transaction"`, which turns reuse and every
+  per-session setting off.
+- **Logins** go through a token bucket per database: 5 a second, a burst of 5
+  (`sessions.loginsPerSecond`, `sessions.loginBurst`). A failed login spends its token. A
+  connection with `pooler: "transaction"` logs in to its pooler once per statement and skips the
+  bucket; the cap and the breaker still apply to it.
+- **Lanes.** Statements are admitted by what they do: `query`, `metadata` (schema, catalog and
+  collation reads, connection tests) and `build`. At a cap of 3 or more, `query` keeps half the cap
+  for itself and `metadata` one session, and at most 2 catalog statements run at once per database,
+  so loads reading the catalog cannot take every session from queries. A DuckDB connection's
+  attached Postgres database holds one `query` session for as long as it is attached, from those
+  above the query floor only, so direct queries keep their floor: at a cap of 4 or 5 one such
+  attach fits per database, at 6 or 7 two, and in general the cap less one less the query floor
+  (at caps 1 and 2, the cap less one). An attach past that room is refused at load, and the
+  environment's packages, `/status` and the log carry a `sessions-cap-too-small` warning naming the
+  connection and the cap that would hold every attach (raise `sessions.perDatabase`, or the
+  connections' `sessionLimit`). A package's warning comes from the refusal itself, for its own
+  environment's connection, never another environment's of the same name, including one refused
+  because another environment's attaches hold the room; the log also names, at load, each attach
+  a database's configured connections declare past its room. A build is never starved beside them: where the floors and the attaches leave the build
+  lane no room (a cap of 3; a cap of 4 or 5 with an attached database), a running build borrows the
+  top slot of the query floor, and direct queries keep at least one slot of their floor whenever it
+  is more than one. A build's own statements under its reservation never take the slot held for
+  catalog reads' floor. The lanes serve their waiters strictly first in, first out.
+- **Waiting.** A statement that finds no session waits up to 10 s (`sessions.waitMs`) in a queue of
+  at most 100 per database and lane (`sessions.queueMax`), then fails with `503
+  CONNECTION_POOL_EXHAUSTED` and a `Retry-After`, whose body's `pool` names the connection, the
+  lane, the cap, the sessions in use and waiting, the wait and its cause. `pool.cause` is a stable
+  value to act on: `breaker` (the database refused a login and no other is tried until the
+  `Retry-After`; another server would meet the same database, so answer rather than retry
+  elsewhere), `cap` and `queue_full` (this server's sessions of the database are all in use, or
+  too many statements wait), `lane` (the statement's lane is full), `statements` (the statement
+  cap), `login_rate` (the login token bucket) and `total` (this server's sessions across every
+  database). The message always starts `Connection '<name>' has no free database session`. A
+  statement whose own login to the database is still running at the deadline is not short of a
+  session: it fails with `502 CONNECTION_FAILED`, `Connection '<name>' did not finish logging in to
+  its database within 10 s (sessions.waitMs)`, as an unreachable database does (a package load
+  stops with `503 DATABASE_BUSY`, and a build's failure is retryable). The login carries on, and
+  its session joins the pool if it succeeds.
+- **Refusals.** When the database refuses a login for lack of connections (`53300`, a role's
+  `CONNECTION LIMIT` included, or a pooler's refusal), the breaker opens (`sessions.breaker`): the
+  cap on statement sessions drops to those open less one, at least one, and no other login is
+  tried for a cool-down of 5 s. During it, a statement that can take a session of its connection
+  that is idle or comes free gets one; one that would need a new login fails at once with `503
+  CONNECTION_POOL_EXHAUSTED` (cause `breaker`), its `Retry-After` the cool-down left. The cap climbs
+  back by one after each cool-down and with each login that succeeds.
+- **Fixed timings and per-session settings.** A login gives up after 30 s from connect to ready (and
+  is abandoned after 35 s with its setup); a session's reset or its lane settings after 10 s, the
+  session then destroyed and its slot freed. A lent session gets `statement_timeout` by lane:
+  `sessions.queryStatementTimeoutMs` for queries (30 s less than the query's timeout, so the
+  database cancels it first and the caller gets its error: 270 s at the default 300 s; under 60 s,
+  half; never under 1 s),
+  `sessions.metadataStatementTimeoutMs` (30 s) for catalog reads, `sessions.buildStatementTimeoutMs`
+  (60 min) for builds, which a connection's `buildStatementTimeoutMs` replaces, higher or lower (a
+  build statement past it is cancelled on the database, its session destroyed, and the build fails
+  as a timed-out build does), and a
+  connection's own `statementTimeoutMilliseconds` when lower; `lock_timeout` 5 s and read-only on
+  the catalog-read lane only; `idle_in_transaction_session_timeout` 60 s on every lane; and an
+  `application_name` naming its lane and path. A session behind a transaction-mode pooler, or a
+  connection test's, is lent none of these: its catalog reads run in a read-only transaction of
+  their own with the catalog lane's statement and lock timeouts set for it, and its queries and
+  builds get only the connection's own setup.
+
+`GET /api/v0/status` reports each physical database under `databases` from when its environment
+loads, before any statement (so a `sessionLimit` is in force from the start), one entry per database
+(the cap is per database), its `connections` listing every environment and connection that reaches
+it as `{ environment, connection }`: two environments' `warehouse` connections to different
+databases are two entries, each naming its environment, and two connections to one database are
+one entry listing both. The `publisher_db_session*` metrics carry the same numbers per connection
+and lane; their `connection` label is the first connection that reached the database, unchanged.
+
+**Size it against the database.** Sizing is the host's job; Publisher does not check it. For one
+database, every server's cap, every build runner's, the uncounted sessions above, and room for the
+database's other clients must stay under its `max_connections` and the role's `CONNECTION LIMIT`:
+
+```
+cap x replicas + runner cap x concurrent runners + headroom <= max_connections
+```
+
+During a rollout old and new servers run together, so "replicas" is the peak. A small managed
+database with 20 or 25 connections is run out by five servers at the default; lower
+`sessions.perDatabase`, or the connections' `sessionLimit`, for such a database, and statements
+beyond the cap wait in Publisher instead of being refused by the database. For a large fleet, put
+a pooler in front of the database and let it hold the connections.
 
 A DuckLake catalog connection given as fields applies `sslmode` (when unset, the deployment
 `PGSSLMODE` applies) but not `statementTimeoutMilliseconds`.

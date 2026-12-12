@@ -107,6 +107,9 @@ async function eventually(
    }
 }
 
+/** What a statement that waited out its database's sessions is told. */
+const NO_FREE_SESSION = "has no free database session";
+
 const SEED = [
    `CREATE TABLE deals (deal_id text, amt int)`,
    `INSERT INTO deals VALUES ('d1', 10), ('d2', 20), ('d3', 30)`,
@@ -143,10 +146,14 @@ describe.skipIf(!POSTGRES_URL)(
             firstDelayMs: 300,
             maxDelayMs: 1_000,
          });
+         // The session broker keeps a session it has used; at an idle time
+         // of 0 it closes each one given back, so once the hogs take every
+         // slot this server holds none either.
          pg = await openPostgresWarehouse(
             "tce_refresh",
             { "m.malloy": MODEL },
             SEED,
+            { PUBLISHER_SESSIONS_IDLE_MS: "0" },
          );
          await pg.build();
          hogs = new Hogs(pg.warehouseUrl);
@@ -180,11 +187,13 @@ describe.skipIf(!POSTGRES_URL)(
 
       it("ran the database out of sessions, and the reload failed on it", () => {
          expect(hogs.refusal).toContain("too many clients");
-         expect(reloadError).toContain("too many clients");
+         // The database refused this server's login; the read waited for a
+         // session, as the broker makes it, and was told none came free.
+         expect(reloadError).toContain(NO_FREE_SESSION);
       });
 
-      it("never answers deals live while the database is full: the query fails with the database's error", () => {
-         expect(during).toContain("too many clients");
+      it("never answers deals live while the database is full: the query fails waiting for a session", () => {
+         expect(during).toContain(NO_FREE_SESSION);
       });
 
       it("says the upstream is unread, not changed, and that deals keep serving", () => {
@@ -202,7 +211,11 @@ describe.skipIf(!POSTGRES_URL)(
                stale: true,
                transient: true,
                sources: ["deals"],
-               lastError: expect.stringContaining("too many clients"),
+               // Waiting for a session: the broker's deadline, or the
+               // read's own shorter one, whichever ends first.
+               lastError: expect.stringMatching(
+                  /has no free database session|catalog read timed out/,
+               ),
             }),
          ]);
       });
@@ -576,7 +589,10 @@ describe.skipIf(!POSTGRES_URL)("a first load", () => {
          windowMs: 1_500,
       });
       restore = installSettings({
-         env: { PACKAGE_LOAD_SCHEMA_CACHE_BYTES: "0" },
+         env: {
+            PACKAGE_LOAD_SCHEMA_CACHE_BYTES: "0",
+            PUBLISHER_SESSIONS_WAIT_MS: "1000",
+         },
       }).restore;
       await freshLoadPool();
    });
@@ -603,7 +619,7 @@ describe.skipIf(!POSTGRES_URL)("a first load", () => {
                () => "loaded",
                (error: Error) => error.message,
             );
-         expect(first).toContain("too many clients");
+         expect(first).toContain(NO_FREE_SESSION);
          // A load not yet done, not a failure: nothing in loadErrors, and
          // a listing does not load it again meanwhile.
          expect(fixture.problems()).toEqual([]);

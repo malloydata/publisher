@@ -5,6 +5,26 @@ import { lazyCounter, lazyInstrument, publisherMeter } from "./telemetry";
 
 import { getQueryTimeoutMs } from "./config";
 import { QueryTimeoutError } from "./errors";
+import { withSessionScope } from "./service/sessions/scope";
+
+/**
+ * `fn` with `signal` as its session scope's, so a statement it runs on a
+ * brokered session (Postgres) is cancelled on the database when the query
+ * times out or its client goes away, not only stopped being waited on.
+ */
+function inQueryScope<T>(
+   signal: AbortSignal,
+   fn: (signal: AbortSignal) => Promise<T>,
+   statementTimeoutMs: number | undefined,
+): Promise<T> {
+   return withSessionScope(
+      {
+         signal,
+         ...(statementTimeoutMs !== undefined ? { statementTimeoutMs } : {}),
+      },
+      () => fn(signal),
+   );
+}
 
 const queryTimeoutCounter = lazyCounter(
    "publisher_query_timeout_total",
@@ -62,6 +82,8 @@ export async function runWithQueryTimeout<T>(
     * after its concurrency slot is released on `close`.
     */
    clientSignal?: AbortSignal,
+   /** The statements' own timeout, for a request that asked for its own. */
+   statementTimeoutMs?: number,
 ): Promise<T> {
    // On every call so the timeout gauge exists before the first 504.
    queryTimeoutGauge();
@@ -75,7 +97,7 @@ export async function runWithQueryTimeout<T>(
 
    if (timeoutMs <= 0) {
       try {
-         return await fn(ac.signal);
+         return await inQueryScope(ac.signal, fn, statementTimeoutMs);
       } finally {
          detach();
       }
@@ -91,7 +113,7 @@ export async function runWithQueryTimeout<T>(
    timer.unref?.();
 
    try {
-      return await fn(ac.signal);
+      return await inQueryScope(ac.signal, fn, statementTimeoutMs);
    } catch (error) {
       if (timedOut) {
          // Tick before throwing: the MCP tool turns errors into content

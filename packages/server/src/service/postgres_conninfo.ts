@@ -668,6 +668,25 @@ function pgConninfoKeyValues(
    );
 }
 
+/**
+ * A libpq connection string's parameters as libpq reads them: escapes
+ * decoded, a `dbname` that is itself a connection string expanded in place,
+ * a later keyword winning. Undefined when it does not read as one.
+ */
+export function pgConninfoParams(
+   conninfo: string,
+): Map<string, string> | undefined {
+   const params = new Map<string, string>();
+   try {
+      for (const { key, value } of pgConninfoKeyValues("", conninfo)) {
+         params.set(key, value);
+      }
+   } catch {
+      return undefined;
+   }
+   return params;
+}
+
 /** `host:port/dbname` with sorted hosts and no PGPORT or PGHOST default; undefined when unsure, so two databases it cannot tell apart never compare equal. */
 export function pgDatabaseTarget(conninfo: string): string | undefined {
    const params = new Map<string, string>();
@@ -973,6 +992,26 @@ export function pgAttachSecretName(handle: string): string {
       .digest("hex")
       .slice(0, 12);
    return `pg_attach_${handle.replace(/[^a-zA-Z0-9_]/g, "_")}_${digest}`.toLowerCase();
+}
+
+/**
+ * Cap the Postgres sessions DuckDB opens for the attached catalog `catalog`
+ * at `sessions` (docs/database-sessions.md §3): its pool's size, and
+ * `wait`, so a scan that wants another session waits for one instead of
+ * opening it past the size (the extension's default, `force`, ignores the
+ * size). The pool's connection cache stays on: off, it logs in once per
+ * transaction. Parallel scans share the pool, so they stay within it. Run
+ * right after the ATTACH; it changes no other catalog.
+ */
+export async function capPostgresAttachPool(
+   connection: DuckDBConnection,
+   catalog: string,
+   sessions: number,
+): Promise<void> {
+   const size = Math.max(1, Math.floor(sessions));
+   await connection.runSQL(
+      `FROM postgres_configure_pool(catalog_name = '${escapeSQL(catalog)}', max_connections = ${size}, acquire_mode = 'wait');`,
+   );
 }
 
 /**

@@ -122,7 +122,15 @@ const ROWS: [string, Error | string, boolean][] = [
    [
       "this server's session cap",
       new ConnectionPoolExhaustedError(
-         noFreeDatabaseSessionMessage("warehouse", 5, 30),
+         noFreeDatabaseSessionMessage({
+            connection: "warehouse",
+            lane: "metadata",
+            cap: 5,
+            inUse: 5,
+            waiting: 1,
+            waitedMs: 10000,
+            cause: "cap",
+         }),
       ),
       true,
    ],

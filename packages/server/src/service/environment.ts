@@ -852,7 +852,10 @@ export class Environment {
                   mergedConnections,
                   this.environmentPath,
                   isUpdateConnectionRequest,
-                  { destinations: nextDestinations ?? this.destinations },
+                  {
+                     destinations: nextDestinations ?? this.destinations,
+                     environmentName: this.environmentName,
+                  },
                );
             } else if (
                nextDestinations &&
@@ -864,7 +867,10 @@ export class Environment {
                   this.apiConnections,
                   this.environmentPath,
                   true,
-                  { destinations: nextDestinations },
+                  {
+                     destinations: nextDestinations,
+                     environmentName: this.environmentName,
+                  },
                );
             }
 
@@ -923,7 +929,7 @@ export class Environment {
          connections,
          environmentPath,
          false,
-         { destinations: storageDestinations },
+         { destinations: storageDestinations, environmentName },
       );
 
       logger.info(
@@ -1229,7 +1235,10 @@ export class Environment {
             named,
             destinationRoot,
             false,
-            { origin: "storage-destination" },
+            {
+               origin: "storage-destination",
+               environmentName: this.environmentName,
+            },
          );
       } catch (error) {
          logger.error(

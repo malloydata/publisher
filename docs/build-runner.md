@@ -105,8 +105,8 @@ From the database-sessions design, proposed in
   Admitting runners per connection is the host's decision (Decision 8).
 - **A runner may run a whole run's plan with internal parallelism,** within its broker's cap.
   Whether a runner runs one source or a whole plan stays open (Decision 6).
-- **A DuckDB attach to Postgres reserves 2 sessions.** A build whose DuckDB session attaches to a
-  Postgres origin reserves 2 sessions from the runner's broker for that attach.
+- **A DuckDB attach to Postgres reserves 1 session.** A build whose DuckDB session attaches to a
+  Postgres origin reserves 1 session from the runner's broker for that attach.
 
 ## 8. Which builds move here
 

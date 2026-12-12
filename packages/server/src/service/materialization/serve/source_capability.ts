@@ -95,8 +95,8 @@ import {
 import {
    type CatalogIO,
    CatalogReadReleasedError,
-   type HeldCatalogIO,
-   heldCatalogIO,
+   type SharedCatalogIO,
+   sharedCatalogIO,
 } from "./collation/catalog_io";
 import {
    isColumnError,
@@ -398,15 +398,15 @@ interface CapabilityReadFailures {
 
 /**
  * The capability reads of one package load or bind commit, across all of its
- * models. Each connection's reads share one {@link heldCatalogIO}: on
- * Postgres one session, one statement at a time, and a statement two models
- * send (a source both import, the connection's default collation) reaches
- * the database once. {@link end} it when every model's read is done, or
+ * models. Each connection's reads share one {@link sharedCatalogIO}: one
+ * statement at a time, each on a session the broker lends from the
+ * database's `metadata` lane, and a statement two models send (a source both
+ * import, the connection's default collation) reaches the database once. {@link end} it when every model's read is done, or
  * {@link stop} it when the package is released.
  */
 export class CapabilityReadRound implements CapabilityRound {
    readonly kind = "capability-read-round" as const;
-   private readonly ios = new Map<string, Promise<HeldCatalogIO>>();
+   private readonly ios = new Map<string, Promise<SharedCatalogIO>>();
    private readonly sent = new Map<string, number>();
    /** The statements each connection's reads sent, by SQL text. */
    private readonly seen = new Map<string, Set<string>>();
@@ -418,13 +418,8 @@ export class CapabilityReadRound implements CapabilityRound {
       if (this.stopped) return Promise.reject(new CatalogReadReleasedError());
       let held = this.ios.get(name);
       if (!held) {
-         // A column-scoped reader is Postgres's: one held session.
          held = open().then(
-            (connection) =>
-               heldCatalogIO(
-                  connection,
-                  collationReaderOf(connection.dialectName)?.scope === "column",
-               ),
+            (connection) => sharedCatalogIO(connection),
             (err) => {
                this.noteFailure(name, err);
                throw err;
@@ -436,7 +431,7 @@ export class CapabilityReadRound implements CapabilityRound {
    }
 
    /** `io`, counting what it sends and what fails, for the summary. */
-   private counted(name: string, io: HeldCatalogIO): CatalogIO {
+   private counted(name: string, io: SharedCatalogIO): CatalogIO {
       return {
          ...io,
          rows: async (sql) => {

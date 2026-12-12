@@ -142,6 +142,7 @@ import { TableClaims } from "./table_claims";
 import { uncarryLostTables, uncarryUnownedTables } from "./table_ownership";
 import { isRollupOrigin } from "../domain/table_plans";
 import { readRunHistory } from "../../versions/run_history";
+import { withSessionScope } from "../../sessions/scope";
 
 /** What a run is asked to do: createMaterialization's options, resolved. */
 export interface RunBuildOptions {
@@ -678,7 +679,15 @@ export class MaterializationService {
                   );
                },
             }).run(...args),
-         buildOneSource: (options) => buildSource(options),
+         // A build's statements go in its database's `build` lane. The build's
+         // own signal stays the build's: its cleanup (a staging table's
+         // DROP, the swap) must still run after a cancel, which a scope
+         // signal would refuse.
+         buildOneSource: (options) =>
+            withSessionScope(
+               { lane: "build", path: "build", reservations: new Map() },
+               () => buildSource(options),
+            ),
          dropManifestEntries: (...args) =>
             this.reclaimer.dropManifestEntries(...args),
          commitManifest: (...args) => this.committer.commit(...args),
@@ -2097,38 +2106,43 @@ export class MaterializationService {
       }
       if (derived.extracts.length === 0) return built;
       const { environment } = target;
-      const extracts = await buildExtracts(derived.extracts, {
-         environment,
-         managedSchemas: async (connection) =>
-            new Set(
-               [
-                  ...(managedSchemasOf(
-                     await environment.getMalloyConnection(connection),
-                  ) ?? MAIN_ONLY),
-               ].map((s) => s.toLowerCase()),
-            ),
-         originConnection: (name) => target.pkg.getMalloyConnection(name),
-         ...(target.pkg.extractPackageFilesChanged
-            ? {
-                 packageFilesChanged: (planned) =>
-                    target.pkg.extractPackageFilesChanged!(planned),
-              }
-            : {}),
-         ...(target.pkg.describeExtractOrigin
-            ? { describeOrigin: target.pkg.describeExtractOrigin }
-            : {}),
-         signal: run.signal,
-         now: () => new Date(),
-         // auto mode reseeds an incremental build that cannot extend its
-         // base; a host's run fails it, and the host reseeds.
-         reseedInRun: !run.orchestrated,
-         storedRead: (order) =>
-            storedReadFor(order, run, target, derived, built),
-         buildMetadata: {
-            packageMaterialization: target.pkg.getMaterializationConfig(),
-            context: runQueryContext(run),
-         },
-      });
+      // An extract's reads of its origin go in the `build` lane.
+      const extracts = await withSessionScope(
+         { lane: "build", path: "extract", reservations: new Map() },
+         () =>
+            buildExtracts(derived.extracts, {
+               environment,
+               managedSchemas: async (connection) =>
+                  new Set(
+                     [
+                        ...(managedSchemasOf(
+                           await environment.getMalloyConnection(connection),
+                        ) ?? MAIN_ONLY),
+                     ].map((s) => s.toLowerCase()),
+                  ),
+               originConnection: (name) => target.pkg.getMalloyConnection(name),
+               ...(target.pkg.extractPackageFilesChanged
+                  ? {
+                       packageFilesChanged: (planned) =>
+                          target.pkg.extractPackageFilesChanged!(planned),
+                    }
+                  : {}),
+               ...(target.pkg.describeExtractOrigin
+                  ? { describeOrigin: target.pkg.describeExtractOrigin }
+                  : {}),
+               signal: run.signal,
+               now: () => new Date(),
+               // auto mode reseeds an incremental build that cannot extend its
+               // base; a host's run fails it, and the host reseeds.
+               reseedInRun: !run.orchestrated,
+               storedRead: (order) =>
+                  storedReadFor(order, run, target, derived, built),
+               buildMetadata: {
+                  packageMaterialization: target.pkg.getMaterializationConfig(),
+                  context: runQueryContext(run),
+               },
+            }),
+      );
       const entries = { ...built.entries, ...extracts.entries };
       const failures = { ...built.failures, ...extracts.failures };
       if (

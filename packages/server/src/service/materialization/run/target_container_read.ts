@@ -31,8 +31,10 @@
 import { runBounded } from "../domain/bounded_pool";
 import type { RunSQLOptions } from "@malloydata/malloy";
 import { errorCodeOf } from "../../../error_code";
+import { ConnectionPoolExhaustedError } from "../../../errors";
 import { logger } from "../../../logger";
 import { runAsInternalStatement } from "../../duckdb_lockdown";
+import { inMetadataLane, withStatementDeadline } from "../../sessions/scope";
 import { capabilitiesOf } from "../domain/dialect";
 import {
    type TargetContainer,
@@ -81,19 +83,37 @@ export async function readTargetContainers(args: {
 export async function readTargetContainerOrUnread(
    connection: () => Promise<TargetContainerConnection>,
    target: TargetContainer,
-   options: { runOptions?: RunSQLOptions; timeoutMs?: number } = {},
+   options: {
+      runOptions?: RunSQLOptions;
+      timeoutMs?: number;
+      /**
+       * A build's precheck: the session broker refusing the read (no free
+       * session) is thrown, so the build fails as retryable rather than
+       * going on to its DDL as though the container were read.
+       */
+      throwPoolExhausted?: boolean;
+   } = {},
 ): Promise<TargetContainerReading> {
    try {
       return await withTimeout(
-         (async () =>
+         async () =>
             readTargetContainer(
                await connection(),
                target.container,
                options.runOptions,
-            ))(),
+            ),
          options.timeoutMs ?? CONTAINER_READ_TIMEOUT_MS,
       );
    } catch (err) {
+      if (options.throwPoolExhausted) {
+         if (err instanceof ConnectionPoolExhaustedError) throw err;
+         // Timed out still queued for a session: the pool was full too.
+         if (err instanceof ContainerReadTimeout && err.waitingForSession) {
+            throw new ConnectionPoolExhaustedError(
+               `Connection '${target.connectionName}' has no free database session for its metadata lane: none came free within ${(options.timeoutMs ?? CONTAINER_READ_TIMEOUT_MS) / 1000} s, so the build's container check could not run.`,
+            );
+         }
+      }
       logger.warn(
          "A table's container could not be read; nothing is refused or stopped for it",
          { connectionName: target.connectionName, code: errorCodeOf(err) },
@@ -310,19 +330,25 @@ function unquoted(segment: string): string {
 
 /** A read that outlived its bound. */
 class ContainerReadTimeout extends Error {
-   constructor(ms: number) {
+   constructor(
+      ms: number,
+      /** Still waiting for a session of this server's own: the pool was full, not the database slow. */
+      readonly waitingForSession = false,
+   ) {
       super(`the container read timed out after ${ms}ms`);
       this.name = "ContainerReadTimeout";
    }
 }
 
-/** `promise`, or a rejection after `ms`. */
-function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
-   let timer: ReturnType<typeof setTimeout> | undefined;
-   return Promise.race([
-      promise,
-      new Promise<never>((_, reject) => {
-         timer = setTimeout(() => reject(new ContainerReadTimeout(ms)), ms);
-      }),
-   ]).finally(() => clearTimeout(timer));
+/**
+ * `read`, in the `metadata` lane, or a {@link ContainerReadTimeout} after
+ * `ms`, at which a statement on a brokered session is cancelled on the
+ * database.
+ */
+function withTimeout<T>(read: () => Promise<T>, ms: number): Promise<T> {
+   return withStatementDeadline(
+      ms,
+      () => inMetadataLane("container", read),
+      (waitingForSession) => new ContainerReadTimeout(ms, waitingForSession),
+   );
 }

@@ -69,7 +69,7 @@ async function assertContainerExists(args: {
    const reading = await readTargetContainerOrUnread(
       async () => args.connection,
       target,
-      { runOptions: args.runOptions },
+      { runOptions: args.runOptions, throwPoolExhausted: true },
    );
    if ("notFound" in reading || "otherLocation" in reading) {
       throw new ContainerNotFoundError(
@@ -179,6 +179,18 @@ export class DatabaseTier {
          dialect,
       );
 
+      // Before any statement, and before the boundary is dropped: a
+      // container the warehouse does not hold fails every attempt the same
+      // way, and a precheck that fails writes nothing, so the next refresh
+      // keeps its delta.
+      await assertContainerExists({
+         connection,
+         physicalTableName,
+         connectionName: persistSource.connectionName,
+         sourceName: persistSource.name,
+         runOptions,
+      });
+
       // Drop the boundary BEFORE the rebuild: a crash mid-rebuild must not leave
       // a boundary for data that no longer exists for the next delta to trust.
       if (incrementalRefresh) {
@@ -187,17 +199,6 @@ export class DatabaseTier {
             incrementalRefresh.lineage,
          );
       }
-
-      // Before any statement: a container the warehouse does not hold fails
-      // every attempt the same way, and the plan's read of it may have
-      // failed open, or it was dropped since.
-      await assertContainerExists({
-         connection,
-         physicalTableName,
-         connectionName: persistSource.connectionName,
-         sourceName: persistSource.name,
-         runOptions,
-      });
 
       const startTime = performance.now();
       await connection.runSQL(

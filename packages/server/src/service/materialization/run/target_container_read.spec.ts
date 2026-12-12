@@ -12,8 +12,11 @@ import {
    type TargetContainerConnection,
    targetContainerKey,
 } from "../domain/target_containers";
+import { ConnectionPoolExhaustedError } from "../../../errors";
+import { SessionBroker } from "../../sessions/broker";
 import {
    readTargetContainer,
+   readTargetContainerOrUnread,
    readTargetContainers,
 } from "./target_container_read";
 
@@ -313,5 +316,90 @@ describe("DuckDB: duckdb_schemas()", () => {
       expect(await readTargetContainer(duckdb, "side.nope")).toEqual({
          notFound: true,
       });
+   });
+});
+
+describe("a build's container precheck", () => {
+   const refused = ConnectionPoolExhaustedError.forSessions({
+      connection: "pg",
+      lane: "metadata",
+      cap: 5,
+      inUse: 5,
+      waiting: 1,
+      waitedMs: 10_000,
+      cause: "lane",
+   });
+   const failing = async () =>
+      ({
+         dialectName: "postgres",
+         runSQL: async () => {
+            throw refused;
+         },
+      }) as never;
+   const target = { connectionName: "pg", container: "public" };
+
+   it("throws the broker's refusal for a build, so the build fails as retryable", async () => {
+      await expect(
+         readTargetContainerOrUnread(failing, target, {
+            throwPoolExhausted: true,
+         }),
+      ).rejects.toBe(refused);
+   });
+
+   it("reads it as unread for a planning read", async () => {
+      expect(await readTargetContainerOrUnread(failing, target)).toEqual({
+         unread: true,
+      });
+   });
+
+   it("throws a pool refusal for a build whose check timed out still waiting for a session", async () => {
+      const broker = new SessionBroker(() => ({
+         perDatabase: 1,
+         total: 64,
+         waitMs: 60_000,
+         queueMax: 100,
+         idleMs: 10_000,
+         maxLifetimeMs: 0,
+         loginsPerSecond: 100,
+         loginBurst: 100,
+         statementsPerDatabase: undefined,
+         breaker: true,
+      }));
+      const member = broker.register<object>({
+         databaseKey: "db",
+         groupKey: "g",
+         connectionName: "pg",
+         reuse: true,
+         driver: {
+            open: async () => ({}),
+            reset: async () => undefined,
+            lend: async () => undefined,
+            cancel: async () => undefined,
+            close: () => undefined,
+            broken: () => false,
+            isRefusal: () => false,
+         },
+      });
+      const held = await member.acquire("query", "q");
+      const queued = async () =>
+         ({
+            dialectName: "postgres",
+            // Asks the broker for a session, as a brokered connection does.
+            runSQL: async () => {
+               await member.acquire("metadata", "container");
+               return { rows: [] };
+            },
+         }) as never;
+      try {
+         await expect(
+            readTargetContainerOrUnread(queued, target, {
+               throwPoolExhausted: true,
+               timeoutMs: 50,
+            }),
+         ).rejects.toBeInstanceOf(ConnectionPoolExhaustedError);
+      } finally {
+         held.release();
+         await member.close();
+      }
    });
 });

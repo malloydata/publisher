@@ -41,6 +41,7 @@ import {
 import { readTableColumns } from "./database_column_read";
 import { NATIVE_SCHEMA_ROW_LIMIT } from "./database_native_types";
 import { relationDescribeSQL } from "./warehouse_sql";
+import { inMetadataLane, withStatementDeadline } from "../../sessions/scope";
 
 /**
  * How long a `DESCRIBE` or a catalog read may take before it reads as
@@ -250,19 +251,24 @@ async function readOnce(
          table.table,
          connections.get(table.connectionName)!.dialectName,
       );
-   const catalog = await readTableColumns({
-      tables: tables
-         .filter(({ table }) => describeOf(table) === undefined)
-         .map(({ key, table }) => ({
-            key,
-            connectionName: table.connectionName,
-            tableName: table.table,
-         })),
-      connection: async (name) => connections.get(name)!,
-      // A model's `connection.table('...')` path, resolved as SQL resolves it.
-      foldUnquoted: true,
-      timeoutMs,
-   });
+   const catalog = await inMetadataLane("upstream", () =>
+      readTableColumns({
+         tables: tables
+            .filter(({ table }) => describeOf(table) === undefined)
+            .map(({ key, table }) => ({
+               key,
+               connectionName: table.connectionName,
+               tableName: table.table,
+            })),
+         connection: async (name) => connections.get(name)!,
+         // A model's `connection.table('...')` path, resolved as SQL resolves it.
+         foldUnquoted: true,
+         timeoutMs,
+         // One deadline for every batch: a batch that waited for a worker
+         // or a session gets what is left, not the whole budget again.
+         deadline: Date.now() + timeoutMs,
+      }),
+   );
    const out = new Map<string, TableRead>();
    for (const { key, table } of tables) {
       const describe = describeOf(table);
@@ -337,18 +343,21 @@ async function describeRelation(
    transient?: boolean;
    detail?: string;
 }> {
-   let timer: ReturnType<typeof setTimeout> | undefined;
    let timedOut = false;
    try {
-      const result = await Promise.race([
-         connection.runSQL(describe, { rowLimit: NATIVE_SCHEMA_ROW_LIMIT }),
-         new Promise<never>((_, reject) => {
-            timer = setTimeout(() => {
-               timedOut = true;
-               reject(new Error("the describe timed out"));
-            }, timeoutMs);
-         }),
-      ]);
+      const result = await withStatementDeadline(
+         timeoutMs,
+         () =>
+            inMetadataLane("upstream", () =>
+               connection.runSQL(describe, {
+                  rowLimit: NATIVE_SCHEMA_ROW_LIMIT,
+               }),
+            ),
+         () => {
+            timedOut = true;
+            return new Error("the describe timed out");
+         },
+      );
       const columns = (result.rows as Record<string, unknown>[])
          .map((r) => ({
             name: String(r.column_name ?? ""),
@@ -375,7 +384,5 @@ async function describeRelation(
          transient: isTransientDatabaseError(err),
          detail: err instanceof Error ? err.message : String(err),
       };
-   } finally {
-      clearTimeout(timer);
    }
 }
