@@ -5459,8 +5459,9 @@ components:
         capEffective:
           type: integer
           description: >-
-            The cap in force now: `cap`, or lower while the refusal breaker is
-            open.
+            The cap in force now: `cap`, or the server's `sessions.total` where
+            that is lower, or lower still while the refusal breaker is open.
+            The lanes are read at this cap.
         breaker:
           type: string
           enum: [closed, open]

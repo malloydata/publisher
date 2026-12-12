@@ -672,26 +672,50 @@ describe("SessionBroker", () => {
       await m.close();
    });
 
+   it("shows and applies the server's total as the cap in force where it is lower", async () => {
+      const f = fakeDriver();
+      const broker = new SessionBroker(
+         limits({ perDatabase: 8, total: 4, waitMs: 50 }),
+      );
+      const m = member(broker, f.driver);
+      // The configured cap stays 8; the one that applies is the total, 4.
+      expect(broker.status()[0]).toMatchObject({ cap: 8, capEffective: 4 });
+      // And the lanes are read at 4: the query ceiling is 3.
+      const queries = await Promise.all(
+         [1, 2, 3].map(() => m.acquire("query", "q")),
+      );
+      const fourth = await m.acquire("query", "q").catch((e) => e);
+      expect(fourth).toBeInstanceOf(ConnectionPoolExhaustedError);
+      for (const q of queries) q.release();
+      await m.close();
+   });
+
    it("closes no idle session for a reservation that could not fit anyway", async () => {
       const f = fakeDriver();
       const broker = new SessionBroker(
          limits({ perDatabase: 10, total: 6, waitMs: 50 }),
       );
-      const m = member(broker, f.driver);
-      const held = await Promise.all(
-         Array.from({ length: 6 }, () => m.acquire("query", "q")),
+      // Another database holds four of the server's six.
+      const other = member(broker, f.driver, { db: "db2" });
+      const elsewhere = await Promise.all(
+         [1, 2, 3, 4].map(() => other.acquire("query", "q")),
       );
+      const m = member(broker, f.driver);
+      const held = await Promise.all([1, 2].map(() => m.acquire("query", "q")));
       held.pop()!.release();
       await tick();
-      // Two more than the total's room, even with the idle one closed.
+      const opened = f.opened.length;
+      // Two more than the server's total has room for, even with this
+      // database's idle session closed.
       const refused = await m.reserve("query", 2, "attach").catch((e) => e);
       expect(refused).toBeInstanceOf(ConnectionPoolExhaustedError);
       // The idle session is still there for a statement to reuse.
       const reused = await m.acquire("query", "q");
-      expect(f.opened).toHaveLength(6);
+      expect(f.opened).toHaveLength(opened);
       reused.release();
-      for (const l of held) l.release();
+      for (const l of [...held, ...elsewhere]) l.release();
       await m.close();
+      await other.close();
    });
 
    it("counts a reservation against the cap until it is released", async () => {

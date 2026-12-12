@@ -617,11 +617,12 @@ export class SessionBroker {
    }
 
    /**
-    * The cap in force: the configured cap, or while the breaker is open its
-    * cap on statement sessions plus the sessions attaches hold.
+    * The cap in force: the configured cap, or the server's total where that
+    * is lower, or while the breaker is open its cap on statement sessions
+    * plus the sessions attaches hold.
     */
    private effectiveCap<S>(db: Database<S>): number {
-      const cap = this.configuredCap(db);
+      const cap = this.attachCap(db);
       return db.breakerCap === undefined
          ? cap
          : Math.min(cap, db.breakerCap + db.reserved);
@@ -659,7 +660,7 @@ export class SessionBroker {
    private raiseBreaker<S>(db: Database<S>): void {
       if (db.breakerCap === undefined) return;
       db.breakerCap++;
-      if (db.breakerCap + db.reserved >= this.configuredCap(db)) {
+      if (db.breakerCap + db.reserved >= this.attachCap(db)) {
          db.breakerCap = undefined;
          clearTimeout(db.breakerTimer);
          db.breakerTimer = undefined;
@@ -940,7 +941,7 @@ export class SessionBroker {
          }
          const used = LANES.reduce((sum, l) => sum + db.inUse[l], 0);
          if (used + k > cap || laneLimits(cap).ceiling[lane] < k) {
-            return cap < this.configuredCap(db) ? "breaker" : "cap";
+            return cap < this.attachCap(db) ? "breaker" : "cap";
          }
          return "lane";
       }
@@ -1013,7 +1014,7 @@ export class SessionBroker {
       const overBy = db.open + db.opening + 1 - cap;
       const overCap = overBy > 0;
       if (overCap && this.idleCount(db) < overBy) {
-         return cap < this.configuredCap(db) ? "breaker" : "cap";
+         return cap < this.attachCap(db) ? "breaker" : "cap";
       }
       const overTotal =
          this.totalOpen + this.totalOpening + 1 - (overCap ? 1 : 0) >
