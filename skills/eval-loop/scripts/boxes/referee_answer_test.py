@@ -1,0 +1,206 @@
+"""The answer run's referee, and the pooled Compare it needs. No model call.
+
+The referee runs one fixture through today's path (run_baseline.py --rebuild,
+then accept.check) and through the boxes (Measure, Score, compare.pool,
+Decide), and checks they decide alike, case by case. Where they differ, the
+test names the difference.
+"""
+import contextlib
+import io
+import pathlib
+import shutil
+import tempfile
+import unittest
+from unittest import mock
+
+import boxes  # noqa: F401
+from boxes import answer_fixtures as F
+from boxes import compare, decide, keep_answer, measure_answer, pin, score_answer, values
+from boxes.store import Store
+
+import accept  # noqa: E402
+import box as box_cli  # noqa: E402
+import config  # noqa: E402
+import run_baseline as rb  # noqa: E402
+
+NO_MODEL = mock.patch.object(rb, "claude", side_effect=AssertionError("a model was called"))
+
+
+def chain(set_dir, runs, model):
+    """Measure and Score each run of one model: one scorecard per run."""
+    w = pin.workload(set_dir)
+    k = score_answer.keys(set_dir, w.id)
+    with NO_MODEL:
+        return [score_answer.score(measure_answer.measure_run(d, w.items, F.subject(model), w.id, set_dir), k, w)
+                for d in runs]
+
+
+class Referee(unittest.TestCase):
+    """One fixture, two paths. Old: run_baseline.py --rebuild then accept.check.
+    New: Measure, Score, compare.pool, Decide."""
+
+    BASE = {"fix": "no_match", "fix2": "no_match", "keep": "match", "held": "match"}
+    ALL = {"fix": "match", "fix2": "match", "keep": "match", "held": "match"}
+
+    @classmethod
+    def setUpClass(cls):
+        cls.root = pathlib.Path(tempfile.mkdtemp())
+        cls.set = F.write_set(cls.root)
+        cls.cfg = config.load(cls.set)
+        runs = cls.root / "w" / "runs"
+        patterns = {"b": cls.BASE, "kept": cls.ALL, "holdout": {**cls.ALL, "held": "no_match"},
+                    "reason": {**cls.ALL, "keep": "no_match"},
+                    "doubt": {**cls.ALL, "fix2": "no_match", "keep": ("no_match", "suspect")}}
+        cls.runs = {k: [F.finish(F.make_run(runs / f"{k}{i}", v), cls.set, "m-base" if k == "b" else "m-cand")
+                        for i in range(1, 6)] for k, v in patterns.items()}
+        cls.cards = {k: chain(cls.set, rs, "m-base" if k == "b" else "m-cand") for k, rs in cls.runs.items()}
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.root, ignore_errors=True)
+
+    def both(self, kind, n_base=5, n_cand=5, final=False, explanation=""):
+        old = accept.check(self.cfg, self.runs["b"][:n_base], self.runs[kind][:n_cand], None, None, final=final)
+        c = compare.pool(self.cards["b"][:n_base], self.cards[kind][:n_cand])
+        d = decide.decide(c, decide.answer_rule(final=final, explanation=explanation), [], "cd-1")
+        return old, c, d
+
+    def same_reasons(self, old, d):
+        """Each accept rule and its condition: the same outcome and the same words."""
+        conds = {x["name"]: x for x in d.conditions}
+        for name, rule in keep_answer.RULE_NAMES:
+            if rule in old["rules"]:
+                self.assertEqual(conds[name]["held"], old["rules"][rule]["ok"], name)
+                self.assertTrue(conds[name]["detail"].startswith(old["rules"][rule]["detail"]), name)
+
+    def moved(self, c, way):
+        return [i["qid"] for i in c.items if i["moved"] == way and (i["split"] or "dev") == "dev"]
+
+    def test_kept(self):
+        old, c, d = self.both("kept")
+        self.assertEqual((old["decision"], d.result), ("kept", "kept"))
+        self.assertEqual((self.moved(c, "gained"), self.moved(c, "lost")), (old["score"]["gained"], old["score"]["lost"]))
+        self.assertEqual(old["score"]["gained"], ["fix", "fix2"])
+        self.same_reasons(old, d)
+
+    def test_dropped_on_a_held_out_regression(self):
+        old, c, d = self.both("holdout")
+        self.assertEqual((old["decision"], d.result), ("rejected", "dropped"))
+        self.assertEqual([k for k, r in old["rules"].items() if r["ok"] is False], ["holdout held"])
+        self.assertEqual([x["name"] for x in d.conditions if x["held"] is False], ["holdout_held"])
+        self.assertIn("holdout regressed: held (5 of 5 candidate attempts failed)", d.reason)
+        self.same_reasons(old, d)
+        # DIFFERENCE: accept's `lost` is over dev questions only; the
+        # Comparison, and so the Decision's `lost`, names every item that
+        # passed a smaller share of its tries, the held-out one included.
+        self.assertEqual((old["score"]["lost"], d.lost), ([], ["held"]))
+
+    def test_undecided_until_more_tries(self):
+        old, c, d = self.both("kept", n_base=1, n_cand=2)
+        self.assertEqual((old["decision"], d.result), ("more_runs", "undecided"))
+        self.assertEqual(old["rerunTries"], {"baseline": {"fix": 2, "fix2": 2}, "candidate": {"fix": 1, "fix2": 1}})
+        self.assertIn("rerun fix 2 more times, fix2 2 more times on the base and fix 1 more time, fix2 1 more "
+                      "time on the candidate", d.reason)
+        self.same_reasons(old, d)
+        # With no more reruns allowed, both say it cannot be decided.
+        old, c, d = self.both("kept", n_base=1, n_cand=2, final=True)
+        self.assertEqual((old["decision"], d.result), ("inconclusive", "undecided"))
+
+    def test_a_trigger_needs_a_written_reason(self):
+        old, c, d = self.both("reason")
+        self.assertEqual(old["explain"], {"movement": ["keep"], "easy_lost": ["keep"]})
+        self.assertEqual((self.moved(c, "gained"), self.moved(c, "lost")), (["fix", "fix2"], ["keep"]))
+        self.same_reasons(old, d)
+        # DIFFERENCE: accept.check says `kept` and leaves the reason to R
+        # decide, which refuses to record it until one is written. Decide
+        # holds that rule itself: undecided until the reason is given.
+        self.assertEqual((old["decision"], d.result), ("kept", "undecided"))
+        self.assertEqual(d.reason, "undecided: needs a written reason before it is kept "
+                                   "(movement: keep; easy_lost: keep)")
+        _, _, d = self.both("reason", explanation="keep's old reading was wrong")
+        self.assertEqual(d.result, "kept")
+
+    def test_a_doubted_key_that_decides_it_drops_it(self):
+        old, c, d = self.both("doubt")
+        self.assertEqual((old["decision"], old["doubtedGoldens"], d.result), ("rejected", ["keep"], "dropped"))
+        self.assertEqual(old["haltWhy"], "net would be above 0 without the doubted question(s), and is not "
+                                         "with them counted as the edit's losses")
+        self.assertEqual([x["name"] for x in d.conditions if x["held"] is False],
+                         ["score_rises", "doubt_does_not_decide"])
+        self.same_reasons(old, d)
+        # The doubted key is flagged on each candidate verdict, and counted.
+        self.assertTrue(all(v["doubted"] for s in self.cards["doubt"] for v in s.items if v["qid"] == "keep"))
+        self.assertEqual(self.cards["doubt"][0].totals["working_tries"], 3)
+
+
+    def test_box_py_runs_the_chain_through_the_record(self):
+        rec = self.root / "record"
+        st = Store(rec, "p")
+        w = pin.workload(self.set)
+        st.write_workload(w)
+        subjects = {m: st.write_subject(F.subject(m)) for m in ("m-base", "m-cand")}
+
+        def box(*args):
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out), NO_MODEL:
+                code = box_cli.main([args[0], "--record", str(rec), *args[1:]])
+            self.assertEqual(code, 0, out.getvalue())
+            return out.getvalue().split(" ", 2)[1].rstrip(":"), out.getvalue()
+
+        def scored(run, model):
+            mid, _ = box("measure", "--instrument", "answer", "--workload", w.id, "--subject", subjects[model],
+                         "--run", str(run))
+            return box("score", "--set", str(self.set), "--measurement", mid)[0]
+        bases = [scored(r, "m-base") for r in self.runs["b"]]
+        cands = [scored(r, "m-cand") for r in self.runs["reason"]]
+        cid, _ = box("compare", *[x for b in bases for x in ("--base", b)],
+                     *[x for c in cands for x in ("--candidate", c)])
+        diff = self.root / "edit.diff"
+        diff.write_text("+ a change\n")
+        cand, _ = box("candidate", "--subject", subjects["m-base"], "--diff", str(diff))
+        _, said = box("decide", "--comparison", cid, "--candidate", cand)
+        self.assertIn("undecided: needs a written reason before it is kept (movement: keep; easy_lost: keep)", said)
+        _, said = box("decide", "--comparison", cid, "--candidate", cand, "--explanation", "keep was misread")
+        self.assertIn(": kept: ", said)
+        self.assertEqual({r["round"]: r["result"] for r in st.rows("decision", candidate_id=cand)},
+                         {1: "inconclusive", 2: "kept"})
+
+class Pool(unittest.TestCase):
+    def test_a_pooled_comparison_reads_back_from_the_record_as_written(self):
+        root = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root, ignore_errors=True)
+        st = Store(root, "p")
+        c = compare.pool([self.card("sb-a", ("q", "pass"), ("r", "fail"))], [self.card("sb-b", ("q", "near"))])
+        st.write_comparison(c)
+        self.assertEqual(st.comparison(c.id), c)
+
+    def card(self, subject, *items):
+        return values.Scorecard(instrument="answer", measurement_id="ms", key_id="ky", workload_id="wl",
+                                workload_version="v1", subject_id=subject, search_mode="lexical",
+                                statuses=["pass", "near", "fail"],
+                                items=[{"qid": q, "status": s, "score": None, "split": "dev"} for q, s in items],
+                                totals={"settings": {"judgeModel": "sonnet"}})
+
+    def test_each_item_carries_n_of_m_tries_a_side(self):
+        b = [self.card("sb-a", ("q", "pass"), ("r", "undecided")), self.card("sb-a", ("q", "fail"), ("r", "pass"))]
+        k = [self.card("sb-b", ("q", "pass"), ("r", "undecided")), self.card("sb-b", ("q", "pass"))]
+        c = compare.pool(b, k)
+        q, r = c.items
+        self.assertEqual((q["base_passes"], q["base_tries"], q["candidate_passes"], q["candidate_tries"], q["moved"]),
+                         (1, 2, 2, 2, "gained"))
+        self.assertEqual((r["base_tries"], r["candidate_tries"], r["candidate_measured"], r["moved"]),
+                         (1, 0, 1, "undecided"))
+        self.assertEqual(c.candidate_totals["measurements"], 2)
+
+    def test_refuses_two_models_on_one_side_and_a_scorecard_named_twice(self):
+        a = self.card("sb-a", ("q", "pass"))
+        with self.assertRaises(compare.CompareRefused) as e:
+            compare.pool([a, self.card("sb-x", ("q", "fail"))], [self.card("sb-b", ("q", "pass"))])
+        self.assertIn("the base scorecards measured 2 subjects", str(e.exception))
+        with self.assertRaises(compare.CompareRefused) as e:
+            compare.pool([a], [a])
+        self.assertIn("is named twice", str(e.exception))
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -28,6 +28,13 @@ The latency instruments (reference/boxes.md, "The replay and the simulation"):
   python3 box.py decide    --record <dir> --comparison <id> --candidate <id>
                            [--latency-band 0.2] [--min-delta-ms 10]
 
+The answer run (instrument `answer`) reads a run run_baseline.py finished,
+and is tried several times a side, so its scorecards are pooled:
+
+  python3 box.py measure   --instrument answer --record <dir> --workload <id> --subject <id> --run <run>
+  python3 box.py compare   --record <dir> --base <sc> [--base <sc> ...] --candidate <sc> [--candidate ...]
+  python3 box.py decide    --record <dir> --comparison <id> --candidate <id> [--final] [--explanation "..."]
+
 Each step prints one line: what it wrote and its id. There is no workflow
 state: the record (`--record`, a folder of record.py's CSV batches) is the
 only thing a later step reads. reference/boxes.md says what each box does.
@@ -53,17 +60,20 @@ from boxes import decide as decide_box  # noqa: E402
 from boxes import measure_search, pin, score_search, values  # noqa: E402
 from boxes import measure_replay, pin_replay, score_replay, score_simulation  # noqa: E402
 from boxes import diagnose_search, search_loop  # noqa: E402
+from boxes import measure_answer, score_answer  # noqa: E402
 from boxes.store import Store  # noqa: E402
 
 import ledger  # noqa: E402
 import run_baseline as rb  # noqa: E402
 
-MEASURES = {"search": measure_search}
-SCORERS = {"search": score_search}
+MEASURES = {"search": measure_search, "answer": measure_answer}
+SCORERS = {"search": score_search, "answer": score_answer}
 MEASURES["replay"] = measure_replay
 SCORERS["replay"] = score_replay
 SCORERS["simulation"] = score_simulation
 DIAGNOSES = {"search": diagnose_search}
+# Instruments tried several times a side: their scorecards are pooled (compare.pool).
+POOLED = {"answer"}
 
 
 def short(x: str | None) -> str:
@@ -124,6 +134,8 @@ def cmd_measure(a: argparse.Namespace) -> int:
     st = store_for(a)
     w, s = st.workload(a.workload), st.subject(a.subject)
     st.target = s.package
+    if a.instrument == "answer":
+        return measure_finished_run(a, st, w, s)
     server = argparse.Namespace(publisher=s.publisher, environment=s.environment, package=s.package)
 
     def served_check(when: str) -> None:
@@ -147,6 +159,25 @@ def cmd_measure(a: argparse.Namespace) -> int:
     return 0
 
 
+def measure_finished_run(a: argparse.Namespace, st: Store, w: values.Workload, s: values.Subject) -> int:
+    """The answer run: read a finished run's saved transcripts. No server is
+    asked: the run says which model it answered from, and Measure refuses one
+    that is not the subject's."""
+    if not a.run:
+        print("Refused: the answer instrument reads a finished run.\nFix: pass --run <run folder>.")
+        return 1
+    try:
+        m = measure_answer.measure_run(a.run, w.items, s, w.id, pathlib.Path(w.set_dir))
+    except ValueError as e:
+        print(e)
+        return 1
+    st.write_measurement(m, s, w)
+    errors = sum(1 for i in m.items if i["error"])
+    print(f"measured {m.id}: answer run {a.run.name} on subject {s.id}, {len(m.items)} items, {errors} errors"
+          + ("" if m.finished else " (not finished)"))
+    return 0
+
+
 def cmd_score(a: argparse.Namespace) -> int:
     st = store_for(a)
     m = st.measurement(a.measurement)
@@ -165,6 +196,9 @@ def cmd_score(a: argparse.Namespace) -> int:
     scorer = SCORERS[m.instrument]
     sc = scorer.score(m, scorer.keys(a.set, w.id), w)
     st.write_scorecard(sc)
+    if hasattr(scorer, "line"):
+        print(scorer.line(sc))
+        return 0
     t = sc.totals
     print(f"scored {sc.id}: exact recall {fmt(t['recall_exact'])}; ready {t['ready']}, shaky {t['shaky']}, "
           f"miss {t['miss']}, undecided {t['undecided']} of {t['items']}")
@@ -228,16 +262,23 @@ def cmd_candidate(a: argparse.Namespace) -> int:
 
 def cmd_compare(a: argparse.Namespace) -> int:
     st = store_for(a)
-    base, cand = st.scorecard(a.base), st.scorecard(a.candidate)
+    bases, cands = [st.scorecard(x) for x in a.base], [st.scorecard(x) for x in a.candidate]
+    base, cand = bases[0], cands[0]
     st.target = st.subject(base.subject_id).package
+    if base.instrument not in POOLED and (len(bases) > 1 or len(cands) > 1):
+        print(f"Refused: the {base.instrument} instrument compares one scorecard a side.\n"
+              f"Fix: name one --base and one --candidate.")
+        return 1
     try:
-        c = compare_box.compare(base, cand)
+        c = (compare_box.pool(bases, cands) if base.instrument in POOLED
+             else compare_box.compare(base, cand))
     except compare_box.CompareRefused as e:
         print(e)
         return 1
     st.write_comparison(c)
     g, l = compare_box.moves(c, "gained"), compare_box.moves(c, "lost")
-    total = {"replay": ("weighted ms", "weighted_ms"), "simulation": ("predicted p95 ms", "p95_after_ms")}.get(
+    total = {"replay": ("weighted ms", "weighted_ms"), "simulation": ("predicted p95 ms", "p95_after_ms"),
+             "answer": ("working pass rate", "working_pass_rate")}.get(
         c.instrument, ("exact recall", "recall_exact"))
     print(f"compared {c.id}: {total[0]} {fmt(c.base_totals.get(total[1]))} -> "
           f"{fmt(c.candidate_totals.get(total[1]))}; gained {len(g)}"
@@ -258,6 +299,8 @@ def cmd_decide(a: argparse.Namespace) -> int:
     rule = decide_box.RULES[c.instrument]
     if c.instrument == "replay":
         rule = decide_box.replay_rule(a.latency_band, a.min_delta_ms)
+    elif c.instrument == "answer":
+        rule = decide_box.answer_rule(final=a.final, explanation=a.explanation or "")
     d = decide_box.decide(c, rule, cand.aims, a.candidate, at=ledger.now())
     st.write_decision(d, c)
     print(f"decided {d.id}: {d.reason}")
@@ -342,6 +385,8 @@ def main(argv: list[str] | None = None) -> int:
     x.add_argument("--timeout", type=int, default=120)
     x.add_argument("--repeats", type=int, default=3, help="replay: timed calls per query after a warm-up")
     x.add_argument("--cold", action="store_true", help="replay: keep the warehouse's result cache out")
+    x.add_argument("--run", type=pathlib.Path, default=None,
+                   help="answer instrument: the finished run folder to read")
     x = p("score")
     x.add_argument("--set", type=pathlib.Path, default=None,
                    help="the set whose keys score it; for the simulation, the set whose [performance] limits apply "
@@ -359,13 +404,17 @@ def main(argv: list[str] | None = None) -> int:
     x.add_argument("--aim", action="append", metavar="QID")
     x.add_argument("--title", default=None)
     x = p("compare")
-    x.add_argument("--base", required=True)
-    x.add_argument("--candidate", required=True)
+    x.add_argument("--base", required=True, action="append", help="repeat to pool tries (answer)")
+    x.add_argument("--candidate", required=True, action="append", help="repeat to pool tries (answer)")
     x = p("decide")
     x.add_argument("--comparison", required=True)
     x.add_argument("--candidate", required=True)
     x.add_argument("--latency-band", type=float, default=0.2, help="replay: [performance] latency_band")
     x.add_argument("--min-delta-ms", type=float, default=10.0, help="replay: a change under this is noise")
+    x.add_argument("--final", action="store_true",
+                   help="answer instrument: no more reruns; what is short of tries stays undecided")
+    x.add_argument("--explanation", default=None,
+                   help="answer instrument: the written reason a trigger asks for before it is kept")
     x = p("diagnose")
     x.add_argument("--scorecard", required=True)
     for name in ("loop", "report"):

@@ -136,6 +136,58 @@ replay's, for latency), and a box candidate is a quality candidate only once
 it has a full measurement. Its own sources are `search_scorecards`,
 `search_comparisons`, `findings` and `search_needs`.
 
+## The answer run, the quality loop's full instrument
+
+A blind agent answers each question and a judge compares the answer with the
+key. Each question is tried several times a side, because its verdict varies
+from try to try.
+
+Measure (`boxes/measure_answer.py`) reads a run `run_baseline.py` finished:
+each item's saved transcript, through that script's own `--rebuild` path
+(`capture_answerer`, `derive_attempt`), so it calls no model. Per item it
+records the question and the answerer's settings, and what the agent did: its
+answer text, its queries and final query, the rows that query returned, its
+tool calls, time, cost and any error. It refuses a run whose recorded model
+is not the subject's. It does not run the answerer: that is still
+`run_baseline.py`, whose answering is tied to its run folder, its server
+checks, its recovery of voided cases and its cost cap.
+
+Score (`boxes/score_answer.py`) settles each verdict with the answer run's
+own code: `run_judge` (its gates, the rule-based scorer, the saved judge
+replies) and `settle_verdict` (the `mustNotUse` veto, the key status the case
+declares, the void of a contaminated attempt). It reads saved replies only.
+The status is `record.answer_outcome`'s: `pass`, `near`, `fail`, or
+`undecided` when there is no verdict. A doubted key is flagged on the verdict
+(`doubted`) and still counted. Totals: the pass rate over the judged working
+items and over the judged held-out items.
+
+Compare pools the tries (`compare.pool`): several scorecards a side, each
+side of one subject. Each item carries, per side, how many tries were judged,
+how many passed, how many scorecards held it, and whether any doubted its
+key. The search check still uses `compare.compare`, unchanged.
+
+The keep rule is accept.py's, unchanged: its body moved to
+`boxes/keep_answer.py`, and accept.py and Decide both call it.
+`decide.answer_rule()` lists one condition per rule it checks, then two more:
+a doubted key must not decide it, and a trigger (much movement, a working
+question lost, a critical question lost) needs a written reason
+(`--explanation`) before it is kept. Pass `--final` when no more reruns are
+allowed.
+
+```
+python3 box.py measure --instrument answer --record <dir> --workload <id> --subject <id> --run <run>
+python3 box.py score   --set <set> --record <dir> --measurement <id>
+python3 box.py compare --record <dir> --base <sc> --base <sc> ... --candidate <sc> --candidate <sc> ...
+python3 box.py decide  --record <dir> --comparison <id> --candidate <id> [--final] [--explanation "..."]
+```
+
+Where it differs from `accept.py`: a trigger makes Decide undecided until a
+reason is written, where accept says kept and `R decide` refuses to record it;
+a Comparison never sets a question aside, because Compare refuses two workload
+versions; and the Decision's lost items include held-out ones, where accept's
+`lost` counts working questions only. `boxes/referee_answer_test.py` runs both
+paths over one fixture and names each difference.
+
 ## Adding an instrument
 
 1. Write `boxes/measure_<name>.py` with a `measure(items, subject, ...)` that
@@ -152,15 +204,15 @@ it has a full measurement. Its own sources are `search_scorecards`,
 ## What is built, and what is still the old code
 
 Built: the values, the record, Pin, the search check's Measure, Score and
-Diagnose, the replay's Measure and Score, the simulation's Score, Compare,
-Decide, the search loop's accounting and report, and `box.py`. Propose is a
-stub that records a diff a person made.
+Diagnose, the answer run's Measure and Score, the replay's Measure and Score,
+the simulation's Score, Compare, Decide, the search loop's accounting and
+report, and `box.py`. Propose is a stub that records a diff a person made.
 
-Still the old code: the answer run (`run_baseline.py`), its judge and its keep
-rule (`accept.py`), and every `R` and `eval.py` command. `query_replay.py`
-imports its timing and its answer check from the replay's boxes, and
-`simulate.py` is called by the simulation's Score; both print what they
-printed before.
+Still the old code: running the answerer and the judge (`run_baseline.py`),
+and every `R` and `eval.py` command. `accept.py` calls its keep rule from
+the boxes, `query_replay.py` imports its timing and its answer check from the
+replay's boxes, and `simulate.py` is called by the simulation's Score; each
+prints what it printed before.
 
 ## The replay and the simulation, the latency instruments
 

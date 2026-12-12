@@ -1054,7 +1054,16 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         ("comparison_id", "varchar", V), ("workflow_run_id", "varchar", V), ("target", "varchar", V),
         ("qid", "varchar", V), ("seq", "integer", V), ("base_status", "varchar", V), ("candidate_status", "varchar", V),
         ("base_score", "double", V), ("candidate_score", "double", V),
-        ("moved", "varchar", ("gained", "lost", "same", "undecided"))]),
+        ("moved", "varchar", ("gained", "lost", "same", "undecided")),
+        # A pooled comparison (compare.pool: several scorecards a side, the
+        # answer run's tries): the item's split and tags, and on each side how
+        # many judged tries it had, how many passed, how many scorecards held
+        # it, and whether any doubted its key. Empty on a pair.
+        ("split", "varchar", V), ("tags", "varchar", V),
+        ("base_tries", "integer", V), ("base_passes", "integer", V), ("base_measured", "integer", V),
+        ("base_doubted", "boolean", V), ("candidate_tries", "integer", V),
+        ("candidate_passes", "integer", V), ("candidate_measured", "integer", V),
+        ("candidate_doubted", "boolean", V)]),
     # One verdict of a Scorecard whose instrument keeps no table of its own
     # (the replay, the simulation): its status, its score (higher is better)
     # and why, as columns, and the verdict whole in `item_json`, which is what
@@ -1081,6 +1090,15 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         ("instrument", "varchar", BOX_INSTRUMENTS), ("need", "varchar", V), ("cause", "varchar", V),
         ("code", "varchar", V), ("owner", "varchar", V), ("items", "integer", V), ("qids", "varchar", V),
         ("items_json", "varchar", V), ("model_json", "varchar", V), ("at", "timestamp", V)]),
+    # The answer run's verdict on one item (boxes/score_answer.py): its
+    # status, the settled judge verdict, whether the key is doubted, and the
+    # verdict whole (`verdict_json`).
+    "answer_verdict": (("scorecard_id", "qid"), [
+        ("scorecard_id", "varchar", V), ("measurement_id", "varchar", V), ("workflow_run_id", "varchar", V),
+        ("target", "varchar", V), ("qid", "varchar", V), ("seq", "integer", V),
+        ("status", "varchar", ("pass", "near", "fail", "undecided")), ("score", "double", V),
+        ("verdict", "varchar", V), ("gold_status", "varchar", V), ("doubted", "boolean", V),
+        ("split", "varchar", V), ("verdict_json", "varchar", V)]),
 }
 
 # The package that holds every target's history in an environment (the history

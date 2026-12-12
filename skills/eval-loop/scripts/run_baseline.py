@@ -3364,6 +3364,68 @@ def void_contaminated(verdict: dict[str, Any],
     return verdict
 
 
+def settle_verdict(v: dict[str, Any], case: dict[str, Any], att: dict[str, Any]) -> list[str]:
+    """The judge's verdict, settled as the run records it: the `mustNotUse`
+    veto, the case's declared key status when the judge gave none, and the
+    void of a contaminated attempt. Mutates `v`; returns the veto's hits.
+
+    One function, so the answer run and the boxes' Score (boxes/score_answer.py)
+    settle a verdict the same way.
+    """
+    # `golden.mustNotUse` names the similar-but-wrong field, and using
+    # one is a failure however good the number looks. That is a
+    # question about query TEXT, so a script decides it and the judge
+    # is never asked (eval-program.md: "a script checks this, not the
+    # judge"). Applied to the verdict itself, not only to the ledger
+    # row, so the run summary and the retrieval attribution see the
+    # same outcome a reader of events.jsonl does. The judge's own
+    # verdict is kept beside the override, which keeps a veto auditable
+    # and the judge's agreement rate measurable.
+    mnu = must_not_use_check((case.get("golden") or {}).get("mustNotUse"),
+                             att.get("final_query"))
+    if mnu["hits"] and v.get("verdict") not in (None, "no_match"):
+        v["judge_verdict"] = v["verdict"]
+        v["reason"] = (f"[must not use: {'; '.join(mnu['hits'])}] "
+                       + (v.get("reason") or ""))[:500]
+        v["verdict"] = "no_match"
+
+    # The judge's read when it has one, the case's standing status
+    # when it does not -- and written into the verdict, the way the
+    # `mustNotUse` override above is, so the run summary and the
+    # retrieval attribution see the same outcome a reader of
+    # events.jsonl does. Assigning it into the `sc` copy meant
+    # `wrong_gold` below, which reads `verdicts`, never saw a status
+    # the set had declared: a key marked `verified_wrong` in the case
+    # file stayed in the aggregates unless the judge said so too.
+    #
+    # Only a status in the JUDGE's vocabulary falls back, because that
+    # is the vocabulary this field is documented in. The case file's
+    # own vocabulary overlaps it on `verified` and `verified_wrong`
+    # and diverges on `provisional`/`invalid`/`ambiguous`, and letting
+    # those through wrote a value into `gold_status` that its schema
+    # row does not list and nothing downstream matches on. The refusal
+    # reason already carries them, spelled `golden_<status>`.
+    if not v.get("gold_status"):
+        declared = (case.get("golden") or {}).get("status")
+        if declared in JUDGE_GOLD_STATUS:
+            v["gold_status"] = declared
+            v["gold_status_from"] = "set"
+    # `gold_status_from` is for this run's own report and is not a
+    # ledger field: a score event's schema does not have it.
+    # The schema: a score copies the attempt's contamination flag and
+    # a contaminated attempt carries no verdict. This was hardcoded
+    # "false" until 2026-09-01, so a flagged attempt could still pass.
+    #
+    # Written into the verdict rather than the `sc` copy, for the same
+    # reason gold_status is: the run summary reads `verdicts`, so a
+    # nulling that only reached the ledger left a flagged attempt
+    # counting as a pass in the printed score. A fully contaminated
+    # 33-case run reported `12 of 21 decided (57%)` while every score
+    # event in its own ledger carried `verdict: null`.
+    void_contaminated(v, att.get("breaches"))
+    return list(mnu["hits"])
+
+
 def prior_judge_cost(out: pathlib.Path) -> float | None:
     """`judgeCostUsd` already in this run directory, or None.
 
@@ -5298,60 +5360,11 @@ def main(argv: list[str] | None = None) -> int:
                                        traceId=None))
         v = verdicts.get(qid)
         if v is not None:
-            # `golden.mustNotUse` names the similar-but-wrong field, and using
-            # one is a failure however good the number looks. That is a
-            # question about query TEXT, so a script decides it and the judge
-            # is never asked (eval-program.md: "a script checks this, not the
-            # judge"). Applied to the verdict itself, not only to the ledger
-            # row, so the run summary and the retrieval attribution see the
-            # same outcome a reader of events.jsonl does. The judge's own
-            # verdict is kept beside the override, which keeps a veto auditable
-            # and the judge's agreement rate measurable.
-            mnu = must_not_use_check((c.get("golden") or {}).get("mustNotUse"),
-                                     att.get("final_query"))
-            if mnu["hits"] and v.get("verdict") not in (None, "no_match"):
-                v["judge_verdict"] = v["verdict"]
-                v["reason"] = (f"[must not use: {'; '.join(mnu['hits'])}] "
-                               + (v.get("reason") or ""))[:500]
-                v["verdict"] = "no_match"
-            if mnu["hits"]:
-                vetoed.append((qid, mnu["hits"]))
-
-            # The judge's read when it has one, the case's standing status
-            # when it does not -- and written into the verdict, the way the
-            # `mustNotUse` override above is, so the run summary and the
-            # retrieval attribution see the same outcome a reader of
-            # events.jsonl does. Assigning it into the `sc` copy meant
-            # `wrong_gold` below, which reads `verdicts`, never saw a status
-            # the set had declared: a key marked `verified_wrong` in the case
-            # file stayed in the aggregates unless the judge said so too.
-            #
-            # Only a status in the JUDGE's vocabulary falls back, because that
-            # is the vocabulary this field is documented in. The case file's
-            # own vocabulary overlaps it on `verified` and `verified_wrong`
-            # and diverges on `provisional`/`invalid`/`ambiguous`, and letting
-            # those through wrote a value into `gold_status` that its schema
-            # row does not list and nothing downstream matches on. The refusal
-            # reason already carries them, spelled `golden_<status>`.
-            if not v.get("gold_status"):
-                declared = (c.get("golden") or {}).get("status")
-                if declared in JUDGE_GOLD_STATUS:
-                    v["gold_status"] = declared
-                    v["gold_status_from"] = "set"
-            # `gold_status_from` is for this run's own report and is not a
-            # ledger field: a score event's schema does not have it.
-            # The schema: a score copies the attempt's contamination flag and
-            # a contaminated attempt carries no verdict. This was hardcoded
-            # "false" until 2026-09-01, so a flagged attempt could still pass.
-            #
-            # Written into the verdict rather than the `sc` copy, for the same
-            # reason gold_status is: the run summary reads `verdicts`, so a
-            # nulling that only reached the ledger left a flagged attempt
-            # counting as a pass in the printed score. A fully contaminated
-            # 33-case run reported `12 of 21 decided (57%)` while every score
-            # event in its own ledger carried `verdict: null`.
+            hits = settle_verdict(v, c, att)
+            if hits:
+                vetoed.append((qid, hits))
+            mnu = {"hits": hits}
             tainted = bool(att.get("breaches"))
-            void_contaminated(v, att.get("breaches"))
             # `judge_cost_usd` rides onto the event now rather than being
             # stripped with `gold_status_from`. It was collected per case,
             # summed for the run total, and then discarded, so the ledger could

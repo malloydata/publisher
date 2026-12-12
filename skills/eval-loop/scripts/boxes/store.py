@@ -20,6 +20,7 @@ import pathlib
 from typing import Any
 
 from boxes import values
+from boxes.compare import POOLED_FIELDS
 
 import record  # noqa: E402
 import search_rows  # noqa: E402
@@ -140,6 +141,10 @@ class Store:
             "statuses_json": j(sc.statuses), "totals_json": j(t), "items": t.get("items"),
             "ready": t.get("ready"), "shaky": t.get("shaky"), "miss": t.get("miss"),
             "undecided": t.get("undecided"), "recall_exact": t.get("recall_exact"), "at": sc.at}])
+        if sc.instrument == "answer":
+            from boxes import score_answer
+            score_answer.write_verdicts(self, sc)
+            return sc.id
         self.put("search_verdict", sc.id, [{
             "scorecard_id": sc.id, "measurement_id": sc.measurement_id, "target": self.target, "qid": v["qid"],
             "seq": n, "status": v["status"], "score": v["score"], "recall": v["recall"], "why": v["why"],
@@ -177,7 +182,8 @@ class Store:
             "workload_version": c.workload_version, "search_mode": c.search_mode, **count,
             "base_totals_json": j(c.base_totals), "candidate_totals_json": j(c.candidate_totals),
             "at": record.now()}])
-        self.put("comparison_item", c.id, [{"comparison_id": c.id, "target": self.target, "seq": n, **i}
+        self.put("comparison_item", c.id, [{"comparison_id": c.id, "target": self.target, "seq": n,
+                                            **{k: j(v) if isinstance(v, list) else v for k, v in i.items()}}
                                            for n, i in enumerate(c.items, 1)])
         return c.id
 
@@ -232,6 +238,9 @@ class Store:
         r = self.one("scorecard", "scorecard", scorecard_id=sid)
         if r["instrument"] in OWN_VERDICTS:
             return self.box_scorecard(r)
+        if r["instrument"] == "answer":
+            from boxes import score_answer
+            return score_answer.scorecard_of(self, r)
         needs: dict[str, list[dict[str, Any]]] = {}
         # A Scorecard written before search_need existed kept its needs in retrieval_need.
         for n in self.rows("search_need", scorecard_id=sid) or self.rows("retrieval_need", scorecard_id=sid):
@@ -262,7 +271,10 @@ class Store:
         r = self.one("comparison", "comparison", comparison_id=cid)
         items = [{"qid": i["qid"], "base_status": i["base_status"] or None,
                   "candidate_status": i["candidate_status"] or None, "base_score": i["base_score"],
-                  "candidate_score": i["candidate_score"], "moved": i["moved"]}
+                  "candidate_score": i["candidate_score"], "moved": i["moved"],
+                  # A pooled comparison's fields (compare.POOLED_FIELDS); a pair has none.
+                  **({k: json.loads(i[k]) if k == "tags" else (i[k] if i[k] != "" else None)
+                      for k in POOLED_FIELDS} if i.get("base_tries") is not None else {})}
                  for i in self.rows("comparison_item", comparison_id=cid)]
         return values.Comparison(
             instrument=r["instrument"], workload_version=r["workload_version"], search_mode=r["search_mode"],
