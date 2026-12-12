@@ -5,6 +5,7 @@ import {
    commitLoad,
    enterLoadPhase,
    logLoadFailure,
+   noteLoadFailure,
    packageLoadSignal,
    throwIfLoadAborted,
    waitUnlessAborted,
@@ -1553,6 +1554,9 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          loaded.treeInventoryAtLoad = inventory;
          return loaded;
       } catch (error) {
+         // Before the cleanup's awaits: a deadline passing during them must
+         // not replace this load's own error with a timeout.
+         noteLoadFailure(error);
          // No caller ever holds a package whose load failed, so its own
          // connections (the package DuckDB the load opened) close here; the
          // environment's connections are not the package's and stay open.

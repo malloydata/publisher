@@ -21,6 +21,7 @@ import {
    enterLoadPhase,
    loadDispatchHandle,
    logLoadFailure,
+   noteLoadFailure,
    runExclusiveUnlessAborted,
    MAX_TIMER_MS,
    scheduleAt,
@@ -117,6 +118,21 @@ describe("withPackageLoadDeadline", () => {
             return "committed";
          }),
       ).resolves.toBe("committed");
+   });
+
+   it("answers a load's own failure, though the deadline passes during its cleanup", async () => {
+      const invalid = new Error("publisher.json is not valid JSON");
+      const failure = await requestLoad("sales", async () => {
+         try {
+            throw invalid;
+         } catch (error) {
+            noteLoadFailure(error);
+            // Its cleanup outlasts the deadline.
+            await sleep(250);
+            throw error;
+         }
+      }).catch((error: unknown) => error);
+      expect(failure).toBe(invalid);
    });
 
    it("answers why it stopped, not the error a cancelled step failed with", async () => {

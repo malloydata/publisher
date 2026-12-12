@@ -52,6 +52,12 @@ interface LoadDeadline {
    /** Set by {@link commitLoad}: the deadline no longer applies. */
    committed: boolean;
    /**
+    * The error the load failed with before it was cancelled
+    * ({@link noteLoadFailure}): answered as it is, though the deadline then
+    * passes during the failure's cleanup.
+    */
+   failure?: unknown;
+   /**
     * Set once its entry has returned or thrown: work the load scheduled and
     * that runs later (a background retry's timer) is not part of it.
     */
@@ -208,7 +214,11 @@ export async function withPackageLoadDeadline<T>(
    } catch (error) {
       // A step the abort stopped fails with its own error (a cancelled
       // statement, a terminated worker): the load answers why it stopped.
-      if (controller.signal.aborted && !load.committed) {
+      if (
+         controller.signal.aborted &&
+         !load.committed &&
+         load.failure !== error
+      ) {
          throw controller.signal.reason;
       }
       throw error;
@@ -411,4 +421,17 @@ export function loadCancelledByClient(): boolean {
  */
 export function loadLabelOf(name: unknown): string {
    return typeof name === "string" ? name : "";
+}
+
+/**
+ * The current load has failed with `error` for its own reason, before any
+ * cancel: call it first thing in a failure's handler, before awaiting its
+ * cleanup, so a deadline that passes during that cleanup does not replace a
+ * load error (an invalid manifest, a compile error) with a timeout.
+ */
+export function noteLoadFailure(error: unknown): void {
+   const load = activeLoad();
+   if (load && !load.signal.aborted && load.failure === undefined) {
+      load.failure = error;
+   }
 }
