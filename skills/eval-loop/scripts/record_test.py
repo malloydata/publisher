@@ -1370,9 +1370,9 @@ class SearchFirstTest(Base):
         self.assertEqual(decisions, {f"{wf}_c1": "dropped", f"{wf}_c2": "kept"})
         # The history app's search checks: c1 cost no answer run, c2 waits for its answer check.
         checks = {r["run_id"]: r for r in self.view("search_checks")}
-        self.assertEqual({k: (r["state"], r["working_found"], r["is_current"]) for k, r in checks.items()}, {
-            f"s-{wf}-base1": ("base", "7", "false"), f"s-{wf}-c1": ("dropped", "0", "false"),
-            f"s-{wf}-c2": ("waiting", "10", "true")})
+        self.assertEqual({k: (r["state"], r["working_found"], r["is_current"], r["bar_reached"]) for k, r in checks.items()}, {
+            f"s-{wf}-base1": ("base", "7", "false", "false"), f"s-{wf}-c1": ("dropped", "0", "false", "false"),
+            f"s-{wf}-c2": ("waiting", "10", "true", "true")})
         self.assertEqual(checks[f"s-{wf}-c1"]["reason_words"],
                          record.decide_rules.REASON_WORDS[checks[f"s-{wf}-c1"]["reason_code"]])
         self.assertEqual({(r["qid"], r["moved"]) for r in self.view("search_moves") if r["candidate_id"] == f"{wf}_c2"

@@ -84,5 +84,20 @@ class Report(unittest.TestCase):
         self.assertEqual(r["still_missed"], QIDS[5:])
 
 
+class GainSql(unittest.TestCase):
+    def test_the_history_models_sql_reaches_the_bar_exactly_when_the_loop_does(self):
+        """The history app marks a search check that reached the bar from SQL; it must agree with the loop."""
+        import subprocess
+        from boxes import loop_rules
+        cases = [(9, 12, 10, 12, 0), (7, 10, 10, 10, 0), (7, 10, 8, 10, 0), (7, 10, 10, 10, 1), (19, 20, 20, 20, 0),
+                 (0, 0, 3, 10, 0), (40, 100, 45, 100, 0), (40, 100, 44, 100, 0)]
+        rows = " union all ".join(f"select {i} as i, {loop_rules.search_gain_sql(*map(str, c))} as r"
+                                  for i, c in enumerate(cases))
+        out = subprocess.run(["duckdb", "-csv", "-noheader", "-c", f"select r from ({rows}) order by i"],
+                             capture_output=True, text=True, check=True).stdout.split()
+        self.assertEqual(out, [str(loop_rules.search_gain_reached(*c)).lower() for c in cases])
+        self.assertEqual(out[:4], ["false", "true", "false", "false"])
+
+
 if __name__ == "__main__":
     unittest.main()

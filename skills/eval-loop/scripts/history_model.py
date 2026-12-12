@@ -125,7 +125,7 @@ from record import (EVENTS, OUTCOMES, RELEASE_EVENTS, KEYED_SCHEMA, KIND_LABEL, 
                     FALLBACK_LABEL, FLIP_LABEL, SCHEMA, SELECTION_LABEL, STATUS_LABEL, STEP_REASON_LABEL, TASK_LABEL,
                     TEST_LABEL, WILSON_Z)
 from boxes.compare_rules import REGRESSION_TRIES as REGRESSION_ATTEMPTS  # noqa: E402
-from boxes import decide_rules  # noqa: E402
+from boxes import decide_rules, loop_rules  # noqa: E402
 from boxes.decide_rules import KEPT_REPLAYED_WORDS, REASON_WORDS  # noqa: E402
 from boxes.diagnose_rules import FLIP_OWNER as FLIP_OWNER_OF  # noqa: E402
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent.parent / "eval-answer" / "scripts"))
@@ -2116,15 +2116,35 @@ SEARCH_CHECKS = """with m as (
       left join s on s.measurement_id = m.measurement_id
       left join c on c.candidate_scorecard_id = s.scorecard_id and c.workflow_run_id = m.workflow_run_id
       left join d on d.comparison_id = c.comparison_id
-      left join ({search_scorecards}) b on b.scorecard_id = c.base_scorecard_id)
-    select x.*, {reason_words} as reason_words,
+      left join ({search_scorecards}) b on b.scorecard_id = c.base_scorecard_id),
+    -- a change kept at search, against its loop's base (the newest base check before it): whether the gain
+    -- reached the bar that sends the loop to its answer check (boxes/loop_rules.search_gain_reached)
+    lb as (select x.run_id, (select b.scorecard_id from x b where b.is_base and b.workflow_run_id = x.workflow_run_id
+                                and b.started_at <= x.started_at order by b.started_at desc limit 1) as loop_base_id
+           from x where x.result = 'kept'),
+    lost as (select l.run_id, count(distinct vb.qid) as lost from lb l
+      join x on x.run_id = l.run_id
+      join (select scorecard_id, workload_id from ({search_scorecards})) bk on bk.scorecard_id = l.loop_base_id
+      join ({verdict}) vb on vb.scorecard_id = l.loop_base_id and vb.instrument = 'search'
+                          and vb.status in ('ready', 'shaky')
+      join ({verdict}) va on va.scorecard_id = x.scorecard_id and va.qid = vb.qid and va.instrument = 'search'
+                          and va.status not in ('ready', 'shaky')
+      left join ({workload_item}) i on i.workload_id = bk.workload_id and i.qid = vb.qid
+      where coalesce(json_extract_string(i.item_json, '$.split'), '') not in ({held_out})
+      group by l.run_id),
+    bar as (select l.run_id, lbs.working_found as loop_base_found, lbs.working_items as loop_base_items,
+                   coalesce(lost.lost, 0) as loop_lost
+            from lb l join ({search_scorecards}) lbs on lbs.scorecard_id = l.loop_base_id
+            left join lost using (run_id))
+    select x.*, {reason_words} as reason_words, bar.loop_base_found, bar.loop_base_items, bar.loop_lost,
+      coalesce({gain_reached}, false) as bar_reached,
       (case when x.is_base then 'base' when x.result = 'dropped' then 'dropped'
             when x.result = 'kept' and x.answer_checked then 'answer_checked'
             when x.result = 'kept' then 'waiting' else 'undecided' end) as state,
       coalesce(x.is_base or x.result = 'kept', false)
         and row_number() over (partition by x.target, coalesce(x.is_base or x.result = 'kept', false)
                                order by x.started_at desc, x.run_id desc) = 1 as is_current
-    from x"""
+    from x left join bar using (run_id)"""
 # Each question at each search check: its status, the searches that were
 # sent for it, the first three fields that came back, and for a question not
 # found the causes and owners Diagnose stored (findings).
@@ -2160,7 +2180,7 @@ SEARCH_ITEMS = """with k as (select run_id, workflow_run_id, target, started_at,
     left join i e on e.run_id = k.run_id and e.qid = v.qid
     left join f on f.scorecard_id = k.scorecard_id and f.qid = v.qid"""
 # Each question a change's search check compared, before and with it.
-SEARCH_MOVES = """select k.candidate_id, k.workflow_run_id, k.run_id, i.comparison_id || '|' || i.qid as "key", i.qid,
+SEARCH_MOVES = """select k.candidate_id, k.workflow_run_id, k.target, k.run_id, i.comparison_id || '|' || i.qid as "key", i.qid,
       i.base_status, i.candidate_status, i.moved, i.seq
     from ({comparison_item}) i join (select * from ({search_checks}) where comparison_id is not null) k
       on k.comparison_id = i.comparison_id"""
@@ -3487,7 +3507,7 @@ source: search_checks is {db}.sql(\"\"\"{search_checks}\"\"\") extend {{
       items, ready, shaky, miss, undecided, found, working_items, working_found, working_found_share, recall_exact,
       base_scorecard_id, base_working_found, base_working_items, base_ready, base_shaky, base_miss, base_undecided,
       items_gained, items_lost, items_lost_list, result, reason_code, reason_words, explanation, failed_rules,
-      decided_at, answer_checked
+      decided_at, answer_checked, bar_reached, loop_base_found, loop_base_items, loop_lost
     order_by: started_at, run_id
     limit: 5000
   }}
@@ -3932,8 +3952,10 @@ def sources(batches: dict[str, list[str]], target: str | None = None) -> dict[st
     part("search_scorecards", SEARCH_SCORECARDS, "scorecard verdict workload_item subject",
          held_out=", ".join(f"'{x}'" for x in HELD_OUT_SPLITS))
     part("search_comparisons", SEARCH_COMPARISONS, "comparison decision candidate_stored search_scorecards")
-    part("search_checks", SEARCH_CHECKS, "measurement_stored search_scorecards comparison decision",
-         reason_words=label("x.reason_code", REASON_WORDS))
+    part("search_checks", SEARCH_CHECKS, "measurement_stored search_scorecards comparison decision verdict workload_item",
+         reason_words=label("x.reason_code", REASON_WORDS), held_out=", ".join(f"'{x}'" for x in HELD_OUT_SPLITS),
+         gain_reached=loop_rules.search_gain_sql("bar.loop_base_found", "bar.loop_base_items", "x.working_found",
+                                                 "x.working_items", "bar.loop_lost"))
     part("search_items", SEARCH_ITEMS, "search_checks verdict measurement_item finding")
     part("search_moves", SEARCH_MOVES, "comparison_item search_checks")
     part("prices", PRICES, "price_card workflow timing option", list_prices=", ".join(

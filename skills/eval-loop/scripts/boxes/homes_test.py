@@ -48,7 +48,7 @@ HOMES = {
                      "KEPT_WORDS", "decide_quality", "latency_keep", "app_rules", "move_sql", "band_of",
                      "min_delta_of"],
     "loop_rules": ["MAX_CANDIDATES", "ROUTINE_MAX_EDITS", "ROUTINE_MAX_DROPPED_IN_A_ROW", "dropped_in_a_row",
-                   "open_owned"],
+                   "open_owned", "search_gain_reached", "search_gain_sql"],
 }
 
 # A function that keeps a home's name and calls the home, in a shape its own
