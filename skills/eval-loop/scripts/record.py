@@ -1714,7 +1714,8 @@ def seal_held_out(a) -> None:
 
 # ---------------------------------------------------------------- what the conductor reads
 
-WORKING_SPLITS = ("dev", "", None)  # the working questions: the conductor reads these one by one
+# The working questions, which the conductor reads one by one: Propose's list.
+WORKING_SPLITS = propose_rules.WORKING_SPLITS
 
 
 def check_lines(a, st: State, n: str, ck: dict, splits: dict[str, str], per_question: bool) -> tuple[list, dict]:
