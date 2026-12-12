@@ -29,6 +29,11 @@ export interface QueryRequestSpec {
    sourceName?: string;
    /** The applied control values this query reads, already encoded. */
    givens?: Record<string, unknown>;
+   /**
+    * Run against a file or source the package's `index.malloy` hides. A host
+    * sends it only for a reader who can edit the package.
+    */
+   includeHiddenFilesAndSources?: boolean;
 }
 
 /**
@@ -51,6 +56,9 @@ export function queryResultKey(spec: QueryRequestSpec): QueryKey {
       // Re-runs when the applied values change, which is the whole point of a
       // control row.
       JSON.stringify(spec.givens ?? {}),
+      // Last, and only when set, so every other key is as it was and a
+      // hidden run never answers a plain one.
+      ...(spec.includeHiddenFilesAndSources ? ["off-surface"] : []),
    ];
 }
 
@@ -91,7 +99,7 @@ export function requestQueryResult(
          givens: spec.givens,
          versionId: spec.versionId,
       },
-      undefined,
+      spec.includeHiddenFilesAndSources ? true : undefined,
       // versionId: carried in the body.
       undefined,
       { signal },

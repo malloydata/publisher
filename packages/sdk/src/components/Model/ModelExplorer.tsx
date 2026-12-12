@@ -79,6 +79,13 @@ export interface ModelExplorerProps {
    ) => void;
    /** Where the controls start, from the host, e.g. a dashboard tile's values. */
    startingGivens?: Record<string, string>;
+   /**
+    * Read and run a file the package's `index.malloy` hides: the model read
+    * and every Run carry `includeHiddenFilesAndSources`. A host sends it only
+    * for a reader who can edit the package; `#(authorize)` and access filters
+    * still apply to every Run.
+    */
+   includeHiddenFilesAndSources?: boolean;
 }
 
 /**
@@ -97,6 +104,7 @@ export function ModelExplorer({
    givens,
    onGivensChange,
    startingGivens,
+   includeHiddenFilesAndSources = false,
 }: ModelExplorerProps) {
    const [selectedTab, setSelectedTab] = React.useState(
       initialSelectedSourceIndex,
@@ -113,7 +121,7 @@ export function ModelExplorer({
       isLoadingError,
       isLoading,
       error,
-   } = useModelData(resourceUri, !data); // we shld only fetch when data is not provided
+   } = useModelData(resourceUri, !data, includeHiddenFilesAndSources); // we shld only fetch when data is not provided
    const { environmentName, packageName, modelPath, versionId } =
       parseResourceUri(resourceUri);
 
@@ -261,6 +269,9 @@ export function ModelExplorer({
                         resourceUri={resourceUri}
                         givens={requestGivens}
                         gate={gate}
+                        includeHiddenFilesAndSources={
+                           includeHiddenFilesAndSources
+                        }
                      />
                   )}
 
