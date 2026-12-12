@@ -1,6 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import { requestContractLocation } from "../service/inputs/contract_location";
 import { assertEnvironmentWritable } from "../service/logs/builtin_environment";
 import {
    recordPackageReload,
@@ -178,8 +179,33 @@ export class PackageController {
       packageName: string,
       reload: boolean,
       versionId: VersionRef = VersionRef.LATEST,
+      /**
+       * A reload's input-contract requests (docs/inputs.md, §2): where the
+       * version's host keeps its contract, and `strict`, the host's one-time
+       * capture load of a version with no contract.
+       */
+      inputs: { strict?: boolean; contractLocation?: string } = {},
    ): Promise<ApiPackage> {
       let metadata: ApiPackage;
+      let captured: ReturnType<Package["inputsAnswer"]> = {};
+      if (!reload && (inputs.strict || inputs.contractLocation)) {
+         throw new BadRequestError(
+            "`strict` and `contractLocation` take effect only on a reload: add `reload=true`.",
+         );
+      }
+      if (reload && (inputs.strict || inputs.contractLocation)) {
+         const recorded = await this.reloadInputs(
+            environmentName,
+            packageName,
+            versionId,
+            inputs,
+         );
+         captured = recorded.answer;
+         // The version resolved once, for the capture and the response: a
+         // promotion between the two never mixes another version's metadata
+         // with this one's contract.
+         versionId = VersionRef.of(recorded.versionId);
+      }
       if (reload) {
          const reloaded = await this.reloadPackage(
             environmentName,
@@ -247,6 +273,56 @@ export class PackageController {
          ...metadata,
          ...(embeddingIndex ? { embeddingIndex } : {}),
          ...(classification ? { classification } : {}),
+         ...captured,
+      };
+   }
+
+   /**
+    * A reload's input-contract requests, for a published version only:
+    * record the `contractLocation` its host names, and run the host's capture
+    * load (`strict=true`) of a version with no contract, whose answer
+    * returns the contract it captured.
+    */
+   private async reloadInputs(
+      environmentName: string,
+      packageName: string,
+      versionId: VersionRef,
+      inputs: { strict?: boolean; contractLocation?: string },
+   ): Promise<{
+      answer: ReturnType<Package["inputsAnswer"]>;
+      versionId: string;
+   }> {
+      // Each records something for the version: a write, refused on a
+      // frozen server as a publish is.
+      await assertEnvironmentWritable(
+         this.environmentStore,
+         environmentName,
+         "recording a version's input contract",
+      );
+      const environment = await this.environmentStore.getEnvironment(
+         parseEnvironmentName(environmentName),
+         false,
+      );
+      const versions = environment.getVersionService();
+      const version = versions
+         ? await versions.resolve(packageName, versionId.requested())
+         : null;
+      if (!version) {
+         throw new BadRequestError(
+            "`strict` and `contractLocation` apply only to a published version.",
+         );
+      }
+      // The version resolved above, not `latest` again: a promotion between
+      // the two reads would capture another version under this one's id.
+      // Recorded, captured and (on a failed capture) restored under the
+      // version's lock (Environment.reloadVersionInputs).
+      return {
+         answer: await environment.reloadVersionInputs(
+            packageName,
+            version,
+            inputs,
+         ),
+         versionId: version.versionId,
       };
    }
 
@@ -580,7 +656,13 @@ export class PackageController {
       );
       requireVersionRules(environmentName, environment.getVersionService());
       // The request's own fields, refused as a versioned publish refuses them.
-      versionedPublishFields(body);
+      const { contractLocation } = versionedPublishFields(body);
+      // A host's contract, loaded with as the publish would (docs/inputs.md,
+      // §2): one that holds no contract fails the dry run as it fails the
+      // publish.
+      const contract = contractLocation
+         ? await environment.readContractLocationFor(contractLocation)
+         : undefined;
       const started = performance.now();
       let outcome: PackageDryRunOutcome = "loaded";
       try {
@@ -597,6 +679,7 @@ export class PackageController {
                validate: (loaded) => formatPublishRejections(loaded),
                // A versioned publish refuses a tree with no valid version.
                readVersion: true,
+               ...(contract ? { inputs: { contract } } : {}),
                describe: async (pkg, versionId) => {
                   // What a publish would build and serve (#7090): the
                   // verdicts, views checked, and the plan they come from.
@@ -625,6 +708,7 @@ export class PackageController {
                      ...(buildPlan && { buildPlan }),
                      ...(serveVerdicts.length > 0 && { serveVerdicts }),
                      ...(materializationSummary && { materializationSummary }),
+                     ...pkg.inputsAnswer(),
                   };
                },
             },
@@ -766,10 +850,12 @@ export class PackageController {
       location: string,
       body: ApiPackage,
    ): Promise<Package> {
-      const { manifestLocation } = versionedPublishFields(body);
+      const { manifestLocation, contractLocation } =
+         versionedPublishFields(body);
       const published = await versions.publish(packageName, download, {
          sourceLocation: location,
          manifestLocation,
+         ...(contractLocation ? { contractLocation } : {}),
          description: body.description ?? undefined,
          promotion: getVersionPromotionMode(),
          validate: (pkg) => formatPublishRejections(pkg),
@@ -1008,6 +1094,7 @@ function dryRunOutcome(error: unknown): PackageDryRunOutcome {
  */
 function versionedPublishFields(body: ApiPackage): {
    manifestLocation: string | null | undefined;
+   contractLocation: string | undefined;
 } {
    const fields = body as Record<string, unknown>;
    if (
@@ -1019,5 +1106,6 @@ function versionedPublishFields(body: ApiPackage): {
    }
    return {
       manifestLocation: versionManifestLocation(fields.manifestLocation),
+      contractLocation: requestContractLocation(fields.contractLocation),
    };
 }
