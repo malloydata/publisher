@@ -2045,13 +2045,21 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
             adoptExtracts: true,
          }),
       );
+      // The probes stop with the load (their queries take its signal), and
+      // when the worker's job fails: nothing waits on them then, and a large
+      // file's count would hold the package's DuckDB until it finished.
+      const probesStop = new AbortController();
+      workerOutcome.catch((error: unknown) => probesStop.abort(error));
+      const loadSignal = packageLoadSignal();
+      const probeSignal = loadSignal
+         ? AbortSignal.any([loadSignal, probesStop.signal])
+         : probesStop.signal;
       const [outcome, databases, databaseEntries] = await Promise.all([
          workerOutcome,
-         // Its probes stop with the load (their queries take its signal),
-         // and the load does not wait for one that does not.
+         // The load does not wait for a probe that does not stop.
          waitUnlessAborted(
             undefined,
-            Package.readDatabases(packagePath, malloyConfig),
+            Package.readDatabases(packagePath, malloyConfig, probeSignal),
             () => undefined,
          ),
          // The bind that follows reports a failed read; this load serves live.
@@ -6595,6 +6603,8 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
    private static async readDatabases(
       packagePath: string,
       malloyConfig: MalloyConfig,
+      /** Stops every probe's query (the load's, or its worker's failure). */
+      signal?: AbortSignal,
    ): Promise<ApiDatabase[]> {
       const databasePaths = await Package.getDatabasePaths(packagePath);
       if (databasePaths.length === 0) {
@@ -6605,7 +6615,13 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       // probe is the package's upkeep, not a query (package_sandbox_use.ts).
       return withPackageSandboxUse(
          { trigger: "read_databases", upkeep: true },
-         () => Package.probeDatabases(packagePath, databasePaths, malloyConfig),
+         () =>
+            Package.probeDatabases(
+               packagePath,
+               databasePaths,
+               malloyConfig,
+               signal,
+            ),
       );
    }
 
@@ -6613,6 +6629,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       packagePath: string,
       databasePaths: string[],
       malloyConfig: MalloyConfig,
+      signal?: AbortSignal,
    ): Promise<ApiDatabase[]> {
       const conn = await malloyConfig.connections.lookupConnection("duckdb");
       return await Promise.all(
@@ -6624,6 +6641,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
                      packagePath,
                      databasePath,
                      conn,
+                     signal,
                   ),
                   type: "embedded" as const,
                };
@@ -6698,6 +6716,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       packagePath: string,
       databasePath: string,
       conn: Connection,
+      signal?: AbortSignal,
    ): Promise<ApiTableDescription> {
       const fullPath = path.join(packagePath, databasePath);
 
@@ -6737,7 +6756,6 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          "run: temp->{aggregate: row_count is count()}",
       );
       // A load's probe stops with it: a large file's count is interrupted.
-      const signal = packageLoadSignal();
       const result = await runner.run(signal ? { abortSignal: signal } : {});
       const rowCount = result.data.value[0].row_count?.valueOf() as number;
       return { name: databasePath, rowCount, columns: schema };

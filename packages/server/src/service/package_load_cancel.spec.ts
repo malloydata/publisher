@@ -34,6 +34,7 @@ import {
 } from "./package_load_deadline";
 import { PackageStatus } from "./package_lifecycle";
 import { PackageSources } from "./package_sources";
+import { PackageLoadPool } from "../package_load/package_load_pool";
 
 const GOOD_MODEL = `source: ones is duckdb.sql("SELECT 1 as x")\n`;
 const NEW_MODEL = `source: twos is duckdb.sql("SELECT 2 as y")\n`;
@@ -303,6 +304,33 @@ describe("a package load past its deadline", () => {
       expect(kept).toHaveBeenCalled();
       expect(env.getRefusedReloads().has("pkg")).toBe(false);
    }, 30_000);
+
+   it("stops the package's database probes when its worker's job fails", async () => {
+      const env = await Environment.create("testEnv", envPath, []);
+      writePackage(path.join(envPath, "pkg"), GOOD_MODEL);
+      await env.addPackage("pkg");
+      let probeSignal: AbortSignal | undefined;
+      const probes = spyOn(
+         Package as unknown as {
+            readDatabases: (...args: unknown[]) => Promise<unknown[]>;
+         },
+         "readDatabases",
+      ).mockImplementation((...args: unknown[]) => {
+         probeSignal = args[2] as AbortSignal | undefined;
+         return new Promise<unknown[]>(() => {});
+      });
+      spies.push(probes as unknown as Mock<(...args: never[]) => unknown>);
+      const pool = spyOn(
+         PackageLoadPool.prototype,
+         "loadPackage",
+      ).mockRejectedValue(new Error("Package-load worker exited unexpectedly"));
+      spies.push(pool as unknown as Mock<(...args: never[]) => unknown>);
+      await expect(
+         env.getPackage(parsePackageName("pkg"), true),
+      ).rejects.toThrow();
+      expect(probeSignal).toBeDefined();
+      expect(probeSignal!.aborted).toBe(true);
+   }, 15_000);
 
    it("stops waiting for the package's database probes when the load is cancelled", async () => {
       const env = await Environment.create("testEnv", envPath, []);
