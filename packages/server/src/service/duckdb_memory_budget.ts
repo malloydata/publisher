@@ -25,7 +25,7 @@ import {
    type MemoryCeilingSource,
 } from "../config";
 import { logger } from "../logger";
-import { abandonedDuckDBInstances } from "./duckdb_hard_close";
+import { unclosedDeadDuckDBInstances } from "./duckdb_hard_close";
 import {
    duckDBInstanceOwnCap,
    heldDuckDBInstanceCaps,
@@ -74,11 +74,14 @@ export interface DuckDBMemoryCommitmentInput {
     */
    heldCaps?: readonly number[];
    /**
-    * Instances a fatal error invalidated and that are kept for good: out of
-    * the cache, never closed, so each keeps up to its cap. Each with its
-    * owner and, when one was recorded, its own cap; otherwise its owner's.
+    * Dead instances not yet closed (draining their in-flight calls, or kept
+    * for good): out of the cache, still holding up to their caps. Each with
+    * its owner and, when one was recorded, its own cap; otherwise its
+    * owner's. A copy whose sandbox died opens a new one on its next lookup,
+    * so the dead one and the copy's next are both counted: both can exist at
+    * once.
     */
-   abandoned?: readonly { owner: string; bytes?: number }[];
+   unclosedDead?: readonly { owner: string; bytes?: number }[];
 }
 
 /** The sum of the caps, over the instances expected now. */
@@ -121,11 +124,11 @@ export function duckDBMemoryCommitment(
    const ownCapped = input.ownCaps?.length ?? 0;
    const held = input.heldCaps ?? [];
    // Gone from the cache but never closed: each keeps up to its cap.
-   const abandonedCaps = (input.abandoned ?? []).map(
+   const deadCaps = (input.unclosedDead ?? []).map(
       ({ owner, bytes }) =>
          bytes ?? (owner === "destination" ? destinationCap : instanceCap),
    );
-   const abandoned = abandonedCaps.length;
+   const dead = deadCaps.length;
    const instances =
       destinations +
       others +
@@ -133,13 +136,13 @@ export function duckDBMemoryCommitment(
       metadataStore +
       ownCapped +
       held.length +
-      abandoned;
+      dead;
    return {
       instances,
       committedBytes:
          destinations * destinationCap +
          (others + sandboxes + metadataStore) * instanceCap +
-         abandonedCaps.reduce((sum, bytes) => sum + bytes, 0) +
+         deadCaps.reduce((sum, bytes) => sum + bytes, 0) +
          ownCapBytes +
          held.reduce((sum, bytes) => sum + bytes, 0),
    };
@@ -165,9 +168,9 @@ function bytesOf(size: string | undefined): number | undefined {
    }
 }
 
-/** The abandoned instances, each with its owner and its recorded cap, if any. */
-function abandonedInventory(): { owner: string; bytes?: number }[] {
-   return abandonedDuckDBInstances().map((activeDB) => {
+/** The dead instances not yet closed, each with its owner and its recorded cap, if any. */
+function unclosedDeadInventory(): { owner: string; bytes?: number }[] {
+   return unclosedDeadDuckDBInstances().map((activeDB) => {
       const bytes = duckDBInstanceOwnCap(activeDB.instance as object);
       return {
          owner: duckDBInstanceOwner(activeDB),
@@ -197,11 +200,11 @@ export function duckDBMemoryOvercommit(
       instancesByOwner = openDuckDBInstancesByOwner(),
       ownCaps = openOwnCaps(),
       heldCaps = heldDuckDBInstanceCaps(),
-      abandoned = abandonedInventory(),
+      unclosedDead = unclosedDeadInventory(),
    }: Partial<
       Pick<
          DuckDBMemoryCommitmentInput,
-         "instancesByOwner" | "ownCaps" | "heldCaps" | "abandoned"
+         "instancesByOwner" | "ownCaps" | "heldCaps" | "unclosedDead"
       >
    > = {},
 ): DuckDBMemoryOvercommit | undefined {
@@ -211,7 +214,7 @@ export function duckDBMemoryOvercommit(
       instancesByOwner,
       unopenedSandboxes,
       heldCaps,
-      abandoned,
+      unclosedDead,
       instanceLimitBytes: bytesOf(memoryLimit),
       destinationLimitBytes: bytesOf(getDuckDBDestinationMemoryLimit()),
       ceilingBytes: ceiling.bytes,

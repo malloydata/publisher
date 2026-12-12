@@ -604,13 +604,14 @@ export function isInvalidatedDuckDBConnection(connection: Connection): boolean {
 const MAX_ABANDONED_INSTANCES = 4;
 
 /** Dead instances kept for good: DuckDB never frees one that died in a statement on a DuckLake it attached, and closing one in an unknown state could leave its file open twice. */
-/** The instances kept for good after a fatal error ({@link abandonedDuckDBInstanceCount}). */
-export function abandonedDuckDBInstances(): DuckDBActiveInstance[] {
-   const abandoned: DuckDBActiveInstance[] = [];
-   for (const [activeDB, dead] of pinned) {
-      if (dead.abandoned) abandoned.push(activeDB);
-   }
-   return abandoned;
+/**
+ * The dead instances not yet closed: each one a fatal error invalidated,
+ * still draining its in-flight calls or kept for good (abandoned). Out of
+ * db-duckdb's cache from the moment it died, while it still holds its
+ * memory until its native close.
+ */
+export function unclosedDeadDuckDBInstances(): DuckDBActiveInstance[] {
+   return [...pinned.keys()];
 }
 
 export function abandonedDuckDBInstanceCount(): number {

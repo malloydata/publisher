@@ -36,6 +36,8 @@ import {
 } from "./duckdb_lockdown";
 import {
    duckDBInstanceOwnCap,
+   heldDuckDBInstanceCaps,
+   registerHeldDuckDBInstance,
    renderedMemoryLimitUpperBound,
 } from "./duckdb_instance_caps";
 import { applySessionResourceLimits } from "./duckdb_session_setup";
@@ -280,7 +282,7 @@ describe("a cap an operator's setupSQL sets", () => {
                      { owner: "environment", bytes: 3 * GiB },
                   ],
                   heldCaps: [],
-                  abandoned: [],
+                  unclosedDead: [],
                }),
             ).toMatchObject({ committedBytes: 9 * GiB + 512 * MiB });
          } finally {
@@ -353,6 +355,23 @@ describe("a cap read back from DuckDB", () => {
    });
 });
 
+describe("a native instance Publisher holds", () => {
+   it("leaves the sum once nothing holds it", async () => {
+      const before = heldDuckDBInstanceCaps().length;
+      let parser: object | undefined = {};
+      registerHeldDuckDBInstance(parser, "64MB");
+      expect(heldDuckDBInstanceCaps().length).toBe(before + 1);
+      // A parser replaced after a fatal error: dropped, never closed.
+      parser = undefined;
+      void parser;
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      Bun.gc(true);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      Bun.gc(true);
+      expect(heldDuckDBInstanceCaps().length).toBe(before);
+   });
+});
+
 describe("duckDBMemoryCommitment", () => {
    const owners = (entries: [string, number][]) => new Map(entries);
 
@@ -418,7 +437,7 @@ describe("duckDBMemoryOvercommit", () => {
             instancesByOwner: new Map(),
             ownCaps: [],
             heldCaps: [],
-            abandoned: [],
+            unclosedDead: [],
          }),
       ).toBeUndefined();
    });
@@ -430,7 +449,7 @@ describe("duckDBMemoryOvercommit", () => {
             instancesByOwner: new Map(),
             ownCaps: [],
             heldCaps: [],
-            abandoned: [],
+            unclosedDead: [],
          }),
       ).toEqual({
          memoryLimit: "512MiB",
@@ -460,7 +479,7 @@ describe("duckDBMemoryOvercommit", () => {
             ]),
             ownCaps: [],
             heldCaps: [],
-            abandoned: [],
+            unclosedDead: [],
          }),
       ).toEqual({
          memoryLimit: "768MB",
@@ -482,7 +501,7 @@ describe("duckDBMemoryOvercommit", () => {
             instancesByOwner: owners,
             ownCaps: [],
             heldCaps: [],
-            abandoned: [],
+            unclosedDead: [],
          }),
       ).toBeUndefined();
       expect(
@@ -490,7 +509,7 @@ describe("duckDBMemoryOvercommit", () => {
             instancesByOwner: owners,
             ownCaps: [{ owner: "session", bytes: 1.5e9 }],
             heldCaps: [],
-            abandoned: [],
+            unclosedDead: [],
          }),
       ).toMatchObject({
          instances: 15,
@@ -518,7 +537,7 @@ describe("duckDBMemoryOvercommit", () => {
                   { owner: "unscoped", bytes: duckDBInstanceOwnCap(instance)! },
                ],
                heldCaps: [],
-               abandoned: [],
+               unclosedDead: [],
             }),
          ).toMatchObject({ committedBytes: 14 * 512 * MiB + 1.5e9 });
       } finally {
@@ -526,32 +545,32 @@ describe("duckDBMemoryOvercommit", () => {
       }
    });
 
-   it("counts the native instances Publisher holds, and the abandoned ones", () => {
+   it("counts the native instances Publisher holds, and the unclosedDead ones", () => {
       installEnv({ PUBLISHER_MEMORY_MAX_BYTES: String(8 * GiB) });
       // 15 instances and the metadata store at 512MiB fill 8 GiB exactly.
       const full = {
          instancesByOwner: new Map([["package", 15]]),
          ownCaps: [],
          heldCaps: [],
-         abandoned: [],
+         unclosedDead: [],
       };
       expect(duckDBMemoryOvercommit(0, full)).toBeUndefined();
       // The janitor, once a pass opened it, tips it over.
       expect(
          duckDBMemoryOvercommit(0, { ...full, heldCaps: [32e6] }),
       ).toMatchObject({ instances: 17, committedBytes: 8 * GiB + 32e6 });
-      // So does an instance a fatal error left abandoned, at its owner's cap.
+      // So does a dead instance not yet closed (draining, or abandoned), at its owner's cap.
       expect(
          duckDBMemoryOvercommit(0, {
             ...full,
-            abandoned: [{ owner: "package" }],
+            unclosedDead: [{ owner: "package" }],
          }),
       ).toMatchObject({ instances: 17, committedBytes: 8.5 * GiB });
    });
 
-   it("counts an abandoned destination at a destination's cap, or the cap it recorded", () => {
+   it("counts an unclosedDead destination at a destination's cap, or the cap it recorded", () => {
       // A 4 GiB ceiling: twelve instances and the metadata store at the
-      // derived 256MiB are 3.25 GiB; an abandoned destination at half the
+      // derived 256MiB are 3.25 GiB; an unclosedDead destination at half the
       // ceiling takes the sum to 5.25 GiB.
       installEnv({ PUBLISHER_MEMORY_MAX_BYTES: String(4 * GiB) });
       const inventory = {
@@ -562,13 +581,13 @@ describe("duckDBMemoryOvercommit", () => {
       expect(
          duckDBMemoryOvercommit(0, {
             ...inventory,
-            abandoned: [{ owner: "destination" }],
+            unclosedDead: [{ owner: "destination" }],
          }),
       ).toMatchObject({ committedBytes: 13 * 256 * MiB + 2 * GiB });
       expect(
          duckDBMemoryOvercommit(0, {
             ...inventory,
-            abandoned: [{ owner: "environment", bytes: 3 * GiB }],
+            unclosedDead: [{ owner: "environment", bytes: 3 * GiB }],
          }),
       ).toMatchObject({ committedBytes: 13 * 256 * MiB + 3 * GiB });
    });
@@ -583,7 +602,7 @@ describe("duckDBMemoryOvercommit", () => {
             instancesByOwner: new Map(),
             ownCaps: [],
             heldCaps: [],
-            abandoned: [],
+            unclosedDead: [],
          }),
       ).toMatchObject({
          memoryLimit: "1GiB",

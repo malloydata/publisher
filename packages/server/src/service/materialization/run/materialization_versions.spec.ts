@@ -1575,6 +1575,18 @@ describe("memory pressure's unload of an idle version", () => {
       }
    });
 
+   it("keeps every version a write named latest since the last registry read unloadable", async () => {
+      await publish("1.0.0", 1, "version");
+      await publish("2.0.0", 2, "version");
+      const versions = env.getVersionService()!;
+      // Two moves of latest whose after-commit steps could finish in either
+      // order: until the registry is read again, both may be latest.
+      await versions.setLatest(PKG, "1.0.0");
+      await versions.setLatest(PKG, "2.0.0");
+      expect(versions.mayBeLatest(PKG, "1.0.0")).toBe(true);
+      expect(versions.mayBeLatest(PKG, "2.0.0")).toBe(true);
+   });
+
    it("takes a version a build registered since the pick out of service only after that build", async () => {
       await publish("1.0.0", 1, "version");
       await env.getPackage(parsePackageName(PKG), false, {

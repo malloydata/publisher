@@ -89,10 +89,12 @@ export function recordRenderedDuckDBInstanceMemoryLimit(
 /**
  * Native instances Publisher holds outside db-duckdb's cache, so outside the
  * open-instance counts (the SQL parser, the memory janitor), with the
- * `memory_limit` each opened with. Held until the process ends: neither is
- * ever closed, a parser replaced after a fatal error included.
+ * `memory_limit` each opened with. Held weakly: a parser replaced after a
+ * fatal error is never closed (closing under an in-flight parse crashes the
+ * process), and once nothing else holds it the runtime frees it, and its
+ * cap leaves the sum with it.
  */
-const heldInstances = new Map<object, number>();
+const heldInstances = new Set<{ instance: WeakRef<object>; bytes: number }>();
 
 /** Record that Publisher holds the native `instance`, opened with `memoryLimit`. */
 export function registerHeldDuckDBInstance(
@@ -100,15 +102,23 @@ export function registerHeldDuckDBInstance(
    memoryLimit: string,
 ): void {
    try {
-      heldInstances.set(instance, effectiveCap(duckDBByteSize(memoryLimit)));
+      heldInstances.add({
+         instance: new WeakRef(instance),
+         bytes: effectiveCap(duckDBByteSize(memoryLimit)),
+      });
    } catch {
       // Not a size: counted at nothing rather than guessed.
    }
 }
 
-/** The caps of the native instances Publisher holds outside db-duckdb's cache. */
+/** The caps of the native instances Publisher still holds outside db-duckdb's cache. */
 export function heldDuckDBInstanceCaps(): number[] {
-   return [...heldInstances.values()];
+   const caps: number[] = [];
+   for (const held of heldInstances) {
+      if (held.instance.deref() === undefined) heldInstances.delete(held);
+      else caps.push(held.bytes);
+   }
+   return caps;
 }
 
 /** The cap recorded for the native `instance`, if any. */
