@@ -65,7 +65,7 @@ the parent by delta only when it defines the watermark as the parent does.
 
 | Written | 0.24.x | 0.25.0 | What to do |
 | --- | --- | --- | --- |
-| An incremental extension whose computed watermark has its incremental parent's name, but which the extension defines differently: it declares the field again with another expression (`loaded_at is event_time` over the parent's `loaded_at is ingest_time`), or redefines a field, join or join key the watermark reads | Refreshed by delta from the parent's start, a value of the parent's column: the rows the parent restated were not re-read, and a late row below the extension's own start was missed | **Builds differently:** rebuilt in full over the parent's table whenever that table changed, with the package warning `materialize-extension-full-refresh` ("has the name of the parent's watermark but not its definition"). Its address is unchanged | Rows a delta already missed stay missing from its table until its next full rebuild, which runs the next time the parent's table changes. To recover them at once, rebuild it once with `reseed` (`malloy-pub materialize --environment <env> --package <pkg> --source <name> --reseed`; without `--source` it reseeds every incremental source in the package. Or `BuildInstruction.reseed` on that source). To refresh it by delta again, make its watermark read as the parent's does: inherit the watermark, and the fields and joins it reads, as the parent defines them, keeping any other computation under another name |
+| An incremental extension whose computed watermark has its incremental parent's name, but which the extension defines differently: it declares the field again with another expression (`loaded_at is event_time` over the parent's `loaded_at is ingest_time`), or redefines a field, join or join key the watermark reads | Refreshed by delta from the parent's start, a value of the parent's column: the rows the parent restated were not re-read, and a late row below the extension's own start was missed | **Builds differently:** rebuilt in full over the parent's table whenever that table changed, with the package warning `materialize-extension-full-refresh` ("has the name of the parent's watermark but not its definition"). Its address is unchanged | Rows a delta already missed stay missing from its table until its next full rebuild, which runs the next time the parent's table changes. To recover them at once, rebuild it once with `reseed`. On a server that builds its own tables, run `malloy-pub materialize --environment <env> --package <pkg> --source <name> --reseed`: it also rebuilds in full the incremental sources the extension is built over, its parent among them (without `--source`, every incremental source in the package). A host that builds the package's tables sets `BuildInstruction.reseed` on that source alone; the CLI's local run is refused for a package bound to a host manifest. To refresh it by delta again, make its watermark read as the parent's does: inherit the watermark, and the fields and joins it reads, as the parent defines them, keeping any other computation under another name |
 | An extension that inherits the parent's computed watermark unchanged, or declares it again with the same definition, or a watermark that is a plain column of the same name | Delta | Delta, unchanged | Nothing |
 
 ## 2. API clients and hosts
@@ -127,8 +127,10 @@ the parent by delta only when it defines the watermark as the parent does.
   its parent's name but another definition is rebuilt in full over the parent's table whenever that
   table changed, in place of a delta, and warns `materialize-extension-full-refresh` (#2486). Expect
   more compute for such a source, until its watermark is the parent's. Rows its deltas missed before
-  the upgrade stay missing until that first full rebuild; `reseed` it once (`--source <name>`, so
-  the package's other incremental sources keep their deltas) to recover them at once.
+  the upgrade stay missing until that first full rebuild; `reseed` it once to recover them at once
+  (section 1 says how). With the CLI's `--source <name> --reseed`, the incremental sources it is built
+  over, its parent among them, rebuild in full too; a host's `BuildInstruction.reseed` on the one
+  source rebuilds it alone.
 
 ## 4. Check before you upgrade
 
@@ -156,7 +158,8 @@ the parent by delta only when it defines the watermark as the parent does.
 7. **Look for `materialize-extension-full-refresh` warnings that say "has the name of the parent's
    watermark but not its definition"** in a dry-run publish against a 0.25.0 server
    ([section 1](#an-incremental-extension-on-a-computed-watermark-of-its-parents-name-2486)); each names an
-   extension that now rebuilds in full when its parent changes. Reseed each once after the upgrade,
-   by name (`malloy-pub materialize --environment <env> --package <pkg> --source <name> --reseed`):
-   rows its deltas missed are not restored until a full rebuild, and without `--source` every
-   incremental source in the package is rebuilt in full.
+   extension that now rebuilds in full when its parent changes. Reseed each once after the upgrade:
+   rows its deltas missed are not restored until a full rebuild. On a server that builds its own
+   tables, `malloy-pub materialize --environment <env> --package <pkg> --source <name> --reseed`
+   (which also rebuilds in full the incremental sources it is built over); a host sets
+   `BuildInstruction.reseed` on that source alone.
