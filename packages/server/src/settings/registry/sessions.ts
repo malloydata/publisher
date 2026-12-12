@@ -108,7 +108,7 @@ export const sessions = [
          statementTimeoutFor(resolving.get("query.timeoutMs") as number),
       description:
          "statement_timeout of a database session lent to a query, in ms; 0 sets none.",
-      notes: "The `statement_timeout` a session gets while it runs a query. By default 30 s less than {query.timeoutMs}, so the database cancels the statement first and the caller gets its classified error rather than the route's bare timeout: 270 s at the default 300 s. Under 60 s it keeps half of {query.timeoutMs} instead, never less than 1 s or more than {query.timeoutMs}; at {query.timeoutMs} `0` (no timeout) it is `0` too. A request's own `timeoutMs` gets the same rule. A connection's own `statementTimeoutMilliseconds` wins when it is lower. Set it to override; `0` sets none, leaving the connection's.",
+      notes: "The `statement_timeout` a session gets while it runs a query. By default 30 s less than {query.timeoutMs}, so the database cancels the statement first, which answers 504 as a timeout, like the route's own: 270 s at the default 300 s. Under 60 s it keeps half of {query.timeoutMs} instead, never less than 1 s or more than {query.timeoutMs}; at {query.timeoutMs} `0` (no timeout) it is `0` too. A request's own `timeoutMs` gets the same rule. A connection's own `statementTimeoutMilliseconds` wins when it is lower. Set it to override; `0` sets none, leaving the connection's.",
       defaultText: "{query.timeoutMs} less 30 s",
    }),
    setting({

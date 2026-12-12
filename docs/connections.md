@@ -830,7 +830,7 @@ catalog's database), and each admin catalog read running at once (one session ea
   is abandoned after 35 s with its setup); a session's reset or its lane settings after 10 s, the
   session then destroyed and its slot freed. A lent session gets `statement_timeout` by lane:
   `sessions.queryStatementTimeoutMs` for queries (30 s less than the query's timeout, so the
-  database cancels it first and the caller gets its error: 270 s at the default 300 s; under 60 s,
+  database cancels it first, which answers `504` as a timeout: 270 s at the default 300 s; under 60 s,
   half; never under 1 s),
   `sessions.metadataStatementTimeoutMs` (30 s) for catalog reads, `sessions.buildStatementTimeoutMs`
   (60 min) for builds, which a connection's `buildStatementTimeoutMs` replaces, higher or lower (a
