@@ -2407,15 +2407,20 @@ async function withOtherFileBases(
    }
    if (files.size === 0) return materialized;
    await withImportedFiles(files, args);
-   const others = await otherFileBases(args, files).catch(
-      () => new Map<string, never>(),
-   );
+   // One cache for the companions and the reach read off them, so the
+   // reach never comes back empty for want of a shared map.
+   const companions: CrossFileCompanions =
+      args.crossFileCompanions ?? new Map();
+   const others = await otherFileBases(
+      { ...args, crossFileCompanions: companions },
+      files,
+   ).catch(() => new Map<string, never>());
    if (others.size === 0) return materialized;
    return {
       plans: materialized?.plans ?? [],
       files: materialized?.files ?? new Map(),
       others,
-      crossFileReach: await crossFileReach(args.crossFileCompanions, files),
+      crossFileReach: await crossFileReach(companions, files),
    };
 }
 

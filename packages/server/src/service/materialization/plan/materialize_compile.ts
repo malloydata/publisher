@@ -2128,12 +2128,12 @@ export async function otherFileBases(
  * warehouse. Files that did not compile are left out.
  */
 export async function crossFileReach(
-   companions: CrossFileCompanions | undefined,
+   companions: CrossFileCompanions,
    files: Iterable<string>,
 ): Promise<Map<string, string[]>> {
    const out = new Map<string, string[]>();
    for (const file of files) {
-      const companion = await companions?.get(file)?.catch(() => undefined);
+      const companion = await companions.get(file)?.catch(() => undefined);
       if (!companion || !("modelDef" in companion)) continue;
       const def = (companion as CrossFileCompanion).modelDef as {
          contents?: Record<string, unknown>;
