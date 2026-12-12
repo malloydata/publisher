@@ -442,6 +442,7 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
    querySlots.deferRunningWhile(
       () => memoryGovernor?.isBackpressured() ?? false,
    );
+   memoryGovernor?.setStartingProbe(() => querySlots.starting);
    memoryGovernor?.setInFlightProbe(
       inFlightProbe({
          queries: () => querySlots.running,

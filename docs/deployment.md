@@ -104,12 +104,14 @@ The governor counts itself stuck when all of these hold for `memory.stuckReadine
 - back-pressure is active;
 - native memory (RSS less the heap in use, `publisher_memory_native_bytes`) outweighs the heap;
 - no work is in flight at any sample: a query, until its handler ends the response (even after its
-  client went away, for at most the query timeout), a package load, dry run, build-plan
+  client went away), a package load, dry run, build-plan
   re-derivation, container check or manifest bind, an environment being added, an admin table load,
   a materialization run from its create until it settles, or a retrieval index build. A query that
   begins under back-pressure counts once it has run a second: admission refuses queries and loads
   within milliseconds, so traffic a load balancer keeps sending does not hold the pod in the window,
-  while a request that proceeds (a compile, a `sqlSource` read) still counts;
+  while a request that proceeds (a compile, a `sqlSource` read) still counts. Readiness never fails,
+  and the process never exits, on a sample at which such a request has just begun: the decision
+  waits for the next sample;
 - RSS has not fallen by 5% or more below where the window began. A smaller fall does not count:
   readiness stays down and the exit wait runs on.
 

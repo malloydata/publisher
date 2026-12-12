@@ -15,8 +15,7 @@ import {
    withTimeout,
 } from "async-mutex";
 
-import { DEFAULT_QUERY_TIMEOUT_MS } from "./constants";
-import { getMaxConcurrentQueries, getQueryTimeoutMs } from "./config";
+import { getMaxConcurrentQueries } from "./config";
 import { ServiceUnavailableError } from "./errors";
 import { logger } from "./logger";
 
@@ -124,20 +123,13 @@ const QUERY_SLOT_MIDDLEWARE = Symbol("querySlotMiddleware");
  */
 export const RUNNING_UNDER_PRESSURE_AFTER_MS = 1_000;
 
-/** What QuerySlots reads the clock and sets timers with; injectable for tests. */
+/** What QuerySlots reads the clock with; injectable for tests. */
 export interface QuerySlotsClock {
    /** Monotonic ms. */
    now: () => number;
-   /** Run `fn` after `ms`, without keeping the process alive. */
-   setTimer: (fn: () => void, ms: number) => void;
 }
 
-const realClock: QuerySlotsClock = {
-   now: () => performance.now(),
-   setTimer: (fn, ms) => {
-      setTimeout(fn, ms).unref?.();
-   },
-};
+const realClock: QuerySlotsClock = { now: () => performance.now() };
 
 export class QuerySlots {
    #active = 0;
@@ -169,17 +161,27 @@ export class QuerySlots {
     * {@link deferRunningWhile}).
     */
    get running(): number {
+      return this.#runs.size - this.starting;
+   }
+
+   /**
+    * Queries that began under back-pressure less than
+    * {@link RUNNING_UNDER_PRESSURE_AFTER_MS} ago, which {@link running} leaves
+    * out: most are being refused, but one may be work that proceeds. The
+    * memory governor makes no stuck decision on a sample while any is.
+    */
+   get starting(): number {
       const now = this.clock.now();
-      let running = 0;
+      let starting = 0;
       for (const run of this.#runs) {
          if (
-            !run.underPressure ||
-            now - run.startedAt >= RUNNING_UNDER_PRESSURE_AFTER_MS
+            run.underPressure &&
+            now - run.startedAt < RUNNING_UNDER_PRESSURE_AFTER_MS
          ) {
-            running++;
+            starting++;
          }
       }
-      return running;
+      return starting;
    }
 
    /**
@@ -299,19 +301,11 @@ export class QuerySlots {
          // the running count: a handler with no abort signal (compile,
          // sqlSource) is still working, and the memory governor must not read
          // the process as idle until it ends the response. A handler that
-         // never ends a response its client abandoned is counted for at most
-         // the query timeout, the longest a query runs.
+         // never ended one would hold the count up, which keeps the governor
+         // from acting rather than acting early.
          res.on("finish", handle.release);
          res.on("finish", run.release);
          res.on("close", handle.release);
-         res.on("close", () => {
-            if (res.writableFinished) return;
-            const timeoutMs = getQueryTimeoutMs();
-            this.clock.setTimer(
-               run.release,
-               timeoutMs > 0 ? timeoutMs : DEFAULT_QUERY_TIMEOUT_MS,
-            );
-         });
          // Bun 1.3.13 emits neither event on a response whose client went away
          // mid-request: not at the disconnect, and not when the handler later
          // writes its answer to the dead socket, which still reads as open.

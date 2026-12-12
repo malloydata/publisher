@@ -6,6 +6,7 @@ import * as v8 from "v8";
 import { lazyCounter, lazyInstrument, publisherMeter } from "../telemetry";
 
 import type { MemoryGovernorConfig } from "../config";
+import { errorCodeOf } from "../error_code";
 import { logger } from "../logger";
 
 /** Snapshot returned by {@link PackageMemoryGovernor.getStatus}. */
@@ -71,6 +72,13 @@ export interface MemoryGovernorProbes {
     * counts are built after the governor.
     */
    inFlight?: () => number;
+   /**
+    * Work that has just begun and may or may not proceed (a query that began
+    * under back-pressure within the last second; see QuerySlots.starting).
+    * Not in flight for the window, but no stuck decision is made on a sample
+    * while any is: the decision waits for the next sample.
+    */
+   starting?: () => number;
    /** Open DuckDB instances by owner, for the stuck warnings. */
    duckdbInstances?: () => Map<string, number>;
    /**
@@ -137,6 +145,7 @@ export class PackageMemoryGovernor {
    private readonly heapUsedSampler: RssSampler;
    private readonly now: () => number;
    private inFlight: () => number;
+   private starting: () => number;
    private readonly duckdbInstances: () => Map<string, number>;
    private exit: (code: number) => void;
    private readonly highWaterBytes: number;
@@ -252,6 +261,7 @@ export class PackageMemoryGovernor {
          probes.heapUsedSampler ?? DEFAULT_HEAP_USED_SAMPLER;
       this.now = probes.now ?? (() => performance.now());
       this.inFlight = probes.inFlight ?? (() => 0);
+      this.starting = probes.starting ?? (() => 0);
       this.duckdbInstances = probes.duckdbInstances ?? (() => new Map());
       this.exit = probes.exit ?? ((code) => process.exit(code));
       this.highWaterBytes = Math.floor(
@@ -295,6 +305,11 @@ export class PackageMemoryGovernor {
       this.exit = exit;
    }
 
+   /** See {@link MemoryGovernorProbes.starting}. */
+   public setStartingProbe(starting: () => number): void {
+      this.starting = starting;
+   }
+
    /** Count the work in flight the stuck rule waits on (see {@link MemoryGovernorProbes.inFlight}). */
    public setInFlightProbe(inFlight: () => number): void {
       this.inFlight = inFlight;
@@ -324,7 +339,7 @@ export class PackageMemoryGovernor {
          // Never crash on a failed sample; leave the flag as it is and retry
          // on the next interval.
          logger.error("PackageMemoryGovernor: RSS sample failed", {
-            error: err,
+            code: errorCodeOf(err),
          });
          return;
       }
@@ -368,7 +383,7 @@ export class PackageMemoryGovernor {
          // Without the heap there is no telling native from heap pressure:
          // leave everything as it is and decide on the next sample.
          logger.error("PackageMemoryGovernor: heap sample failed", {
-            error: err,
+            code: errorCodeOf(err),
          });
          return;
       }
@@ -410,6 +425,7 @@ export class PackageMemoryGovernor {
 
       if (this.stuckSince === null) {
          if (now - stuckWindow.since < readinessAfterMs) return;
+         if (this.workStarting()) return;
          this.stuckSince = now;
          logger.warn(
             `PackageMemoryGovernor: stuck on native memory; /health/readiness now fails so traffic routes elsewhere. Back-pressured for ${now - stuckWindow.since}ms with nothing in flight and RSS not falling (rss=${rss}B, heapUsed=${heapUsed}B, native=${nativeBytes}B).` +
@@ -423,12 +439,22 @@ export class PackageMemoryGovernor {
       const exitAfterMs = this.config.stuckExitAfterMs;
       if (exitAfterMs === 0 || this.exited) return;
       if (now - this.stuckSince < exitAfterMs) return;
+      if (this.workStarting()) return;
       this.exited = true;
       logger.error(
          `PackageMemoryGovernor: still stuck on native memory ${now - this.stuckSince}ms after readiness failed; exiting with code ${MEMORY_STUCK_EXIT_CODE} so the orchestrator restarts the process (rss=${rss}B, heapUsed=${heapUsed}B, native=${nativeBytes}B).`,
          this.stuckLogFields(rss, heapUsed, nativeBytes, stuckWindow.since),
       );
       this.exit(MEMORY_STUCK_EXIT_CODE);
+   }
+
+   /** Whether work has just begun that may proceed: decide on a later sample. */
+   private workStarting(): boolean {
+      try {
+         return this.starting() > 0;
+      } catch {
+         return true; // Unknown counts as busy: never decide on a guess.
+      }
    }
 
    /** Break the stuck window; restores readiness when it was failing. */

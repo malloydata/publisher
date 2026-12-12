@@ -543,11 +543,9 @@ describe("PackageMemoryGovernor stuck rule", () => {
 
    /** QuerySlots on the rig's clock, deferring runs that begin under back-pressure. */
    function slotsFor(rig: ReturnType<typeof stuckRig>): QuerySlots {
-      const slots = new QuerySlots({
-         now: () => rig.state.now,
-         setTimer: () => undefined,
-      });
+      const slots = new QuerySlots({ now: () => rig.state.now });
       slots.deferRunningWhile(() => rig.gov.isBackpressured());
+      rig.gov.setStartingProbe(() => slots.starting);
       rig.gov.setInFlightProbe(
          inFlightProbe({ ...NO_WORK, queries: () => slots.running }),
       );
@@ -559,16 +557,39 @@ describe("PackageMemoryGovernor stuck rule", () => {
       const slots = slotsFor(rig);
       rig.at(0);
       expect(rig.gov.isBackpressured()).toBe(true);
-      // A request open at every sample, each one arriving under back-pressure
-      // and refused within the second.
-      for (let i = 0; i < 4; i++) {
+      // A request open at every sample in the window, each arriving under
+      // back-pressure and refused within the second.
+      for (let i = 0; i < 3; i++) {
          rig.state.now += 150_000;
          const refused = slots.tryAcquire("refused");
          rig.state.now += 2;
          rig.gov.tick();
          refused.release();
       }
+      expect(rig.gov.isStuck()).toBe(false);
+      rig.at(150_000);
       expect(rig.gov.isStuck()).toBe(true);
+   });
+
+   it("makes no stuck decision on a sample at which a request has just begun, and decides at the next", () => {
+      const rig = stuckRig();
+      const slots = slotsFor(rig);
+      rig.at(0);
+      rig.state.now += 10 * MINUTE;
+      const starting = slots.tryAcquire("sqlSource");
+      rig.gov.tick();
+      expect(rig.gov.isStuck()).toBe(false);
+      starting.release();
+      rig.at(5_000);
+      expect(rig.gov.isStuck()).toBe(true);
+      // The same at the exit deadline.
+      rig.state.now += 20 * MINUTE;
+      const late = slots.tryAcquire("compile");
+      rig.gov.tick();
+      expect(rig.state.exits).toEqual([]);
+      late.release();
+      rig.at(5_000);
+      expect(rig.state.exits).toEqual([MEMORY_STUCK_EXIT_CODE]);
    });
 
    it("counts a request that began under back-pressure once it has run a second", () => {
