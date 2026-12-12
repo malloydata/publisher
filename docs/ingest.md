@@ -298,7 +298,7 @@ no dlt child until it provides them. Appendix F lists what the child asks of wha
 | Route | Does |
 |---|---|
 | `…/environments/{e}/syncs/{s}` | create, read, update, delete, keyed by (environment, name); `secrets` write-only; v1's `revision` (every write); `definitionRevision`, bumped only by a change to its definition (§7); and a `configEtag`, the host's push-confirmation tag as a connection's ([connections](connections.md#telling-whether-a-publisher-still-holds-the-config-you-sent-configetag)); a write that changes `source`, by route or push, answers 400 naming `source`, since another source is a new sync; deleting a sync, or removing it by a push, while a package ingests it answers 409 `SYNC_IN_USE`. Deleting a connection leaves syncs alone. |
-| `POST …/packages/{p}/materializations` | the existing run route: `sourceNames`, `reseed`, which applies to the selected sources (every ingest in the run without a selection), and `sources: {<key>: {maxDroppedRows?, interval?}}`, keyed by source name in v0 and by `sourceEntityId` in v1 (`RunOptions.sources`), mirrored per entry on the instruction; a field that doesn't fit the source's kind, an unknown source, or an interval that leaves a gap (`INTERVAL_LEAVES_GAP`) answers 400; `sources` sets options and never selects |
+| `POST …/packages/{p}/materializations` | the existing run route: `sourceNames`, `reseed`, which applies to the selected sources (every ingest in the run without a selection), and `sources: {<key>: {maxDroppedRows?, interval?}}`, keyed by source name in v0 and by `sourceEntityId` in v1 (`RunOptions.sources`), mirrored per entry on the instruction; a field that doesn't fit the source's kind, or an unknown source answers 400; `sources` sets options and never selects |
 | `GET …/packages/{p}/status` | `extracts[]` rows with `kind: "ingest"`; the live warnings `ingest-pulled-twice` (D17) and `ingest-source-account-unreported` (Appendix F) |
 | `GET …/versions/{v}/inputs` | each handle's provider, verdict and `dataAsOf` ([inputs §7](inputs.md#7-the-read)) |
 
@@ -507,8 +507,8 @@ with `kind: "ingest"`, the same `ingest` as v0's `origin` and v1's `kind`. Befor
    future-stamped row can't stall a stream.
 2. The interval runs from the boundary less the lag (the incremental's `lag`, else an hour: `dlt_sync.py:67`), or from
    the floor (`dlt_sync.py:68`), to `asOf`, half-open.
-3. An explicit interval must start at or before the boundary, or the run request answers 400 `INTERVAL_LEAVES_GAP`;
-   an end past `asOf` is clipped to it. It is cut by its own span, so a large backfill goes in chunks.
+3. An explicit interval must start at or before the boundary (the base tag's, read at build), or the build fails
+   before the child starts, `ingest-interval-leaves-gap`; an end past `asOf` is clipped. It is cut by its own span.
 4. Bounds are RFC 3339 UTC in whole seconds, or integer unix seconds, by the cursor's type.
 
 A repair interval fetches a late row below the lag, and splits a range too large to finish.
