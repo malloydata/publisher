@@ -234,6 +234,8 @@ external route uses `metadata.invocation_started_at` from `run_results.json`
 with neither (dbt-core 1.9's artifact has no `invocation_started_at`, and its `elapsed_time` starts
 after dbt initializes, so `generated_at` less `elapsed_time` is later than the start), the route
 refuses the call rather than take a later time. S6 is updated to match.
+In the dbt child's generations mode, a relation carried forward by `dbt clone` keeps the
+`dataAsOf` of the relation it was cloned from ([dbt §4](dbt.md#4-plan-run-and-manifest)).
 
 **Decision 11 (open, for the maintainers): adopt the refresh keys.** Whether §4's `refresh.*` keys,
 `freshness.max` on stored tables, and rules 1 to 3, 6 to 8, 10 and 11 are adopted, in whole or in

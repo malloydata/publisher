@@ -259,10 +259,14 @@ How a generation's schema is named, and when an unbound generation is reclaimed,
   build's `run_results.json`. Its relation comes from the run's own parse, which is made under the
   generated target before anything is written, so every node's `relation_name` in the new
   generation is known from it; the clone step's results confirm each clone succeeded before the
-  generation binds.
+  generation binds. A clone keeps the age of what it copies: its manifest entry carries the
+  `dataAsOf` of the relation it was cloned from, never the new run's start, so a relation no run
+  rebuilt never looks fresher than it is ([freshness](freshness.md#5-open-decisions), Decision 10).
+  A cloned node is not named in `changed[]`.
 - **The manifest entry** carries `dbt { relation, runId, manifestHash }` (names pending: Kyle), and
   `generation` in generations mode.
-- **A failed model fails its built descendants.** Whenever a model fails, in the build or in the
+- **A failed model or snapshot fails its built descendants.** Whenever a model or a planned
+  snapshot fails, in the build, in the snapshot step or in the
   follow-up test step, including through a test over several models that dbt reports while still
   building a descendant of one of them, every descendant of it that the run built is failed too:
   out of `changed[]`, into `failed[]`. A stored table never rebuilds from a relation built over a
