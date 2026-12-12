@@ -60,12 +60,8 @@ def tables_of(c: values.Candidate | None) -> list[dict[str, Any]]:
         return []
     if c.tables:
         return c.tables
-    # A candidate stored before Candidate had `tables` kept them as JSON in its diff.
-    try:
-        return json.loads(c.diff)["tables"]
-    except (ValueError, KeyError, TypeError):
-        raise ValueError(f"Refused: candidate {c.id} holds no stored tables (its diff is not a simulate option). "
-                         f"Fix: record it with `box.py candidate --options <options.json> --option <name>`.") from None
+    raise ValueError(f"Refused: candidate {c.id} holds no stored tables. "
+                     f"Fix: record it with `box.py candidate --options <options.json> --option <name>`.")
 
 
 def budget(option: dict[str, Any], tables: list[dict[str, Any]], obj: dict[str, Any]) -> tuple[bool | None, bool | None]:

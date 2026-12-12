@@ -34,8 +34,7 @@ first).
 the rule score_retrieval's attribution reads too:
 
   no_coverage  coverage was measured as a gap: the model has nothing to
-               return (since 2026-12-11; a row stored before says
-               never_asked or undecided).
+               return.
   never_asked  no target of that entity's kind was sent, so nothing of that
                kind could come back. Certain.
   undecided    a target of the right kind was sent and the entity did not come

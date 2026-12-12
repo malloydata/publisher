@@ -144,8 +144,7 @@ def pool(rows: list[dict[str, Any]]) -> dict[str, Any]:
         "labelled": len(lab),
         "required_answers": req,
         "recall_exact": share(sum(t["n_found"] for t in lab), req),
-        # A row stored before `n_found_credited` existed counts exact only.
-        "recall": share(sum(t.get("n_found_credited", t["n_found"]) for t in lab), req),
+        "recall": share(sum(t["n_found_credited"] for t in lab), req),
         "recall_anywhere": share(sum(t["n_found_anywhere"] for t in lab), req),
         "returned": back,
         "precision": share(sum(t["n_ok"] for t in lab), back),

@@ -274,12 +274,7 @@ STEPS = f"""with g0 as (
         bool_or(event = 'voided') as voided,
         max(case when event = 'voided' then nullif(why, '') end) as void_why
       from ({{step}}) group by workflow_run_id, seq),
-    -- A step stored before `command` existed counts as a command when the
-    -- step before it has the same task: only the first step of a task is
-    -- the workflow step R begin opened.
-    g as (select *, coalesce(command_stored,
-                   lag(task) over (partition by workflow_run_id order by seq) is not distinct from task) as command
-          from g0),
+    g as (select *, coalesce(command_stored, false) as command from g0),
     s0 as (select workflow_run_id, seq, step_key, target, task, kind, command, started_at, ended_at, label,
       voided, void_why,
       date_diff('second', started_at, ended_at) as seconds,
@@ -293,8 +288,7 @@ STEPS = f"""with g0 as (
     from g)
     -- `retried`: a command that stopped, and a later command of the same run
     -- did the same thing and ended done, and was not voided: the same label,
-    -- or, for a step stored before labels, the same measurement. It is not a
-    -- stop.
+    -- or, for a step with no label, the same measurement. It is not a stop.
     -- `voided`: a person said the step must not count (`void_why` says why).
     select s0.* exclude (status0),
       case when s0.voided then 'voided'
@@ -1297,8 +1291,7 @@ LOG_SAMPLES = """select ls.*, coalesce(c.questions, 0) as stored_questions_asked
 # here: failures out of attempts on the base and on the candidate, and the
 # question's role, and what it did in the score (`moved`: gained, lost or
 # same) and the earlier kept edit it undoes (`flip`). `decision_statistic`
-# (the rise in the pass rate over every dev question; on a row stored before
-# the score decided, the targets'), `decision_result`, and the round's
+# (the rise in the pass rate over every working question), `decision_result`, and the round's
 # gained, lost and net counts, the triggers that asked the conductor for
 # judgement and the conductor's explanation, are that round's.
 # The failed answer and its judge's reason come from the candidate's runs.
@@ -1426,8 +1419,8 @@ NAMES = """select n.*, n.what || '|' || n.target || '|' || n.id as name_key from
 
 # One workflow run as a timeline, oldest first: each step, each check as it
 # was compared and each move of a candidate, in plain words, and the page a
-# row opens. A step's label is the one record.py stored; a step stored before
-# labels existed takes its measurement's label, or says it has none.
+# row opens. A step's label is the one record.py stored; a step with no label
+# takes its measurement's label, or says it has none.
 TIMELINE = """select t.*, w.target, t.workflow_run_id || '|' || t.what || '|' || t.row_id as timeline_key from (
     select s.workflow_run_id, s.started_at as "at", s.ended_at,
       case when s.command then 'step' else 'stage' end as what, s.seq::varchar as row_id, s.seq as seq,

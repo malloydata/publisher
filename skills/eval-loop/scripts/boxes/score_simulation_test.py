@@ -1,6 +1,4 @@
 """The simulation through the boxes gives simulate.py's own forecast, and its keep rule."""
-import dataclasses
-import json
 import pathlib
 import tempfile
 import unittest
@@ -96,21 +94,6 @@ class KeepRule(unittest.TestCase):
             self.assertEqual(st.scorecard(sc.id), sc)
             self.assertEqual(st.candidate(cand.id), cand)
             self.assertEqual(st.rows("candidate")[0]["kind"], "latency")
-
-    def test_a_candidate_and_scorecard_stored_before_their_fields_read_back_with_their_ids(self):
-        """Before Candidate had `tables` its diff held them as JSON, and the Scorecard named it in key_id."""
-        old = values.Candidate(base_subject_id="sb-base", diff=json.dumps({"tables": [TABLE]}), aims=["by_category"],
-                               title="candidate")
-        w, m = base_measurement()
-        sc = score_simulation.score(m, w, OBJ, old)
-        sc = dataclasses.replace(sc, key_id=old.id, candidate_id="")
-        with tempfile.TemporaryDirectory() as t:
-            st = Store(pathlib.Path(t), "p")
-            st.write_candidate(old)
-            st.write_scorecard(sc)
-            back = st.candidate(old.id)
-            self.assertEqual((back.id, back.tables, score_simulation.tables_of(back)), (old.id, [], [TABLE]))
-            self.assertEqual(st.scorecard(sc.id).id, sc.id)
 
 
 if __name__ == "__main__":

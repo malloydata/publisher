@@ -187,10 +187,6 @@ def causes(verdict: dict[str, Any], item: dict[str, Any]) -> list[tuple[str, str
         if t.get("absent") and t.get("not_found_ok") is False:
             out.append(("a not-found target returned something", "",
                         {"searches": [search_of(target, event)], "siblings": []}))
-    if verdict["status"] == "shaky" and not out and not verdict.get("targets"):
-        # A Scorecard stored before Score kept each target's outcome.
-        out.append(("first hit not needed", "unknown: this Scorecard keeps no per-target outcome",
-                    {"searches": [search_of(t, event) for t in sent], "siblings": []}))
     return out
 
 

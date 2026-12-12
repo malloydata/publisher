@@ -1057,7 +1057,7 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         ("items", "integer", V), ("ready", "integer", V), ("shaky", "integer", V), ("miss", "integer", V),
         ("undecided", "integer", V), ("recall_exact", "double", V), ("at", "timestamp", V),
         # The Candidate it scores, when it has no Measurement of its own (the
-        # simulation). A row stored before this column kept it in key_id.
+        # simulation).
         ("candidate_id", "varchar", V),
         # The Scorer that made its verdicts (the `scorer` table).
         ("scorer_id", "varchar", V),
@@ -1073,8 +1073,7 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         ("gained", "integer", V), ("lost", "integer", V), ("same", "integer", V), ("undecided", "integer", V),
         ("base_totals_json", "varchar", V), ("candidate_totals_json", "varchar", V), ("at", "timestamp", V),
         # A pooled comparison (compare.pool): every scorecard of each side, as
-        # a JSON list. Empty on a pair. A pooled row stored before these
-        # columns joined them with commas in base_ and candidate_scorecard_id.
+        # a JSON list. Empty on a pair.
         ("base_scorecard_ids_json", "varchar", V), ("candidate_scorecard_ids_json", "varchar", V),
         # Items set aside: their question or key changed between the sides.
         ("set_aside", "integer", V)]),
@@ -7222,10 +7221,8 @@ def judge_mixed_qids(a, st: State) -> list[str]:
 
 
 def mixed_qids(report: dict) -> list[str]:
-    """The questions a judge check gave mixed outcomes (`mixed`; a report
-    written before 2026-12-11 says `stable: false`)."""
-    return sorted({x["qid"] for x in report.get("rows") or []
-                   if x.get("qid") and x.get("mixed", not x.get("stable", True))})
+    """The questions a judge check gave mixed outcomes (`mixed`)."""
+    return sorted({x["qid"] for x in report.get("rows") or [] if x.get("qid") and x.get("mixed")})
 
 
 def judge_check_refusal(a, st: State) -> tuple[str, str, str] | None:

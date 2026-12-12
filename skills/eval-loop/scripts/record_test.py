@@ -336,7 +336,7 @@ class Base(unittest.TestCase):
         if mixed:
             (self.work / "runs" / f"jc{n}").mkdir(parents=True, exist_ok=True)
             (self.work / "runs" / f"jc{n}" / "judge_check.json").write_text(json.dumps(
-                {"rows": [{"qid": q, "stable": False} for q in mixed]}))
+                {"rows": [{"qid": q, "mixed": True} for q in mixed]}))
         record.write(self.out, "judge_check", f"jc{n}", [{
             "workflow_run_id": "w", "target": TARGET, "run_id": f"jc{n}", "set_sha": self.set_sha(),
             "at": record.now(), "judge_model": "sonnet", "repeat": 3, "sampled": sampled, "sure": sampled,

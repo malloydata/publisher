@@ -311,12 +311,8 @@ export const effectWithTokens = (c) => [effectText(c), tokenChangeText(c)].filte
 export const METRIC_WORDS = { p95_ms: 'slowest 5% of queries ', p50_ms: 'typical query ', total_ms: 'every query’s time added up ' }
 /** A stored boolean, which a query may return as text. */
 export const isTrue = (v) => v === true || v === 'true'
-/**
- * Whether a search hit came back for none of the search's targets: its stored `matched`, else, on a row stored before
- * that column, the old convention that target 0 means no target.
- */
-export const hitUnmatched = (h) => (h?.matched === null || h?.matched === undefined || h?.matched === ''
-  ? Number(h?.target_index) === 0 : !isTrue(h.matched))
+/** Whether a search hit came back for none of the search's targets: its stored `matched`. */
+export const hitUnmatched = (h) => !isTrue(h?.matched)
 
 // The gates R candidate went past (record.py's CANDIDATE_GATES), in words, as rules.json says them (record.py GATE_WORDS).
 export const GATE_WORDS = new Proxy({}, { get: (_, k) => RULES?.gates?.[k] })

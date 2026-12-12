@@ -474,12 +474,11 @@ test('a latency candidate is read with the noise allowance its replay recorded, 
   assert.equal(movedBy(100, 125, { latency_band: null, min_delta_ms: '' }), 'slower') // an old row: the defaults
   assert.match(latencyRules(null, [], { latency_band: 0.3, min_delta_ms: 50 })[2], /slower by more than 30% and 50 ms/)
 })
-test('a search hit matched no target by its stored flag, else by target 0', async () => {
+test('a search hit matched no target by its stored flag', async () => {
   const { hitUnmatched } = await import('./words.js')
   assert.equal(hitUnmatched({ target_index: 2, matched: 'false' }), true)
   assert.equal(hitUnmatched({ target_index: 0, matched: true }), false)
-  assert.equal(hitUnmatched({ target_index: 0, matched: null }), true)
-  assert.equal(hitUnmatched({ target_index: 1 }), false)
+  assert.equal(hitUnmatched({ target_index: 1, matched: 'true' }), false)
 })
 test('a voided measurement says why it does not count, and who set it aside', async () => {
   const { voidedWords } = await import('./words.js')

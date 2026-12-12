@@ -47,19 +47,16 @@ _CASE = {"qid", "sample", "phase"}
 def is_contaminated(event: dict) -> bool:
     """Whether an `attempt` or `score` event is contaminated.
 
-    The contract is `bool or "unknown"`, but runs written before 2026-09-03
-    carry the STRINGS "true"/"false". Both are read here so one definition
-    serves every consumer, because the naive read of a bool field is its
-    truthiness and `bool("false")` is True -- which reports every clean attempt
-    as contaminated, and since contamination nulls the verdict, voids the run.
-
-    "unknown" (no host log, so contamination could not be determined) is not
-    clean: it is treated as contaminated, the same as a positive.
+    The contract is `bool or "unknown"` (eval-loop's convert_record.py turns
+    an old run's "true"/"false" strings into bools). "unknown" (no host log,
+    so contamination could not be determined) is not clean: it is treated as
+    contaminated, the same as a positive.
     """
     v = event.get("contaminated")
-    if isinstance(v, str):
-        return v != "false"
-    return bool(v)
+    if v not in (True, False, None, "unknown"):
+        raise ValueError(f"Invalid contaminated on {event.get('kind')} {event.get('qid')!r}: expected a bool or "
+                         f"\"unknown\", got {v!r}. Fix: convert the run with eval-loop's convert_record.py.")
+    return v in (True, "unknown")
 
 
 EVENTS: dict[str, dict[str, set[str]]] = {
@@ -387,19 +384,7 @@ def now() -> str:
     return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
 
 
-# `acceptance_check` was called `gate` until 2026-09-03. Run directories written
-# before the rename still validate: the old kind is read as the new one, and
-# nothing rewrites them. Only the name changed -- "gate" meant a CI gate, a
-# feature gate and this, and the word carried none of what the step does.
-LEGACY_KINDS = {"gate": "acceptance_check"}
-
-
-def canonical_kind(kind: str) -> str:
-    return LEGACY_KINDS.get(kind, kind)
-
-
 def _check(kind: str, fields: dict[str, Any]) -> list[str]:
-    kind = canonical_kind(kind)
     spec = EVENTS.get(kind)
     if spec is None:
         return [f"unknown event kind {kind!r}"]
@@ -412,19 +397,12 @@ def _check(kind: str, fields: dict[str, Any]) -> list[str]:
         problems.append(f"issue_status: bad status {fields.get('status')!r}")
     if kind == "score" and fields.get("verdict") not in VERDICTS:
         problems.append(f"score: bad verdict {fields.get('verdict')!r}")
-    # `contaminated` is `bool or "unknown"`. run_baseline wrote the STRINGS
-    # "true"/"false" until 2026-09-03, and only diagnose.py's `== "true"`
-    # happened to compensate. Any consumer reading the documented type the
-    # obvious way gets `bool("false") is True`, marks every clean attempt
-    # contaminated, and since contamination nulls the verdict, voids the run.
-    # Rejected on write, where the drift starts; grandfathered to a warning on
-    # read, because the ledger is append-only (see validate_run).
+    # `contaminated` is `bool or "unknown"`: a string "false" read as a bool
+    # is True, which voids a clean answer.
     if "contaminated" in fields:
         v = fields["contaminated"]
         if not isinstance(v, bool) and v != "unknown":
-            legacy = "legacy shape, " if isinstance(v, str) else ""
-            problems.append(f'{kind}: {legacy}contaminated={v!r}; '
-                            f'expected bool or "unknown"')
+            problems.append(f'{kind}: contaminated={v!r}; expected bool or "unknown"')
     return problems
 
 
@@ -852,12 +830,9 @@ def validate_run(run_dir: pathlib.Path) -> tuple[list[str], list[str]]:
             continue
         kind = e.get("kind")
         for p in _check(kind, {k: v for k, v in e.items() if k != "kind"}):
-            # Unknown fields and legacy shapes on EXISTING files are warnings:
-            # old runs carry fields that predate the spec, and grandfathering
-            # them beats rewriting an append-only ledger. Missing required
-            # stays an error.
-            (warnings if ("unknown field" in p or "legacy shape" in p)
-             else errors).append(
+            # An unknown field on an existing file is a warning; a missing
+            # required field or a wrong value is an error.
+            (warnings if "unknown field" in p else errors).append(
                 f"events.jsonl:{n}: {p}")
         # The under-report floor from skill:eval-answer's contamination
         # checklist: the answerer cannot have made more MCP calls than the host

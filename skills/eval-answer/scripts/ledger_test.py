@@ -65,10 +65,10 @@ class Contaminated(unittest.TestCase):
         with self.assertRaises(ValueError):
             ledger.event("score", **score, contaminated="false")
 
-    def test_is_contaminated_reads_both_shapes(self):
-        # The bug in one assertion: "false" must NOT read as contaminated.
-        self.assertFalse(ledger.is_contaminated({"contaminated": "false"}))
-        self.assertTrue(ledger.is_contaminated({"contaminated": "true"}))
+    def test_is_contaminated_reads_a_bool_and_refuses_a_string(self):
+        # An old run's string is converted, never read: "false" read as a bool is True.
+        with self.assertRaisesRegex(ValueError, "got 'false'. Fix: convert the run"):
+            ledger.is_contaminated({"contaminated": "false"})
         self.assertFalse(ledger.is_contaminated({"contaminated": False}))
         self.assertTrue(ledger.is_contaminated({"contaminated": True}))
 
@@ -88,14 +88,13 @@ class StoredRuns(unittest.TestCase):
             "".join(json.dumps(e) + "\n" for e in events))
         return d
 
-    def test_a_legacy_string_on_disk_warns_rather_than_erroring(self):
-        # The ledger is append-only: runs written before the fix must still
-        # validate, or every historical run becomes unreadable.
+    def test_a_string_on_disk_is_an_error(self):
+        # An old run's "false" is converted to a bool (convert_record.py); one
+        # left as a string is refused, never read as contaminated.
         d = self._run_dir([{"kind": "attempt", **ATTEMPT,
                             "contaminated": "false"}])
-        errors, warnings = ledger.validate_run(d)
-        self.assertEqual(errors, [])
-        self.assertTrue(any("legacy shape" in w for w in warnings), warnings)
+        errors, _ = ledger.validate_run(d)
+        self.assertIn("events.jsonl:1: attempt: contaminated='false'; expected bool or \"unknown\"", errors)
 
     def test_a_bool_on_disk_is_clean(self):
         d = self._run_dir([{"kind": "attempt", **ATTEMPT,
