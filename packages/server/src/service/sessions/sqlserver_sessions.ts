@@ -71,7 +71,7 @@ import {
    lowerTimeout,
    METADATA_LOCK_TIMEOUT_MS,
 } from "./postgres_sessions";
-import type { Lane } from "./scope";
+import { currentSessionScope, type Lane } from "./scope";
 import { MAX_STATEMENT_TIMEOUT_MS } from "./timeouts";
 
 /** The tedious connection a session is: the members this module uses. */
@@ -276,16 +276,28 @@ function expireStatement(session: SqlServerSession, ms: number): void {
       | (TdsRequest & { canceled?: boolean; error?: Error })
       | undefined;
    if (!request || request.canceled) return;
-   request.error = new RequestError(
+   const timedOut = new RequestError(
       `Timeout: Request failed to complete in ${ms}ms`,
       "ETIMEOUT",
    );
+   request.error = timedOut;
+   deadlineErrors.set(request, timedOut);
    try {
       session.connection.cancel();
    } catch {
       // The connection already ended: it is destroyed at its return.
    }
 }
+
+/**
+ * Each request this driver ended at its deadline, and the error it ended
+ * with. tedious answers an acknowledged attention with `request.error`, but
+ * one whose acknowledgement never came with its own `Failed to cancel
+ * request`, which is no statement timeout: the request's callback is given
+ * this error instead, so the caller sees the timeout either way (a query
+ * answers 504).
+ */
+const deadlineErrors = new WeakMap<object, Error>();
 
 function clearDeadline(session: SqlServerSession): void {
    clearTimeout(session.deadline);
@@ -304,6 +316,38 @@ function checkDeadline(session: SqlServerSession): void {
    const at = session.deadlineAt;
    if (at !== undefined && Date.now() >= at) {
       expireStatement(session, session.deadlineMs ?? 0);
+   }
+}
+
+/**
+ * Give `session` its lane's settings and its statement's deadline: what the
+ * broker's lend does for a reused session, and a connection test's pool does
+ * itself for its own, which the broker lends without settings.
+ */
+export async function lendToLane(
+   session: SqlServerSession,
+   lane: Lane,
+   path: string,
+   statementTimeoutMs?: number,
+): Promise<void> {
+   const timeout = laneRequestTimeoutMs(
+      lane,
+      session.ownRequestTimeoutMs,
+      statementTimeoutMs,
+   );
+   // tedious's own timer, which ends at the first packet of the answer.
+   session.connection.config.options.requestTimeout = timeout;
+   await runBatch(session.connection, laneSettingsBatch(lane, path));
+   // The whole statement's, from here to the session's return.
+   clearDeadline(session);
+   if (timeout > 0) {
+      session.deadlineAt = Date.now() + timeout;
+      session.deadlineMs = timeout;
+      session.deadline = setTimeout(
+         () => expireStatement(session, timeout),
+         timeout,
+      );
+      (session.deadline as { unref?: () => void }).unref?.();
    }
 }
 
@@ -451,6 +495,18 @@ export function sqlserverSessionDriver(
          const make = connection.makeRequest;
          if (typeof make === "function") {
             connection.makeRequest = function (request, ...rest) {
+               const r = request as unknown as {
+                  callback?: (err?: Error | null, ...more: unknown[]) => void;
+               };
+               const answer = r.callback;
+               if (typeof answer === "function") {
+                  r.callback = function (err, ...more) {
+                     const expired = err
+                        ? deadlineErrors.get(request)
+                        : undefined;
+                     return answer.call(this, expired ?? err, ...more);
+                  };
+               }
                request.once("cancel", () => {
                   session.cancelled = true;
                });
@@ -472,27 +528,8 @@ export function sqlserverSessionDriver(
             session.connection.reset((err) => (err ? reject(err) : resolve()));
          });
       },
-      async lend(session, lane, path, options) {
-         const timeout = laneRequestTimeoutMs(
-            lane,
-            session.ownRequestTimeoutMs,
-            options?.statementTimeoutMs,
-         );
-         // tedious's own timer, which ends at the first packet of the answer.
-         session.connection.config.options.requestTimeout = timeout;
-         await runBatch(session.connection, laneSettingsBatch(lane, path));
-         // The whole statement's, from here to the session's return.
-         clearDeadline(session);
-         if (timeout > 0) {
-            session.deadlineAt = Date.now() + timeout;
-            session.deadlineMs = timeout;
-            session.deadline = setTimeout(
-               () => expireStatement(session, timeout),
-               timeout,
-            );
-            (session.deadline as { unref?: () => void }).unref?.();
-         }
-      },
+      lend: (session, lane, path, options) =>
+         lendToLane(session, lane, path, options?.statementTimeoutMs),
       async cancel(session) {
          const inFlight = session.inFlight;
          try {
@@ -732,10 +769,12 @@ export class BrokeredSqlServerPool extends MssqlPool {
       // Numbered again at each join: a drain retires the old number with its
       // group, and an identical pool joining later must find this one's.
       const probe = this.args.probe === true;
+      const requestTimeout = ownRequestTimeoutMs(this.args.config);
+      // Keyed by the request timeout the connection sets, not the driver's
+      // (which reads unset as 10 min): a session carries its opener's.
       const groupKey = probe
          ? `sqlserver-probe-${++probeGroups}`
-         : sqlserverGroupKey(this.config);
-      const requestTimeout = ownRequestTimeoutMs(this.args.config);
+         : sqlserverGroupKey({ ...this.config, requestTimeout });
       this.member = sessionBroker().register<SqlServerSession>({
          databaseKey: this.databaseKey,
          groupKey,
@@ -785,9 +824,27 @@ export class BrokeredSqlServerPool extends MssqlPool {
    ): Promise<TdsConnection> | this {
       let leased: Promise<TdsConnection>;
       try {
+         const probe = this.args.probe === true;
          leased = this.joined()
             .acquire("query", "query")
-            .then((lease) => {
+            .then(async (lease) => {
+               // A connection test's session is lent without settings (it is
+               // never reused): it gets its lane's here, its deadline with
+               // them, as every other catalog read does.
+               if (probe) {
+                  const scope = currentSessionScope();
+                  try {
+                     await lendToLane(
+                        lease.session,
+                        scope?.lane ?? "query",
+                        scope?.path ?? "query",
+                        scope?.statementTimeoutMs,
+                     );
+                  } catch (err) {
+                     lease.release(true);
+                     throw err;
+                  }
+               }
                const connection = lease.session.connection;
                this.leases.set(connection, lease);
                return connection;
