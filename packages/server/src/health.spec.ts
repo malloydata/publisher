@@ -337,12 +337,28 @@ describe("readiness while the memory governor is stuck", () => {
       expect(
          (await request(appFor(health)).get("/health/readiness")).status,
       ).toBe(200);
+      const warned: unknown[][] = [];
+      (
+         logger.warn as unknown as { mockImplementation: (f: unknown) => void }
+      ).mockImplementation((...args: unknown[]) => {
+         warned.push(args);
+         return logger;
+      });
       health.setMemoryStuckProbe(() => {
          throw new Error("broken");
       });
       expect(
          (await request(appFor(health)).get("/health/readiness")).status,
       ).toBe(200);
+      expect(
+         (await request(appFor(health)).get("/health/readiness")).status,
+      ).toBe(200);
+      // Logged with its code, once: probes poll, the log must not flood.
+      const probeFailures = warned.filter(([msg]) =>
+         String(msg).includes("stuck probe failed"),
+      );
+      expect(probeFailures).toHaveLength(1);
+      expect(probeFailures[0][1]).toEqual({ code: "Error" });
    });
 });
 

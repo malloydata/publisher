@@ -105,6 +105,8 @@ export interface RegisteredRoute {
    gated: boolean;
    /** Whether its handler is wrapped in QuerySlots.guard. */
    guarded: boolean;
+   /** Whether the slot middleware comes before the guard, as admission must. */
+   slotBeforeGuard: boolean;
 }
 
 /** Every route the app registers, and whether the concurrency gate guards it. */
@@ -129,6 +131,15 @@ export function registeredRoutes(app: express.Express): RegisteredRoute[] {
               guarded: route.stack.some((layer) =>
                  isQuerySlotGuard(layer.handle),
               ),
+              slotBeforeGuard: (() => {
+                 const slot = route.stack.findIndex((layer) =>
+                    isQuerySlotMiddleware(layer.handle),
+                 );
+                 const guard = route.stack.findIndex((layer) =>
+                    isQuerySlotGuard(layer.handle),
+                 );
+                 return slot >= 0 && guard > slot;
+              })(),
            }))
          : [],
    );

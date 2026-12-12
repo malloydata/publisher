@@ -274,5 +274,11 @@ describe("every gated route releases its running count when its handler settles"
          gated.filter((r) => !r.guarded).map((r) => `${r.method} ${r.path}`),
       ).toEqual([]);
       expect(routes.filter((r) => r.guarded && !r.gated)).toEqual([]);
+      // Admission before the handler starts: the slot first, then the guard.
+      expect(
+         gated
+            .filter((r) => !r.slotBeforeGuard)
+            .map((r) => `${r.method} ${r.path}`),
+      ).toEqual([]);
    });
 });

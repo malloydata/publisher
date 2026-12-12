@@ -11,6 +11,7 @@ import { Server } from "http";
 import { components } from "./api";
 import { shutdownSDK } from "./instrumentation";
 import type { ErrorReason } from "./errors";
+import { errorCodeOf } from "./error_code";
 import { isStoreUnrecoverable } from "./liveness";
 import { logger } from "./logger";
 import { invalidBooleanMessage, parseBooleanParam } from "./query_param_utils";
@@ -32,13 +33,30 @@ export function setMemoryStuckProbe(probe: (() => boolean) | null): void {
    memoryStuck = probe ?? (() => false);
 }
 
+/** When a throwing stuck probe was last logged; probes poll every few seconds. */
+let lastStuckProbeFailureLoggedAt = 0;
+const STUCK_PROBE_FAILURE_LOG_INTERVAL_MS = 60_000;
+
 /** Ready, and not held unready by a stuck memory governor. */
 function isReady(): boolean {
    if (!ready) return false;
    try {
       return !memoryStuck();
-   } catch {
-      return true; // A broken probe must not take the pod out of rotation.
+   } catch (err) {
+      // A broken probe must not take the pod out of rotation, but it must be
+      // seen: logged with its code, at most once a minute.
+      const now = Date.now();
+      if (
+         now - lastStuckProbeFailureLoggedAt >=
+         STUCK_PROBE_FAILURE_LOG_INTERVAL_MS
+      ) {
+         lastStuckProbeFailureLoggedAt = now;
+         logger.warn(
+            "The memory governor's stuck probe failed; readiness ignores it",
+            { code: errorCodeOf(err) },
+         );
+      }
+      return true;
    }
 }
 
