@@ -1161,6 +1161,8 @@ QUALITY_HISTORY = """with t as (select * from ({quality_tries})),
             avg(t.right_answers) as right_avg, avg(t.near_answers) as near_avg, avg(t.wrong_answers) as wrong_avg,
             avg(t.unsure_answers) as unsure_avg, avg(t.right_answers + t.wrong_answers) as decided_avg,
             avg(t.no_verdict_answers) as no_verdict_avg,
+            -- added up over the tries, in whole answers: what a number averaged over them left out of the rate
+            sum(t.near_answers) as near_total, sum(t.unsure_answers) as unsure_total,
             string_agg(t.right_answers::varchar, ', ' order by t.side, t.started_at) as right_tries,
             max(t.working_answers) as working_answers, avg(t.working_right) as working_right_avg,
             string_agg(t.working_right::varchar, ', ' order by t.side, t.started_at) as working_tries,
@@ -2591,11 +2593,12 @@ source: kept_changes is {db}.sql(\"\"\"{kept_changes}\"\"\") extend {{
 #(doc) One row per full quality measurement (a check: its tries together), each number averaged over its tries, with the tries listed ("81, 74", try 1 first). in_use: it measured the model people use. is_first and is_latest mark "before" and "after". state_label says which model it measured; open_run_id is the measurement a click opens.
 source: quality_history is {db}.sql(\"\"\"{quality_history}\"\"\") extend {{
   primary_key: check_key
-  #(doc) Before and after: the first and the latest full measurement of the model people use, one row each (one row with both flags when there is only one). right_avg of answers, right_tries per try; near_avg, unsure_avg and wrong_avg make up the rest (decided_avg is right and wrong: the pass rate's whole); working_ and holdout_ the same split by question group.
+  #(doc) Before and after: the first and the latest full measurement of the model people use, one row each (one row with both flags when there is only one). right_avg of answers, right_tries per try; near_avg, unsure_avg and wrong_avg make up the rest (decided_avg is right and wrong: the pass rate's whole), and near_total and unsure_total add the tries up in whole answers; working_ and holdout_ the same split by question group.
   view: first_and_latest is {{
     where: is_first or is_latest
     select: check_key, is_first, is_latest, started_at, ended_at, workflow_run_id, check_n, role, candidate_id,
       state_n, state_label, state_change_title, tries, answers, right_avg, right_tries, right_share, near_avg,
+      near_total, unsure_total,
       unsure_avg, decided_avg, wrong_avg, no_verdict_avg, working_answers, working_right_avg, working_tries, holdout_answers,
       holdout_right_avg, holdout_tries, open_run_id, try_run_ids
     order_by: started_at
@@ -2605,6 +2608,7 @@ source: quality_history is {db}.sql(\"\"\"{quality_history}\"\"\") extend {{
     where: in_use
     select: check_key, started_at, workflow_run_id, check_n, role, candidate_id, state_n, state_label,
       state_change_title, measured_again, tries, answers, right_avg, right_tries, right_share, near_avg, wrong_avg,
+      near_total, unsure_total,
       unsure_avg, decided_avg, no_verdict_avg, working_answers, working_right_avg, working_tries, holdout_answers, holdout_right_avg,
       holdout_tries, is_first, is_latest, open_run_id, try_run_ids
     order_by: started_at

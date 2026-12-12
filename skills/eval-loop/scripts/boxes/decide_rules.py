@@ -310,7 +310,8 @@ def _loop_numbers() -> dict[str, Any]:
 
 def _score_line() -> dict[str, Any]:
     from boxes import score_rules
-    return {"parts": list(score_rules.SCORE_LINE), "none_decided": score_rules.NONE_DECIDED}
+    return {"parts": list(score_rules.SCORE_LINE), "none_decided": score_rules.NONE_DECIDED,
+            "tries": score_rules.SCORE_TRIES}
 
 
 APP_RULES_FILE = "rules.json"

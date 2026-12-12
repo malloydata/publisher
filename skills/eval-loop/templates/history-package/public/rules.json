@@ -188,7 +188,8 @@
    "{right} right of {asked} asked",
    "{right} of {decided} decided ({rate})",
    "neither: {near} near match, {unsure} unsure"
-  ]
+  ],
+  "tries": "over its {tries} tries, {near} near match and {unsure} unsure were left out of the rate"
  },
  "triggers": {
   "critical_lost": "it lost a question tagged critical",

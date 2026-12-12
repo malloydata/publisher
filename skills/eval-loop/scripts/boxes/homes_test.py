@@ -32,7 +32,7 @@ HOMES = {
                     "rejudge_reason", "MAX_UNSCORED_SHARE", "MAX_DOUBTED", "JUDGE_MIXED_MAX", "check_failures",
                     "delivered", "best_route", "SEARCH_SPLIT", "SEARCH_OUTCOME", "search_group",
                     "search_group_sql", "MEASURED_GAPS", "miss_cause", "ROWS_SHA_DIGITS",
-                    "FLOAT_REL_TOL", "rows_close", "canon_coarse", "SCORE_LINE", "NONE_DECIDED", "score_parts",
+                    "FLOAT_REL_TOL", "rows_close", "canon_coarse", "SCORE_LINE", "NONE_DECIDED", "SCORE_TRIES", "TRIES_WORDS", "score_parts",
                     "score_line"],
     "diagnose_rules": ["OWNERS", "OWNER_WORDS", "OWNERS_BY_KIND", "COMPONENTS", "STORED_CODES", "owner_for",
                        "finding_key", "FLIP_CLASSES", "FLIP_OWNER", "FLIP_DIMENSIONS", "flip_owner", "flip_class",

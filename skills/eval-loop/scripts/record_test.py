@@ -4601,6 +4601,10 @@ class OutcomeTest(Base):
         self.assertEqual(n, 10)
         self.assertIn("all 8 right of 10 asked; 8 of 8 decided (100%, likely 68% to 100%); "
                       "neither: 1 near match, 1 unsure; dev 8 of 8, 68% to 100%", line)
+        # The check's own number averages its two tries; the rest is whole answers over the tries.
+        line = next(x for x in self.err.splitlines() if x.startswith("# check 1, its two tries: "))
+        self.assertEqual(line, "# check 1, its two tries: 8 of 10 right on average; over its two tries, "
+                               "2 near match and 2 unsure were left out of the rate")
 
 
 class DecisionTest(Base):

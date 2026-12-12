@@ -1610,11 +1610,16 @@ test('the app says a measurement the way R does, and names what is neither right
   // From its answers, as the measurement page has them: a person's override wins, as verdictKey says.
   const ans = [...Array(8)].map(() => ({ outcome: 'right' })).concat([{ outcome: 'near match' }, { outcome: 'near match' }, { outcome: 'wrong' }, { outcome: 'wrong' }])
   assert.equal(measurementScoreLine(ans), 'As R prints it: 8 right of 12 asked; 8 of 10 decided (80%); neither: 2 near match, 0 unsure.')
-  // A check of two tries: the headline keeps "8 of 12"; beside it, the rest of the line, averaged over the tries.
-  const pt = { answers: 12, right_avg: 8, decided_avg: 10.5, near_avg: 1.5, unsure_avg: 0, is_latest: true }
-  assert.equal(qualityScoreLine([pt]), 'At the latest measurement: 8 of 10.5 decided (76%); neither: 1.5 near match, 0 unsure.')
+  // A check of two tries: the headline keeps "8 of 12" on average; beside it, the rest in whole answers over the tries,
+  // in R check's words. Nobody can have half a near match.
+  const pt = { answers: 12, tries: 2, right_avg: 8, decided_avg: 10.5, near_avg: 1.5, unsure_avg: 0, near_total: 3, unsure_total: 0, is_latest: true }
+  assert.equal(scoreLine({ near: 3, unsure: 0 }, 0, 2), 'over its two tries, 3 near match and 0 unsure were left out of the rate')
+  assert.equal(qualityScoreLine([pt]), 'At the latest measurement, over its two tries, 3 near match and 0 unsure were left out of the rate.')
   assert.equal(qualityScoreLine([{ answers: 12, right_avg: 8 }]), null)
-  assert.equal(runChange([{ ...pt, workflow_run_id: 'w' }], 'w', 'quality'), 'answers right 8 of 12; 8 of 10.5 decided (76%); neither: 1.5 near match, 0 unsure')
+  assert.equal(runChange([{ ...pt, workflow_run_id: 'w' }], 'w', 'quality'), 'answers right 8 of 12; over its two tries, 3 near match and 0 unsure were left out of the rate')
   assert.equal(runChange([{ answers: 12, right_avg: 6, workflow_run_id: 'w' }, { ...pt, workflow_run_id: 'w' }], 'w', 'quality'),
-    'answers right 6 → 8 of 12; at the latest, 8 of 10.5 decided (76%); neither: 1.5 near match, 0 unsure')
+    'answers right 6 → 8 of 12; at the latest, over its two tries, 3 near match and 0 unsure were left out of the rate')
+  // A measurement of one try keeps the whole line, in whole answers already.
+  const one = { answers: 12, tries: 1, right_avg: 8, decided_avg: 10, near_avg: 2, unsure_avg: 0, near_total: 2, unsure_total: 0, is_latest: true }
+  assert.equal(qualityScoreLine([one]), 'At the latest measurement: 8 of 10 decided (80%); neither: 2 near match, 0 unsure.')
 })

@@ -130,10 +130,16 @@ class ScoreLine(unittest.TestCase):
         self.assertEqual(R.score_line(p, rate="withheld"), "1 right of 2 asked; 1 of 2 decided (withheld); "
                          "neither: 0 near match, 0 unsure")
 
+    def test_a_number_averaged_over_tries_says_the_rest_in_whole_answers(self):
+        # Two tries, 87 and 86 right of 88, one near match in the second: nobody has half a near match.
+        p = {"right": 173, "asked": 176, "decided": 175, "rate": 173 / 175, "near": 1, "unsure": 0}
+        self.assertEqual(R.score_line(p, tries=2), "over its two tries, 1 near match and 0 unsure were left out of the rate")
+        self.assertEqual(R.score_line(p, tries=1), "173 right of 176 asked; 173 of 175 decided (99%); neither: 1 near match, 0 unsure")
+
     def test_the_app_reads_the_same_words(self):
         from boxes import decide_rules
         self.assertEqual(decide_rules.app_rules()["score_line"],
-                         {"parts": list(R.SCORE_LINE), "none_decided": R.NONE_DECIDED})
+                         {"parts": list(R.SCORE_LINE), "none_decided": R.NONE_DECIDED, "tries": R.SCORE_TRIES})
 
 
 class Rejudge(unittest.TestCase):

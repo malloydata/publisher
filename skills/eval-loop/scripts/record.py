@@ -4714,6 +4714,8 @@ def cmd_check(a) -> int:
         if p[side]:
             print(f"# run {side} ({', '.join(r['label'] for r in p[side])}), passed of scored and the "
                   f"95% range: {ranges_line(p[side])}", file=sys.stderr)
+    if tries_line([p["a"], p["b"]]):
+        print(f"# check {p['n']}, its two tries: {tries_line([p['a'], p['b']])}", file=sys.stderr)
     held_out_failures(a.set_dir, [va, vb])
     repaired = repaired_keys(a.set_dir)
     if repaired:
@@ -5068,6 +5070,27 @@ def ranges_line(side: list[dict]) -> str:
             continue
         parts.append(f"{k} {c['passed']} of {c['scored']}" + (f", {w[0]:.0%} to {w[1]:.0%}" if w else ""))
     return "; ".join(parts)
+
+
+def tries_line(sides: list[list[dict]]) -> str | None:
+    """A check's number over its tries, as the history app says it: right as
+    their average, the rest in whole answers over the tries
+    (score_rules.score_line with `tries`): '8 of 10 right on average; over
+    its two tries, 2 near match and 2 unsure were left out of the rate'. None
+    with fewer than two tries."""
+    from boxes import score_rules
+    sides = [s for s in sides if s]
+    if len(sides) < 2:
+        return None
+    right, asked, left = [], [], {"near": 0, "unsure": 0}
+    for side in sides:
+        outcomes = [answer_outcome(v) for r in side for v in (r.get("verdicts") or {}).values()]
+        right.append(side_splits(side).get("all", {}).get("passed", 0))
+        asked.append(len(outcomes))
+        for k in left:
+            left[k] += outcomes.count(k)
+    return (f"{round(sum(right) / len(right), 1):g} of {max(asked)} right on average; "
+            + score_rules.score_line(left, tries=len(sides)))
 
 
 def finish_check(a, st: State, p: dict, verdict: str, failed: list[str], numbers: dict) -> None:

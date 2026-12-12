@@ -160,6 +160,11 @@ SCORE_LINE = ("{right} right of {asked} asked", "{right} of {decided} decided ({
               "neither: {near} near match, {unsure} unsure")
 # The middle part when no answer passed or failed: there is no rate to show.
 NONE_DECIDED = "none decided, so no rate"
+# A number that averages a check's tries: the caller says right as their
+# average ("86.5 of 88 right on average"), and this says the rest in whole
+# answers over the tries, since nobody can have half a near match.
+SCORE_TRIES = "over its {tries} tries, {near} near match and {unsure} unsure were left out of the rate"
+TRIES_WORDS = ("no", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten")
 
 
 def score_parts(t: dict[str, int], asked: int) -> dict[str, Any]:
@@ -170,9 +175,15 @@ def score_parts(t: dict[str, int], asked: int) -> dict[str, Any]:
             "near": t["near"], "unsure": t["unsure"]}
 
 
-def score_line(p: dict[str, Any], rate: str | None = None) -> str:
+def score_line(p: dict[str, Any], rate: str | None = None, tries: int = 1) -> str:
     """"8 right of 12 asked; 8 of 10 decided (80%); neither: 2 near match,
-    0 unsure". `rate` replaces the percentage (a range, or why it is withheld)."""
+    0 unsure". `rate` replaces the percentage (a range, or why it is withheld).
+    With `tries` above one, `p` is added up over the tries and the line is
+    SCORE_TRIES: "over its two tries, 1 near match and 0 unsure were left out
+    of the rate"."""
+    if tries > 1:
+        said = TRIES_WORDS[tries] if tries < len(TRIES_WORDS) else str(tries)
+        return SCORE_TRIES.format(tries=said, near=p["near"], unsure=p["unsure"])
     said = {**p, "rate": rate if rate is not None else f"{p['rate']:.0%}" if p["rate"] is not None else ""}
     parts = [x.format(**said) for x in SCORE_LINE]
     if not p["decided"]:

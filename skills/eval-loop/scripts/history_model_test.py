@@ -392,6 +392,9 @@ class BeforeAndAfter(unittest.TestCase):
         out = run_sql(self.d, "quality_history", "select check_n, right_avg, near_avg, unsure_avg, wrong_avg,"
                       " decided_avg from {x} order by check_n")
         self.assertEqual(out.splitlines()[0], "1,1.5,1.0,0.5,1.0,2.5")
+        # Over the tries in whole answers, for the line beside a number averaged over them.
+        out = run_sql(self.d, "quality_history", "select tries, near_total, unsure_total from {x} order by check_n")
+        self.assertEqual(out.splitlines()[0], "2,2,1")
 
     def test_a_check_with_a_voided_try_is_no_quality_measurement(self):
         """Try b of the kept change's check voided: try a alone, with the

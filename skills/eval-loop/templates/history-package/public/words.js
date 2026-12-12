@@ -2171,25 +2171,37 @@ export function tryPlace(m, links = (i) => `Try ${i + 1}`) {
 /**
  * Score's one line, filled from rules.json (`score_line`, written from eval-loop/scripts/boxes/score_rules.py) the way R
  * fills it: "8 right of 12 asked; 8 of 10 decided (80%); neither: 2 near match, 0 unsure". `p` is { right, asked,
- * decided, near, unsure }; a check's numbers are averages of its tries ("10.5"). `from` 1 leaves out the first part,
- * for a sentence that already says how many were right.
+ * decided, near, unsure }, whole answers of one try. `from` 1 leaves out the first part, for a sentence that already
+ * says how many were right. With `tries` above one, `p` holds near and unsure added up over the tries, and the line is
+ * the one a number averaged over tries carries beside it: "over its two tries, 1 near match and 0 unsure were left out
+ * of the rate".
  */
-export function scoreLine(p, from = 0) {
+export function scoreLine(p, from = 0, tries = 1) {
   const line = RULES?.score_line
   if (!line) throw new Error('rules.json has no score_line: build the history package again')
+  if (tries > 1) return line.tries.replace(/\{(\w+)\}/g, (_, k) => ({ tries: numberWord(tries), near: p.near ?? 0, unsure: p.unsure ?? 0 })[k])
   const decided = Number(p.decided) || 0
   const said = { right: avgText(p.right ?? 0), asked: avgText(p.asked ?? 0), decided: avgText(decided), near: avgText(p.near ?? 0), unsure: avgText(p.unsure ?? 0), rate: decided ? `${Math.round((100 * Number(p.right)) / decided)}%` : '' }
   const parts = line.parts.map((t) => t.replace(/\{(\w+)\}/g, (_, k) => said[k]))
   if (!decided) parts[1] = line.none_decided
   return parts.slice(from).join('; ')
 }
-/** A history point's line after its count right ("8 of 10.5 decided (76%); neither: ..."): null for a point that does not carry it. */
-const pointScoreRest = (p) => (p && p.decided_avg != null ? scoreLine({ right: p.right_avg, decided: p.decided_avg, near: p.near_avg, unsure: p.unsure_avg }, 1) : null)
-/** Beside the quality headline: the latest measurement's rate over decided answers, and what was neither. Null when it has none. */
+/**
+ * A history point's line after its count right: for one try, "8 of 10 decided (80%); neither: ..."; for a measurement
+ * of several, what it left out of the rate, in whole answers over its tries. Null for a point that does not carry it.
+ */
+const pointScoreRest = (p) => {
+  if (!p || p.decided_avg == null) return null
+  const tries = Number(p.tries) || 1
+  return tries > 1 ? scoreLine({ near: p.near_total, unsure: p.unsure_total }, 0, tries)
+    : scoreLine({ right: p.right_avg, decided: p.decided_avg, near: p.near_avg, unsure: p.unsure_avg }, 1)
+}
+/** Beside the quality headline: what the latest measurement left out of the rate (and its rate, for one try). Null when it has none. */
 export function qualityScoreLine(points) {
   const f = firstAndLatest(points)
   const rest = pointScoreRest(f?.latest)
-  return rest ? `At the latest measurement: ${rest}.` : null
+  if (!rest) return null
+  return Number(f.latest.tries) > 1 ? `At the latest measurement, ${rest}.` : `At the latest measurement: ${rest}.`
 }
 /** One measurement's answers in R's words (verdictKey decides each; a person's override wins). */
 export function measurementScoreLine(rows) {
