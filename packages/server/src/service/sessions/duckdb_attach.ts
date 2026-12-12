@@ -139,36 +139,90 @@ export function attachDatabaseKeys(target: {
    userName?: string;
    connectionString?: string;
 }): string[] {
-   const resolved = postgresTarget({
-      host: target.host,
-      port: target.port,
-      database: target.databaseName,
-      user: target.userName,
-      connectionString: target.connectionString,
-   });
-   const params = target.connectionString
-      ? pgConninfoParams(target.connectionString)
+   const uri = target.connectionString
+      ? multiHostUri(target.connectionString)
       : undefined;
-   const hostList = (
-      params?.get("hostaddr") ??
-      params?.get("host") ??
-      target.host ??
-      ""
-   )
-      .split(",")
-      .map((h) => h.trim())
-      .filter((h) => h !== "");
-   if (hostList.length <= 1) return [postgresDatabaseKey(resolved)];
-   const portList = (params?.get("port") ?? String(target.port ?? ""))
-      .split(",")
-      .map((p) => p.trim());
-   return hostList.map((host, i) =>
+   let hosts: string[];
+   let ports: string[];
+   let database: string;
+   if (uri) {
+      ({ hosts, ports } = uri);
+      database = uri.database ?? uri.user ?? target.userName ?? "";
+   } else {
+      const resolved = postgresTarget({
+         host: target.host,
+         port: target.port,
+         database: target.databaseName,
+         user: target.userName,
+         connectionString: target.connectionString,
+      });
+      const params = target.connectionString
+         ? pgConninfoParams(target.connectionString)
+         : undefined;
+      hosts = (
+         params?.get("hostaddr") ??
+         params?.get("host") ??
+         target.host ??
+         ""
+      ).split(",");
+      if (hosts.filter((h) => h.trim() !== "").length <= 1) {
+         return [postgresDatabaseKey(resolved)];
+      }
+      ports = (params?.get("port") ?? String(target.port ?? "")).split(",");
+      database = resolved.database;
+   }
+   // Positions kept, as libpq pairs them: the i-th host with the i-th port,
+   // or the one port given; an empty entry means the default.
+   const keys = hosts.map((h, i) =>
       postgresDatabaseKey({
-         host,
-         port: Number(portList[i] ?? portList[0]) || 5432,
-         database: resolved.database,
+         host: h.trim() || "localhost",
+         port:
+            Number((ports.length === 1 ? ports[0] : ports[i])?.trim()) || 5432,
+         database,
       }),
    );
+   // One reservation per database, however often a host is listed.
+   return [...new Set(keys)];
+}
+
+/**
+ * A `postgres://` URI with a host list in its authority
+ * (`postgres://u:p@h1:5432,h2:5433/db`), which libpq and DuckDB accept and
+ * the WHATWG URL parser does not. Undefined for any other string.
+ */
+function multiHostUri(
+   text: string,
+):
+   | { hosts: string[]; ports: string[]; database?: string; user?: string }
+   | undefined {
+   const m =
+      /^postgres(?:ql)?:\/\/(?:([^@/]*)@)?([^/?#]*)(?:\/([^?#]*))?/i.exec(
+         text.trim(),
+      );
+   if (!m || !m[2].includes(",")) return undefined;
+   const entries = m[2].split(",");
+   const hosts: string[] = [];
+   const ports: string[] = [];
+   for (const entry of entries) {
+      // [v6]:port, host:port, or a bare host.
+      const v6 = /^\[([^\]]*)\](?::(\d*))?$/.exec(entry);
+      if (v6) {
+         hosts.push(v6[1]);
+         ports.push(v6[2] ?? "");
+         continue;
+      }
+      const at = entry.lastIndexOf(":");
+      hosts.push(decodeURIComponent(at >= 0 ? entry.slice(0, at) : entry));
+      ports.push(at >= 0 ? entry.slice(at + 1) : "");
+   }
+   const user = m[1] ? decodeURIComponent(m[1].split(":")[0]) : undefined;
+   const database = m[3] ? decodeURIComponent(m[3]) : undefined;
+   return {
+      hosts,
+      ports,
+      ...(database ? { database } : {}),
+      ...(user ? { user } : {}),
+   };
 }
 
 /** The environment each DuckDB connection's long-lived attaches are reported under. */

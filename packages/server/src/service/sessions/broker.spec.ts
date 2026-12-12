@@ -599,7 +599,7 @@ describe("SessionBroker", () => {
    });
 
    it("stops reporting a refused attach once the cap has room for it", async () => {
-      let cap = 4;
+      let cap = 5;
       const f = fakeDriver();
       const broker = new SessionBroker(() => ({
          ...limits({ waitMs: 50 })(),
@@ -620,8 +620,8 @@ describe("SessionBroker", () => {
          .reserve("query", 1, "attach")
          .catch(() => undefined);
       expect(broker.status()[0].findings).toHaveLength(1);
-      // Raised to 6: two attaches fit above the floor.
-      cap = 6;
+      // Raised to 7: two attaches fit above the floor.
+      cap = 7;
       expect(broker.status()[0].findings ?? []).toEqual([]);
       release();
       await first.close();
@@ -1536,7 +1536,7 @@ describe("SessionBroker", () => {
       await direct.close();
    });
 
-   it.each([4, 5])(
+   it.each([5, 6])(
       "at cap %i admits a build's attach beside a long-lived attach",
       async (cap) => {
          const f = fakeDriver();
@@ -1565,16 +1565,171 @@ describe("SessionBroker", () => {
       },
    );
 
+   it.each([1, 2, 3])(
+      "refuses a federated build's attach at cap %i, naming the cap of 4 it needs",
+      async (cap) => {
+         const f = fakeDriver();
+         const broker = new SessionBroker(
+            limits({ perDatabase: cap, waitMs: 2_000 }),
+         );
+         const m = broker.register<FakeSession>({
+            databaseKey: "db1",
+            groupKey: "build-attach",
+            connectionName: "src",
+            environment: "e",
+            reuse: false,
+            driver: f.driver,
+         });
+         const started = performance.now();
+         const refused = await m.reserve("build", 1, "attach").catch((e) => e);
+         // At once, not after the wait.
+         expect(performance.now() - started).toBeLessThan(1_000);
+         expect(refused).toBeInstanceOf(SessionsCapTooSmallError);
+         expect((refused as Error).message).toContain("Connection 'src'");
+         expect((refused as Error).message).toContain("A cap of 4");
+         expect(broker.refusalsFor("e")).toEqual([
+            expect.objectContaining({
+               code: "sessions-cap-too-small",
+               connection: "src",
+               cap,
+            }),
+         ]);
+         await m.close();
+      },
+   );
+
+   it("holds every statement to sessions.statementsPerDatabase but a build's own under its reservation", async () => {
+      const f = fakeDriver();
+      const broker = new SessionBroker(
+         limits({ perDatabase: 10, statementsPerDatabase: 1, waitMs: 50 }),
+      );
+      const m = member(broker, f.driver);
+      const first = await m.acquire("query", "q");
+      // A second statement waits for the limit, a build with no attach too.
+      expect(await m.acquire("query", "q").catch((e) => e)).toBeInstanceOf(
+         ConnectionPoolExhaustedError,
+      );
+      expect(
+         await withSessionScope({ lane: "build" }, () =>
+            m.acquire("build", "b").catch((e) => e),
+         ),
+      ).toBeInstanceOf(ConnectionPoolExhaustedError);
+      // A federated build's own statement, under its attach's reservation, is not held.
+      const releaseAttach = await m.reserve("build", 1, "attach");
+      const reservations = new Map([["db1", { k: 1, active: 0 }]]);
+      const own = await withSessionScope({ lane: "build", reservations }, () =>
+         m.acquire("build", "b"),
+      );
+      own.release();
+      releaseAttach();
+      first.release();
+      await m.close();
+   });
+
+   it("keeps a waiter held for the login rate at the head: a later caller does not pass it", async () => {
+      const f = fakeDriver();
+      const broker = new SessionBroker(
+         limits({
+            perDatabase: 5,
+            loginsPerSecond: 20,
+            loginBurst: 1,
+            waitMs: 2_000,
+         }),
+      );
+      const a = member(broker, f.driver, { group: "a" });
+      const b = member(broker, f.driver, { group: "b" });
+      // B's session, idle; the one token spent.
+      (await b.acquire("query", "q")).release();
+      await tick();
+      // A needs a login and waits for the next token (50 ms); B could reuse
+      // its own idle session at once, but waits behind A.
+      const started = performance.now();
+      const first = a.acquire("query", "q");
+      await tick();
+      const second = b.acquire("query", "q").then((l) => ({
+         l,
+         at: performance.now() - started,
+      }));
+      const [lease, later] = await Promise.all([first, second]);
+      expect(later.at).toBeGreaterThanOrEqual(40);
+      const leases = [lease, later.l];
+      for (const l of leases) l.release();
+      await a.close();
+      await b.close();
+   });
+
+   it("holds a build's own catalog reads to the catalog lane's two at once", async () => {
+      const f = fakeDriver();
+      const broker = new SessionBroker(limits({ perDatabase: 10, waitMs: 50 }));
+      const m = member(broker, f.driver);
+      const reads = [
+         await m.acquire("metadata", "m"),
+         await m.acquire("metadata", "m"),
+      ];
+      const releaseAttach = await m.reserve("build", 1, "attach");
+      const reservations = new Map([["db1", { k: 1, active: 0 }]]);
+      const third = await withSessionScope(
+         { lane: "metadata", reservations },
+         () => m.acquire("metadata", "m").catch((e) => e),
+      );
+      expect((third as ConnectionPoolExhaustedError).pool?.cause).toBe(
+         "statements",
+      );
+      for (const r of reads) r.release();
+      releaseAttach();
+      await m.close();
+   });
+
+   it("keeps a refused attach's finding with no other member, and reads it against the attaches held now", async () => {
+      const f = fakeDriver();
+      let cap = 5;
+      const broker = new SessionBroker(() => ({
+         ...limits({ waitMs: 50 })(),
+         perDatabase: cap,
+      }));
+      const attachOf = (name: string) =>
+         broker.register<FakeSession>({
+            databaseKey: "db_alone",
+            groupKey: "duckdb-attach",
+            connectionName: name,
+            environment: "e",
+            reuse: false,
+            driver: f.driver,
+            longLivedAttach: true,
+         });
+      const first = attachOf("duck1");
+      const release = await first.reserve("query", 1, "attach");
+      const second = attachOf("duck2");
+      await second.reserve("query", 1, "attach").catch(() => undefined);
+      await second.close();
+      expect(broker.refusalsFor("e")).toHaveLength(1);
+      // The first attach leaves: the second needs only another load now.
+      release();
+      await first.close();
+      expect(broker.refusalsFor("e")).toEqual([]);
+      broker.forgetRefusedAttaches("duck2", "e");
+      // At a cap with no room even alone, the finding stands with no member.
+      cap = 3;
+      const lone = attachOf("duck3");
+      await lone.reserve("query", 1, "attach").catch(() => undefined);
+      await lone.close();
+      expect(broker.refusalsFor("e")).toEqual([
+         expect.objectContaining({ connection: "duck3" }),
+      ]);
+      broker.forgetRefusedAttaches("duck3", "e");
+      expect(broker.status().some((d) => d.findings)).toBe(false);
+   });
+
    it("never lets a build's own statement take the slot held for catalog reads", async () => {
       const f = fakeDriver();
       const broker = new SessionBroker(limits({ perDatabase: 5, waitMs: 50 }));
       const m = member(broker, f.driver);
-      // The query floor, and a build's attach: four of five, metadata's
+      // A build's attach, then the query floor: four of five, metadata's
       // floor the one left.
+      const releaseAttach = await m.reserve("build", 1, "attach");
       const queries = await Promise.all(
          [1, 2, 3].map(() => m.acquire("query", "q")),
       );
-      const releaseAttach = await m.reserve("build", 1, "attach");
       const reservations = new Map([["db1", { k: 1, active: 0 }]]);
       const own = await withSessionScope({ lane: "build", reservations }, () =>
          m.acquire("build", "b").catch((e) => e),

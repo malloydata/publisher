@@ -1,11 +1,24 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import { describe, expect, it } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { installSettings } from "../../test_helpers/settings_env";
 import { attachDatabaseKeys, reservePostgresAttach } from "./duckdb_attach";
 import { sessionBroker } from "./instance";
 
 describe("an attach whose connection lists several hosts", () => {
+   // The default caps, whatever the shell running the spec sets.
+   let restore: (() => void) | undefined;
+   beforeEach(() => {
+      restore = installSettings({
+         env: {
+            PUBLISHER_SESSIONS_PER_DATABASE: "5",
+            PUBLISHER_SESSIONS_TOTAL: "64",
+         },
+      }).restore;
+   });
+   afterEach(() => restore?.());
+
    it("is keyed on every host, with its own port or the one given", () => {
       expect(
          attachDatabaseKeys({
@@ -23,6 +36,36 @@ describe("an attach whose connection lists several hosts", () => {
       expect(
          attachDatabaseKeys({ host: "pg-a", port: 5432, databaseName: "s" }),
       ).toEqual(["postgres:pg-a:5432/s"]);
+   });
+
+   it("keeps the hosts' positions when pairing ports, and reserves a host listed twice once", () => {
+      expect(
+         attachDatabaseKeys({
+            connectionString: "host=pg-a,,pg-b port=5432,6000,6543 dbname=s",
+         }),
+      ).toEqual([
+         "postgres:pg-a:5432/s",
+         "postgres:localhost:6000/s",
+         "postgres:pg-b:6543/s",
+      ]);
+      expect(
+         attachDatabaseKeys({
+            connectionString: "host=h,h port=5432 dbname=s",
+         }),
+      ).toEqual(["postgres:h:5432/s"]);
+   });
+
+   it("reads a postgres:// URI with a host list, as libpq and DuckDB do", () => {
+      expect(
+         attachDatabaseKeys({
+            connectionString: "postgres://u:p@h1:5432,h2:5433/db",
+         }),
+      ).toEqual(["postgres:h1:5432/db", "postgres:h2:5433/db"]);
+      expect(
+         attachDatabaseKeys({
+            connectionString: "postgresql://u@[::1]:5432,h2/db",
+         }),
+      ).toEqual(["postgres:::1:5432/db", "postgres:h2:5432/db"]);
    });
 
    it("reserves a slot on every listed host while it lasts, so no host's cap is exceeded", async () => {

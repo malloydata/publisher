@@ -30,12 +30,19 @@ import {
 import { logger } from "../../logger";
 import {
    capForLongLivedAttaches,
+   buildAttachAdmits,
+   FEDERATED_BUILD_MIN_CAP,
+   grantAdmits,
    laneAdmits,
    laneLimits,
    longLivedAttachesAllowed,
    METADATA_STATEMENT_LIMIT,
 } from "./lanes";
-import { SESSIONS_CAP_TOO_SMALL, sessionCapMessage } from "./cap_messages";
+import {
+   buildSessionCapMessage,
+   SESSIONS_CAP_TOO_SMALL,
+   sessionCapMessage,
+} from "./cap_messages";
 import {
    type CloseReason,
    type DatabaseGaugeReading,
@@ -182,6 +189,8 @@ interface RefusedAttach {
    connection: string;
    /** The attaches the database's connections then declared, this one included. */
    attaches: number;
+   /** A federated build's attach, which needs FEDERATED_BUILD_MIN_CAP. */
+   build?: boolean;
 }
 
 /** The refusal map's key: environment and connection, never confused across environments. */
@@ -576,10 +585,17 @@ export class SessionBroker {
     */
    private standingRefusals<S>(db: Database<S>): RefusedAttach[] {
       const cap = this.attachCap(db);
+      // Read against the attaches held now: one whose room came free (its
+      // neighbour removed) needs only another load, not a larger cap.
+      const attachesNow = db.longLived + 1;
       return [...db.refusedAttaches.entries()]
-         .filter(([, r]) => r.attaches > longLivedAttachesAllowed(cap))
+         .filter(([, r]) =>
+            r.build
+               ? cap < FEDERATED_BUILD_MIN_CAP
+               : attachesNow > longLivedAttachesAllowed(cap),
+         )
          .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
-         .map(([, r]) => r);
+         .map(([, r]) => (r.build ? r : { ...r, attaches: attachesNow }));
    }
 
    private finding(r: RefusedAttach, cap: number): DatabaseFinding {
@@ -588,12 +604,14 @@ export class SessionBroker {
          ...(r.environment !== undefined ? { environment: r.environment } : {}),
          connection: r.connection,
          cap,
-         message: sessionCapMessage(
-            r.connection,
-            cap,
-            r.attaches,
-            capForLongLivedAttaches(r.attaches),
-         ),
+         message: r.build
+            ? buildSessionCapMessage(r.connection, cap, FEDERATED_BUILD_MIN_CAP)
+            : sessionCapMessage(
+                 r.connection,
+                 cap,
+                 r.attaches,
+                 capForLongLivedAttaches(r.attaches),
+              ),
       };
    }
 
@@ -622,8 +640,10 @@ export class SessionBroker {
     * is gone, so /status no longer reports them.
     */
    forgetRefusedAttaches(connectionName: string, environment?: string): void {
-      for (const db of this.databases.values()) {
+      for (const db of [...this.databases.values()]) {
          db.refusedAttaches.delete(refusalKey(environment, connectionName));
+         // Kept only for its refusals: gone with them.
+         this.forget(db);
       }
    }
 
@@ -751,6 +771,43 @@ export class SessionBroker {
          if (signal?.aborted) {
             reject(abortError(signal));
             return;
+         }
+         if (reservation && lane === "build") {
+            // A federated build needs its attach and its own statement
+            // beside the floors: below that cap it is refused, never waited.
+            const cap = this.attachCap(db);
+            if (cap < FEDERATED_BUILD_MIN_CAP) {
+               db.refusedAttaches.set(
+                  refusalKey(member.spec.environment, member.connectionName),
+                  {
+                     ...(member.spec.environment !== undefined
+                        ? { environment: member.spec.environment }
+                        : {}),
+                     connection: member.connectionName,
+                     attaches: 1,
+                     build: true,
+                  },
+               );
+               logger.warn(
+                  "Database session cap too small for a federated build",
+                  {
+                     code: SESSIONS_CAP_TOO_SMALL,
+                     connection: member.connectionName,
+                     cap,
+                     needed: FEDERATED_BUILD_MIN_CAP,
+                  },
+               );
+               reject(
+                  new SessionsCapTooSmallError(
+                     buildSessionCapMessage(
+                        member.connectionName,
+                        cap,
+                        FEDERATED_BUILD_MIN_CAP,
+                     ),
+                  ),
+               );
+               return;
+            }
          }
          if (reservation && member.spec.longLivedAttach) {
             // Only the query sessions above the floor: never waited for.
@@ -927,13 +984,10 @@ export class SessionBroker {
             // other builds, or other statements of this one.
             const ownGrantFull =
                waiter.grant !== undefined && outcome === "lane";
-            if (
-               outcome !== "total" &&
-               outcome !== "login_rate" &&
-               !ownGrantFull
-            ) {
-               break;
-            }
+            // Strictly first in, first out otherwise: a waiter held for the
+            // login rate or the server's total keeps its place, and the
+            // token's timer or a session coming free wakes it.
+            if (!ownGrantFull) break;
             i++;
          }
       }
@@ -983,23 +1037,22 @@ export class SessionBroker {
          // whatever its lane's ceiling; a real session, so still under the
          // cap.
          if (waiter.grant.active >= waiter.grant.k) return "lane";
-         // Never the slot held for catalog reads' floor: a catalog read
-         // always finds one.
-         const used = LANES.reduce((sum, l) => sum + db.inUse[l], 0);
-         const metadataHeld = Math.max(
-            0,
-            laneLimits(cap).floor.metadata - db.inUse.metadata,
-         );
-         if (used + k + metadataHeld > cap) return "lane";
+         // Never the slots held for catalog reads' floor and for direct
+         // queries: both always find theirs beside a build's statements.
+         if (!grantAdmits(k, cap, db.inUse, db.longLived)) return "lane";
       } else if (
-         !laneAdmits(
-            lane,
-            k,
-            cap,
-            db.inUse,
-            db.longLived,
-            waiter.reservation && waiter.member.spec.longLivedAttach === true,
-         )
+         waiter.reservation && lane === "build"
+            ? // A federated build's attach: only with room for its statement.
+              !buildAttachAdmits(k, cap, db.inUse, db.longLived)
+            : !laneAdmits(
+                 lane,
+                 k,
+                 cap,
+                 db.inUse,
+                 db.longLived,
+                 waiter.reservation &&
+                    waiter.member.spec.longLivedAttach === true,
+              )
       ) {
          if (
             !waiter.reservation &&
@@ -1054,6 +1107,16 @@ export class SessionBroker {
          return "served";
       }
       if (!waiter.grant && !this.statementRoom(waiter)) return "statements";
+      // A build's own catalog read is held to the catalog lane's ceiling of
+      // concurrent statements too; only sessions.statementsPerDatabase
+      // exempts it.
+      if (
+         waiter.grant &&
+         lane === "metadata" &&
+         db.metadataStatements >= METADATA_STATEMENT_LIMIT
+      ) {
+         return "statements";
+      }
       let idle = waiter.group.idle.pop();
       // One the database ended while it sat idle is closed, never lent.
       while (idle && waiter.group.driver.broken(idle.session)) {
@@ -1237,6 +1300,9 @@ export class SessionBroker {
       group.open++;
       let session: S;
       waiter.loggingIn = true;
+      // Its own login, not a wait for a session: a deadline that falls now
+      // is the database's slowness, not a full pool.
+      if (waiter.observer) waiter.observer.waitingForSession = false;
       try {
          session = await this.bounded(
             group.driver.open(),
@@ -1638,6 +1704,7 @@ export class SessionBroker {
    private forget<S>(db: Database<S>): void {
       if (
          db.members.size === 0 &&
+         db.refusedAttaches.size === 0 &&
          db.open === 0 &&
          db.opening === 0 &&
          LANES.every((l) => db.queues[l].length === 0)

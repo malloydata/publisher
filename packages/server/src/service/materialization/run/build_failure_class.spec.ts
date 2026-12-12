@@ -23,6 +23,7 @@ import {
    failedUpstreamsOf,
    type FailedUpstream,
    BuildRunFailedError,
+   brokerRefusalFields,
    classifyRunFailure,
    combineRetryable,
    strictMissReason,
@@ -502,6 +503,20 @@ describe("the run-level answer", () => {
       expect(combineRetryable([false, true])).toBe(true);
       expect(combineRetryable([false, undefined])).toBeUndefined();
       expect(combineRetryable([])).toBeUndefined();
+   });
+
+   it("reports a broker refusal with no account of the wait by its code and retry delay", () => {
+      expect(
+         brokerRefusalFields(
+            new ConnectionPoolExhaustedError(
+               "Connection 'pg' has no free database session for its metadata lane",
+            ),
+         ),
+      ).toEqual({
+         code: "connection_pool_exhausted",
+         retryAfterSeconds: 5,
+         retryable: true,
+      });
    });
 
    it("reads a run's wrapped session-broker refusal as retryable", () => {

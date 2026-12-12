@@ -241,6 +241,8 @@ describe("a statement that sets a custom setting", () => {
       ["SET app.tenant = '7'", true],
       ["SET SESSION app.tenant TO '7'", true],
       ['SET LOCAL "app"."tenant" = 1', true],
+      ["SELECT \"set_config\"('review_probe.key', '17', false)", true],
+      ["SET /* note */ app.example = 'yes'", true],
       ["SET search_path = public", false],
       ["SELECT a.b FROM t AS a", false],
    ])("%s: %p", (sql, sets) => {
@@ -371,6 +373,33 @@ describe.skipIf(!url)("a brokered Postgres statement", () => {
                "SELECT current_setting('statement_timeout') AS t",
             );
             expect(rows).toEqual([{ t: "30s" }]);
+         } finally {
+            await client.end();
+         }
+      } finally {
+         await connection.close();
+      }
+   });
+
+   it("runs a .sql() schema read read-only, with the catalog timeouts, behind a transaction-mode pooler", async () => {
+      class Exposed extends EnvironmentPooledPostgresConnection {
+         schemaReadClient() {
+            return this.getClient();
+         }
+      }
+      const connection = new Exposed({
+         name: "pg_pooler_schema",
+         connectionString: url!,
+         sessions: { pooler: "transaction" },
+      });
+      try {
+         const client = await connection.schemaReadClient();
+         await client.connect();
+         try {
+            const { rows } = await client.query(
+               "SELECT current_setting('transaction_read_only') AS ro, current_setting('statement_timeout') AS st",
+            );
+            expect(rows).toEqual([{ ro: "on", st: "30s" }]);
          } finally {
             await client.end();
          }
@@ -528,9 +557,11 @@ describe.skipIf(!url)("a brokered Postgres statement", () => {
       const c = session.client;
       const role = `reset_spec_${process.pid}`;
       try {
-         const { pid, login } = (
+         // The login's own defaults, which a reset restores: the role's
+         // search_path, say, not the server's.
+         const { pid, login, searchPath, readOnly } = (
             await c.query(
-               "SELECT pg_backend_pid() AS pid, current_user AS login",
+               "SELECT pg_backend_pid() AS pid, current_user AS login, current_setting('search_path') AS \"searchPath\", current_setting('default_transaction_read_only') AS \"readOnly\"",
             )
          ).rows[0];
          await c.query(`DROP ROLE IF EXISTS ${role}`);
@@ -568,13 +599,13 @@ describe.skipIf(!url)("a brokered Postgres statement", () => {
             pid,
             who: login,
             tz: "Pacific/Chatham",
-            search_path: '"$user", public',
+            search_path: searchPath,
             no_temp: true,
             prepared: 0,
             advisory: 0,
             listening: 0,
             cursors: 0,
-            read_only: "off",
+            read_only: readOnly,
             no_open_transaction: true,
          });
       } finally {

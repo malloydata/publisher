@@ -595,7 +595,7 @@ export function brokerRefusalFields(error: unknown):
    | {
         code: "connection_pool_exhausted";
         retryAfterSeconds: number;
-        pool: SessionPoolExhaustion;
+        pool?: SessionPoolExhaustion;
         retryable: true;
      }
    | undefined {
@@ -606,11 +606,13 @@ export function brokerRefusalFields(error: unknown):
       current = (current as { cause?: unknown }).cause
    ) {
       seen.add(current);
-      if (current instanceof ConnectionPoolExhaustedError && current.pool) {
+      // The broker's refusal, with its account of the wait when it carries
+      // one (a check that timed out still queued carries none).
+      if (current instanceof ConnectionPoolExhaustedError) {
          return {
             code: "connection_pool_exhausted",
             retryAfterSeconds: current.retryAfterSeconds,
-            pool: { ...current.pool },
+            ...(current.pool ? { pool: { ...current.pool } } : {}),
             retryable: true,
          };
       }

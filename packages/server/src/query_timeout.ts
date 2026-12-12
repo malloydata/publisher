@@ -102,7 +102,9 @@ export async function runWithQueryTimeout<T>(
       } catch (error) {
          // A connection's own statementTimeoutMilliseconds: still a timeout.
          if (isDatabaseStatementTimeout(error)) {
-            queryTimeoutCounter().add(1, { timeout_ms: timeoutMs });
+            queryTimeoutCounter().add(1, {
+               timeout_ms: timeoutLabel(timeoutMs),
+            });
             throw new QueryTimeoutError(
                `Query exceeded the database's statement timeout and was cancelled there. Refine the query (add a more selective WHERE, lower LIMIT, or simplify joins), or ask for a longer timeoutMs.`,
             );
@@ -129,7 +131,7 @@ export async function runWithQueryTimeout<T>(
          // Tick before throwing: the MCP tool turns errors into content
          // payloads. The `timeout_ms` label separates "the env var was
          // lowered" from "queries got slower".
-         queryTimeoutCounter().add(1, { timeout_ms: timeoutMs });
+         queryTimeoutCounter().add(1, { timeout_ms: timeoutLabel(timeoutMs) });
          throw new QueryTimeoutError(
             `Query exceeded PUBLISHER_QUERY_TIMEOUT_MS (${timeoutMs}ms) and was aborted. Refine the query (add a more selective WHERE, lower LIMIT, or simplify joins) or raise the timeout.`,
          );
@@ -138,7 +140,7 @@ export async function runWithQueryTimeout<T>(
       // set under this one so the database cancels first) is a timeout too:
       // 504, as every other timeout, not the 400 a query's error answers.
       if (isDatabaseStatementTimeout(error)) {
-         queryTimeoutCounter().add(1, { timeout_ms: timeoutMs });
+         queryTimeoutCounter().add(1, { timeout_ms: timeoutLabel(timeoutMs) });
          throw new QueryTimeoutError(
             `Query exceeded the database's statement timeout and was cancelled there. Refine the query (add a more selective WHERE, lower LIMIT, or simplify joins), or ask for a longer timeoutMs.`,
          );
@@ -175,3 +177,16 @@ export function isDatabaseStatementTimeout(error: unknown): boolean {
 export const PUBLISHER_QUERY_TIMEOUT_REASON = Symbol.for(
    "publisher.queryTimeout",
 );
+
+/**
+ * The `timeout_ms` label: the server's configured timeout, or `request` for
+ * one a request asked for, so a caller's chosen milliseconds never become
+ * a series of their own.
+ */
+function timeoutLabel(timeoutMs: number): number | string {
+   try {
+      return timeoutMs === getQueryTimeoutMs() ? timeoutMs : "request";
+   } catch {
+      return "request";
+   }
+}

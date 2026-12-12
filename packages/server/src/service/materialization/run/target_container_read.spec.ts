@@ -402,4 +402,53 @@ describe("a build's container precheck", () => {
          await member.close();
       }
    });
+
+   it("reads a check that timed out during its own login as unread, not a full pool", async () => {
+      const broker = new SessionBroker(() => ({
+         perDatabase: 5,
+         total: 64,
+         waitMs: 60_000,
+         queueMax: 100,
+         idleMs: 10_000,
+         maxLifetimeMs: 0,
+         loginsPerSecond: 100,
+         loginBurst: 100,
+         statementsPerDatabase: undefined,
+         breaker: true,
+      }));
+      // The database accepts the login and never finishes it.
+      const member = broker.register<object>({
+         databaseKey: "db_slow",
+         groupKey: "g",
+         connectionName: "pg",
+         reuse: true,
+         driver: {
+            open: () => new Promise<never>(() => undefined),
+            reset: async () => undefined,
+            lend: async () => undefined,
+            cancel: async () => undefined,
+            close: () => undefined,
+            broken: () => false,
+            isRefusal: () => false,
+         },
+      });
+      const slow = async () =>
+         ({
+            dialectName: "postgres",
+            runSQL: async () => {
+               await member.acquire("metadata", "container");
+               return { rows: [] };
+            },
+         }) as never;
+      try {
+         expect(
+            await readTargetContainerOrUnread(slow, target, {
+               throwPoolExhausted: true,
+               timeoutMs: 50,
+            }),
+         ).toEqual({ unread: true });
+      } finally {
+         void member.close();
+      }
+   });
 });
