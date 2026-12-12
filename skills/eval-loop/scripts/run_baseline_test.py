@@ -3585,8 +3585,15 @@ class EveryQueryReexecuted(unittest.TestCase):
             model_path="model.malloy")
         self.ran = []
 
-        def fake(base, env, pkg, model, q, givens=None):
+        self.calls = []
+        self.fail = set()
+
+        def fake(base, env, pkg, model, q, givens=None, version=None):
             self.ran.append(q)
+            self.calls.append({"q": q, "model": model, "givens": givens,
+                               "version": version})
+            if q in self.fail:
+                return [], "boom", None
             return [{"q": q}], None, None
         self.patch = unittest.mock.patch.object(rb, "try_query_cut", fake)
         self.patch.start()
@@ -3616,6 +3623,38 @@ class EveryQueryReexecuted(unittest.TestCase):
     def test_a_single_query_answer_is_unchanged(self):
         got = self.ask(["run: only"])
         self.assertNotIn("EARLIER QUERY", got)
+
+    def test_one_text_under_two_givens_is_run_twice(self):
+        att = {"final_query": "run: s", "final_givens": {"region": "East"},
+               "queries": ["run: s", "run: s"],
+               "query_givens": [{"region": "West"}, {"region": "East"}]}
+        rb.prediction_for({"qid": "q"}, att, self.a, self.tmp, True)
+        self.assertEqual([c["givens"] for c in self.calls],
+                         [{"region": "East"}, {"region": "West"}])
+
+    def test_an_earlier_query_runs_against_its_own_model_file(self):
+        att = {"final_query": "run: inv", "final_model_path": "inventory.malloy",
+               "queries": ["run: sales", "run: inv"],
+               "query_model_paths": ["sales.malloy", "inventory.malloy"]}
+        rb.prediction_for({"qid": "q"}, att, self.a, self.tmp, True)
+        self.assertEqual([c["model"] for c in self.calls],
+                         ["inventory.malloy", "sales.malloy"])
+
+    def test_a_platform_run_replays_its_pinned_version(self):
+        self.a.target, self.a.target_version = "platform", "0.0.1"
+        self.ask(["run: a", "run: b"])
+        self.assertEqual({c["version"] for c in self.calls}, {"0.0.1"})
+
+    def test_a_local_run_sends_no_version(self):
+        self.ask(["run: a", "run: b"])
+        self.assertEqual({c["version"] for c in self.calls}, {None})
+
+    def test_a_failed_final_replay_counts_as_failed_with_earlier_queries(self):
+        self.fail = {"run: b"}
+        got = self.ask(["run: a", "run: b"])
+        self.assertTrue(got.startswith("FINAL QUERY RESULT"))
+        summary = rb.reexecution_summary(self.tmp, ["q"])
+        self.assertEqual((summary["failed"], summary["ok"]), (1, 0))
 
 
 if __name__ == "__main__":
