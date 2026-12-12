@@ -4281,10 +4281,12 @@ class RunLatencyTest(unittest.TestCase):
         wf = "t_2612040718"
         with contextlib.redirect_stdout(io.StringIO()):
             record.write(d, "workflow", wf, [{"workflow_run_id": wf, "target": "t", "origin": "local"}])
-            # r1 measured every query; r2, later, had 19 of 20 fail.
-            for rid, at, host, errs in (("l-1", "07:18", "localhost:4000", 0), ("l-2", "07:30", "stg.example", 19)):
+            # r1 measured every query; r2, later, had 19 of 20 fail, so Measure
+            # stored it incomplete (measure_rules.run_status).
+            for rid, at, host, errs, status in (("l-1", "07:18", "localhost:4000", 0, "complete"),
+                                                ("l-2", "07:30", "stg.example", 19, "incomplete")):
                 record.write(d, "measurement", rid, [{"run_id": rid, "workflow_run_id": wf, "target": "t", "seq": 1,
-                                                      "kind": "latency", "status": "complete", "host": host,
+                                                      "kind": "latency", "status": status, "host": host,
                                                       "started_at": f"2026-12-04T{at}:00+00:00"}])
                 record.write(d, "timing", rid, [{"run_id": rid, "workflow_run_id": wf, "target": "t", "query_id": f"w{i}",
                                                  "median_ms": 900 + i, "error": "HTTP 500" if i < errs else ""}
