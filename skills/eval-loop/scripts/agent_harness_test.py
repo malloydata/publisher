@@ -757,3 +757,28 @@ class RoleFiles(unittest.TestCase):
                            files=ah.role_files("cluster"), skills_root=ah.skills_roots(), model="m")
         self.assertEqual(seen["files"], ["eval-diagnose/SKILL.md", "eval-diagnose/reference/output-contract.md"])
         self.assertIn(f"read {seen['work'] / '.claude' / 'skills'}/eval-diagnose/SKILL.md", seen["prompt"])
+
+
+class Subagents(unittest.TestCase):
+    def cmd(self, **kw):
+        seen = {}
+
+        def fake_cli(cmd, **k):
+            seen["cmd"] = cmd
+            return [], "", "", 1, 0.0
+        with mock.patch.object(ah, "run_cli", fake_cli):
+            ah.spawn_agent("p", skills=[], files=(), skills_root=ah.skills_roots(), model="m", **kw)
+        cmd = seen["cmd"]
+        blocked = cmd[cmd.index("--disallowedTools") + 1:cmd.index("--strict-mcp-config")]
+        allowed = cmd[cmd.index("--allowedTools") + 1:] if "--allowedTools" in cmd else []
+        return blocked, allowed
+
+    def test_only_a_role_that_asks_may_start_a_sub_agent(self):
+        blocked, allowed = self.cmd()
+        self.assertIn("Task", blocked)
+        self.assertNotIn("Task", allowed)
+        blocked, allowed = self.cmd(subagents=True, tools=("Read",))
+        self.assertNotIn("Task", blocked)
+        self.assertEqual(allowed, ["Read", "Task", "Agent"])
+        # Everything else in the fence stays.
+        self.assertIn("WebFetch", blocked)

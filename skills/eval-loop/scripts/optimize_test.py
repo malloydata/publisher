@@ -10,6 +10,7 @@ Every stop the paid runs hit (RUNLOG, 2026-12-10) is planted, and the run
 must reach a decision with nobody watching.
 """
 import contextlib
+from unittest import mock
 import datetime
 import io
 import json
@@ -692,10 +693,54 @@ class PiecesTest(record_test.Base):
             record.run_agent = old
             os.environ.pop("R_AGENT", None)
 
-    def test_the_default_agent_reads_the_last_json_object_of_its_reply(self):
-        self.assertEqual(optimize.last_json('I chose q1. {"a": 1} then {"action": "edit", "targets": ["q1"]}'),
-                         {"action": "edit", "targets": ["q1"]})
-        self.assertEqual(optimize.last_json("no object"), {})
+    def test_the_default_agent_starts_each_role_through_spawn_agent(self):
+        # Before: a bare `claude -p`, which inherited whatever skills, MCP
+        # servers and model the folder and the CLI held.
+        import agent_harness
+        repo = self.work / "repo"
+        repo.mkdir(parents=True, exist_ok=True)
+        (self.set / "eval.toml").write_text('[model]\nmcp_url = "http://model:4040/mcp"\n')
+        seen = []
+
+        def spawn(prompt, **kw):
+            seen.append((prompt, kw))
+            kw["save_transcript"].write_text("{}\n")
+            return agent_harness.AgentResult(text='done {"action": "stop", "why": "w"}',
+                                             json={"action": "stop", "why": "w"}, cost_usd=0.5)
+        cases = (("conductor", {"task": "candidate", "repo": str(repo)}),
+                 ("conductor", {"task": "explain", "candidate": "c1", "message": "m"}),
+                 ("repair", {"qid": "q1", "why": "doubted"}))
+        with mock.patch.object(agent_harness, "spawn_agent", spawn), \
+                mock.patch.dict(os.environ, {"OPTIMIZE_CLAUDE_FLAGS": "--model sonnet"}):
+            for n, (role, req) in enumerate(cases):
+                d = self.work / f"agent{n}"
+                d.mkdir()
+                (d / "req.json").write_text(json.dumps({"set": str(self.set), "workdir": str(self.work), **req}))
+                rc = optimize.agent_main(["--role", role, "--request", str(d / "req.json"),
+                                          "--response", str(d / "resp.json"), "--transcript", str(d / "t.jsonl")])
+                self.assertEqual(rc, 0)
+                self.assertEqual(json.loads((d / "resp.json").read_text()),
+                                 {"action": "stop", "why": "w", "cost_usd": 0.5})
+        (edit, ek), (explain, xk), (repair, rk) = seen
+        for kw, role in ((ek, "conductor-edit"), (xk, "conductor-explain"), (rk, "repair")):
+            self.assertEqual((list(kw["skills"]), kw["files"], kw["model"]), ([], agent_harness.role_files(role), "sonnet"))
+        self.assertIn(f"{agent_harness.SKILLS_DIR}/eval-loop/workflows/improve-quality.md", edit)
+        self.assertEqual((ek["cwd"], ek["mcp_url"]), (repo, "http://model:4040/mcp"))
+        self.assertIn("Edit", ek["tools"])
+        self.assertIn("Bash", ek["blocked"])
+        self.assertEqual((xk["mcp_url"], list(xk["tools"])), (None, []))
+        self.assertIsNone(rk["mcp_url"])
+        self.assertTrue(rk["subagents"])
+        self.assertIn(f"Bash(python3 {optimize.HERE / 'truth_query.py'}:*)", rk["tools"])
+        self.assertIn(f"python3 {optimize.HERE / 'truth_query.py'}", repair)
+        self.assertEqual(set(rk["add_dirs"]), {self.set, self.work})
+
+    def test_flags_other_than_the_model_are_named_and_not_used(self):
+        self.assertEqual(optimize.agent_model("--model sonnet --permission-mode acceptEdits"),
+                         ("sonnet", ["--permission-mode", "acceptEdits"]))
+        self.assertEqual(optimize.agent_model(""), (optimize.AGENT_MODEL, []))
+
+    def test_the_conductor_prompt_names_its_rules(self):
         text = optimize.prompt("conductor", {"task": "candidate", "show": {"working": {}}})
         self.assertIn("R show", text)
 

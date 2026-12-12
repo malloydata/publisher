@@ -10,14 +10,14 @@ not need it.
 | Role | Started by | Model (default) | Told by the script | Reads |
 | --- | --- | --- | --- | --- |
 | Conductor | a person, through skill:eval-loop | the session's | nothing | eval-loop `SKILL.md`, `workflows/concepts.md`, `reference/recording.md`, and the workflow it runs |
-| Conductor, unattended edit | `optimize.py agent` (role `conductor`, `candidate`) | `$OPTIMIZE_CLAUDE_FLAGS`, else the CLI's | do steps 2.1 and 2.3; reply with its JSON; which files it may never open is in `workflows/concepts.md` | `workflows/improve-quality.md` step 2, skill:eval-improve |
+| Conductor, unattended edit | `optimize.py agent` (role `conductor`, `candidate`) | `--model` in `$OPTIMIZE_CLAUDE_FLAGS`, else opus | do steps 2.1 and 2.3; reply with its JSON; which files it may never open is in `workflows/concepts.md` | `workflows/improve-quality.md` step 2, skill:eval-improve |
 | Conductor, unattended reason | `optimize.py agent` (role `conductor`, `explain`), asked by `R decide` | same | give the reason the keep rule asks for, or reject | `reference/keep-rule.md` "When it asks for your judgement" |
 | Blind answerer | `run_baseline.py` | sonnet (`--model`) | answer with `get_context` and `execute_query`; end with the number and the final query | the analysis skills and the package's skills; no eval file |
 | Judge | `run_baseline.py run_judge`; `check_judge.py` | sonnet (`--judge-model`) | the case, the reply format, and follow skill:eval-judge | eval-judge `SKILL.md` and its `reference/` |
 | Flip classifier | `flip_triage.py`, inside `R check` | opus (`--model`), 4 turns | four classes and two tie-breaks, complete in the prompt | nothing (no skill is installed) |
 | Golden deriver | `derive_keys.py` (`R sample-logs keys`, judge-sample, build-set) | opus (`--model`) | follow eval-import `reference/deriving-a-golden.md`; reply in one of three shapes | eval-import `reference/deriving-a-golden.md` |
 | Second deriver | the repair agent, with its own agent tool | the repair agent's choice | only the question and the raw tables (`reference/repair-agent.md` step 4.1) | nothing |
-| Repair agent | `optimize.py agent` (role `repair`), asked by `R repair` | `$OPTIMIZE_CLAUDE_FLAGS`, else the CLI's | follow `reference/repair-agent.md`; do not run `R repair`; reply with its JSON | `reference/repair-agent.md`, `workflows/concepts.md` "Who reads which golden", `reference/set-states.md` |
+| Repair agent | `optimize.py agent` (role `repair`), asked by `R repair` | `--model` in `$OPTIMIZE_CLAUDE_FLAGS`, else opus | follow `reference/repair-agent.md`; do not run `R repair`; reply with its JSON | `reference/repair-agent.md`, `workflows/concepts.md` "Who reads which golden", `reference/set-states.md` |
 | Coverage checker | `check_coverage.py` | sonnet (`--agent-model`), 2 turns | its four verdicts, complete in the prompt | nothing (its skill tools are blocked) |
 | Figure judge | `verify_goldens.py --verify-figures` | sonnet (`--figure-model`) | query the data to check one quoted figure | nothing named |
 | Diagnoser | `diagnose.py`, one per failed answer | sonnet (`--model`) | apply eval-diagnose to one case; reply per `## Per case` | eval-diagnose `SKILL.md` and `reference/output-contract.md`; for a speed finding, eval-loop `reference/query-performance.md` |

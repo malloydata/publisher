@@ -417,16 +417,22 @@ def main(argv: list[str] | None = None) -> int:
 # ---------------------------------------------------------------- the default agent
 # `python3 optimize.py agent --role conductor|repair --request R --response P --transcript T`:
 # what `eval.py optimize` and `R decide` call for judgement when no other agent
-# is set. It runs one Claude Code session (`claude -p`) with a prompt built
-# from the request, saves the session's stream as the transcript (the golden
-# audit reads a conductor's), and writes the last JSON object of its reply to
-# the response, with the session's cost as `cost_usd`. $OPTIMIZE_CLAUDE_FLAGS
-# adds flags (the model, a permission mode) to `claude`. The conductor never
-# opens a run's files or held-out/: the request already holds `R show`.
+# is set. It starts one agent through agent_harness.spawn_agent, as every other
+# role is started: the files agent_harness.ROLE_FILES lists for it, the tools
+# AGENT_ROLES gives it, and no MCP server or skill the folder happens to hold.
+# It saves the session's stream as the transcript (the golden audit reads a
+# conductor's), and writes the last JSON object of its reply to the response,
+# with the session's cost as `cost_usd`. `--model` in $OPTIMIZE_CLAUDE_FLAGS
+# picks the model; any other flag there is named and not used. The conductor
+# never opens a run's files or held-out/: the request already holds `R show`.
 
-import subprocess  # noqa: E402
+import agent_harness  # noqa: E402
 
-SKILL = pathlib.Path(__file__).resolve().parent.parent
+# The installed eval-loop files, as the prompts name them (agent_harness.SKILLS_DIR).
+SKILL = f"{agent_harness.SKILLS_DIR}/eval-loop"
+TRUTH_QUERY = HERE / "truth_query.py"
+# The model when $OPTIMIZE_CLAUDE_FLAGS names none: the improver's default.
+AGENT_MODEL = "opus"
 
 # Each role's rules are in the file its prompt names (reference/roles.md); the
 # prompt gives the case, the reply's shape and the pointer.
@@ -451,7 +457,7 @@ PROMPTS = {
     ("repair", ""): (
         "You are the repair agent of an eval-loop run: follow {skill}/reference/repair-agent.md for question "
         "{qid} of the set {set}; the judge doubted its golden ({why}). R started you. Do not run R repair "
-        "yourself. Reply with one "
+        "yourself. Run each truth query with `python3 {truth_query} '<query>'`. Reply with one "
         'JSON object, last: {{"outcome": "repaired", "golden": {{...}}, "record": {{"truthQuery": "...", '
         '"truthRows": [...], "independent": {{"saw": ["question", "tables"], "query": "...", "rows": [...]}}, '
         '"direct": {{"query": "...", "rows": [...]}}}}, "needs": "<the entity ids the new golden needs, joined by '
@@ -463,54 +469,79 @@ PROMPTS = {
 
 def prompt(role: str, req: dict) -> str:
     key = (role, req.get("task") or "") if role == "conductor" else (role, "")
-    fields = {"skill": SKILL, "rules": RULES.format(skill=SKILL), "repo": req.get("repo") or "the model repo", **req}
+    fields = {"skill": SKILL, "rules": RULES.format(skill=SKILL), "repo": req.get("repo") or "the model repo",
+              "truth_query": TRUTH_QUERY, **req}
     body = PROMPTS[key].format(**{k: v for k, v in fields.items() if isinstance(v, (str, int, float, pathlib.Path))},
                                **{k: "" for k in ("candidate", "message", "qid", "set", "why") if k not in fields})
     return body + "\n\nThe request:\n" + json.dumps(req, indent=1, default=str)[:60000]
 
 
-def last_json(text: str) -> dict:
-    """The last JSON object in a reply."""
-    end = text.rfind("}")
-    while end >= 0:
-        start = text.rfind("{", 0, end)
-        while start >= 0:
-            try:
-                got = json.loads(text[start:end + 1])
-                if isinstance(got, dict):
-                    return got
-            except ValueError:
-                pass
-            start = text.rfind("{", 0, start)
-        end = text.rfind("}", 0, end)
-    return {}
+# What each role holds besides its files. The edit conductor edits the model
+# repo and checks claims on the model server; the explainer judges from the
+# request alone; the repair agent reads the set and the runs, queries the truth
+# model through truth_query.py, and starts its own independent deriver
+# (reference/repair-agent.md step 4.1), so it alone may hold a sub-agent.
+MODEL_TOOLS = tuple(f"mcp__publisher__{t}" for t in
+                    ("get_context", "execute_query", "compile_model", "reload_package", "get_status"))
+AGENT_ROLES = {
+    ("conductor", "candidate"): "conductor-edit",
+    ("conductor", "explain"): "conductor-explain",
+    ("repair", ""): "repair",
+}
+
+
+def agent_model(flags: str) -> tuple[str, list[str]]:
+    """The model `--model` names in $OPTIMIZE_CLAUDE_FLAGS (AGENT_MODEL when
+    none), and the flags left over, which spawn_agent does not take."""
+    words, model, rest = shlex.split(flags or ""), AGENT_MODEL, []
+    i = 0
+    while i < len(words):
+        if words[i] == "--model" and i + 1 < len(words):
+            model, i = words[i + 1], i + 2
+        elif words[i].startswith("--model="):
+            model, i = words[i].split("=", 1)[1], i + 1
+        else:
+            rest.append(words[i])
+            i += 1
+    return model, rest
+
+
+def agent_spec(role: str, req: dict) -> dict:
+    """spawn_agent's arguments for one role, from the request."""
+    set_dir = pathlib.Path(req["set"]) if req.get("set") else None
+    if role == "conductor-edit":
+        import config
+        repo = pathlib.Path(req["repo"]) if req.get("repo") else None
+        return {"mcp_url": config.load(set_dir).model_mcp_url() if set_dir else None,
+                "tools": (*MODEL_TOOLS, "Read", "Edit", "Write", "Grep", "Glob"),
+                "blocked": agent_harness.NO_SHELL, "cwd": repo if repo and repo.is_dir() else None}
+    if role == "conductor-explain":
+        return {"mcp_url": None, "tools": (), "blocked": (*agent_harness.NO_EDITS, *agent_harness.NO_SHELL)}
+    dirs = [pathlib.Path(d) for d in (req.get("set"), req.get("workdir")) if d]
+    return {"mcp_url": None, "tools": ("Read", "Grep", "Glob", f"Bash(python3 {TRUTH_QUERY}:*)"),
+            "blocked": agent_harness.NO_EDITS, "add_dirs": [d for d in dirs if d.is_dir()],
+            "subagents": True}
 
 
 def agent_main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(prog="optimize.py agent", description="the default agent: one claude -p call")
+    ap = argparse.ArgumentParser(prog="optimize.py agent", description="the default agent, through spawn_agent")
     ap.add_argument("--role", required=True, choices=("conductor", "repair"))
     ap.add_argument("--request", type=pathlib.Path, required=True)
     ap.add_argument("--response", type=pathlib.Path, required=True)
     ap.add_argument("--transcript", type=pathlib.Path, required=True)
     a = ap.parse_args(argv)
     req = json.loads(a.request.read_text())
-    words = ["claude", "-p", prompt(a.role, req), "--output-format", "stream-json", "--verbose",
-             *shlex.split(os.environ.get("OPTIMIZE_CLAUDE_FLAGS", ""))]
-    result, cost = "", None
-    with a.transcript.open("w") as t:
-        p = subprocess.Popen(words, stdout=subprocess.PIPE, text=True)
-        for line in p.stdout:
-            t.write(line)
-            try:
-                e = json.loads(line)
-            except ValueError:
-                continue
-            if isinstance(e, dict) and e.get("type") == "result":
-                result, cost = str(e.get("result") or ""), e.get("total_cost_usd")
-        rc = p.wait()
-    got = last_json(result)
-    a.response.write_text(json.dumps({**got, "cost_usd": cost}))
-    return 0 if got else (rc or 1)
+    role = AGENT_ROLES[(a.role, req.get("task") or "") if a.role == "conductor" else (a.role, "")]
+    model, ignored = agent_model(os.environ.get("OPTIMIZE_CLAUDE_FLAGS", ""))
+    if ignored:
+        print(f"optimize.py agent: $OPTIMIZE_CLAUDE_FLAGS {' '.join(ignored)} not used: an agent takes its "
+              f"tools from optimize.AGENT_ROLES and only --model from the flags", file=sys.stderr)
+    r = agent_harness.spawn_agent(prompt(a.role, req), skills=[], files=agent_harness.role_files(role),
+                                  skills_root=agent_harness.skills_roots(), model=model,
+                                  save_transcript=a.transcript, **agent_spec(role, req))
+    got = r.json if isinstance(r.json, dict) else {}
+    a.response.write_text(json.dumps({**got, "cost_usd": r.cost_usd}))
+    return 0 if got else 1
 
 
 if __name__ == "__main__":

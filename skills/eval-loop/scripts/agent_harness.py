@@ -138,6 +138,8 @@ ROLE_FILES: dict[str, tuple[str, ...]] = {
                "eval-loop/reference/set-states.md", "eval-loop/reference/auditing-a-golden.md",
                "eval-import/reference/deriving-a-golden.md", "malloy-queries"),
 }
+# The CLI's tool for starting a sub-agent, under its old and new names.
+SUBAGENT_TOOLS = ("Task", "Agent")
 # Where a prompt names an installed file: `spawn_agent` puts the workspace's
 # `.claude/skills` path in its place.
 SKILLS_DIR = "{skills_dir}"
@@ -612,7 +614,8 @@ def spawn_agent(prompt: str, *, skills: Iterable[str],
                 depth: int = 1,
                 save_transcript: pathlib.Path | None = None,
                 mcp_server: str = "publisher",
-                files: Iterable[str] | None = None) -> AgentResult:
+                files: Iterable[str] | None = None,
+                subagents: bool = False) -> AgentResult:
     """Run one agent to completion, retrying while it returns no usable text.
 
     The retry and its reasoning live in `run_cli`, which the answerer in
@@ -621,7 +624,9 @@ def spawn_agent(prompt: str, *, skills: Iterable[str],
     spawned this way is instrumentation rather than the thing being measured.
 
     `files` is the role's ROLE_FILES list; with it, SKILLS_DIR in the prompt
-    becomes the workspace's skills folder.
+    becomes the workspace's skills folder. `subagents` lets the agent start a
+    sub-agent (`Task`, which ALWAYS_BLOCKED otherwise holds back): only the
+    repair agent, whose second derivation is its own sub-agent.
     """
     # The MCP server's NAME is part of the OAuth cache key and of every tool
     # name (mcp__<server>__<tool>), so a hosted target has to say what it is.
@@ -639,7 +644,10 @@ def spawn_agent(prompt: str, *, skills: Iterable[str],
            "--output-format", "stream-json", "--verbose",
            "--max-turns", str(turns),
            "--setting-sources", "project"]
-    blocked_all = tuple(dict.fromkeys((*ALWAYS_BLOCKED, *blocked)))
+    blocked_all = tuple(b for b in dict.fromkeys((*ALWAYS_BLOCKED, *blocked))
+                        if not (subagents and b in SUBAGENT_TOOLS))
+    if subagents:
+        tools = [*tools, *SUBAGENT_TOOLS]
     if blocked_all:
         cmd += ["--disallowedTools", *blocked_all]
     # `--strict-mcp-config` unconditionally, because it is what confines the
