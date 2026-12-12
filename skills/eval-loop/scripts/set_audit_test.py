@@ -251,6 +251,15 @@ class Needs(unittest.TestCase):
         self.assertIn("~ needs (a note, it does not stop a run): a need names something the model does not "
                       "have: dimension:orders:region", "\n".join(A.lines(r)))
 
+    def test_needs_of_the_wrong_shape_are_no_needs_not_a_crash(self):
+        """check_set.py reported the schema error, then crashed here before
+        printing its report."""
+        cs = self.cases(pathlib.Path(tempfile.mkdtemp()))
+        cs[0]["expectedEntities"] = "bad"
+        cs[2]["searchTargets"] = [{"expectedEntities": ["x"]}]
+        r = A.audit(cs)
+        self.assertIn("so their search is never scored: d0", r["notes"][0]["what"])
+
     def test_needs_that_all_exist_are_ok(self):
         cs = self.cases(pathlib.Path(tempfile.mkdtemp()))
         cs[0]["expectedEntities"] = {"required": ["measure:orders:order_count"]}
