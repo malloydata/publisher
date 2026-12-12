@@ -1,4 +1,15 @@
 {
+ "keys": {
+  "needs_review_because": {
+   "disagreed": "the two derivations disagreed on the truth model",
+   "held": "the repair agent could not settle it during a run",
+   "unchecked": "no truth model checked it"
+  },
+  "scored": [
+   "verified",
+   "repaired"
+  ]
+ },
  "numbers": {
   "churn_lost_per_net": 1,
   "explanation_min_chars": 20,

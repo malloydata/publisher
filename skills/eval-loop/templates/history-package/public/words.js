@@ -495,7 +495,10 @@ export function keptLatencyLine(c) {
 }
 /** A refused change in a table row: how many queries it broke, never their error, which its own page shows. */
 export const refusedShort = (n) => (n ? `Not kept: ${n === 1 ? 'one query' : `${n} queries`} broke once its tables existed. Open it for the error.` : null)
-export const isScored = (q) => ['verified', 'repaired'].includes(q?.key_status)
+/** Whether a run scores a question's key: Key's rule (key_rules.SCORED), as rules.json says it. */
+export const isScored = (q) => (RULES?.keys?.scored || []).includes(q?.key_status)
+/** Why a key needs a review, in Key's words (key_rules.NEEDS_REVIEW_BECAUSE), by the reason stored with it. */
+const reviewBecause = (because) => RULES?.keys?.needs_review_because?.[because] ?? null
 /**
  * The line for questions whose key an agent repaired and no person has reviewed yet. They are scored, and they count
  * in every number. A person approves the repair in the run's pull request; until then, `R check` also prints each
@@ -511,9 +514,11 @@ export function notScored(q, latest) {
   const disagreed = latest && latest.agree === false
   if (q.key_status === 'no_key') return { why: 'it has no key', todo: 'A key has to be derived for it. No workflow does that yet for a question already in the set: ask for one, or retire the question with the review-set workflow so runs stop listing it.' }
   if (q.key_status === 'invalid') return { why: 'a person rejected its key in review', todo: 'Accept the key instead with the review-set workflow (R review --accept), ask for a new key to be derived, or retire the question (R review --retire).' }
-  const held = latest && (parse(latest.golden_json) || {}).repair
-  if (q.key_status === 'needs_review' && held && held.held) return { why: 'the repair agent could not settle it, so the run that held it ended incomplete', todo: `Read why below${held.reason ? ` (“${held.reason}”)` : ''}. Then decide it: reword or retire it with the review-set workflow, or let an agent decide (ask your agent to run the repair agent on this question with R repair --decide; it records that it chose).` }
-  if (q.key_status === 'needs_review') return { why: disagreed ? 'the two ways of deriving its answer disagreed, so no key was trusted' : 'its key was derived, and nothing has checked it', todo: 'Read the key below. If it is right, accept it with the review-set workflow (R review --accept); if not, reject it (R review --reject). An accepted key is scored from the next run on.' }
+  // Why it needs a review is what Key stored with it (needsReviewBecause), never worked out here.
+  const g = (latest && parse(latest.golden_json)) || {}
+  const why = reviewBecause(g.needsReviewBecause) || 'a person has to decide its key'
+  if (q.key_status === 'needs_review' && g.needsReviewBecause === 'held') return { why, todo: `Read why below${g.repair?.reason ? ` (“${g.repair.reason}”)` : ''}. Then decide it: reword or retire it with the review-set workflow, or let an agent decide (ask your agent to run the repair agent on this question with R repair --decide; it records that it chose).` }
+  if (q.key_status === 'needs_review') return { why, todo: 'Read the key below. If it is right, accept it with the review-set workflow (R review --accept); if not, reject it (R review --reject). An accepted key is scored from the next run on.' }
   return { why: disagreed ? 'the two ways of deriving its answer disagreed, so no key was trusted' : 'nobody has checked its key (it is provisional)', todo: 'A provisional key is scored only once a new revision of it is derived and verified. No workflow does that yet for a question already in the set: ask for it to be derived again, or retire the question with the review-set workflow (R review --retire) so runs stop listing it.' }
 }
 

@@ -318,6 +318,13 @@ def _other_numbers() -> dict[str, Any]:
             "judge_mixed_max": score_rules.JUDGE_MIXED_MAX}
 
 
+def _key_rules() -> dict[str, Any]:
+    """Key's rules the app shows: the statuses a run scores, and why a key
+    needs a review, in words (boxes/key_rules.py)."""
+    from boxes import key_rules
+    return {"scored": list(key_rules.SCORED), "needs_review_because": dict(key_rules.NEEDS_REVIEW_BECAUSE)}
+
+
 def _loop_numbers() -> dict[str, Any]:
     from boxes import loop_rules  # here: loop_rules imports this module
     return {"max_candidates": loop_rules.MAX_CANDIDATES}
@@ -336,6 +343,7 @@ def app_rules() -> dict[str, Any]:
         "stored": dict(STORED),
         "reasons": {k: {"result": r, "words": w} for k, (r, w) in REASONS.items()},
         "triggers": dict(TRIGGER_WORDS),
+        "keys": _key_rules(),
         "numbers": {"latency_band": LATENCY_BAND, "min_delta_ms": MIN_DELTA_MS,
                     "min_tries": MIN_TRIES, "min_tries_one_target": MIN_TRIES_ONE_TARGET,
                     "stable_base_tries": compare_rules.STABLE_BASE_TRIES,

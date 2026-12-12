@@ -117,9 +117,13 @@ test('the histogram counts each query as often as it runs, and skips a query wit
 test('a question that is not scored says why, and what to do', () => {
   assert.equal(notScored({ key_status: 'verified' }), null)
   assert.match(notScored({ key_status: 'provisional' }, { agree: false }).why, /disagreed/)
-  assert.match(notScored({ key_status: 'needs_review' }, { agree: null }).todo, /R review --accept/)
-  const held = notScored({ key_status: 'needs_review' }, { golden_json: JSON.stringify({ repair: { held: true, reason: 'two fair readings' } }) })
-  assert.match(held.why, /could not settle it/)
+  // Why a key needs a review is what Key stored with it, in Key's words from rules.json.
+  const disagreed = notScored({ key_status: 'needs_review' }, { golden_json: JSON.stringify({ needsReviewBecause: 'disagreed' }) })
+  assert.equal(disagreed.why, 'the two derivations disagreed on the truth model')
+  assert.match(disagreed.todo, /R review --accept/)
+  assert.equal(notScored({ key_status: 'needs_review' }, { golden_json: JSON.stringify({ needsReviewBecause: 'unchecked' }) }).why, 'no truth model checked it')
+  const held = notScored({ key_status: 'needs_review' }, { golden_json: JSON.stringify({ needsReviewBecause: 'held', repair: { reason: 'two fair readings' } }) })
+  assert.equal(held.why, 'the repair agent could not settle it during a run')
   assert.match(held.todo, /R repair --decide/)
   assert.match(held.todo, /two fair readings/)
   assert.match(notScored({ key_status: 'no_key' }).why, /no key/)

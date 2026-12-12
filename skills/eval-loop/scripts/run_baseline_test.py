@@ -482,12 +482,12 @@ class JudgeGate(unittest.TestCase):
         v = self.judge({"answer_text": "", "submitted": True})
         self.assertEqual(v["reason"], "no_saved_verdict")
 
-    def test_an_unstamped_golden_still_reaches_the_judge(self):
-        # Sets that predate `golden.status` are unguarded, not unscorable.
-        # Refusing them would zero the pass rate of every set that has one.
+    def test_an_unstamped_golden_is_provisional_and_takes_no_verdict(self):
+        # Key's rule (key_rules.status_of): a key with no status reads as
+        # provisional, and a provisional key is not scored.
         v = self.judge({"answer_text": "1830000", "submitted": True},
                        golden={"value": 1830000})
-        self.assertEqual(v["reason"], "no_saved_verdict")
+        self.assertEqual(v["reason"], "golden_provisional")
 
 
 class VerdictObject(unittest.TestCase):
@@ -881,8 +881,11 @@ class GoldenStatusGate(unittest.TestCase):
         skill = (pathlib.Path(rb.__file__).parent.parent.parent
                  / "eval-answer" / "SKILL.md").read_text()
         self.assertIn("missing, provisional, invalid, ambiguous,\nor needs review", skill)
-        self.assertEqual(rb.GOLDEN_UNSCORABLE,
-                         ("provisional", "invalid", "ambiguous", "needs_review"))
+        # Key's one rule: every status but the scored ones is refused.
+        from boxes import key_rules
+        self.assertEqual({s for s in key_rules.STATUSES if rb.golden_refusal({"status": s})},
+                         {"provisional", "invalid", "ambiguous", "needs_review", "verified_wrong"})
+        self.assertEqual(rb.golden_refusal({"value": 1}), "golden_provisional")
 
     def test_a_call_past_the_package_voids_the_attempt(self):
         import tempfile
@@ -3094,7 +3097,7 @@ class RowsGoldenInAFile(unittest.TestCase):
 
     def test_the_preflight_names_every_unreadable_file_before_any_spend(self):
         cases = [{"qid": "q1", "golden": self.G},
-                 {"qid": "q2", "golden": {"kind": "rows", "path": "gold/no.csv"}}]
+                 {"qid": "q2", "golden": {"kind": "rows", "status": "verified", "path": "gold/no.csv"}}]
         problems = rb.rows_golden_problems(cases, self.tmp)
         self.assertEqual(len(problems), 1)
         self.assertIn("q2", problems[0])

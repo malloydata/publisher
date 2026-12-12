@@ -3468,52 +3468,15 @@ def case_model_src(a, case: dict[str, Any], default: str) -> str:
     return _MODEL_SRC_CACHE[mp]
 
 
-# The statuses a set may stamp on a golden (eval-import's `STATUSES`). Only
-# `verified` is an answer key; the other three each say, in their own way, that
-# nobody has established what the right answer is.
-# `needs_review`: a key whose two derivations disagreed on the truth model, or
-# that no truth model checked; a person's accepting review makes it verified
-# (eval-loop's set_store.py). Until then it is not scored.
-GOLDEN_UNSCORABLE = ("provisional", "invalid", "ambiguous", "needs_review")
-
-# What `gold_status` holds: the judge's four words (score_rules.JUDGE_DOUBTS).
-# The case file's `golden.status` is the key's own status, in `key_status`.
-JUDGE_GOLD_STATUS = score_rules.JUDGE_DOUBTS
-
-
 def golden_refusal(golden: dict[str, Any] | None) -> str | None:
-    """The reason a verdict cannot be issued against this answer key, if any.
-
-    `skill:eval-answer` has always said a verdict is withheld "when the golden
-    is missing, provisional, invalid, or ambiguous". Only the attempt half of
-    that sentence was implemented: `golden.status` was read in exactly one
-    place and assigned into a COPY of the verdict, so the case file's standing
-    status never reached the aggregate. A key the set itself marks
-    `verified_wrong` was excluded only when the judge independently said so,
-    and a `provisional` one was scored in full and printed as a rate.
-
-    That matters most now that `skill:eval-import` writes `provisional` on
-    every imported golden and enforces it on write: the importer manufactures
-    exactly the sets this would have scored and published a number for.
-
-    A golden with NO status is unguarded, not unscorable. Existing sets do not
-    all stamp one, and refusing them would zero the pass rate of every set that
-    predates the field -- the same trap the questionSha prefix comparison
-    avoids. A golden holding no value is not refused either: that is how an
-    unanswerable case is written, and a `criteria` golden has clauses instead
-    of a value.
-    """
-    if not golden:
-        return "golden_missing"
-    status = golden.get("status")
-    if status in GOLDEN_UNSCORABLE:
-        return f"golden_{status}"
-    if status == "verified_wrong":
-        # Kept separate from the three above: this one is a key the set has
-        # established IS wrong, and score_rules.counts drops it from every
-        # total rather than counting it as having no verdict.
-        return "golden_verified_wrong"
-    return None
+    """The reason a verdict cannot be issued against this answer key, as
+    `golden_<status>`, or None. Key decides which keys can be scored
+    (key_rules.scorable; a key with no status reads as provisional), and Pin
+    asks it the same way to choose the items (pin_rules.unscorable_reason),
+    so this is that one question. A golden holding no value is not refused:
+    that is how an unanswerable case is written, and a `criteria` golden has
+    clauses instead of a value."""
+    return pin_rules.unscorable_reason({"golden": golden})
 
 
 def skip_unscorable(cases: list[dict[str, Any]]
@@ -4725,6 +4688,11 @@ def main(argv: list[str] | None = None) -> int:
                   + ", ".join(f"{n} {why.removeprefix('golden_')}" for why, n in sorted(by_why.items()))
                   + f"): {', '.join(ids[:8])}{' ...' if len(ids) > 8 else ''}. "
                   f"{len(cases)} case(s) will be answered. --include-unscorable answers them too.")
+            # Key's fix for each kind, named once, on its first question.
+            from boxes import key_rules
+            for why in sorted(set(skipped_unscorable.values()) - {"golden_missing"}):
+                first = min(q for q, w in skipped_unscorable.items() if w == why)
+                print(f"    {key_rules.unscorable_message(first, why.removeprefix('golden_'))}")
     # `is not None`: see diagnose.py's select_cases. 0 means zero cases,
     # not every case -- this one spawns a fresh answerer per case, so the
     # fail-open reading was the most expensive of the three.

@@ -100,18 +100,17 @@ The answer judge's verdict for one attempt (protocol in
 | `must_not_use_hits` | list or null | Entries of `golden.mustNotUse` a script found in the final query. A hit forces `verdict: no_match`. Decided by `check_must_not_use.py`, never by the judge: it is a question about query text. Only a BARE name vetoes; an entry with a connective (`X as ...`, `X through ...`) objects to a use of X rather than to X, and goes to the judge with the prose entries and a path's bare leaf. |
 | `judge_verdict` | string or null | What the judge said when contamination voided the verdict. Null otherwise, and null under a `must_not_use_hits` veto: since 2026-12-11 the veto decides before any judge is asked, so there is no judge's read to keep (an older run's vetoed rows hold one). |
 | `artifactPath` | string | The full judge output under `artifacts/`. |
-| `gold_status` | string or null | The judge's word about the key, and only that: `verified` / `verified_benign` / `suspect` / `verified_wrong` (`score_rules.JUDGE_DOUBTS`). Null when no judge read the answer (code or the veto scored it, or the verdict was refused before judging). A word outside the four is not stored here: it goes in `gold_status_unknown`, and the run prints it. `verified_wrong` takes the answer out of every total (`score_rules.counts`); `suspect` and `verified_wrong` route to the golden side door as `dataset` issues, never to improve. A row written before 2026-12-11 may hold the case's own `golden.status` here when the judge gave none. |
+| `gold_status` | string or null | The judge's word about the key, and only that: `verified` / `verified_benign` / `suspect` / `verified_wrong` (`key_rules.JUDGE_KEY_DOUBTS`). Null when no judge read the answer (code or the veto scored it, or the verdict was refused before judging). A word outside the four is not stored here: it goes in `gold_status_unknown`, and the run prints it. `verified_wrong` takes the answer out of every total (`score_rules.counts`); `suspect` and `verified_wrong` route to the golden side door as `dataset` issues, never to improve. A row written before 2026-12-11 may hold the case's own `golden.status` here when the judge gave none. |
 | `key_status` | string or null | The case's own `golden.status`, as the set states it (the Key box's word). Written since 2026-12-11; before, it was copied into `gold_status` when the judge gave none. |
 | `gold_status_unknown` | string or null | A `gold_status` the judge wrote outside its four words, kept so it is reported rather than dropped. |
 | `gold_note` | string or null | The judge's evidence for a non-`verified` status: the two values, or the model line against the rubric sentence. Null when `verified`. |
 | `model_gap` | list or absent | Terms the answer depended on that the model does not define, or defines in competing versions (`skill:eval-judge` rule 15), a few words each, never a golden's value. `diagnose.py` writes one `UNDEFINED-TERM` issue per term, whatever the verdict. Absent when there is none. |
 
 A `golden_*` reason means the ANSWER KEY is not something a verdict can be
-issued against. A golden the set stamps `provisional`, `invalid` or `ambiguous`
-is refused, as is a case with no golden at all and one the set marks
-`verified_wrong`; a golden with NO `status` is unguarded rather than
-unscorable, because sets that predate the field would otherwise score zero of
-zero. A golden holding no value is not refused either: that is how a
+issued against: Key's rule (`key_rules.scorable` in `skill:eval-loop`) says
+which statuses are scored, and every other one is refused, as is a case with
+no golden at all. A golden with NO `status` reads as provisional, so it is
+refused too. A golden holding no value is not refused for that: that is how a
 `kind: unanswerable` case and a `kind: criteria` golden are written. This
 matters most for an imported set, because `skill:eval-import` stamps
 `provisional` on every golden it writes and enforces it -- so a set is
