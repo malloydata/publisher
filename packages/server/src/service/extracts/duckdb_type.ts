@@ -108,16 +108,31 @@ class TypeReader {
    }
 }
 
-/** One type from `r`, through its list and array suffixes. */
-function readType(r: TypeReader): DuckdbType {
-   r.skipSpace();
+/**
+ * A type's name from `r`: a bare word (with a time zone suffix), or a
+ * double-quoted one, as DuckDB 2.0 spells a type whose name is a keyword
+ * (the `NULL` type of an untyped `NULL`: `"NULL"`, `"NULL"[]`).
+ */
+function readHead(r: TypeReader): { text: string; upper: string } {
    const start = r.pos;
+   if (r.s[r.pos] === '"') {
+      const name = r.name();
+      return { text: r.s.slice(start, r.pos), upper: name.toUpperCase() };
+   }
    const head = /^[A-Za-z_][A-Za-z0-9_]*(?: (?:WITH|WITHOUT) TIME ZONE)?/.exec(
       r.s.slice(r.pos),
    );
    if (!head) throw new Error(`expected a type at ${r.pos} in ${r.s}`);
    r.pos += head[0].length;
-   const upper = head[0].toUpperCase();
+   return { text: head[0], upper: head[0].toUpperCase() };
+}
+
+/** One type from `r`, through its list and array suffixes. */
+function readType(r: TypeReader): DuckdbType {
+   r.skipSpace();
+   const start = r.pos;
+   const head = readHead(r);
+   const upper = head.upper;
    let t: DuckdbType;
    if (upper === "STRUCT" && r.peek() === "(") {
       r.expect("(");
@@ -137,8 +152,8 @@ function readType(r: TypeReader): DuckdbType {
          : { kind: "named", name: upper, text };
    } else {
       t = UNDECLARABLE.has(upper)
-         ? { kind: "opaque", head: upper, text: head[0] }
-         : { kind: "named", name: upper, text: head[0] };
+         ? { kind: "opaque", head: upper, text: head.text }
+         : { kind: "named", name: upper, text: head.text };
    }
    while (r.peek() === "[") {
       r.expect("[");

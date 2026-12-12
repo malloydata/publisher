@@ -77,11 +77,15 @@ export const TO_VARCHAR = {
  * build as its stored type, a value it cannot hold failing the build
  * (duckdb_origin_read.ts): timestamps map to microseconds, and no extract
  * column is a `HUGEINT` or `UHUGEINT`, which DuckLake writes as a double.
+ * DuckDB 2.0 types an untyped `NULL` (`SELECT NULL AS a`, `error(...)`) as
+ * `"NULL"`; it holds no value, so it is stored as the `INTEGER` DuckDB 1.x
+ * called it, and a reader declares a number.
  */
 const NARROWED_TYPES: Readonly<Record<string, string>> = {
    TIMESTAMP_NS: "TIMESTAMP",
    HUGEINT: "BIGINT",
    UHUGEINT: "BIGINT",
+   NULL: "INTEGER",
 };
 
 /** `t` as an {@link OriginType}, each text leaf compared as `text` says. */
