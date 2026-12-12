@@ -119,7 +119,10 @@ table. The one other case rebuilds a table once, with the same answers.
 ### Materialization metrics and rebuilds
 
 - **Metrics.** The `kind` and `origin` labels of a `#@ persist` source's build, refusal and plan
-  metrics read `materialize`. Update dashboards and alerts that filter on `persist` (#2395).
+  metrics read `materialize`. Update dashboards and alerts that filter on `persist` (#2395). The
+  `code` label of `publisher_materialization_plan_findings_total` no longer takes the value
+  `fold_siblings_unplanned`: the name fold it reported on is gone, so nothing produces it (#2495).
+  Remove it from any alert that matches it.
 - **Rebuilds.** None on upgrade: a query-shaped `#@ persist` source keeps its content address, and
   a bound table keeps serving (#2395). The one exception: a keyed `#@ persist` source whose keyed extension, under another `name=`, inherits its given-reading `where:` (and is refused) moves to its own address and rebuilds once (#2495). A source
   that had no table before (a table-shaped one, or one whose extension was refused with it, in the

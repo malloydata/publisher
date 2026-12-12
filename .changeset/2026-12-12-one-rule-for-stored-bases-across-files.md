@@ -10,6 +10,6 @@ One rule for stored bases across files
 - **A stored source its file's `export { … }` list leaves out.** Refused, `generated_build_failed`, with a `materialize-not-built` warning naming the list. An extension built over it is refused. Add the source to the list.
 - **A stored source under a dot-directory** (`.shared/…`). It is in no model list, so it is not planned: a `materialize-not-built` warning, and the source is answered live. An extension, persisted view, named query or rollup over it is refused. Its lines are still validated: a malformed one, such as both `#@ persist` and `#(materialize)` on one source, fails the load (`materialize-invalid`). Move the file out of the dot-directory to store it.
 
-**Rebuilds once:** a keyed `#@ persist` source whose keyed `#@ persist` extension, under another `name=`, inherits its given-reading `where:` (and so is refused) moves to its own address. Its answers do not change. The `fold_siblings_unplanned` plan-finding code is removed.
+**Rebuilds once:** a keyed `#@ persist` source whose keyed `#@ persist` extension, under another `name=`, inherits its given-reading `where:` (and so is refused) moves to its own address. Its answers do not change. The `fold_siblings_unplanned` plan-finding code is removed, and with it that value of the `code` label of `publisher_materialization_plan_findings_total`.
 
 **Migration.** [docs/upgrading-to-0.25.md](https://github.com/malloydata/publisher/blob/main/docs/upgrading-to-0.25.md) lists each case and what to do.
