@@ -42,7 +42,7 @@ function storageVersionOf(file: string): number {
 }
 
 /**
- * The storage versions DuckDB 1.5 (Publisher 0.25.x) opens. Measured: 1.5.5
+ * The storage versions DuckDB 1.5 (Publisher 0.24.x) opens. Measured: 1.5.5
  * refuses a 2.0 `latest` file with "Trying to read a database file with
  * version number 999, but we can only read versions between 64 and 68", and
  * opens a file 2.0 wrote under `v1.5.0` (68).
@@ -119,7 +119,7 @@ describe("DuckDB storage compatibility pin", () => {
       ).toEqual({ storage_compatibility_version: "latest" });
    });
 
-   it("writes publisher.db in a storage version a 0.25.x rollback opens", async () => {
+   it("writes publisher.db in a storage version a 0.24.x rollback opens", async () => {
       const file = path.join(dir, "publisher.db");
       const store = new StoreConnection(file);
       await store.initialize();
@@ -133,7 +133,7 @@ describe("DuckDB storage compatibility pin", () => {
       expect(version).toBeLessThanOrEqual(READABLE_BY_1_5.max);
    });
 
-   it("writes a Malloy-built instance's file, and a file it ATTACHes, in a storage version a 0.25.x rollback opens", async () => {
+   it("writes a Malloy-built instance's file, and a file it ATTACHes, in a storage version a 0.24.x rollback opens", async () => {
       const file = path.join(dir, "f.duckdb");
       const attached = path.join(dir, "attached.duckdb");
       const connection = new DuckDBConnection({

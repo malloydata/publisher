@@ -285,13 +285,13 @@ export const getDuckDBThreads = (): string | undefined => {
 /**
  * The `storage_compatibility_version` every DuckDB instance Publisher opens
  * writes its files in, publisher.db and each Malloy-built instance alike, so
- * that a rollback to Publisher 0.25.x (DuckDB 1.5, which reads storage
+ * that a rollback to Publisher 0.24.x (DuckDB 1.5, which reads storage
  * versions up to v1.5) can still open them. DuckDB 2.0's own default,
  * `latest`, writes a format 1.5 cannot read. A file a new instance ATTACHes
  * inherits it; a DuckLake catalog kept in a DuckDB file does not, and nor
- * does SQL that names its own `STORAGE_VERSION`. See docs/upgrading-to-0.26.md.
+ * does SQL that names its own `STORAGE_VERSION`. See docs/upgrading-to-0.25.md.
  */
-// TODO(publisher-0.27): drop the pin, and adopt DuckDB's `latest`, once 0.25.x is no rollback target.
+// TODO(publisher-0.26): drop the pin, and adopt DuckDB's `latest`, once 0.24.x is no rollback target.
 export const DUCKDB_STORAGE_COMPATIBILITY_VERSION = "v1.5.0";
 
 /**
