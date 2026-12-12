@@ -21,8 +21,8 @@ SPDX-License-Identifier: MIT
 **The idea.** A package declares ingestion in Malloy: `#(ingest)` on a `virtual()` source names one dlt stream, and
 the source's `type:` is the contract its rows must meet. Publisher builds each ingest as the fourth built kind on its
 one build path, as the generations of an incremental extract: in process when standalone, and in a build runner
-behind a host. The first step is N0 and N1, two Publisher fixes to the admin listener (N0 a breaking one); then M1,
-Publisher-run ingest. Until M1 the
+behind a host. N0 and N1, two Publisher fixes to the admin listener (N0 a breaking one), are merged; M1,
+Publisher-run ingest, is next. Until M1 the
 `dlt-sync` skill stays as it ships, loading one table per stream through Publisher's admin API, and a table it loaded
 becomes generation 1 of the package that ingests it. Nothing reads `#(ingest)` before M1.
 
@@ -143,11 +143,11 @@ is no rebind. Today the skill's tables are read as plain relations, `lake.table(
 
 | Step | What lands |
 |---|---|
-| **N0** | a breaking fix (`!`): the admin listener checks `Host` and `Origin`, which nothing checks today (`admin.ts:324-342`, B.5); its migration note is the line below this table |
+| **N0** | a breaking fix (`!`): the admin listener checks `Host` and `Origin` (B.5); its migration note is the line below this table |
 | **N1** | a Publisher fix: an admin write into a table a build marked as its own answers 409 `TABLE_OWNED_ELSEWHERE` (B.5) |
 
-A host that calls the admin listener by a name other than loopback lists that name in `admin.allowedHosts` before it
-takes the release that carries N0.
+Both are merged ([#2459](https://github.com/malloydata/publisher/pull/2459)) for the next release. A host that calls
+the admin listener by a name other than loopback lists that name in `admin.allowedHosts` before it takes that release.
 
 **The skill stays as it ships until M1,** the cursor bug (B.2) included. The first build of an address with no
 generation imports the skill's `<sync>.<stream>`, when its snapshots carry the skill's marker, as generation 1,
