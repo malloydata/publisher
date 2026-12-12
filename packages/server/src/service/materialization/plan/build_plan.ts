@@ -1990,8 +1990,18 @@ async function dotDirectoryFindings(
          model = (
             await GeneratedFiles.over(args.getRuntime).compile(new URL(href))
          ).model;
-      } catch {
-         // The importing model compiled it: a failure here is transient.
+      } catch (error) {
+         // Said, so a missing warning, validation or freshness vote is never
+         // silent; nothing there is planned either way.
+         reportPlanDiagnostic(
+            "warn",
+            "companion_failed",
+            "A dot-directory file a model reaches did not compile on its own; its stored sources' warnings, line checks and freshness votes are skipped",
+            {
+               modelPath: file.modelPath,
+               code: errorCodeOf(error),
+            },
+         );
          continue;
       }
       const def = modelDefOf(model);
@@ -2314,6 +2324,7 @@ async function withOtherFileBases(
       args.crossFileCompanions ?? new Map();
    const others = new Map<string, OtherFileBases>();
    const reach = new Map<string, string[]>();
+   const unplannedStored = new Set<string>();
    // Each file a reached source's own compile reaches in turn, until none is
    // new: a stored base reached only through another file's refinement
    // (`m` imports `b`, whose source extends `a`'s) is declared in a file
@@ -2327,7 +2338,11 @@ async function withOtherFileBases(
          others.set(file, bases);
       }
       const next = new Set<string>();
-      for (const [id, ids] of await crossFileReach(companions, frontier)) {
+      for (const [id, ids] of await crossFileReach(
+         companions,
+         frontier,
+         unplannedStored,
+      )) {
          reach.set(id, ids);
          for (const reached of ids) {
             const file = packageFileOf(reached, args.packagePath);
@@ -2337,12 +2352,13 @@ async function withOtherFileBases(
       for (const file of next) files.add(file);
       frontier = [...next];
    }
-   if (others.size === 0) return materialized;
+   if (others.size === 0 && unplannedStored.size === 0) return materialized;
    return {
       plans: materialized?.plans ?? [],
       files: materialized?.files ?? new Map(),
       others,
       crossFileReach: reach,
+      ...(unplannedStored.size > 0 ? { unplannedStored } : {}),
    };
 }
 

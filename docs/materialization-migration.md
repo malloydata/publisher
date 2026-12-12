@@ -49,7 +49,7 @@ its copy, never live. `#@ persist` on a view or a named query is unchanged.
 always held it, and the dimensions its `extend` block adds are computed when it is read. Its build is
 the source itself, so its table keeps its content address: a bound table keeps serving, and an
 incremental source does not seed again. Moving the line to `#(materialize)` rebuilds the source once,
-since `#(materialize)` also stores the `extend` block's dimensions. One exception: a keyed `#@ persist` source whose keyed extension, under another `name=`, inherits its given-reading `where:` (and is refused) moves to its own address and rebuilds once (a refused source is no member of its build's name fold).
+since `#(materialize)` also stores the `extend` block's dimensions. One exception: a source that shares its build (the same build SQL, another `name=`) with a source now refused or left unplanned (a keyed extension that inherits a given-reading `where:`, a source its file's export list leaves out, one under a dot-directory) moves to its own address and rebuilds once, with the same answers: a source with no table is no member of its build's name fold.
 
 **Nothing is answered live that was served from its table, with one exception.** A stored source
 whose trailing `extend` writes `rename:` is served from its table, as before. The exception is an
@@ -77,7 +77,8 @@ over it; 0.24.x planned a `#@ persist` one. Add the source to the list to store 
 (`.shared/base.malloy`) is in no model list, so a stored source declared there, under either
 spelling, is not planned: a model that reaches it warns `materialize-not-built` ("its file is
 under a dot-directory"), and it is answered live. Nothing is built over it: an extension, persisted
-view, named query or rollup over it is refused (`upstream_table_unusable`) and answered live. 0.24.x
+view, named query or rollup over it is refused (`upstream_table_unusable`) and answered live, however
+many files are between; a query-shaped source over it is built from the warehouse. 0.24.x
 planned a `#@ persist` one. Only the planning is dropped: its lines are validated as a model's own
 are, so a deprecated key or an unparseable line is reported, and a malformed one (both annotations on
 one source, an invalid key) fails the load. Move the file out of the dot-directory to store the

@@ -405,3 +405,54 @@ query: qe is e -> { aggregate: n is count() }
       });
    }
 });
+
+// `orders` is stored under a dot-directory; `b.malloy` refines it, and `m`
+// reaches it only through `b`. It has no table, so nothing over it is built
+// as if it had one: the downstream is refused, never built by recomputing it.
+describe("a downstream over a dot-directory base reached through another file", () => {
+   const FILES = (m: string) => ({
+      ".shared/a.malloy": `##! experimental { persistence }
+source: raw is duckdb.sql("SELECT 'a' AS cat, 1.5 AS amt")
+#(materialize) name="dd_orders"
+source: orders is raw -> { select: cat, amt }
+`,
+      "b.malloy": `##! experimental { persistence }
+import { orders } from ".shared/a.malloy"
+source: ord2 is orders extend { dimension: c2 is cat }
+`,
+      "m.malloy": m,
+   });
+   for (const mode of MODES) {
+      it(`refuses a persisted view (${mode})`, async () => {
+         const parts = await planPackage(
+            FILES(`##! experimental { persistence }
+import { ord2 } from "b.malloy"
+source: ord3 is ord2 extend {
+  #(materialize) name="dd_v"
+  view: v is { group_by: cat; aggregate: t is amt.sum() }
+}
+`),
+            ["b.malloy", "m.malloy"],
+            mode,
+         );
+         expect(outcome(parts).planned).toEqual([]);
+         expect(refusedOf(parts)).toEqual([
+            ["ord3__v__view", "upstream_table_unusable"],
+         ]);
+      });
+
+      it(`refuses an extension table (${mode})`, async () => {
+         const parts = await planPackage(
+            FILES(`##! experimental { persistence }
+import { ord2 } from "b.malloy"
+#(materialize) name="dd_x"
+source: x is ord2 extend { where: amt > 0 }
+`),
+            ["b.malloy", "m.malloy"],
+            mode,
+         );
+         expect(outcome(parts).planned).toEqual([]);
+         expect(refusedOf(parts)).toEqual([["x", "upstream_table_unusable"]]);
+      });
+   }
+});

@@ -69,6 +69,7 @@ import {
    type MaterializeRefusal,
 } from "./materialize_plan";
 import { MATERIALIZE_INVALID_CODE } from "../../annotation_reader";
+import { tableOwnerOf } from "./declaration";
 import { type MaterializePlan } from "../domain/table_plans";
 import {
    UPSTREAM_TABLE_UNUSABLE_REASON,
@@ -1892,6 +1893,11 @@ export type CrossFileCompanions = Map<
 /** Why a model file could not be planned as a cross-file parent's file. */
 interface CrossFileCompanionFailure {
    unplanned: string;
+   /**
+    * A dot-directory file's own compile (its sources are never planned): a
+    * chain stopped there is refused when it reaches a stored source in it.
+    */
+   dotDirectory?: ModelContext & { contents: Record<string, unknown> };
 }
 
 /** An empty {@link CrossFileCompanions}, for one package plan. */
@@ -1950,7 +1956,16 @@ async function compileCrossFileCompanion(
    }
    // In no model list, so nothing builds its tables: none is a parent.
    if (underDotDirectory(relative)) {
-      return { unplanned: DOT_DIRECTORY_UNPLANNED };
+      const def = modelDefOf((await files.compile(pathToFileURL(file))).model);
+      return {
+         unplanned: DOT_DIRECTORY_UNPLANNED,
+         dotDirectory: {
+            contents: (def.contents ?? {}) as Record<string, unknown>,
+            ...modelContextOf(
+               def as { sourceRegistry?: unknown; imports?: unknown },
+            ),
+         },
+      };
    }
    const url = pathToFileURL(file);
    const { model, materializer } = await files.compile(url);
@@ -2087,12 +2102,22 @@ export async function otherFileBases(
 export async function crossFileReach(
    companions: CrossFileCompanions,
    files: Iterable<string>,
+   /**
+    * Filled with each stored source a dot-directory file among `files`
+    * declares: none is planned, so none has a table to read.
+    */
+   unplannedStored?: Set<string>,
 ): Promise<Map<string, string[]>> {
    const out = new Map<string, string[]>();
    for (const file of files) {
       const companion = await companions.get(file)?.catch(() => undefined);
-      if (!companion || !("modelDef" in companion)) continue;
-      const def = (companion as CrossFileCompanion).modelDef as {
+      if (!companion) continue;
+      // A dot-directory file plans nothing, but its own compile still says
+      // what its sources reach and which of them are stored.
+      const dot =
+         "dotDirectory" in companion ? companion.dotDirectory : undefined;
+      if (!dot && !("modelDef" in companion)) continue;
+      const def = (dot ?? (companion as CrossFileCompanion).modelDef) as {
          contents?: Record<string, unknown>;
       };
       const map = SourceMap.of(def);
@@ -2106,6 +2131,15 @@ export async function crossFileReach(
          if (typeof sourceID !== "string" || out.has(sourceID)) continue;
          if (typeof location?.url !== "string") continue;
          if (overlayKey(location.url) !== own) continue;
+         if (
+            dot &&
+            tableOwnerOf(
+               entry as Parameters<typeof tableOwnerOf>[0],
+               contents,
+            ) !== "none"
+         ) {
+            unplannedStored?.add(sourceID);
+         }
          out.set(
             sourceID,
             optsOutOwn(map, sourceID)
@@ -2222,7 +2256,14 @@ async function crossFileParents(
       for (; file !== undefined && hops < 64; hops++) {
          const companion = await companionOf(file);
          if ("unplanned" in companion) {
-            stopAt(file, entryID, companion.unplanned);
+            // A dot-directory file plans none of its stored sources: a
+            // chain that reaches one there has no table to build over.
+            const dot = companion.dotDirectory;
+            if (dot && chainReachesPersisted(dot.contents, entryID, dot)) {
+               refuse(file, companion.unplanned);
+            } else {
+               stopAt(file, entryID, companion.unplanned);
+            }
             break;
          }
          const found = chainOver(

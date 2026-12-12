@@ -57,6 +57,11 @@ export interface MaterializedBases {
     * files away is found.
     */
    crossFileReach?: ReadonlyMap<string, readonly string[]>;
+   /**
+    * The stored sources declared under a dot-directory that a reached file
+    * declares: none is planned, so none has a table a downstream could read.
+    */
+   unplannedStored?: ReadonlySet<string>;
 }
 
 /** Another model file's `#(materialize)` companion, as a downstream here reads it. */
@@ -360,9 +365,22 @@ export function storedMaterializeUpstreams(
          blocked,
          ownFile,
       );
-   const unseen = [...through(chainStored ? joinsOf(root) : [root])].filter(
-      (id) => !blocked.has(id) && planned.has(id),
+   const beyond = [...through(chainStored ? joinsOf(root) : [root])].filter(
+      (id) => !blocked.has(id),
    );
+   const unbuilt = beyond.filter((id) =>
+      materialized?.unplannedStored?.has(id),
+   );
+   if (unbuilt.length > 0) {
+      return {
+         unusable:
+            `it reads persisted upstream ${unbuilt
+               .map((id) => `'${parseSourceID(id)?.name ?? id}'`)
+               .join(", ")}, declared under a dot-directory, which is in no ` +
+            `model list, so it is not planned and has no table`,
+      };
+   }
+   const unseen = beyond.filter((id) => planned.has(id));
    if (unseen.length > 0) {
       return {
          unusable:
