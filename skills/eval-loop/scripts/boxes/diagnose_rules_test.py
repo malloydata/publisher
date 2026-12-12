@@ -96,6 +96,16 @@ class Groups(unittest.TestCase):
         self.assertEqual(dr.owner_for("model", []), "unknown")
 
 
+class Standing(unittest.TestCase):
+    def test_each_word_and_the_default(self):
+        self.assertEqual([dr.standing({"standing": w}) for w in dr.STANDINGS], list(dr.STANDINGS))
+        # A cluster that says nothing, or a word outside the three, was
+        # routed to an edit before the field existed, and still is.
+        for c in ({}, {"standing": None}, {"standing": "maybe"}):
+            self.assertEqual(dr.standing(c), "primary")
+        self.assertEqual(dr.NOT_ROOT_CAUSE, ("contributing", "unfalsified"))
+
+
 class FindingKey(unittest.TestCase):
     def test_two_findings_of_one_code_about_different_fields_get_two_keys(self):
         a = dr.finding_key("t", "MISSING", "get_context/model", "orders:season")

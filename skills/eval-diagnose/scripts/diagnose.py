@@ -1271,6 +1271,8 @@ def main(argv: list[str] | None = None) -> int:
                               SUFFICIENCY, "unknown"),
             traceIds=[], diagnosis=c.get("rootCause"),
             evidence=c.get("evidence"),
+            # Whether the passes left this the cause; propose_rules reads it.
+            standing=diagnose_rules.standing(c),
             diagnosedBy=a.model, clusteredBy=a.cluster_model,
         ))
         new.append(ledger.event("issue_status", issue_id=issue_id,

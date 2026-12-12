@@ -776,6 +776,25 @@ class VocabularyAndSetDenial(unittest.TestCase):
                            "--parallel", "1"])
         self.assertEqual(grouped, ["q1"])
 
+    def test_the_issue_carries_the_cluster_standing(self):
+        import contextlib
+        import io
+        code = sorted(c for c, k in diagnose_rules.CODES.items() if k == "quality")[0]
+        ok = {"component": "get_context/model", "primary_code": code, "owner": "model",
+              "sufficiency": "sufficient", "probes": ["get_context"], "cost_usd": 0}
+        clusters = {"clusters": [
+            {"cluster_id": "a", "qids": ["q1"], "owner": "model", "standing": "contributing"},
+            {"cluster_id": "b", "qids": ["q2"], "owner": "model"},
+            {"cluster_id": "c", "qids": ["q3"], "owner": "model", "standing": "unfalsified"}]}
+        with mock.patch.object(diagnose, "diagnose_one", lambda q, *a, **k: {"qid": q, **ok}), \
+                mock.patch.object(diagnose, "cluster", lambda *a, **k: clusters), \
+                contextlib.redirect_stdout(io.StringIO()):
+            diagnose.main(["--run", str(self.run), "--set", str(self.set_dir), "--no-role-skills",
+                           "--parallel", "1"])
+        issues = [json.loads(l) for l in (self.run / "findings.jsonl").read_text().splitlines()]
+        self.assertEqual({i["issue_id"].split(":")[-1]: i["standing"] for i in issues if i["kind"] == "issue"},
+                         {"a": "contributing", "b": "primary", "c": "unfalsified"})
+
     def test_every_diagnosing_agent_is_denied_read_on_the_set(self):
         # The command line that is built, from the real spawn path; no agent starts.
         import argparse

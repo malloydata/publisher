@@ -152,6 +152,7 @@ Run-level metrics fall out by counting:
 | `subject` | string or absent | What the cause is about: a field, a term or a source. With the code and component it names the same finding in every run (`issue_key`). |
 | `severity` / `confidence` | string | |
 | `sufficiency` | string | `sufficient` / `insufficient` / `unknown`. |
+| `standing` | string or absent | `primary` / `contributing` / `unfalsified` (eval-diagnose Step 5). Only a `primary` issue, or one with none, is acted on (`propose_rules.open_findings`). |
 | `traceIds` | list | |
 | `diagnosis` | string | Written before any edit exists. |
 

@@ -28,6 +28,15 @@ class OpenFindings(unittest.TestCase):
         self.assertEqual([e["issue_id"] for e in pr.open_findings(events, kind="quality")], ["a", "d"])
         self.assertEqual([e["issue_id"] for e in pr.open_findings(events, kind="performance")], ["p"])
 
+    def test_a_cluster_that_is_not_the_root_cause_is_not_acted_on(self):
+        # Before: diagnose wrote `contributing` or `unfalsified` as the first
+        # word of `evidence`, and nothing read it.
+        found = [issue("a"), {**issue("c"), "standing": "contributing"},
+                 {**issue("u"), "standing": "unfalsified"}, {**issue("p"), "standing": "primary"},
+                 {**issue("w"), "standing": "maybe"}]
+        events = found + [{"kind": "issue_status", "issue_id": e["issue_id"], "status": "open"} for e in found]
+        self.assertEqual([e["issue_id"] for e in pr.open_findings(events)], ["a", "p", "w"])
+
     def test_no_second_copy_of_which_findings_are_open(self):
         improve_mode = (SCRIPTS / "improve_mode.py").read_text()
         self.assertNotIn('NO_EDIT_CODES = ("', improve_mode)

@@ -185,6 +185,21 @@ def owner_for(said: Any, held: Iterable[str]) -> str:
     return max(count, key=lambda o: (count[o], -OWNERS.index(o)))
 
 
+# How far the passes tested a cluster's cause (eval-diagnose Step 5):
+# `primary`, the cause; `contributing`, a behaviour the passes show too;
+# `unfalsified`, a behaviour with no passes to test it against. Only a primary
+# cluster is routed to an edit (propose_rules.open_findings).
+STANDINGS = ("primary", "contributing", "unfalsified")
+NOT_ROOT_CAUSE = ("contributing", "unfalsified")
+
+
+def standing(cluster: dict[str, Any]) -> str:
+    """A cluster's or issue's `standing`; `primary` when it states none of the
+    three, as every cluster read before the field existed."""
+    s = cluster.get("standing")
+    return s if s in STANDINGS else "primary"
+
+
 def check_groups(clusters: list[dict[str, Any]], diagnoses: list[dict[str, Any]]
                  ) -> tuple[list[dict[str, Any]], list[str]]:
     """The grouping, made to hold two rules, and what had to change.

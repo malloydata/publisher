@@ -329,11 +329,12 @@ improve step is the cluster, and one issue event covers all of its cases.
   clustering step a `CONTROLS` block: the same measurements (retrieval calls,
   targets with no `search_text`, queries, skills opened, turns) on the cases that
   passed. If the behaviour occurs at a similar rate there, it does not separate
-  the groups: mark the cluster `contributing`, not `primary`, and do not route it
-  to an edit as the root cause. With no controls, mark it `unfalsified`. Write
-  the mark as the first word of the cluster's `evidence`. No script reads it:
-  the conductor does, before choosing what to edit. A cluster resting on a
-  model fact (a missing entity, a wrong measure) needs no controls.
+  the groups: its `standing` is `contributing`, not `primary`. With no
+  controls, it is `unfalsified`. One or two passes are not a rate: a behaviour
+  that also appears in one makes the cluster `contributing`; otherwise it stays
+  `primary`, and say it is weakly supported. A cluster resting on a model fact
+  (a missing entity, a wrong measure) needs no controls and is `primary`. No
+  edit acts on a cluster that is not `primary` (`propose_rules.open_findings`).
 - Still no patch. Name the root cause precisely enough that someone else can
   design the edit. An honest open question beats an unprobed remedy.
 

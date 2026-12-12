@@ -67,12 +67,14 @@ def is_open(issue: dict[str, Any], status: dict[str, str]) -> bool:
 def open_findings(events: list[dict[str, Any]], *, kind: str | None = None,
                   owners: tuple[str, ...] = ACTIONABLE_OWNERS) -> list[dict[str, Any]]:
     """The open findings an edit may act on, in event order: owned by one of
-    `owners`, of `kind` (`quality`, or `performance` for a speed finding;
+    `owners`, the root cause (diagnose_rules.standing), of `kind` (`quality`, or `performance` for a speed finding;
     None for both), and, for a speed finding, of a code an edit can close."""
     status = statuses(events)
     out = []
     for e in events:
         if e.get("kind") != "issue" or e.get("owner") not in owners or not is_open(e, status):
+            continue
+        if diagnose_rules.standing(e) in diagnose_rules.NOT_ROOT_CAUSE:
             continue
         perf = diagnose_rules.kind_of(e) == "performance"
         if kind == "quality" and perf or kind == "performance" and not perf:
