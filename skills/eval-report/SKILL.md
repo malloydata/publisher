@@ -61,7 +61,10 @@ baseline replay first: `eval.py package --set <set> --run <runs>/perf-01 --run
 
 Write it as `RESULTS.md` in the repository beside the set. Name each run by
 `runId` and package version; the run itself stays out of git. Take every number
-from `events.jsonl` and `run.json`, never from memory or the console.
+from `events.jsonl` and `run.json`, never from memory or the console. Inside an
+`R` workflow run (between `R begin` and `R end`), those files are closed to the
+conductor (the golden audit counts them): write the report after `R end`, or
+from `R show` and the history app.
 
 **About 80 lines; 120 at most** for a run with several distinct failures. A
 reader who wants detail opens the case matrix. Spend the lines on your judgement:
@@ -194,13 +197,15 @@ and qids, and say they are not evidence about the model:
 | Harness or server failed | `reason: environment_failure: <what>`, and `run.json` `failed` | fix the environment, then answer them again with `--rebuild --recover` |
 | Golden not established | `reason: golden_provisional` / `_invalid` / `_ambiguous` / `_missing` | derive the golden (the eval-import skill), or the golden side door |
 | Judge reply unreadable | `reason: judge_unparseable` | it already retried; read `artifacts/<qid>/judge.md` |
-| Judge doubted the golden | `judge_doubt` `suspect` / `verified_wrong`, `run.json` `doubtedGoldens` | the golden side door (the eval-loop skill), NOT improve |
+| Judge doubted the golden | `judge_doubt` `suspect` / `verified_wrong`, `run.json` `doubtedGoldens` | the repair agent (the eval-loop skill's `reference/repair-agent.md`; for a set kept as files, `reference/golden-side-door.md`), NOT improve |
 | Rubric quoted a stale figure | `verify_goldens.py` check 2 review items | repair the rubric against its own golden rows |
 | Run stopped early | `run.json` `status: aborted`, with `abortReason` | `four_strikes` (answers in a row failed, were cut off or found the server dead) or `max_cost` (the cost cap); fix and re-run |
 
-**If any of the first three occurred, there is no pass rate to quote.** The run
-prints `INCOMPLETE` and withholds it; so does the report. Give the counts and the
-re-run command.
+**If any of the first three occurred and those cases were not answered a second
+time, there is no pass rate to quote.** The run prints `INCOMPLETE` and withholds
+it; so does the report. Give the counts and the re-run command. After
+`--recover`, a case still void is left out of the rate and named, and the rate
+stands (the eval-loop skill's `reference/measurement.md`, "Voided answers").
 
 ### Query errors
 
@@ -226,9 +231,9 @@ command, so nothing is skipped silently:
 | an asked golden target with recall below 1.0 | send it as written with `check_findable.py`; if that misses too, fix the target or the docs before blaming the agent |
 | `truncated` not empty | `eval.py run --set <set> --label <run> --rebuild --recover` |
 | diagnose did not run | run it, or say the failures have no owner yet |
-| a cluster with `owner: model` | the eval-improve skill, then the acceptance check |
+| a cluster with `owner: model` or `package-skill` | the eval-improve skill, then the acceptance check |
 | a cluster with `owner: agent-skill` | **edit that skill**: name it, the rule to add or change, and who owns it |
-| a cluster with `owner: dataset` | the golden side door (the eval-loop skill) |
+| a cluster with `owner: dataset` | the repair agent (the eval-loop skill); for a set kept as files, the golden side door |
 | only one run exists | no noise band has been measured for this set yet |
 
 Say what did not run and why: improve does not run when no cluster is owned by

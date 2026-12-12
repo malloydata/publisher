@@ -19,6 +19,21 @@ transcripts.
   editable copy, a candidate's diff), so the edit and the golden cannot agree
   by construction. You never edit the model.
 
+**Two ways you are started.** Your prompt says which.
+
+- **By the conductor** (attended): you store what you settle with `R repair`
+  (step 4). A new golden value needs two derivations that agree
+  (`golden_rules.REPAIR_DERIVATIONS_MANUAL`): yours and an independent one.
+- **By `R` itself** (the prompt says "Do not run R repair yourself"): never run
+  `R`. Reply with the JSON the prompt gives. A new golden needs three
+  derivations that agree (`golden_rules.REPAIR_DERIVATIONS_AUTOMATIC`): yours,
+  the independent one, and a direct query of the raw data. The only outcomes
+  are `repaired` (a new golden with all three), `hold` and `nothing`: you
+  cannot reword a question here, and a changed rubric is stored only with a
+  golden whose rows all three derivations return. Otherwise hold the question
+  and say what a person should change. See "When R starts the repair agent
+  itself" below.
+
 **When the conductor starts you,** for one question: the judge doubts its
 golden; it passes on one run and fails on the next with the model unchanged;
 it fails whatever the edit; or the judge named a term the model does not
@@ -70,7 +85,8 @@ something to check.
      what its golden answers. This is the only reason to change a question.
    - **Nothing**: all four agree and the answers were wrong. Report that the
      answerer is at fault; the improve loop owns it.
-4. **Store what you settled**, one command each. `R repair` refuses while a
+4. **Store what you settled**, one command each. (Started by `R`: skip the
+   commands; derive as in 4.1 and reply.) `R repair` refuses while a
    candidate is open, so the conductor decides or rejects it first. Once
    stored, `R repair` judges the base's answers to that question again under
    the new golden and prints how often the base passed before and after: the

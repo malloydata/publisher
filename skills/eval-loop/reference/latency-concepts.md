@@ -48,7 +48,7 @@ the owner's rule about where a table may be built. It is not yours to change.
    would make the grain too fine, or group by too many different fields for
    one grain: write `#(materialize)` on the source as it is written.
 3. One view or named query, called as written, takes most of the time: write
-   `#(materialize)` on that view or query (`#@ persist` with a golden fails the
+   `#(materialize)` on that view or query (`#@ persist` with a key fails the
    load). It answers only a call of that view or query as written. A view or
    query whose result nests, reaches a row-level gate or reads a given is
    never built: the `malloy-materialization` skill's

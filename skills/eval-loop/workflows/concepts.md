@@ -131,16 +131,19 @@ app's page of a holdout or test question. Never pass `--show-values`. The
 judge's reasons reach you through diagnose and the repair agent.
 
 **Agents that hold every golden**: the judge, the flip classifier, the golden
-deriver, diagnose's agents (all started by scripts) and the repair agent
-(started by you). The answerer sees no golden, working ones included.
+deriver, diagnose's agents, the improver `improve.py` starts (it is pointed at
+the set's `cases.jsonl`, which holds held-out goldens unless the set is sealed,
+and opens it only after its edit is final; eval-improve Step 4) (all started
+by scripts), and the repair agent (started by you). The answerer sees no golden, working ones included.
 
 **What anyone writes into the model**: never a golden's value, rows or
-query, a working golden included; describe how to compute the answer. An
-edit made through `eval-improve`'s `improve.py` is checked by
-`golden_leak.py` against every golden and stopped when it states one
-(`--leak-ok <qid> --why "business constant: ..."` passes a figure that is not
-the answer; a held-out hit cannot be passed). An edit you write yourself is
-not checked by a script.
+query, a working golden included; describe how to compute the answer. Every
+quality candidate's edit, whoever wrote it, is checked against every golden
+when `R candidate` opens it and again at `R decide`
+(`propose_rules.check_candidate`, `leaked_golden`). A held-out golden in the
+edit refuses and cannot be passed. A working golden needs `--why "business
+constant: ..."` when the figure is not the answer. `improve.py` runs the same
+check on its own edits (`--leak-ok <qid> --why "..."`).
 
 **The golden audit.** `R end` and `R decide` read the conductor's own
 transcript since `R begin` (`scripts/golden_audit.py`), found by the mark
@@ -177,8 +180,9 @@ verdict next to the number.
 
 Each flip gets one class from the flip classifier, which reads the question,
 the golden, both answers, both final queries and the model's text. The owner
-comes from eval-diagnose's list and says where to look first; the flipped
-question is then diagnosed like any other.
+comes from eval-diagnose's list and only says where to look first: the flipped
+question is then diagnosed like any other, and Diagnose's owner decides, not
+this column.
 
 | Class | What happened | Owner |
 | --- | --- | --- |
@@ -333,7 +337,7 @@ ways; a person retires one.
 
 | Stuck on | How you know | What you do | Give up when |
 | --- | --- | --- | --- |
-| The judge doubts a golden | `R check` lists it; `R decide` says "held for repair" or leaves the candidate undecided (`doubted_key`) | Start the repair agent (`../reference/repair-agent.md`) with the question id, the check and runs, and the verdicts `R` printed. It reads the run's files itself. Carry on with the other questions; turn each model finding it replies with into a candidate | it holds the question for a person (`R end` says "Incomplete: needs a person"): list it with its evidence |
+| The judge doubts a golden | `R check` lists it; `R decide` says "held for repair" or leaves the candidate undecided (`doubted_golden`) | Start the repair agent (`../reference/repair-agent.md`) with the question id, the check and runs, and the verdicts `R` printed. It reads the run's files itself. Carry on with the other questions; turn each model finding it replies with into a candidate | it holds the question for a person (`R end` says "Incomplete: needs a person"): list it with its evidence |
 | A question flips with the model unchanged | `R check` lists a flip in the baseline | Try a model fix first (`improve-quality.md`, step 2.1). A question that reads two ways stays as it is: the model names a default, or a right answer labels each version. Start the repair agent when the golden or rubric may be wrong. When diagnose names `agent-skill`, target it only if you can say how the model misled the agent; otherwise report it | as above; for `agent-skill`, usually never: report it |
 | A question fails on every candidate | the same target dropped twice, and diagnose's owner is not the model | Ask diagnose whether the model can answer it at all. A wrong golden or rubric: the repair agent. Two readings: a model fix | the repair agent holds it |
 | The model does not define a term answers depend on | an `UNDEFINED-TERM` issue from the judge's `model_gap` | A candidate that defines it (a dimension, a filter, or a doc naming the default) | never |

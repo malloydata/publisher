@@ -105,8 +105,12 @@ routine), the candidate is undecided (`needs_reason`), never kept:
   `R decide` names that edit.
 
 Write one explanation for the edit, not one per question: what changed in the
-model's behaviour, and why the gains outweigh the losses. First read a sample
-of the lost questions' answers. Then decide:
+model's behaviour, and why the gains outweigh the losses. First look at the lost
+questions: their verdicts in `R show` and what diagnose wrote about them. Never
+open a run's answer files or stored answer rows: the golden audit counts them as
+a read of a held-out golden. Started by `R decide` with a request (unattended),
+judge from the request alone and reply with the prompt's JSON: an explanation,
+or a rejection, which `R` records as `R reject --reason trade`. Then decide:
 
 - **Is the loss real,** or noise (a cut-off answer, a judge that flips) or a
   wrong golden? Say which, from the answers.

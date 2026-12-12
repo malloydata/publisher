@@ -15,7 +15,7 @@ does not need it.
 | Judge | `run_baseline.py run_judge`; `check_judge.py` | sonnet (`--judge-model`) | follow skill:eval-judge, plus its own rules and the reply format | eval-judge `SKILL.md` and its `reference/` |
 | Flip classifier | `flip_triage.py`, inside `R check` | opus (`--model`), 4 turns | four classes and two tie-breaks, complete in the prompt | eval-judge is installed but not needed |
 | Golden deriver | `derive_keys.py` (`R sample-logs keys`, judge-sample, build-set) | opus (`--model`) | follow eval-import's section "Deriving a golden yourself, when nothing arrived with the question" | eval-import `reference/deriving-a-golden.md` |
-| Second deriver | the repair agent, with its own agent tool | the repair agent's choice | only the question and the raw tables | nothing |
+| Second deriver | the repair agent, with its own agent tool | the repair agent's choice | only the question and the raw tables (`reference/repair-agent.md` step 4.1) | nothing |
 | Repair agent | `optimize.py agent` (role `repair`), asked by `R repair` | `$OPTIMIZE_CLAUDE_FLAGS`, else the CLI's | follow `reference/repair-agent.md`; three derivations must agree; do not run `R repair` | `reference/repair-agent.md`, `workflows/concepts.md` "Who reads which golden", `reference/set-states.md` |
 | Coverage checker | `check_coverage.py` | sonnet (`--agent-model`), 2 turns | its four verdicts, complete in the prompt | nothing (its skill tools are blocked) |
 | Figure judge | `verify_goldens.py --verify-figures` | sonnet (`--figure-model`) | query the data to check one quoted figure | nothing named |
@@ -28,6 +28,28 @@ does not need it.
 | Report writer | the conductor, through skill:eval-report | the session's | nothing | eval-report `SKILL.md` |
 
 `hosted_query.py` also runs `claude -p`, only to carry credentials to one hosted query. It judges nothing.
+
+## The one file that holds each role's rules
+
+Change a role's rule here, and nowhere else. Where the script's prompt also states a rule, the prompt and
+this file must agree; the prompt should only point here.
+
+- Conductor, attended: `workflows/concepts.md`, with the steps in the workflow it runs.
+- Conductor, unattended edit: `workflows/improve-quality.md` step 2 (prompt: `optimize.py` `PROMPTS`).
+- Conductor, unattended reason: `reference/keep-rule.md` "When it asks for your judgement".
+- Blind answerer: its prompt only (`run_baseline.py` `ANSWER_PROMPT`, `PLATFORM_PROMPT`, `SCOPE_LINE`).
+- Judge: eval-judge `SKILL.md`. Its prompt (`run_baseline.py` `JUDGE_PROMPT`) still states rules of its own.
+- Flip classifier: its prompt only (`flip_triage.py` `PROMPT`); the classes are `diagnose_rules.FLIP_CLASSES`.
+- Golden deriver: eval-import `reference/deriving-a-golden.md` (prompt: `derive_keys.py` `PROMPT`).
+- Second deriver: `reference/repair-agent.md` step 4.1, which the repair agent passes on.
+- Repair agent: `reference/repair-agent.md` (prompt: `optimize.py` `PROMPTS`).
+- Coverage checker: its prompt only (`check_coverage.py` `PROMPT`).
+- Figure judge: its prompt only (`verify_goldens.py` `FIGURE_JUDGE`).
+- Diagnoser: eval-diagnose `SKILL.md`, reply shape in its `reference/output-contract.md` "## Per case".
+- Cluster agent: eval-diagnose `SKILL.md` Step 5, reply shape in "## Per run, clustering".
+- Improver: eval-improve `SKILL.md`; for a speed edit, `reference/latency-concepts.md` "Which table to propose".
+- Transcript reviewer: eval-transcript-review `rubric.md`, pasted into its prompt.
+- Report writer: eval-report `SKILL.md`.
 
 ## Where each rule is stated
 

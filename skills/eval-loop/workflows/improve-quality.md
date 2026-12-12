@@ -55,7 +55,8 @@ every question (`concepts.md`, "Selection").
 
    An unattended conductor started by `optimize.py` does only the judgement
    in steps 2.1 and 2.3: it reads `R show`, chooses targets, writes the edit
-   and replies. Lines marked (person-run) are commands the script runs for it.
+   and replies with its prompt's JSON (not eval-improve's report, and no
+   ledger events). Lines marked (person-run) are commands the script runs for it.
 
    1. **Diagnose and choose.**
       - (person-run) Read the dropped candidates for this target (the
@@ -83,7 +84,8 @@ every question (`concepts.md`, "Selection").
           accepted): widen the rubric, through the repair agent;
         - consistently wrong: fix the model.
       - An unstable question owned by `agent-skill`: target it only if you
-        can say how the model misled the agent (put that in `--what`);
+        can say how the model misled the agent (`R candidate` leaves it out
+        unless `--target-ok <qid> --why "<how the model misled the agent>"`);
         otherwise report it with diagnose's evidence.
       - Then stable failures, largest cluster first. Never repeat a dropped
         candidate unless you can say what differs (with `improve.py`,
@@ -110,8 +112,9 @@ every question (`concepts.md`, "Selection").
       now, for example an edit to a default most questions read. Note any
       fallback reason for your reply.
    5. (person-run) **Decide:** `R decide` (`../reference/keep-rule.md`).
-      - When it asks for an explanation: read a sample of the lost
-        questions' answers, then `R decide --explain "<what changed, and why
+      - When it asks for an explanation: read what diagnose wrote about the
+        lost questions and their verdicts in `R show` (never a run's answer
+        files: the golden audit counts them), then `R decide --explain "<what changed, and why
         the gains outweigh the losses>"`, or `R reject --reason trade`. A
         golden or dropped edit only the finished edit holds needs `R decide
         --why "..."`.
@@ -125,7 +128,7 @@ every question (`concepts.md`, "Selection").
         it read was repaired: `R candidate --reopen <candidate> --why
         "..."`, serve its edit, `R decide`.
       - **held for repair**: start the repair agent if `R decide` did not;
-        carry on. Undecided with `doubted_key`: repair, then reopen.
+        carry on. Undecided with `doubted_golden`: repair, then reopen.
       - **refused because a held-out golden was read**: the run is void.
         Stop the loop, skip steps 3 and 4, run `R end` (it refuses, as
         expected), report the agent and call it named

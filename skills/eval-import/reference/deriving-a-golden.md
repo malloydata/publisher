@@ -4,6 +4,22 @@ Use this when a question arrived with no golden, nobody knows the right answer,
 and the set still needs one. It also says what "verified" takes, for every
 golden.
 
+**When `derive_keys.py` started you** (its prompt says so), the prompt sets your
+tools and your reply. With a truth model you have no Publisher tools: read the
+model text in your folder and run each query with the script the prompt names.
+Then:
+
+- Reply in one of the prompt's three shapes. A golden is `kind: scalar` or
+  `rows`; the script refuses any other kind.
+- Two defensible readings: reply `two_readings`. Do not write an ambiguous
+  golden yourself; a person settles it later.
+- The data lacks what the question asks: reply `not_answerable`, with two
+  queries by different routes that confirm the gap.
+- Take each `expectedEntities` id from the model text. You cannot run
+  `get_context` or `check_findable.py`; the importer checks the ids later.
+
+Everything else below applies to you too.
+
 ## Derive it
 
 - Use your full model access, and query until you can defend the answer. The
@@ -17,11 +33,11 @@ golden.
   golden), compare with it and find out why they disagree.
 - Set `status: provisional`. You derived it through the model under test, so a
   model bug would certify its own golden.
-- Where two readings are both defensible from the model, do not pick one. Record
-  the competing readings as an ambiguous golden (the eval-loop skill's
-  `reference/golden-side-door.md`).
-- A question no query can settle is not a failed derivation. It is a criteria
-  golden (eval-import SKILL.md, step 4).
+- Where two readings are both defensible from the model, do not pick one. By
+  hand, record the competing readings as an ambiguous golden (the eval-loop
+  skill's `reference/golden-side-door.md`).
+- By hand, a question no query can settle is not a failed derivation. It is a
+  criteria golden (eval-import SKILL.md, step 4).
 
 ## Write `expectedEntities.required`
 
@@ -29,8 +45,8 @@ List the measures, dimensions and views the answer cannot be produced without,
 as `kind:source:name`. You used them, so you are the one producer of this
 field who is not guessing.
 
-- Work from the model, not from memory or grep. Confirm every id with
-  `get_context` before you write it.
+- Work from the model, not from memory or grep. When you have `get_context`,
+  confirm every id with it before you write it.
 - `requiredAnyOf` is for two routes the MODEL defines (a carrier's `name` and
   its `nickname`; `destination_count` and the `destination.airport_count` it
   wraps). It is never for "the model's entity, or a raw expression that agrees
@@ -41,7 +57,7 @@ field who is not guessing.
 - Agreeing today is no reason to drop the model's entity. A thin wrapper such as
   `airport_count is count()` stops agreeing the day someone adds a filter to it.
 
-Then prove each id is retrievable:
+Then, by hand (an importer with Publisher access), prove each id is retrievable:
 
 ```
 python3 check_findable.py --set <set> --mcp-url <mcp> --publisher <rest> --environment <env> --package <pkg>
