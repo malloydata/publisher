@@ -1,12 +1,12 @@
 {
   "name": "storefront-tour",
-  "description": "Twelve hand-authored natural-language questions over the bundled storefront package, written to vary grain, join depth, filter shape and answerability. Three ask for a business convention the model does not encode -- the company's summer window, net of cancellations and returns, and what counts as a customer -- one is deliberately open, and one has a silent wrong answer a careless grouping produces. Every case is `dev`: the set is a walkthrough meant to be run whole, so nothing is withheld from diagnosis. There is no holdout, so it cannot defend an acceptance check on a model edit without being re-split first.",
+  "description": "Fifteen hand-authored natural-language questions over the bundled storefront package, written to vary grain, join depth, filter shape and answerability. Three ask for a business convention the model does not encode -- the company's summer window, net of cancellations and returns, and what counts as a customer -- one is deliberately open, and one has a silent wrong answer a careless grouping produces. Three more name a field with a word a store's analyst uses and the model does not, so a search by that word does not find the field. Every case is `dev`: the set is a walkthrough meant to be run whole, so nothing is withheld from diagnosis. There is no holdout, so it cannot defend an acceptance check on a model edit without being re-split first.",
   "conventions": [
     "\"Summer\" means the company's sales season, 25 May to 15 September inclusive. It is set by the buying calendar, not the weather, and it does not move. Applies to questions that ask about summer.",
     "\"Net\" of cancellations and returns means excluding order lines whose status is Cancelled or Returned. Applies to questions that ask for net; revenue is otherwise reported gross.",
     "\"Customer\" means someone who has placed an order that was DELIVERED -- not merely someone on the customer file, and not someone whose only orders were cancelled or returned. Applies to questions that COUNT customers or define a customer population."
   ],
-  "datasetVersion": 3,
+  "datasetVersion": 4,
   "targetModelPath": "storefront.malloy",
   "targetPackage": "storefront",
   "sourceNote": "Authored directly as a markdown numbered list in as-received/questions.md; one case per list item, question text copied byte for byte. No goldens arrived with them: every key here is derived by the conductor, first as DuckDB SQL over the raw parquet and then as Malloy through the truth package, and promoted only where the two agree.",
