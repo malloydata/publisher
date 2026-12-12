@@ -285,7 +285,8 @@ describe("serving after a connection edit and a rebuild", () => {
       expect(JSON.stringify(second)).toContain("built_after");
       expect(second.path?.servedBy).toEqual({
          kind: "materialized",
-         origin: "persist",
+         // `#@ persist` on a source is `#(materialize)`'s synonym.
+         origin: "materialize",
          tier: "database",
          tableId: after,
          via: "served_copy",
@@ -390,7 +391,7 @@ describe("the verdicts and path report agree on one package", () => {
       const verdicts = pkg.materialization().serveVerdicts();
       const verdictOf = (name: string) => {
          const found = verdicts.filter(
-            (v) => v.sourceName === name && v.origin === "persist",
+            (v) => v.sourceName === name && v.origin === "materialize",
          );
          expect(found).toHaveLength(1);
          return found[0];

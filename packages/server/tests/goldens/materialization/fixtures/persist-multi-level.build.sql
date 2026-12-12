@@ -40,8 +40,7 @@ FROM built.orders_base as base
 
 -- generated files
 
--- ==== <pkg>/multi_level.malloy (text 1 of 2)
-##! experimental.persistence
+-- ==== <pkg>/multi_level.malloy
 ##! experimental.persistence
 
 source: raw_orders is duckdb.table('data/orders.csv')
@@ -61,24 +60,15 @@ source: orders_rollup is orders_base -> {
   aggregate: category_count is count()
 }
 
-#@ persist name="orders_base"
-source: orders_base__persist is orders_base
-
-#@ persist name="orders_rollup"
-source: orders_rollup__persist is orders_rollup
-
--- ==== <pkg>/multi_level.malloy (text 2 of 2)
-##! experimental.persistence
+-- ==== <pkg>/multi_level.malloy.0.materialize-build.malloy
 ##! experimental.persistence
 
+import { orders_base__mat } from 'multi_level.malloy.0.materialize-level.malloy'
 source: raw_orders is duckdb.table('data/orders.csv')
 
 // Upstream persist source: an aggregate over the base CSV.
-#@ persist name="orders_base"
-source: orders_base is raw_orders -> {
-  group_by: category
-  aggregate: total_amount is amount.sum()
-}
+                             
+source: orders_base is orders_base__mat
 
 // Downstream persist source: references the persist upstream `orders_base`.
 // A per-unit build of `orders_rollup` alone must REFERENCE orders_base's
@@ -88,5 +78,21 @@ source: orders_rollup is orders_base -> {
   aggregate: category_count is count()
 }
 
+-- ==== <pkg>/multi_level.malloy.0.materialize-level.malloy
+##! experimental.persistence
+import { orders_base__mat__base is orders_base } from 'multi_level.malloy'
+
+#@ persist name="orders_base"
+source: orders_base__mat is orders_base__mat__base
+
+-- ==== <pkg>/multi_level.malloy.1.materialize-level.malloy
+##! experimental.persistence
+import { orders_rollup__mat__base is orders_rollup } from 'multi_level.malloy.0.materialize-build.malloy'
+
 #@ persist name="orders_rollup"
-source: orders_rollup__persist is orders_rollup
+source: orders_rollup__mat is orders_rollup__mat__base
+
+-- ==== <pkg>/multi_level.malloy.materialize.malloy
+##! experimental.persistence
+import { orders_base__mat } from 'multi_level.malloy.0.materialize-level.malloy'
+import { orders_rollup__mat } from 'multi_level.malloy.1.materialize-level.malloy'

@@ -28,23 +28,9 @@ FROM public.ppd_orders as base
 GROUP BY 1
 ORDER BY 2 desc NULLS LAST
 
--- ==== source by_region_unbound
--- sourceID: by_region_unbound@<hammer>/ppd/ppd.malloy
--- connection: orders_pg
--- sourceEntityId: 4c27cea745ce115b914bbef87f1989c711a90b6cc709d65a127257d977556c35
--- compiler key: 3f5d3cd9fc79562ac7317ed4c68839393fcd29554b09f073592a974c16747eb9
--- build SQL:
-SELECT 
-   base."region" as "region",
-   COALESCE(SUM(base."amount"),0) as "total"
-FROM public.ppd_orders as base
-GROUP BY 1
-ORDER BY 2 desc NULLS LAST
-
 -- generated files
 
 -- ==== <hammer>/ppd/ppd.malloy
-##! experimental.persistence
 ##! experimental { persistence parameters }
 
 source: orders is orders_pg.table('public.ppd_orders')
@@ -67,11 +53,13 @@ source: by_region_unbound(tenant::string) is orders -> {
   aggregate: total is amount.sum()
 }
 
+-- ==== <hammer>/ppd/ppd.malloy.materialize.malloy
+##! experimental.persistence
+import { by_region__mat__base is by_region } from 'ppd.malloy'
+import { by_region_lake__mat__base is by_region_lake } from 'ppd.malloy'
+
 #@ persist name="ppd_by_region"
-source: by_region__persist is by_region
+source: by_region__mat is by_region__mat__base
 
 #@ persist name="ppd_lake"
-source: by_region_lake__persist is by_region_lake
-
-#@ persist name="ppd_unbound"
-source: by_region_unbound__persist(tenant::string) is by_region_unbound(tenant is tenant)
+source: by_region_lake__mat is by_region_lake__mat__base

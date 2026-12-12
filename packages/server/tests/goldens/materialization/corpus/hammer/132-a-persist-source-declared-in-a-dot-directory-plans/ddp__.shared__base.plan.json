@@ -4,10 +4,10 @@
       {
         "code": "deprecated-persist-keys",
         "key": "name",
-        "message": "#@ persist source \"by_region\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written. This will fail the load in a future release",
+        "message": "#@ persist source \"by_region\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. This will fail the load in a future release",
         "model": ".shared/base.malloy",
         "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"ddp_by_region\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "rewrite": "write `#(materialize) name=\"ddp_by_region\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
         "route": "@",
         "subject": "by_region"
       }
@@ -24,9 +24,42 @@
       }
     ],
     "kinds": {
-      "by_region@<hammer>/ddp/.shared/base.malloy": "persist"
+      "by_region@<hammer>/ddp/.shared/base.malloy": "materialize"
     },
-    "materializePlans": {},
+    "materializePlans": {
+      "by_region@<hammer>/ddp/.shared/base.malloy": {
+        "buildSourceName": "by_region__mat",
+        "columns": [
+          {
+            "column": "region",
+            "computed": false,
+            "dimension": "region"
+          },
+          {
+            "column": "total",
+            "computed": false,
+            "dimension": "total"
+          }
+        ],
+        "persist": {
+          "name": "ddp_by_region"
+        },
+        "persistSynonym": true,
+        "sourceID": "by_region@<hammer>/ddp/.shared/base.malloy",
+        "sourceName": "by_region",
+        "storedColumns": [
+          {
+            "name": "region",
+            "type": "VARCHAR"
+          },
+          {
+            "name": "total",
+            "type": "DOUBLE"
+          }
+        ],
+        "zoneFreeRows": true
+      }
+    },
     "rollupPlans": {},
     "sourceGateOutcomes": {
       "by_region@<hammer>/ddp/.shared/base.malloy": {
@@ -76,7 +109,7 @@
         "freshness": null,
         "modelPath": ".shared/base.malloy",
         "name": "by_region",
-        "origin": "persist",
+        "origin": "materialize",
         "preaggregate": null,
         "queryMetadata": null,
         "reads": [

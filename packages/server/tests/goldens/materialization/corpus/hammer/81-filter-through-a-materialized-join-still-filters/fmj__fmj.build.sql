@@ -38,7 +38,6 @@ SELECT region_id, region_name FROM public.fmj_regions
 
 -- ==== <hammer>/fmj/fmj.malloy
 ##! experimental.persistence
-##! experimental.persistence
 
                                
 source: regions is orders_pg.sql('SELECT region_id, region_name FROM public.fmj_regions')
@@ -62,14 +61,21 @@ source: big_orders is orders_pg.sql('SELECT order_id, amount, region_id FROM pub
   where: amount >= 100
 }
 
+-- ==== <hammer>/fmj/fmj.malloy.materialize.malloy
+##! experimental.persistence
+import { big_orders__mat__base is big_orders } from 'fmj.malloy'
+import { broken_orders__mat__base is broken_orders } from 'fmj.malloy'
+import { north_orders__mat__base is north_orders } from 'fmj.malloy'
+import { regions__mat__base is regions } from 'fmj.malloy'
+
 #@ persist name="fmj_big"
-source: big_orders__persist is big_orders
+source: big_orders__mat is big_orders__mat__base
 
 #@ persist name="fmj_broken"
-source: broken_orders__persist is broken_orders
+source: broken_orders__mat is broken_orders__mat__base
 
 #@ persist name="fmj_north"
-source: north_orders__persist is north_orders
+source: north_orders__mat is north_orders__mat__base
 
 #@ persist name="fmj_regions_t"
-source: regions__persist is regions
+source: regions__mat is regions__mat__base
