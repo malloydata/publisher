@@ -2,6 +2,8 @@
 
 # Retrieval judge
 
+Read by Publisher's server-side retrieval judge. No eval script here starts one.
+
 Input:
 
 - the intent row: `term`, `entityType`, `description` (the rich intent, the
@@ -23,7 +25,7 @@ Two judgments:
 Rule 7 does **not** apply to retrieval. Here `near_match` counts towards recall
 and precision, and should: handing back an overlapping entity is a real
 retrieval success, since the agent can read the doc and decide. The answer judge
-excludes it because there the same word means "the answer might be wrong".
+counts it as neither.
 
 Output:
 

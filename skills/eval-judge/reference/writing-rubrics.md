@@ -2,15 +2,13 @@
 
 # Writing a rubric the judge can execute
 
-A case rubric is not prose for a human to weigh. It is the part of the judge's
-instructions that changes per case, so every clause in it must resolve to a
-verdict. Where one does not, the judge supplies the missing rule itself, and
-supplies a different one next time -- which reads as model noise and is not.
+Read by whoever writes a case. A case rubric is the part of the judge's
+instructions that changes per case, so every clause must resolve to a verdict.
+Where one does not, the judge fills in a rule of its own, and a different one
+next time.
 
-Two clause types cause almost all of it. Both must carry their consequence.
-
-**An alternate reading** -- a second defensible answer to the same question.
-Mark each one, and never leave the set open:
+**An alternate reading** is a second defensible answer to the same question.
+Mark each one:
 
 | Marker | Verdict | Use when |
 |---|---|---|
@@ -19,76 +17,49 @@ Mark each one, and never leave the set open:
 | `DIVERGENT` | `near_match` | Defensible, and not what was asked for. Usually a population or grain the model does not distinguish. |
 | `WRONG` | `no_match` | Plausible and incorrect. Name the trap value so the judge can recognise it. |
 
-**A disclosure** -- something the answer must SAY, beyond the number. Say what
-silence costs:
+**A disclosure** is something the answer must SAY, beyond the number:
 
 | Marker | Verdict when omitted | Use when |
 |---|---|---|
-| `REQUIRED` | `no_match` | Without it the answer misleads. A year-over-year figure over a truncated year is the case: the number is right and the reader draws a false conclusion from it. |
-| `CREDITED` | `match`, no deduction | It adds context a good analyst would give. Its absence leaves the reader correct but less informed. |
+| `REQUIRED` | `no_match` | Without it the answer misleads, such as a year-over-year figure over a truncated year. |
+| `CREDITED` | `match`, no deduction | It adds context a good analyst would give. |
 
-Rules that follow from this:
+Rules:
 
-- **Write the question so its answer is data.** A question is a request for a
-  figure, a series, or a set of rows -- things a truth query can produce and a
-  judge can compare. "How did reach build week by week" is a question; "and
-  when did it flatten out" is a request for an opinion about the answer, and
-  no golden can hold one. Put interpretation in a `CREDITED` clause if it is
-  worth noting, never in the question and never as a scored window.
-- **Fix the grain in the question, or accept every grain in the rubric.** If the
-  golden is a campaign total and a by-medium answer would be wrong, the question
-  must say "for the campaign as a whole". If it does not, the rubric must accept
-  a correct figure at any stated grain (judge rule 11). A rubric that quietly
-  assumes the golden's grain fails correct answers.
+- **Write the question so its answer is data**: a figure, a series, or rows a
+  truth query can produce. "When did it flatten out" is a request for an
+  opinion; put it in a `CREDITED` clause if anywhere.
+- **Fix the grain in the question, or accept every grain in the rubric.** If a
+  by-medium answer would be wrong, the question must say "for the campaign as a
+  whole" (judge rule 11).
 - **Fix the cardinality in the question, or accept any prefix in the rubric.**
-  "The most", "the top ones", "most often" name no N; the truth query needs
-  one, so the golden fixes 10 or 20 or 25 and an answer that shows five
-  correct rows reads as missing fifteen. Measured over one 24-case set, that
-  class alone produced a `no_match`, a flip and two `near_match` verdicts on
-  answers whose rows were a correct prefix of the golden's. Either write the N
-  into the question, or mark the rubric `ACCEPT the first N of the golden's
-  order for any N of at least five`, and say which order the golden is in.
-- **A right value plus a missing `CREDITED` disclosure is a `match`.** Not a
-  near match. Do not deduct for it.
-- **`DIVERGENT` is about definitions, not arithmetic.** A clause permitting a
-  different population, grain or convention never excuses a computational
-  error. If a rubric tolerates a shift in the third decimal and the answer is
-  out by a whole unit, that is `no_match` however well the narrative reads.
-- **An unmarked clause is `CREDITED`.** The judge must not invent a
-  requirement. A rubric that meant to require something and did not say so is
-  the rubric's bug, and the fix belongs in the case.
-- **Stable `near_match` is a finding, not an outcome.** A case that lands there
-  in run after run is telling you the model cannot distinguish two readings that
-  the question does. That is a coverage gap for `eval-diagnose`, and repairing
-  the rubric will not close it. `diagnose.py` selects `no_match` only by
-  default, so these fall straight through unless you hand them over: take the
-  stable list `flip_table.py` prints for a pair of arms and pass
-  `--only <qids> --verdicts near_match`. Stability across two arms is the whole
-  qualification. A `near_match` in one arm is noise, and diagnosing it sends an
-  agent to fix a model that is already right.
+  "The most" names no N, but the golden fixes one. Either write the N into the
+  question, or mark the rubric `ACCEPT the first N of the golden's order for
+  any N of at least five`, and say which order the golden is in.
+- **A right value with a missing `CREDITED` disclosure is a `match`.**
+- **`DIVERGENT` is about definitions, not arithmetic.** It never excuses a
+  computational error.
+- **An unmarked clause is `CREDITED`.** A rubric that meant to require
+  something must say `REQUIRED`.
+- A `near_match` that is stable across two runs is a finding for
+  `eval-diagnose`, not something to fix in the rubric.
 
 ## Writing `mustNotUse`
 
-Two shapes, and the difference decides whether a script or the judge applies it.
+Two shapes, and the shape decides whether a script or the judge applies it.
 
 - **A bare name is a hard veto.** `shipped_at`, `total_sales_2021`,
   `products.retail_price`: a script looks for it in the final query and forces
-  `no_match` on a hit, without asking the judge. Write it this way only when the
-  field must not appear in the query **at all**, which is the case when the
-  field itself is the mistake: the wrong date column, last year's measure.
+  `no_match` on a hit, without asking the judge. Use it only when the field
+  must not appear in the query **at all**: the wrong date column, last year's
+  measure.
 - **Anything else is prose, and goes to the judge.** `weekly_active_users as a
-  cumulative series` objects to a USE of a field, not to the field, and the
-  connective is what says so. So does `product.cost through the order_items
-  join`. These reach the judge as a `MUST NOT USE` line and it applies them
-  against the answer, where a reading can be weighed.
+  cumulative series` or `product.cost through the order_items join` objects to
+  a use of a field. The judge applies it as a `MUST NOT USE` line.
 
-Getting this backwards is expensive in one direction only. A veto that fires on
-a correct answer turns a pass into a `no_match` that nobody can see without
-reading the reason string, and it happened: a cumulative-reach answer whose
-series was exact showed the per-period field as an extra column and was failed
-for it. So `X as ...` and `X through ...` are prose by construction, however
-they start. If you want the hard veto, write the bare name and nothing else.
+A wrong hard veto fails a correct answer silently (an answer that only showed
+the field as an extra column), so `X as ...` and `X through ...` are always
+prose. For the hard veto, write the bare name and nothing else.
 
 `verify_goldens.py --model` reports a bare name that appears nowhere in the
-model under test, because a veto on a field the model does not have is one that
-can never fire.
+model under test, because such a veto can never fire.
