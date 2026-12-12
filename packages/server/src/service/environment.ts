@@ -4564,8 +4564,11 @@ export class Environment {
                // blocks its builds.
                if (
                   loadCancelledByClient() &&
+                  // Withdrawn, changed or unread: a source kept serving over
+                  // an unread upstream (keptUnread) is reported on its own.
                   (!withdrawn ||
-                     upstreamWithdrawalSentences(withdrawn).length === 0) &&
+                     (withdrawn.sources.length === 0 &&
+                        withdrawn.unread.sources.length === 0)) &&
                   (await existingPackage.servedFilesUnchanged())
                ) {
                   this.transition(packageName, { type: "restored" });
