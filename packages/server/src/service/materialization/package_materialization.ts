@@ -47,6 +47,7 @@ import { type TableReadTrigger } from "../../materialization_metrics";
 import type { LoadPackageOutcome } from "../../package_load/package_load_pool";
 import {
    materializationDigest,
+   extractBoundKey,
    materializationSummary,
    type MaterializationDigest,
    type MaterializationItem,
@@ -890,6 +891,7 @@ export class PackageMaterialization {
       draft?: MaterializationSummaryInput["plan"],
       verdicts?: ServeVerdict[],
    ): MaterializationSummary | undefined {
+      const extracts = draft === undefined ? this.plannedExtracts() : [];
       const summary = materializationSummary({
          plan: draft ?? {
             plan: this.plan.buildPlan,
@@ -898,7 +900,13 @@ export class PackageMaterialization {
          },
          mode: this.materializationMode(),
          ...(draft === undefined && {
-            verdicts: verdicts ?? this.serveVerdicts(),
+            verdicts: this.withExtractVerdicts(
+               verdicts ?? this.serveVerdicts(),
+               extracts,
+            ),
+         }),
+         ...(extracts.length > 0 && {
+            extracts: { planned: extracts, bound: this.boundExtracts() },
          }),
          bound: { database: this.binding.boundDatabaseEntries() ?? {} },
          failures: this.buildFailures,
@@ -1064,9 +1072,68 @@ export class PackageMaterialization {
       return digest;
    }
 
-   /** See {@link ServeVerdicts.preview}. */
+   /**
+    * See {@link ServeVerdicts.preview}; with a verdict for each `#(extract)`
+    * not refused at load ({@link extractVerdicts}).
+    */
    async previewServeVerdicts(): Promise<ServeVerdict[]> {
-      return this.withAsOfBuild(await this.verdicts.preview());
+      return this.withExtractVerdicts(
+         this.withAsOfBuild(await this.verdicts.preview()),
+         this.plannedExtracts(),
+      );
+   }
+
+   /** The package's planned extracts; none while that plan is being made. */
+   private plannedExtracts(): readonly PlannedExtract[] {
+      try {
+         return this.plan.extractPlan;
+      } catch {
+         return [];
+      }
+   }
+
+   /** The extracts with a generation bound now, by `extractBoundKey`. */
+   private boundExtracts(): Set<string> {
+      const out = new Set<string>();
+      for (const entry of this.binding.boundExtractEntries()) {
+         const { target, address } = entry.extract ?? {};
+         if (typeof target === "string" && typeof address === "string") {
+            out.add(extractBoundKey(target, address));
+         }
+      }
+      return out;
+   }
+
+   /**
+    * `verdicts` with one for each of `extracts` it lacks and its load did
+    * not refuse: `serves` while a generation of it is bound, else
+    * `awaiting_build`. An extract is never answered live, so it has no
+    * `live` verdict; a refused one has none (its summary row says why).
+    */
+   private withExtractVerdicts(
+      verdicts: ServeVerdict[],
+      extracts: readonly PlannedExtract[],
+   ): ServeVerdict[] {
+      if (extracts.length === 0) return verdicts;
+      const judged = new Set(verdicts.map((v) => v.sourceID));
+      const bound = this.boundExtracts();
+      const added: ServeVerdict[] = [];
+      for (const p of extracts) {
+         if (p.refusal || judged.has(p.sourceID)) continue;
+         const serves = bound.has(extractBoundKey(p.target, p.address));
+         added.push({
+            sourceName: p.queryName,
+            sourceID: p.sourceID,
+            modelPath: p.modelPath,
+            origin: "extract",
+            tier: "extract",
+            verdict: serves ? "serves" : "awaiting_build",
+            message: serves
+               ? `A generation of ${p.target} is bound: queries on it read that copy, never its origin.`
+               : `No generation of ${p.target} is bound yet: queries on it fail 409 EXTRACT_AWAITING_BUILD until a build binds one, and are never answered live.`,
+         });
+      }
+      return added.length > 0 ? [...verdicts, ...added] : verdicts;
    }
 
    /**

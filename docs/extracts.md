@@ -1016,6 +1016,18 @@ the sources whose tables it reads. Within that graph it sits in a level after ev
 one of them, so a chained extract over an extract on the same connection follows it; an upstream in
 another graph is named in `dependsOn` alone.
 
+A dry-run publish (`POST …/packages?dryRun=true`) answers the plan with the extracts joined, also
+for a package whose only stored sources are extracts. Its `materializationSummary`, and a reload's
+and `GET …/packages/{packageName}/status`'s, list each extract as an item of `kind` `extract` and
+`tier` `extract`: `refused` (`reason` `extract_finding`, its finding in `message`, `serves`
+`not_judged`), `failed` (this server's last build of it failed), `bound` (`serves` `serves`) while
+a generation of it is bound, else `awaiting_build` (`serves` `after_build`: its queries fail 409
+`EXTRACT_AWAITING_BUILD` until a build binds one, and are never answered live). The state is read
+from the plan and the bound manifest; an expired generation still reads `bound` there, and
+[`/status`'s `extracts`](#status-extracts-per-version) says which generation serves. The dry run's
+`serveVerdicts` also judge each extract its load did not refuse (`tier` `extract`, `origin`
+`extract`).
+
 The freshness window is the plan entry's own `freshness` window (v0 `freshness.window`, v1
 `freshness.windowSeconds`): a signal that a refresh is due, never a refusal. It is optional and
 resolved as a stored table's is, the most specific layer winning: the tag's `freshness.window=`,

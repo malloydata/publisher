@@ -139,6 +139,17 @@ export function setPackagePatchDeprecationHeaders(res: HeaderSetter): void {
    );
 }
 
+/** Whether `pkg` plans any `#(extract)`; not while that plan is being made. */
+function extractsPlanned(pkg: {
+   getExtractPlan(): readonly unknown[];
+}): boolean {
+   try {
+      return pkg.getExtractPlan().length > 0;
+   } catch {
+      return false;
+   }
+}
+
 export class PackageController {
    private environmentStore: PackageAdmin;
    private retrieval: RetrievalService;
@@ -591,8 +602,11 @@ export class PackageController {
                   // verdicts, views checked, and the plan they come from.
                   const mz = pkg.materialization();
                   const serveVerdicts = await mz.previewServeVerdicts();
+                  // The served plan: the persist plan with the extracts
+                  // joined, also when extracts are all it stores.
                   const buildPlan =
-                     pkg.getBuildPlan() && pkg.getServedBuildPlan();
+                     (pkg.getBuildPlan() || extractsPlanned(pkg)) &&
+                     pkg.getServedBuildPlan();
                   // Each item as a publish would leave it, over the same
                   // verdicts: the staged copy binds nothing, so none reads
                   // as built or served from a table.

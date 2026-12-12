@@ -1600,6 +1600,26 @@ describe("PackageController.dryRunPackage", () => {
       expect(judged).toEqual([verdict]);
    });
 
+   it("M-15: answers the served build plan of a package whose only stored sources are extracts", async () => {
+      const served = {
+         graphs: [],
+         sources: { "q@file:///pkg/m.malloy": { name: "q" } },
+      };
+      const { controller } = controllerWith(async (options) =>
+         options.describe(
+            {
+               ...loadedPackage,
+               getBuildPlan: () => null,
+               getExtractPlan: () => [{ sourceID: "q@file:///pkg/m.malloy" }],
+               getServedBuildPlan: () => served,
+            },
+            undefined,
+         ),
+      );
+      const answer = await controller.dryRunPackage("env", body);
+      expect((answer as { buildPlan?: unknown }).buildPlan).toBe(served);
+   });
+
    it("with versioning on, reads the tree's version and names it in the answer", async () => {
       versioningOn();
       const { controller, seen } = controllerWith(

@@ -1917,7 +1917,10 @@ paths:
         it, in the shape a package's serving state carries. Since the dry run builds and binds
         nothing, no item is `bound` and none `serves`: each is `awaiting_build` (with `serves`
         `after_build`, or `live` and the reason it would answer live), `not_buildable`, or
-        `refused` with its reason. The tree's `publisher.json`
+        `refused` with its reason. Each `#(extract)` is an item (`kind` `extract`) and, unless
+        its load refused it, a serve verdict (`tier` `extract`), and a package whose only stored
+        sources are extracts answers its `buildPlan` (its extracts' entries) and
+        `materializationSummary` like any other. The tree's `publisher.json`
         must declare a valid version, as a versioned publish requires (400
         `PACKAGE_VERSION_MISSING` or `PACKAGE_VERSION_INVALID`), and the 200 names it as
         `versionId`. Version lifecycle checks (a version that already exists, `latest`) are not
@@ -6016,8 +6019,8 @@ components:
       type: object
       description: >-
         One thing a package materializes (a `#(materialize)` or `#@ persist`
-        source, a persisted view or named query, or a `#(rollup)`), and
-        its fate: the one row the build plan's refusals, the last build's
+        source, a persisted view or named query, a `#(rollup)`, or an
+        `#(extract)`), and its fate: the one row the build plan's refusals, the last build's
         failures and the serve verdicts are joined into.
       required: [name, kind, sourceID, tier, mode, state, serves]
       properties:
@@ -6030,8 +6033,11 @@ components:
             rolls up.
         kind:
           type: string
-          enum: [persist, materialize, view, query, rollup]
-          description: The annotation that declared it.
+          enum: [persist, materialize, view, query, rollup, extract]
+          description: >-
+            The annotation that declared it. `extract`: an `#(extract)`
+            (since 0.25.0; `name` is its query, a view as `s.v`), whose
+            queries read its copy and are never answered live.
         source:
           type: string
           description: A view's source, or a rollup's base source.
@@ -6058,13 +6064,17 @@ components:
           description: The package-relative model that declares it.
         tier:
           type: string
-          enum: [database]
+          enum: [database, extract]
           description: >-
-            Where its table lives: the source's own connection (`database`).
+            Where its table lives: the source's own connection (`database`),
+            or, for an `extract` item, the managed DuckLake catalog its
+            generations are written to (`extract`).
         destination:
           type: string
           description: >-
-            The connection the table is built on. Absent when not known.
+            The connection the table is built on (for an `extract` item, its
+            storage destination, else the managed connection `into=` names).
+            Absent when not known.
         mode:
           $ref: "#/components/schemas/MaterializationMode"
         state:
@@ -6089,13 +6099,17 @@ components:
           description: >-
             How queries on it are answered right now. `serves`: from its
             bound table. `after_build`: nothing is bound yet; they are
-            answered live now and from its table once a build binds one.
+            answered live now and from its table once a build binds one (an
+            `extract` item's are never answered live: they fail 409
+            `EXTRACT_AWAITING_BUILD` until then).
             `live`: answered live, for `reason`, and a build alone does not
             change that (a failed item with nothing bound is `live`).
             `extract`: a `refused` item with no table of its own whose queries
             are answered from the copy of the extract it reads, never live
             (`reason` `extract_reader_stored`). `not_judged`: no serve verdict
-            was computed: any other refused item, or a draft a compile planned
+            was computed: any other refused item (a refused `extract` item,
+            `reason` `extract_finding`, whose queries fail 409
+            `EXTRACT_REFUSED`, included), or a draft a compile planned
             without binding. Releases before 0.23.0 said `not_judged` for an
             `extract` item.
         queries:
@@ -6190,14 +6204,14 @@ components:
                 type: string
               kind:
                 type: string
-                enum: [persist, materialize, view, query, rollup]
+                enum: [persist, materialize, view, query, rollup, extract]
               sourceID:
                 type: string
               modelPath:
                 type: string
               tier:
                 type: string
-                enum: [database]
+                enum: [database, extract]
               state:
                 type: string
                 enum: [bound, awaiting_build, not_buildable, refused, failed]
@@ -6236,14 +6250,19 @@ components:
             `persist` for a source whose `#@ persist` cannot be attributed to
             its own statement or a source it is built on,
             `view` for `#(materialize)` (or a bare `#@ persist`) on a view,
-            `query` for the same on a named `query:`, and `rollup` for a rollup the publisher
-            synthesized (`#(rollup)`). A string,
+            `query` for the same on a named `query:`, `rollup` for a rollup the publisher
+            synthesized (`#(rollup)`), and `extract` for an `#(extract)` (since
+            0.25.0). A string,
             not an enum, so a new kind of variant needs no client change.
         tier:
           type: string
           description: >-
             Where its table lives: `database` (the source's own connection's
-            database), always.
+            database), or `extract` (an `#(extract)`'s managed DuckLake
+            catalog; its verdict is `serves` while a generation of it is
+            bound, else `awaiting_build`, and its queries are never answered
+            live). An extract refused at load has no verdict; its
+            `MaterializationItem` says why.
         verdict:
           type: string
           description: >-
@@ -7285,7 +7304,8 @@ components:
             `PackageServingState.serveVerdicts` reports it once published,
             plus each stored source's named views compiled against a serve
             shape declared from the plan's output columns, which needs no
-            built table. A served package reports its verdicts at
+            built table, and, since 0.25.0, each `#(extract)` its load did not
+            refuse (`tier` `extract`, `awaiting_build`). A served package reports its verdicts at
             `GET …/packages/{packageName}/status`.
           items:
             $ref: "#/components/schemas/ServeVerdict"
