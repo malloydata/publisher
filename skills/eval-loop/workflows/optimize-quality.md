@@ -20,8 +20,7 @@ one to the next). Follow each file as written, with the changes below.
      `measure-quality` would. Its step 6 rebuilds the history app.
    - **Fewer than 10:** follow `measure-quality.md` from its step 2 (skip
      its step 1: the logs were sampled in step 1 here). Try no candidate:
-     too few questions cannot tell a kept edit from noise. Its step 7
-     rebuilds the history app.
+     too few questions cannot tell a kept edit from noise.
 3. Rebuild the history app once, at the end, as the workflow you followed
    in step 2 says. Do not rebuild it after `sample-logs`.
 

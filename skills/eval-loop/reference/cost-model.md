@@ -29,11 +29,9 @@ in `cache_ms`.
 
 ## What the tables saved
 
-`prod_queries.engine` says where a query ran
-(`warehouse` or `lake`), read from the tier that answered: an extract, or
-a `storage=` table on an older server, ran in the lake (`lake`); a rollup
-or any other table in the warehouse ran on the warehouse. Empty means an
-extract ran in the lake and anything else on the warehouse. The history model prices each where it ran
+`prod_queries.engine` says where a query ran (`warehouse` or `lake`, read
+from the tier that answered; empty reads as lake for an extract, warehouse
+otherwise). The history model prices each where it ran
 (`usd_per_compute_hour` or `usd_per_tib_scanned` with `bytes_scanned` on the
 warehouse, `lake_usd_per_compute_hour` in the lake) and estimates what each
 table-served query would have cost live, from the same query's live runs or
@@ -44,16 +42,11 @@ warehouse cost of the builds and the cost of storing the tables
 ## Extracts
 
 `simulate` proposes an extract of each source the live queries read when
-`serving` is `lake` or `either`, and never under `warehouse`. An extract
-is a copy of a source's columns in the lake, read in place of the warehouse.
-How to write one is the `malloy-materialization` skill's `reference/serving.md`;
-the rules `simulate` applies:
-
-- The copy holds the columns the workload's queries read: the fields they group, filter and aggregate by, traced through the model to the columns underneath, plus the columns joins match on. The list is read off the model's text, so it is an estimate.
-- A query the extract cannot answer fails. It never falls back to live. A missing column is `EXTRACT_MISSING_COLUMN`. A join from an extract to a source that is not extracted is `EXTRACT_JOIN_LIVE`.
-- A rollup or a stored copy that reads an extracted source is refused (`extract_reader_stored`).
-- Builds a day come from `freshness.window`, which is set to `max_staleness_hours`. `freshness.max` is not a schedule: past it, queries fail.
-- An extract of a source written on a table changes the model: the source is rewritten into query form. Each proposed extract carries the `annotation` a person would write.
+`serving` is `lake` or `either`, never under `warehouse`. The checks an
+extract must pass are in `latency-concepts.md`. For pricing: the copy holds
+the columns the workload's queries read, traced through the model, plus the
+columns joins match on (an estimate read off the model's text), and its
+builds a day come from `freshness.window`, set to `max_staleness_hours`.
 
 Each option reports `queries_failing` and `queries_served_live`, BigQuery bytes a day for queries and builds (`live_bytes_per_day`, `build_bytes_per_day`), `lake_compute_seconds_per_day`, and `scan_ratio`: the bytes scanned a day over the baseline's.
 
