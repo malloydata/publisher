@@ -3583,6 +3583,11 @@ def wait_for_index(a, st: State) -> None:
         waited += INDEX_POLL_S
 
 
+# Runner flags that answer fewer questions than the set (run_baseline.py and
+# slices.add_arguments). R measure chooses the questions itself.
+NARROWING_FLAGS = {"--only", "--limit", "--slice", "--tag"}
+
+
 def cmd_measure(a) -> int:
     st = State.load(a.out)
     st.wf
@@ -3592,6 +3597,13 @@ def cmd_measure(a) -> int:
         raise Refused(f"R measure has nothing to measure in the {st.task()} task.",
                       "R begin --task measure-quality (or measure-latency) first")
     extra = a.extra[1:] if a.extra[:1] == ["--"] else a.extra
+    narrow = [w for w in extra if w.split("=", 1)[0] in NARROWING_FLAGS]
+    if kind == "quality" and narrow:
+        # The row records the selection R chose; a runner flag that answers
+        # fewer questions would be recorded as a measurement of all of them.
+        raise Refused(f"{narrow[0].split('=', 1)[0]} after -- narrows the questions the run answers, and the "
+                      f"measurement would still be recorded as the selection R chose.",
+                      "R measure --select focus, or --slice <name>, to measure fewer questions")
     if a.select and a.quick:
         raise Refused("--quick is one run of the whole set, recorded as unverified; a selection is for a check.",
                       "R measure --quick without --select, or R measure --select ... twice and R check")

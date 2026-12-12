@@ -6048,6 +6048,15 @@ class MeasurementRecordTest(Base):
         self.assertIn("the candidate's check is not VALID (unverified)", self.refused("decide"))
         self.assertEqual([c for c in self.fake.calls if c[:2] == ["EVAL", "accept"]], [])
 
+    def test_a_flag_that_narrows_the_questions_is_refused_after_the_dashes(self):
+        """`R measure -- --only q1` answered one question and was recorded
+        as a full measurement of every question."""
+        self.R("begin", "--task", "measure-quality", "--target", TARGET)
+        for flags in (["--only", "q1"], ["--only=q1"], ["--limit", "3"], ["--slice", "s"], ["--tag", "t"]):
+            self.assertIn("narrows the questions", self.refused("measure", "--", *flags))
+        self.assertEqual(self.rows("opt_measurement__"), [])
+        self.assertEqual(self.R("measure", "--", "--max-cost-usd", "30")[0], 0)
+
     def test_a_voided_step_is_a_row_of_its_own(self):
         self.R("begin", "--task", "measure-quality", "--target", TARGET)
         self.R("measure")
