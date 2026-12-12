@@ -122,9 +122,12 @@ named query or rollup over stored sources, joined or in another file, reads thei
 downstream's model imports each stored source's declaring file itself. A base reached only through
 another file's import (`m.malloy` imports `b.malloy`, which extends `orders` from `a.malloy`) is
 planned as on 0.24.x: over a `#@ persist` `orders` the downstream still reads its table, through the
-files between, when `orders`' file is at most eight imports away (a base further away is refused,
-`upstream_table_unusable`, and answered live, where 0.24.x read its table); over a `#(materialize)` `orders` it is refused (`upstream_table_unusable`) and
-answered live, never recomputed from the warehouse. To read a `#(materialize)` base's table, have
+files between, when there are at most seven of them (with more, it is refused,
+`upstream_table_unusable`, and answered live, where 0.24.x read its table); over a
+`#(materialize)` `orders` it is refused (`upstream_table_unusable`) and answered live however many
+files are between, never recomputed from the warehouse. A rollup is the exception there, unchanged
+from 0.24.x: over a `#(materialize)` base reached only through another file's import it is built
+from its base's definition. To read a `#(materialize)` base's table, have
 the downstream read the stored source through its own model's import of the source's file: declare
 the refinement it reads in that model (`import { orders } from "a.malloy"`, then
 `source: s is orders extend { … }`). Adding a direct import beside a refinement another file
