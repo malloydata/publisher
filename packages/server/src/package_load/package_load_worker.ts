@@ -2328,13 +2328,15 @@ async function checkInputs(
          );
          return read ? [...read.sources].sort() : [];
       };
-      // The sources told of a column the table gained: not one that reads
-      // it through a declared type, `table('t')::T`.
+      // The sources told of a column the table or query gained: those with
+      // a plain read of it, not one that reads it only through a declared
+      // type, `table('t')::T`. A `.sql()` read is always plain.
       const untypedSourcesOf = (input: InputContract): string[] => {
-         const typed = jobInputs.reads.inputs.get(
+         const read = jobInputs.reads.inputs.get(
             inputKey(input.connectionName, input.handle),
-         )?.typedSources;
-         return sourcesOf(input).filter((s) => !typed?.has(s));
+         );
+         if (read?.kind !== "table") return sourcesOf(input);
+         return sourcesOf(input).filter((s) => read.plainSources?.has(s));
       };
       const findings: FindingDraft[] = [];
       const declared: InputContract[] = [];

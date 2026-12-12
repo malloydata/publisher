@@ -136,8 +136,8 @@ function wording(
          };
       case "load-input-columns-added":
          return {
-            message: `The input of source ${source} has columns its version was not published with.`,
-            why: "The table or query the version's contract is bound to gained columns after the version was published. A version's contract is fixed when it is published, so an added column is outside it, and nothing is refused: publish a new version to serve it.",
+            message: `The input of source ${source} has columns it did not have when its contract was captured.`,
+            why: "The table or query the version's contract is bound to gained columns since the contract was captured. A version's contract is fixed once captured, so an added column is outside it, and nothing is refused: publish a new version to serve it.",
          };
       case "load-table-missing":
          return {

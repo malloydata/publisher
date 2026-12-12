@@ -270,6 +270,56 @@ source: plain is duckdb.table('data/stock.parquet')
       }
    });
 
+   it("is still reported to a source that also reads the table plainly, by the same name in another file", async () => {
+      // `items` is read through `::ItemT` in one file and plainly in
+      // another, by a source named `items` in both.
+      const pkg = writeTempPackage(
+         {
+            "a.malloy": `##! experimental.virtual_source
+type: ItemT is { id :: number }
+source: items is duckdb.table('data/items.parquet')::ItemT
+`,
+            "b.malloy": "source: items is duckdb.table('data/items.parquet')\n",
+         },
+         { name: "twice" },
+      );
+      const dir = path.join(pkg.dir, "data");
+      fs.mkdirSync(dir, { recursive: true });
+      const write = (select: string) =>
+         writer.runSQL(
+            `COPY (${select}) TO '${path.join(dir, "items.parquet")}' (FORMAT PARQUET)`,
+         );
+      const create = (inputs?: PackageLoadInputs) =>
+         Package.create(
+            "env",
+            "twice",
+            pkg.dir,
+            new MalloyConfig({ connections: {} }),
+            false,
+            { versionId: "1.0.0", ...(inputs ? { inputs } : {}) },
+         ).then((p) => {
+            loaded.push(p);
+            return p;
+         });
+      try {
+         await write("SELECT 1::INTEGER AS id, 'x' AS label");
+         const captured = (await create()).getInputContract()!;
+         await write("SELECT 1::INTEGER AS id, 'x' AS label, 2 AS qty");
+         const findings = (
+            await create({ contract: captured })
+         ).getInputFindings();
+         expect(
+            findings.map((f) => [
+               f.code,
+               f.location?.sourceName,
+               f.detail?.columnsAdded,
+            ]),
+         ).toEqual([["load-input-columns-added", "items", ["qty"]]]);
+      } finally {
+         pkg.cleanup();
+      }
+   });
+
    const input = {
       connectionName: "wh",
       handle: "orders",

@@ -6349,8 +6349,8 @@ components:
             refusal ships; `warn` refuses nothing (`load-type-field-widened`,
             `load-type-field-precision`, `load-contract-large`); `info`
             refuses nothing and reports no fault
-            (`load-input-columns-added`: the table or query gained columns the
-            version was not published with). In this release no finding
+            (`load-input-columns-added`: the table or query gained columns
+            since the version's contract was captured). In this release no finding
             refuses anything.
         message:
           type: string
@@ -6384,7 +6384,7 @@ components:
             `table` and `tableColumns` (the contract columns concerned);
             `compilerCode`, Malloy's code, for a declared contract. On
             `load-input-columns-added`, `columnsAdded`: the table's or query's columns
-            the version was not published with, in the names and order the
+            its schema did not have when the contract was captured, in the names and order the
             connection reports. On `load-contract-large`, `columns` and
             `tables`.
     InferredContract:

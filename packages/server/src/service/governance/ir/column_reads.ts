@@ -63,11 +63,12 @@ export interface InputRead {
     */
    declaredFields?: unknown[];
    /**
-    * For a table, the sources that read it through a declared type,
-    * `conn.table('t')::T`: Malloy keeps every column and marks those
-    * outside `T` `internal`, so the type names its columns on purpose.
+    * For a table, the sources with at least one plain read of it, not
+    * through a declared type, `conn.table('t')::T` (Malloy keeps every
+    * column and marks those outside `T` `internal`, so the type names its
+    * columns on purpose). A source read only through `::T` is not in it.
     */
-   typedSources?: Set<string>;
+   plainSources?: Set<string>;
 }
 
 /** What counts as the published surface, and the gates' field usage. */
@@ -252,8 +253,8 @@ export class ColumnReads {
          }
       }
       read.sources.add(sourceName);
-      if (kind === "table" && isTypedTable(struct)) {
-         (read.typedSources ??= new Set()).add(sourceName);
+      if (kind === "table" && !isTypedTable(struct)) {
+         (read.plainSources ??= new Set()).add(sourceName);
       }
       return read;
    }
