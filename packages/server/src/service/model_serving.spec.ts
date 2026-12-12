@@ -25,7 +25,12 @@ import {
    runManifestOf,
    servedFromOf,
 } from "./materialization/serve/leg";
-import { AccessDeniedError, InvalidQueryRequestError } from "../errors";
+import {
+   AccessDeniedError,
+   InvalidQueryRequestError,
+   SourceRefusedError,
+} from "../errors";
+import { tableExpiredFinding } from "./inputs/binding_check";
 import { resetMaterializationTelemetryForTesting } from "../materialization_metrics";
 import { startMetricsHarness } from "../test_helpers/metrics_harness";
 import { DuckLakeCatalogUnavailableError } from "./ducklake_catalog_unavailable";
@@ -512,6 +517,42 @@ describe("the query pipeline over a fake leg list", () => {
          }
       });
    }
+
+   it("run: an extract past its bound refused as its statement is admitted answers its 409 SOURCE_REFUSED, never a 400", async () => {
+      // As ExtractBoundConnection's admit throws it from inside the run.
+      const refused = new SourceRefusedError(
+         "duckdb.orders",
+         tableExpiredFinding(
+            "duckdb.orders",
+            { environment: "e", package: "p" },
+            new Date(0),
+         ),
+      );
+      const live = {
+         getPreparedResult: async () => ({
+            resultExplore: { limit: undefined },
+            connectionName: "duckdb",
+         }),
+         run: async () => {
+            throw refused;
+         },
+      } as unknown as QueryMaterializer;
+      const s = stages(host([]).host);
+      const ran = s.execute(ctxOf(), {
+         pinned: s.pin(),
+         viewManifest: undefined,
+         admitted,
+         prepared: { ...prepared, liveRunnable: live },
+         answer: LIVE_ANSWER,
+         governed: {
+            runnable: live,
+            request: { ceiling: undefined },
+            decision: { grafts: [], enforced: [] },
+            compiledSource: "orders",
+         },
+      });
+      await expect(ran).rejects.toBe(refused);
+   });
 
    it("run: only an answer a leg ran is rounded as live on Postgres rounds it, never a live answer or the live retry of a failed one", async () => {
       // 2^53 + 1, which live on Postgres answers as 2^53.
