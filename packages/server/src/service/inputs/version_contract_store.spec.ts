@@ -212,6 +212,25 @@ describe("a version's input contract, standalone", () => {
       expect(row?.contractLocation).toBeNull();
    });
 
+   it("is kept by a strict capture when its first write was lost, and refused once kept", async () => {
+      const env = await newEnvironment();
+      const published = await publish(env, source("1.0.0"));
+      expect(published.capturedInputContract()).toBe(true);
+      // The write the publish made is lost (as a store that failed it).
+      await store.deleteVersionContract(ENV_ID, PKG, "1.0.0");
+      const row = (await repo.getVersion(ENV_ID, PKG, "1.0.0"))!;
+      const answer = await env.captureVersionContract(PKG, row);
+      expect(answer.contract).toBeDefined();
+      expect(
+         JSON.parse(
+            (await store.getVersionContract(ENV_ID, PKG, "1.0.0"))!.contract!,
+         ),
+      ).toEqual(answer.contract!.schema);
+      await expect(env.captureVersionContract(PKG, row)).rejects.toBeInstanceOf(
+         BadRequestError,
+      );
+   });
+
    it("goes with its version", async () => {
       const env = await newEnvironment();
       await publish(env, source("1.0.0"));
@@ -285,6 +304,36 @@ describe("a version's input contract, behind a host", () => {
          (await store.getVersionContract(ENV_ID, PKG, "1.0.0"))
             ?.contractLocation,
       ).toBe(hosted);
+   });
+
+   it("restores only the location its own request recorded, never a newer one", async () => {
+      const env = await newEnvironment();
+      const first = await publish(env, source("1.0.0"));
+      const row = (await repo.getVersion(ENV_ID, PKG, "1.0.0"))!;
+      const one = path.join(envPath, "contract-1.json");
+      const two = path.join(envPath, "contract-2.json");
+      for (const file of [one, two]) {
+         fs.writeFileSync(file, JSON.stringify(first.inputsAnswer().contract));
+      }
+      const restoreOne = await env.recordVersionContractLocation(PKG, row, one);
+      // Another request records its location before the first fails.
+      await env.recordVersionContractLocation(PKG, row, two);
+      await restoreOne();
+      expect(
+         (await store.getVersionContract(ENV_ID, PKG, "1.0.0"))
+            ?.contractLocation,
+      ).toBe(two);
+      // A restore whose own write still stands puts the earlier one back.
+      const restoreTwo = await env.recordVersionContractLocation(PKG, row, one);
+      await restoreTwo();
+      expect(
+         (await store.getVersionContract(ENV_ID, PKG, "1.0.0"))
+            ?.contractLocation,
+      ).toBe(two);
+      // A row the capture filled keeps its contract when restored.
+      expect(
+         (await store.getVersionContract(ENV_ID, PKG, "1.0.0"))?.contract,
+      ).not.toBeNull();
    });
 
    it("refuses, as the caller's, a contractLocation with nothing at it", async () => {

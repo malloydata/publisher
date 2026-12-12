@@ -130,12 +130,19 @@ export class VersionController {
          : putLocation(body, request.json ?? true);
       // Where the version's host keeps its input contract (docs/inputs.md,
       // §2), read in place of a capture at the version's next load.
+      const named = (body as Record<string, unknown> | null | undefined)
+         ?.contractLocation;
+      // The bind body's `contractLocation` is a non-empty string when given
+      // (api-doc: minLength 1): an empty one is refused before anything is
+      // bound, never read as absent.
+      if (!request.legacyPatch && named === "") {
+         throw new BadRequestError(
+            "`contractLocation` must not be empty; omit it to name none.",
+         );
+      }
       const contractLocation = request.legacyPatch
          ? undefined
-         : requestContractLocation(
-              (body as Record<string, unknown> | null | undefined)
-                 ?.contractLocation,
-           );
+         : requestContractLocation(named);
       const { versions, environment } = await this.service(environmentName);
       // Read and recorded under the version's write lock, before anything is
       // bound, and put back if the bind fails (VersionService.setManifest).

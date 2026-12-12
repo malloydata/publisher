@@ -3727,8 +3727,17 @@ export class Environment {
          location,
          version.contentHash,
       );
+      // Restores only what this request wrote: a row that names another
+      // location now holds a newer write, which is never undone, and a row a
+      // capture filled since keeps its contract.
       return async () => {
-         if (previous === null) {
+         const current = await store.getVersionContract(
+            environmentId,
+            packageName,
+            version.versionId,
+         );
+         if (!current || current.contractLocation !== location) return;
+         if (previous === null && current.contract === null) {
             await store.deleteVersionContract(
                environmentId,
                packageName,
@@ -3740,8 +3749,8 @@ export class Environment {
             environmentId,
             packageName,
             version.versionId,
-            previous.contractLocation,
-            previous.contentHash,
+            previous?.contractLocation ?? null,
+            previous?.contentHash ?? version.contentHash,
          );
       };
    }
@@ -3799,6 +3808,25 @@ export class Environment {
       // A host's version has a contract once its host names where it keeps
       // it; until then a capture load may run again (its answer may have
       // been lost). Standalone, once one is stored.
+      // A resident standalone copy that captured a contract the store never
+      // kept (its write failed) is no baseline yet: kept now, strictly, and
+      // answered, so a retry after storage recovers succeeds.
+      if (
+         !version.hostOwned &&
+         !stored?.contractLocation &&
+         !stored?.contract &&
+         resident?.capturedInputContract() &&
+         resident.getInputContract() !== undefined
+      ) {
+         await this.keepVersionContract(
+            packageName,
+            version,
+            resident,
+            undefined,
+            true,
+         );
+         return resident.inputsAnswer();
+      }
       const hasContract =
          Boolean(stored?.contractLocation) ||
          (!version.hostOwned &&

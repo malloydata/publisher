@@ -2247,7 +2247,9 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          logger.warn("A published version's input contract was not captured", {
             packageName,
             versionId,
-            error: outcome.inputs.captureError,
+            // A driver's text can carry credentials: redacted, as an
+            // operator's log line reads it.
+            detail: redactSecrets(outcome.inputs.captureError, "operator"),
          });
       }
       pkg.persistNameProblems = nameProblems;

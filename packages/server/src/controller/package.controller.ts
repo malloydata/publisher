@@ -183,12 +183,17 @@ export class PackageController {
          );
       }
       if (reload && (inputs.strict || inputs.contractLocation)) {
-         captured = await this.reloadInputs(
+         const recorded = await this.reloadInputs(
             environmentName,
             packageName,
             versionId,
             inputs,
          );
+         captured = recorded.answer;
+         // The version resolved once, for the capture and the response: a
+         // promotion between the two never mixes another version's metadata
+         // with this one's contract.
+         versionId = VersionRef.of(recorded.versionId);
       }
       if (reload) {
          const reloaded = await this.reloadPackage(
@@ -272,7 +277,10 @@ export class PackageController {
       packageName: string,
       versionId: VersionRef,
       inputs: { strict?: boolean; contractLocation?: string },
-   ): Promise<ReturnType<Package["inputsAnswer"]>> {
+   ): Promise<{
+      answer: ReturnType<Package["inputsAnswer"]>;
+      versionId: string;
+   }> {
       // Each records something for the version: a write, refused on a
       // frozen server as a publish is.
       await assertEnvironmentWritable(
@@ -300,12 +308,18 @@ export class PackageController {
               inputs.contractLocation,
            )
          : undefined;
-      if (!inputs.strict) return {};
+      if (!inputs.strict) return { answer: {}, versionId: version.versionId };
       // The version resolved above, not `latest` again: a promotion between
       // the two reads would capture another version under this one's id. A
       // capture that fails leaves the version's location as it was.
       try {
-         return await environment.captureVersionContract(packageName, version);
+         return {
+            answer: await environment.captureVersionContract(
+               packageName,
+               version,
+            ),
+            versionId: version.versionId,
+         };
       } catch (error) {
          await restoreLocation?.().catch((restoreError) =>
             logger.error(
