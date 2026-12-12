@@ -173,6 +173,14 @@ describe("a client that disconnects cancels its statement", () => {
       });
       cleanups.push(() => duckdb.close());
       await duckdb.runSQL("SELECT 1");
+      // When the route dispatches the scan: the disconnect is timed from it.
+      let dispatched!: () => void;
+      const scanDispatched = new Promise<void>((r) => (dispatched = r));
+      const stream = duckdb.runSQLStream.bind(duckdb);
+      duckdb.runSQLStream = (sql, options) => {
+         dispatched();
+         return stream(sql, options);
+      };
 
       const workerPort = await listen(
          buildRouteApp({ connectionController: controllerOver(duckdb) }).listen(
@@ -187,14 +195,15 @@ describe("a client that disconnects cancels its statement", () => {
          upstream.on("error", () => undefined);
          client.pipe(upstream);
          upstream.pipe(client);
-         setTimeout(() => {
-            upstream.destroy();
-            client.destroy();
-         }, 150);
+         void scanDispatched.then(() =>
+            setTimeout(() => {
+               upstream.destroy();
+               client.destroy();
+            }, 150),
+         );
       });
       const proxyPort = await listen(proxy.listen(0));
 
-      const started = performance.now();
       await post(
          proxyPort,
          `${API_PREFIX}/environments/env/connections/duckdb/sqlQuery`,
@@ -204,6 +213,8 @@ describe("a client that disconnects cancels its statement", () => {
                "SELECT count(*) AS n FROM range(40000000000) t(i) WHERE i % 7 = 3",
          },
       );
+      await scanDispatched;
+      const started = performance.now();
       // The record is written when the request ends: at the interrupt, not
       // when the scan would have finished.
       expect(await eventually(() => records().length > 0, 3000)).toBe(true);

@@ -86,13 +86,32 @@ describe("a DuckDB statement whose signal aborts", () => {
 
    it("is answered as the abort even when it finished first: never rows after the abort", async () => {
       const ac = new AbortController();
-      const run = connection.runSQL("SELECT 1 AS x", {
-         ...ALL,
-         abortSignal: ac.signal,
-      });
-      // Aborted after the statement is dispatched, before its answer is read.
-      ac.abort(new Error("late"));
-      await expect(run).rejects.toBeInstanceOf(QueryCancelledError);
+      // The native run finishes, then the signal aborts, before the gate
+      // hands the rows back: the statement completed, the answer must not.
+      const handle = (
+         connection as unknown as {
+            connection: { run: (sql: string) => Promise<unknown> };
+         }
+      ).connection;
+      const run = handle.run;
+      let finished = false;
+      handle.run = async function (this: unknown, sql: string) {
+         const result = await run.call(this, sql);
+         finished = true;
+         ac.abort(new Error("late"));
+         return result;
+      };
+      try {
+         await expect(
+            connection.runSQL("SELECT 1 AS x", {
+               ...ALL,
+               abortSignal: ac.signal,
+            }),
+         ).rejects.toBeInstanceOf(QueryCancelledError);
+      } finally {
+         handle.run = run;
+      }
+      expect(finished).toBe(true);
       expect((await connection.runSQL("SELECT 2 AS y", ALL)).rows).toEqual([
          { y: 2 },
       ]);
@@ -255,14 +274,22 @@ describe("the interrupt reaches only the aborted statement", () => {
    it("another connection's statement on the same instance finishes", async () => {
       const ac = new AbortController();
       const aborted = a.runSQL(SLOW, { ...ALL, abortSignal: ac.signal });
-      const other = b.runSQL(
-         "SELECT count(*) AS n FROM range(200000000) t(i)",
-         ALL,
-      );
+      // Seconds of filtered scan, so it is still running when A is interrupted.
+      let otherDone = false;
+      const other = b
+         .runSQL(
+            "SELECT count(*) AS n FROM range(2000000000) t(i) WHERE i % 7 = 3",
+            ALL,
+         )
+         .finally(() => {
+            otherDone = true;
+         });
       await sleep(50);
       ac.abort();
       await expect(aborted).rejects.toBeInstanceOf(QueryCancelledError);
-      expect(Number((await other).rows[0].n)).toBe(200_000_000);
+      // B overlapped the interrupt, and still answers in full.
+      expect(otherDone).toBe(false);
+      expect(Number((await other).rows[0].n)).toBe(285_714_286);
    });
 
    it("a connection's shared setup is not cancelled by the first caller's abort", async () => {

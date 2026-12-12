@@ -173,6 +173,19 @@ describe("runWithQueryTimeout", () => {
       await expect(running).rejects.toBeInstanceOf(QueryCancelledError);
    });
 
+   it("answers a client that left before the timer as cancelled, not as a timeout", async () => {
+      const client = new AbortController();
+      setTimeout(() => client.abort(new Error("client disconnected")), 5);
+      // A driver that ignores the signal, still running when the timer fires.
+      await expect(
+         runWithQueryTimeout(
+            () => new Promise((r) => setTimeout(() => r("rows"), 60)),
+            20,
+            client.signal,
+         ),
+      ).rejects.toBeInstanceOf(QueryCancelledError);
+   });
+
    describe("telemetry", () => {
       let harness: MetricsHarness;
       /** Puts back a case's settings; the gauge reads them per scrape. */

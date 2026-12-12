@@ -178,7 +178,7 @@ export class QuerySlots {
     * bounded by the HTTP server timeout (`close` releases the slot); the MCP
     * compile tool releases in a `finally`, so a client that disconnects
     * mid-compile holds its slot until the compile finishes. The sqlSource
-    * routes run under the query timeout and the disconnect, but only DuckDB
+    * routes answer at the query timeout or the disconnect, but only DuckDB
     * stops their describe; elsewhere it runs on after the slot is released.
     *
     * It does NOT queue: a queue hides load and inflates p99, while failing fast

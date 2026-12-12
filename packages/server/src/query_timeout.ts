@@ -114,6 +114,8 @@ export async function runWithQueryTimeout<T>(
    const timer =
       timeoutMs > 0
          ? setTimeout(() => {
+              // A client that already left is the reason, not the timer.
+              if (ac.signal.aborted) return;
               timedOut = true;
               ac.abort(PUBLISHER_QUERY_TIMEOUT_REASON);
            }, timeoutMs)

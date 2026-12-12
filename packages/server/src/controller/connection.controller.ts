@@ -47,7 +47,7 @@ import { logger } from "../logger";
 import { assertBodyNamesPath, assertSafePackageName } from "../path_safety";
 import { redactSecrets } from "../redaction";
 import { runWithQueryTimeout } from "../query_timeout";
-import { withStatementAbort } from "../service/statement_cancel";
+import { raceStatementAbort } from "../service/statement_cancel";
 import {
    type AccessIdentity,
    withAccessRecord,
@@ -1333,10 +1333,12 @@ export class ConnectionController {
       const home = snowflakeHome(environment, connectionName);
       try {
          // `fetchSelectSchema` takes no signal: the describe runs under it as
-         // its statement's, which DuckDB's statement gate interrupts.
+         // its statement's, which DuckDB's statement gate interrupts, and is
+         // raced against it, so any other driver answers at the deadline or
+         // the disconnect while its describe runs on.
          const schema = await runWithQueryTimeout(
             (signal) =>
-               withStatementAbort(signal, () =>
+               raceStatementAbort(signal, () =>
                   (
                      malloyConnection as Connection & {
                         fetchSelectSchema: (params: {
@@ -2256,24 +2258,11 @@ export class ConnectionController {
       return await runWithQueryTimeout(
          async (signal) => {
             try {
-               const tableName = await Promise.race([
-                  withStatementAbort(signal, () =>
-                     (
-                        malloyConnection as PersistSQLResults
-                     ).manifestTemporaryTable(sqlStatement),
-                  ),
-                  new Promise<never>((_resolve, reject) => {
-                     if (signal.aborted) {
-                        reject(signal.reason);
-                        return;
-                     }
-                     signal.addEventListener(
-                        "abort",
-                        () => reject(signal.reason),
-                        { once: true },
-                     );
-                  }),
-               ]);
+               const tableName = await raceStatementAbort(signal, () =>
+                  (
+                     malloyConnection as PersistSQLResults
+                  ).manifestTemporaryTable(sqlStatement),
+               );
                return { table: JSON.stringify(tableName) };
             } catch (error) {
                // The timeout wrapper converts this; do not bury it in a

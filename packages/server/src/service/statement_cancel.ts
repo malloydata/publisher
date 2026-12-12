@@ -77,6 +77,30 @@ export function noteQueryDialect(dialect: () => Promise<string | undefined>) {
    if (record && !record.dialect) record.dialect = dialect;
 }
 
+/**
+ * `call`, run with `signal` as its statement's signal and answered when it
+ * ends or when `signal` aborts, whichever is first: for a driver call that
+ * takes no `abortSignal`, so its caller answers at the deadline or the
+ * disconnect even where the driver runs on (DuckDB's is interrupted). The
+ * abort rejects with `signal.reason`.
+ */
+export async function raceStatementAbort<T>(
+   signal: AbortSignal,
+   call: () => Promise<T>,
+): Promise<T> {
+   let onAbort: (() => void) | undefined;
+   const aborted = new Promise<never>((_resolve, reject) => {
+      onAbort = () => reject(signal.reason);
+      if (signal.aborted) onAbort();
+      else signal.addEventListener("abort", onAbort, { once: true });
+   });
+   try {
+      return await Promise.race([withStatementAbort(signal, call), aborted]);
+   } finally {
+      if (onAbort) signal.removeEventListener("abort", onAbort);
+   }
+}
+
 /** The error a statement cancelled by `signal` answers with, its own failure kept as the cause. */
 export function statementCancelled(
    signal: AbortSignal,
