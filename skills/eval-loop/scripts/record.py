@@ -1109,6 +1109,14 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         ("status", "varchar", ("pass", "near", "fail", "undecided")), ("score", "double", V),
         ("verdict", "varchar", V), ("gold_status", "varchar", V), ("doubted", "boolean", V),
         ("split", "varchar", V), ("verdict_json", "varchar", V)]),
+    # The served model's fields when Pin pinned a Subject (boxes/pin.py,
+    # check_findable.field_facts): each dimension, measure and view of each
+    # source, and each field a join reaches by its dotted path, with whether
+    # it carries its own #(doc) line and whether it is tagged #(index).
+    "subject_field": (("subject_id", "source", "name"), [
+        ("subject_id", "varchar", V), ("workflow_run_id", "varchar", V), ("target", "varchar", V),
+        ("model_path", "varchar", V), ("source", "varchar", V), ("name", "varchar", V), ("kind", "varchar", V),
+        ("described", "boolean", V), ("indexed", "boolean", V)]),
 }
 
 # The package that holds every target's history in an environment (the history

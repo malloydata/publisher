@@ -105,8 +105,14 @@ def cmd_pin(a: argparse.Namespace) -> int:
     st = store_for(a, s.package)
     st.write_workload(w)
     st.write_subject(s)
+    # The served model's fields, for Diagnose: whether each has a description and is indexed.
+    fields, warning = pin.fields(server)
+    if fields:
+        st.write_subject_fields(s.id, fields)
     print(f"pinned workload {w.id} (version {short(w.version)}, {len(w.items)} items) and subject {s.id} "
-          f"(content {short(s.content_hash)}, search {s.search_mode})")
+          f"(content {short(s.content_hash)}, search {s.search_mode}); "
+          + (f"{len(fields)} fields of the served model" if fields else "the model's fields were not read")
+          + (f" ({warning})" if warning else ""))
     return 0
 
 
@@ -317,7 +323,8 @@ def cmd_diagnose(a: argparse.Namespace) -> int:
     if box is None:
         print(f"Refused: no Diagnose for the {sc.instrument} instrument yet.")
         return 1
-    found = box.diagnose(sc, st.measurement(sc.measurement_id), at=ledger.now())
+    found = box.diagnose(sc, st.measurement(sc.measurement_id), at=ledger.now(),
+                         fields=st.subject_fields(sc.subject_id))
     st.write_findings(sc.id, found)
     items = {i["qid"] for f in found for i in f.items}
     print(f"diagnosed {sc.id}: {len(found)} finding(s) over {len(items)} item(s)")

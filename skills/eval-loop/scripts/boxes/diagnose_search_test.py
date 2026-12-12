@@ -25,6 +25,22 @@ class Findings(unittest.TestCase):
                          "unknown: no search in this measurement returned it, so the record cannot say")
         self.assertEqual(f.model["description"], diagnose_search.UNKNOWN_DESCRIPTION)
 
+    def test_the_fields_pin_stored_say_whether_the_field_is_described_and_indexed(self):
+        with tempfile.TemporaryDirectory() as t:
+            _, m, _, sc = fixtures.chain(pathlib.Path(t))
+        row = {"model_path": "m.malloy", "source": "customers", "name": "total_spend", "kind": "measure"}
+        [f] = diagnose_search.diagnose(sc, m, fields=[{**row, "described": False, "indexed": False}])
+        self.assertEqual((f.model["description"], f.model["value_index"]),
+                         ("no #(doc) of its own (an alias's or the database's description is not in the record)",
+                          "no: a measure has no values to index"))
+        [f] = diagnose_search.diagnose(sc, m, fields=[{**row, "described": True, "indexed": False}])
+        self.assertEqual(f.model["description"], "yes, its own #(doc)")
+        [f] = diagnose_search.diagnose(sc, m, fields=[{**row, "name": "other", "described": True, "indexed": False}])
+        self.assertEqual(f.model["description"], "not in the served model Pin read")
+        self.assertEqual(diagnose_search.indexed(["dimension:c:state"], [
+            {"source": "c", "name": "state", "kind": "dimension", "described": True, "indexed": True}]),
+            "yes, #(index)")
+
     def test_items_sharing_a_field_and_a_cause_are_one_finding(self):
         """Two items get the field only under a sibling source, below a field not needed."""
         cases = [{"qid": q, "question": "Who spent most?", "split": "dev",

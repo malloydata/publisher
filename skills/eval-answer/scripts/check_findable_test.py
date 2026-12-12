@@ -345,6 +345,30 @@ def fake_model_doc(queries=(), fields=(("carrier", "dimension"),)):
             "queries": [dict(q) for q in queries]}
 
 
+def read_stubbed(doc, read=None):
+    """`compiled_entities`' per-doc walk (or `read`'s), with the two HTTP calls stubbed."""
+    import json as _json
+    import urllib.request as _u
+    real = _u.urlopen
+
+    class Resp:
+        def __init__(self, payload): self.payload = payload
+        def read(self): return _json.dumps(self.payload).encode()
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+
+    def fake(req, timeout=30):
+        url = req.full_url if hasattr(req, "full_url") else str(req)
+        return Resp([{"path": "m.malloy"}] if url.endswith("/models")
+                    else doc)
+
+    _u.urlopen = fake
+    try:
+        return (read or check_findable.compiled_entities)("http://x", "e", "p")
+    finally:
+        _u.urlopen = real
+
+
 class CompiledQueries(unittest.TestCase):
     """A model-level named query is not a field and never appears under
     `sourceInfos`; `FieldInfoType` has no `query`. Read from the response's own
@@ -352,27 +376,7 @@ class CompiledQueries(unittest.TestCase):
     the exact false positive `compiled_entities` exists to end."""
 
     def declared_from(self, doc):
-        """`compiled_entities`' per-doc walk, with the two HTTP calls stubbed."""
-        import json as _json
-        import urllib.request as _u
-        real = _u.urlopen
-
-        class Resp:
-            def __init__(self, payload): self.payload = payload
-            def read(self): return _json.dumps(self.payload).encode()
-            def __enter__(self): return self
-            def __exit__(self, *a): return False
-
-        def fake(req, timeout=30):
-            url = req.full_url if hasattr(req, "full_url") else str(req)
-            return Resp([{"path": "m.malloy"}] if url.endswith("/models")
-                        else doc)
-
-        _u.urlopen = fake
-        try:
-            return check_findable.compiled_entities("http://x", "e", "p")
-        finally:
-            _u.urlopen = real
+        return read_stubbed(doc)
 
     def test_a_named_query_is_declared(self):
         declared = self.declared_from(fake_model_doc(
@@ -401,6 +405,24 @@ class CompiledQueries(unittest.TestCase):
         declared = self.declared_from(fake_model_doc(
             queries=[{"name": "adhoc"}]))
         self.assertNotIn("query:adhoc", declared["flights"])
+
+
+class FieldFacts(unittest.TestCase):
+    """Each field's own description and value index, read from its annotations."""
+
+    def test_a_field_s_doc_and_index_lines_and_a_joined_field_by_its_path(self):
+        doc = {"sourceInfos": [{"name": "orders", "schema": {"fields": [
+            {"name": "region", "kind": "dimension",
+             "annotations": [{"value": "#(doc) Sales region\n"}, {"value": "#(index)\n"}]},
+            {"name": "total", "kind": "measure", "annotations": ["#(index)"]},
+            {"name": "status", "kind": "dimension", "annotations": [{"value": "# label=Status\n"}]},
+            {"name": "buyer", "kind": "join", "schema": {"fields": [
+                {"name": "state", "kind": "dimension", "annotations": [{"value": "#(index)\n"}]}]}}]}}]}
+        rows = read_stubbed(doc, read=check_findable.field_facts)
+        self.assertEqual([(r["name"], r["kind"], r["described"], r["indexed"]) for r in rows], [
+            ("region", "dimension", True, True), ("total", "measure", False, False),
+            ("status", "dimension", False, False), ("buyer.state", "dimension", False, True)])
+        self.assertEqual({r["model_path"] for r in rows}, {"m.malloy"})
 
 
 class Staleness(unittest.TestCase):

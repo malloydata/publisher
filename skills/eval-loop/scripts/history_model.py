@@ -3108,6 +3108,14 @@ source: subjects is {db}.sql(\"\"\"{subject}\"\"\") extend {{
   primary_key: subject_id
 }}
 
+// The served model's fields when a Subject was pinned: each with whether it
+// has a description of its own and whether its values are in value search
+// (boxes/pin.py).
+source: subject_fields is {db}.sql(\"\"\"{subject_field}\"\"\") extend {{
+  primary_key: `key`
+  join_one: subjects on subject_id = subjects.subject_id
+}}
+
 source: measurement_items is {db}.sql(\"\"\"{measurement_item}\"\"\") extend {{
   primary_key: `key`
 }}

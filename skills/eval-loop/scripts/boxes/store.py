@@ -100,6 +100,16 @@ class Store:
                                     "at": record.now()}])
         return s.id
 
+    def write_subject_fields(self, subject_id: str, fields: list[dict[str, Any]]) -> None:
+        """The served model's fields as Pin read them, one batch named by the Subject."""
+        self.put("subject_field", subject_id, [{"subject_id": subject_id, "target": self.target, **f}
+                                               for f in fields])
+
+    def subject_fields(self, subject_id: str) -> list[dict[str, Any]] | None:
+        """The fields Pin stored for a Subject, or None when it stored none."""
+        return [{k: r[k] for k in ("model_path", "source", "name", "kind", "described", "indexed")}
+                for r in self.rows("subject_field", subject_id=subject_id)] or None
+
     def write_measurement(self, m: values.Measurement, s: values.Subject, w: values.Workload) -> str:
         self.put("measurement", m.id, [{
             "run_id": m.id, "target": self.target,

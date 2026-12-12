@@ -17,6 +17,7 @@ from typing import Any
 
 from boxes import values
 
+import check_findable  # noqa: E402
 import config  # noqa: E402
 import ledger  # noqa: E402
 import publisher_rest  # noqa: E402
@@ -86,6 +87,15 @@ def server_of(set_dir: pathlib.Path) -> argparse.Namespace:
 def served_hash(server: argparse.Namespace) -> str | None:
     return publisher_rest.package_identity(server.publisher, server.environment,
                                            server.package).get("sourceContentSha")
+
+
+def fields(server: argparse.Namespace) -> tuple[list[dict[str, Any]] | None, str | None]:
+    """The served model's fields (check_findable.field_facts), through the
+    stale check every reader of the compiled model goes through
+    (check_findable.current_entities), and a warning when they were not read."""
+    def read(url: str, env: str, pkg: str) -> list[dict[str, Any]] | None:
+        return check_findable.field_facts(url, env, pkg, server.model_path)
+    return check_findable.current_entities(server.publisher, server.environment, server.package, read=read)
 
 
 def subject(server: argparse.Namespace, stall_window: float = rb.STALL_WINDOW_SECONDS,

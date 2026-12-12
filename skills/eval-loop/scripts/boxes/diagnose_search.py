@@ -1,9 +1,10 @@
 """Diagnose, search instrument: a Scorecard and its Measurement in, Findings out. Stdlib only.
 
 No model and no call: everything a Finding says is read from the Scorecard
-(each item's status, its needs and each target's outcome) and from the
-stored Measurement (what each search returned, in order). It reads no key
-and edits nothing.
+(each item's status, its needs and each target's outcome), from the stored
+Measurement (what each search returned, in order), and from the fields Pin
+stored for the Scorecard's Subject (the served model's fields). It reads no
+key and edits nothing.
 
 For each item that is `miss` or `shaky` it names each cause, in Score's
 words, and groups the items that share a needed field and a cause into one
@@ -26,12 +27,16 @@ Per item a Finding says which searches could return the field, the first
 hits each returned in its place, and the same field on another source (the
 same kind and name, or the source a joined path names). A search whose
 first hit was not needed is a `first hit not needed` cause only when its need
-came back somewhere: when it never did, `not returned` already says so. Per field it says what the record can tell about the model:
-`published` is known only when some search in the Measurement returned the
-field. Whether it has a description, and whether its values are indexed,
-are not in the record (a Measurement keeps returned ids and the identifiers
-named in source descriptions, not field descriptions or index settings), so
-those say "unknown" and why.
+came back somewhere: when it never did, `not returned` already says so.
+
+Per field it says what the record can tell about the model. `published` is
+known only when some search in the Measurement returned the field. Whether
+the field has its own description (a `#(doc)` line) and whether its values
+are indexed (`#(index)`) come from the fields Pin stored for the Subject
+(check_findable.field_facts). A doc the field inherits from one it aliases,
+or a column description from the database, is not among them, so "no" means
+no description of its own. With no fields stored (a Subject pinned before
+Pin kept them, or a server Pin could not read), both say "unknown" and why.
 """
 from __future__ import annotations
 
@@ -53,9 +58,40 @@ CAUSES = {
     "a not-found target returned something": ("", "model"),
 }
 NO_FIELD = "no field: the question asks for something the model lacks"
-UNKNOWN_DESCRIPTION = ("unknown: the Measurement keeps the ids search returned and the identifiers named in "
-                       "source descriptions, not each field's own description")
-UNKNOWN_INDEX = "unknown: the record keeps no index settings"
+UNKNOWN_DESCRIPTION = ("unknown: Pin stored no fields for this Subject, and the Measurement keeps the ids "
+                       "search returned, not each field's own description")
+UNKNOWN_INDEX = "unknown: Pin stored no fields for this Subject, so the record keeps no index settings"
+
+
+def field_of(entity: str, fields: list[dict[str, Any]]) -> dict[str, Any] | None:
+    kind, src, name = split_entity(entity)
+    return next((f for f in fields if (f["source"], f["name"], f["kind"]) == (src, name, kind)), None)
+
+
+def described(ids: list[str], fields: list[dict[str, Any]] | None) -> str:
+    if not fields:
+        return UNKNOWN_DESCRIPTION
+    words = []
+    for x in ids:
+        f = field_of(x, fields)
+        words.append(f"{x}: " + ("not in the served model Pin read" if f is None else
+                                 "yes, its own #(doc)" if f["described"] else
+                                 "no #(doc) of its own (an alias's or the database's description is not "
+                                 "in the record)"))
+    return words[0].split(": ", 1)[1] if len(words) == 1 else "; ".join(words)
+
+
+def indexed(ids: list[str], fields: list[dict[str, Any]] | None) -> str:
+    if not fields:
+        return UNKNOWN_INDEX
+    words = []
+    for x in ids:
+        f = field_of(x, fields)
+        words.append(f"{x}: " + ("not in the served model Pin read" if f is None else
+                                 "yes, #(index)" if f["indexed"] else
+                                 "no: not tagged #(index)" if f["kind"] == "dimension" else
+                                 f"no: a {f['kind']} has no values to index"))
+    return words[0].split(": ", 1)[1] if len(words) == 1 else "; ".join(words)
 
 
 def members(need: str) -> list[str]:
@@ -100,8 +136,10 @@ def siblings(need: str, event: dict[str, Any] | None) -> list[str]:
     return [r for r in returned if r not in members(need) and any(same_field(m, r) for m in members(need))]
 
 
-def model_facts(need: str, m: values.Measurement) -> dict[str, Any]:
-    """What the whole Measurement can tell about a field. Only `published` can be known, and only yes."""
+def model_facts(need: str, m: values.Measurement, fields: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+    """What the record can tell about a field: `published` from the whole
+    Measurement (only yes can be known), its description and its value index
+    from the fields Pin stored."""
     ids = {x for x in members(need) if ":" in x}
     if not ids:
         return {}
@@ -114,10 +152,10 @@ def model_facts(need: str, m: values.Measurement) -> dict[str, Any]:
         "published": (f"yes: search returned it for {', '.join(seen[:3])}" + (f" and {len(seen) - 3} more"
                                                                              if len(seen) > 3 else ""))
         if seen else "unknown: no search in this measurement returned it, so the record cannot say",
-        "description": UNKNOWN_DESCRIPTION,
+        "description": described(sorted(ids), fields),
         "named_in_a_source_description": (f"yes, in a source returned for {', '.join(docs[:3])}" if docs
                                           else "not in any source returned in this measurement"),
-        "value_index": UNKNOWN_INDEX,
+        "value_index": indexed(sorted(ids), fields),
     }
 
 
@@ -156,8 +194,10 @@ def causes(verdict: dict[str, Any], item: dict[str, Any]) -> list[tuple[str, str
     return out
 
 
-def diagnose(sc: values.Scorecard, m: values.Measurement, at: str = "") -> list[values.Finding]:
-    """One Finding per (needed field, cause), largest first. Every miss and shaky item is in at least one."""
+def diagnose(sc: values.Scorecard, m: values.Measurement, at: str = "",
+             fields: list[dict[str, Any]] | None = None) -> list[values.Finding]:
+    """One Finding per (needed field, cause), largest first. Every miss and shaky item is in at least one.
+    `fields` are the served model's fields Pin stored for the Subject (Store.subject_fields), or None."""
     if sc.instrument != INSTRUMENT or m.instrument != INSTRUMENT:
         raise ValueError(f"Refused: this Diagnose is for the {INSTRUMENT} instrument, got a {sc.instrument} "
                          f"scorecard and a {m.instrument} measurement.")
@@ -175,7 +215,7 @@ def diagnose(sc: values.Scorecard, m: values.Measurement, at: str = "") -> list[
     keys = sorted(groups, key=lambda k: (-len(groups[k]), order.index(k[1]), k[0]))
     return [values.Finding(instrument=INSTRUMENT, scorecard_id=sc.id, measurement_id=m.id,
                            need=need or NO_FIELD, cause=cause, code=CAUSES[cause][0], owner=CAUSES[cause][1],
-                           items=groups[(need, cause)], model=model_facts(need, m), at=at)
+                           items=groups[(need, cause)], model=model_facts(need, m, fields), at=at)
             for need, cause in keys]
 
 
