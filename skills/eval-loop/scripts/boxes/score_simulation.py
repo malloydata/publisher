@@ -1,0 +1,113 @@
+"""Score, simulation instrument: the base replay's Measurement and a Candidate in, a Scorecard out. Stdlib only.
+
+The quick latency instrument builds nothing and runs no query, so it has no
+Measure of its own: what it reads is the base replay's Measurement (each
+query's time, how often it runs, what answered it and its shape). Score asks
+simulate.py's own forecast (`simulate.score`) what the Candidate's stored
+tables would do to each query, and turns that into verdicts.
+
+A Candidate here is a set of stored tables (today a simulate "option"); its
+`diff` holds them as JSON (`candidate_of`), and its `aims` are the queries
+it is meant to speed up. The baseline is the same forecast with no table.
+
+STATUS of a query, best first (STATUSES), and its `score`:
+
+  stored     a stored table would answer it (or one answers it today)
+  live       none would; `why` is simulate's reason (`why_not`)
+  fails      it would fail under the option's extracts
+  undecided  the base replay did not time it (it errored, or did not say what answered it)
+
+`score` is minus the predicted time in ms, so higher is better.
+
+Totals: `items`, each status's count, simulate's own option numbers
+(`objective_after`, `p50_after_ms`, `p95_after_ms`, `saved_ms_per_day`,
+`build_ms_per_day`, `usd_per_day`, `feasible`, `why_not`), and the two the
+keep rule reads: `build_within_budget` (a day's builds fit
+`max_build_ms_per_day`; None when a build time is unknown and the known ones
+fit) and `cost_within_budget` (costmodel.within_budget; None when the option
+is unpriced against a budget). Both are True with no limit set.
+"""
+from __future__ import annotations
+
+import json
+from typing import Any
+
+from boxes import values
+
+import costmodel  # noqa: E402
+import ledger  # noqa: E402
+import simulate  # noqa: E402
+
+INSTRUMENT = "simulation"
+STATUSES = ["stored", "live", "fails"]
+UNDECIDED = "undecided"
+
+
+def candidate_of(option: dict[str, Any], base_subject_id: str, aims: list[str] | None = None) -> values.Candidate:
+    """A Candidate from one simulate option (options.json `options[]`): its tables."""
+    return values.Candidate(base_subject_id=base_subject_id,
+                            diff=json.dumps({"tables": option.get("tables") or []}, sort_keys=True, indent=1),
+                            aims=sorted(aims or []), title=str(option.get("option") or "option"))
+
+
+def tables_of(c: values.Candidate | None) -> list[dict[str, Any]]:
+    if c is None:
+        return []
+    try:
+        return json.loads(c.diff)["tables"]
+    except (ValueError, KeyError, TypeError):
+        raise ValueError(f"Refused: candidate {c.id} holds no stored tables (its diff is not a simulate option). "
+                         f"Fix: record it with `box.py candidate --options <options.json> --option <name>`.") from None
+
+
+def budget(option: dict[str, Any], tables: list[dict[str, Any]], obj: dict[str, Any]) -> tuple[bool | None, bool | None]:
+    """(builds within budget, cost within budget), as simulate.score reads its limits."""
+    limit = obj.get("max_build_ms_per_day")
+    known = sum(b["ms"] * b["per_day"] for b in option.get("builds") or [] if b.get("ms") is not None)
+    build = True if not limit else False if known > limit else None if option.get("build_untimed") else True
+    why = costmodel.within_budget(option.get("usd_per_day"), obj, obj.get("baseline_usd")) if tables else None
+    cost = True if why is None else None if why.startswith(costmodel.UNPRICED) else False
+    return build, cost
+
+
+def score(base: values.Measurement, workload: values.Workload, obj: dict[str, Any],
+          candidate: values.Candidate | None = None) -> values.Scorecard:
+    """The forecast for the candidate's tables (none: the baseline), one
+    verdict per query of the base measurement, in its order."""
+    if base.instrument != "replay":
+        raise ValueError(f"Refused: a simulation reads a replay measurement, got a {base.instrument} one ({base.id}).")
+    if base.workload_id != workload.id:
+        raise ValueError(f"Refused: the measurement ({base.workload_id}) and the workload ({workload.id}) "
+                         f"must be one workload.")
+    rows, _, _ = simulate.timed_rows([json.loads(json.dumps(it["event"])) for it in base.items])
+    # As simulate.options does: today's cost is what a cost budget is a share of.
+    first, _ = simulate.score(rows, [], obj, "baseline")
+    obj = {**obj, "baseline_usd": first["usd_per_day"], "baseline_live_bytes": first["live_bytes_per_day"]}
+    tables = tables_of(candidate)
+    label = candidate.title if candidate else "baseline"
+    option, preds = simulate.score(rows, tables, obj, label)
+    by = {p["qid"]: p for p in preds}
+    verdicts = []
+    for it in base.items:
+        p = by.get(it["qid"])
+        if p is None:
+            verdicts.append({"qid": it["qid"], "status": UNDECIDED, "score": None, "predicted_ms": None,
+                             "before_ms": None, "answered_by": None, "table": None,
+                             "why": "the base replay did not time it, or did not say what answered it"})
+            continue
+        status = "fails" if p["fails"] else "stored" if p["covered"] else "live"
+        verdicts.append({"qid": p["qid"], "status": status, "score": -p["predicted_ms"],
+                         "predicted_ms": p["predicted_ms"], "low_ms": p["low_ms"], "high_ms": p["high_ms"],
+                         "before_ms": p["before_ms"], "answered_by": p["answered_by"], "table": p["table"],
+                         "method": p["method"], "why": p["why_not"] if status != "stored" else p["method"]})
+    build_ok, cost_ok = budget(option, tables, obj)
+    count = {s: sum(1 for v in verdicts if v["status"] == s) for s in (*STATUSES, UNDECIDED)}
+    totals = {"items": len(verdicts), **count,
+              **{k: option.get(k) for k in ("objective_after", "p50_after_ms", "p95_after_ms", "saved_ms_per_day",
+                                            "build_ms_per_day", "usd_per_day", "feasible", "why_not")},
+              "build_within_budget": build_ok, "cost_within_budget": cost_ok,
+              "candidate_id": candidate.id if candidate else None}
+    return values.Scorecard(
+        instrument=INSTRUMENT, measurement_id=base.id, key_id=candidate.id if candidate else "",
+        workload_id=workload.id, workload_version=workload.version, subject_id=base.subject_id,
+        search_mode=base.search_mode, statuses=list(STATUSES), items=verdicts, totals=totals, at=ledger.now())

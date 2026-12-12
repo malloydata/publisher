@@ -199,4 +199,17 @@ def replay_rule(band: float, min_delta_ms: float) -> dict[str, Any]:
     ]}
 
 
+# The simulation's keep rule: the queries the candidate aimed at would be
+# answered by a stored table (with none named, more queries would be), and
+# its builds and cost fit the run's budget (score_simulation's totals).
+SIMULATION_RULE: dict[str, Any] = {
+    "name": "simulation_keep",
+    "instrument": "simulation",
+    "conditions": [
+        {"name": "aimed_queries_stored", "check": "aimed_gained", "otherwise": {"total": "stored", "op": "rose"}},
+        {"name": "builds_within_budget", "check": "total", "total": "build_within_budget", "op": "held"},
+        {"name": "cost_within_budget", "check": "total", "total": "cost_within_budget", "op": "held"},
+    ],
+}
 RULES["replay"] = replay_rule(0.2, 10.0)
+RULES["simulation"] = SIMULATION_RULE
