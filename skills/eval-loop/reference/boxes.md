@@ -223,8 +223,7 @@ before Pin kept the fields says "unknown".
 - `ready` or `shaky` is found;
 - the paid answer check comes only after a real gain: the found share of
   working items (not held out) rose by at least 5 points and 2 items, with
-  none lost. It comes when the loop ends (the budget, or three dropped in a
-  row) with the gain reached; a gain reached early says so and goes on;
+  none lost. It comes as soon as the gain is reached;
 - what is still missed is reported for a person.
 
 It reads the Decisions made on one base in order and follows each kept
@@ -232,6 +231,18 @@ candidate. It decides nothing about a candidate. The four numbers are
 settings (`box.py loop --max-candidates --dropped-in-a-row --gain-points
 --gain-items`). `box.py report` prints what the loop tried and the Findings
 still open, and `--json` writes the same as `recommendations.json`.
+
+**In the standard loop.** An improve-quality run runs this loop with `R
+measure --search` (`workflows/improve-quality.md`, step 2). With no open
+candidate it measures the base: each question sends the searches the blind
+answerer sent in the base check's runs (`chain.searched_workload`), or the
+set's own `searchTargets` when those runs hold none for it. With one open, it
+measures the served edit with the same searches, compares it with the loop's
+current Scorecard and decides it by `decide.SEARCH_RULE`. A candidate dropped
+there gets no answer run. One kept is screened, as by `focus`: the confirm
+check of the kept edits is its answer check, and after that check the
+searches are taken again from its runs. R stores each value with its run's
+id, and a search decision's `candidate_id` is R's candidate.
 
 Box rows are not quality or latency numbers: the history pages read only R's measurements, and a box
 candidate shows there only once R has measured it. The boxes' own sources are `search_scorecards`,
@@ -495,6 +506,6 @@ nothing else. It takes:
 - The answer run's Measure reads a run `run_baseline.py` finished, and its Score reads the judge replies that
   run saved. Starting the answerer and the judge, the server checks, recovering voided cases and the cost cap
   stay in `run_baseline.py`.
-- `R` and `eval.py` commands do not use the boxes. `accept.py`, `query_replay.py` and `simulate.py` call the
-  boxes' code for their keep rule, timing, answer check and forecast.
+- `R measure` (an answer run, a replay, `--search`) and `R decide` run on the boxes; `R check` and the latency
+  confirm do not yet. `query_replay.py` and `simulate.py` call the boxes' code for their timing and forecast.
 - Diagnose exists for the search check only.

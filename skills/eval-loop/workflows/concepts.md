@@ -96,7 +96,7 @@ person publishes.
 - **role** of a run: **baseline**, **candidate** or **confirm**. `R` sets it.
 - **recently asked**: asked in the 7 days before a check (below).
 - **confirm check**: one check of every question with every kept edit,
-  before the pull request, when any candidate was screened on `focus`.
+  when any candidate was screened (on `focus`, or by the search check).
 
 ## Who reads which golden
 
@@ -243,12 +243,13 @@ check of every question in this workflow run, or outside a candidate's check;
 `--select` with `--quick` or `--rerun`; a different selection for run b. A
 check's "5% with no verdict" counts against its selection's size.
 
-**Stacking.** A kept `focus` candidate is the next one's base model, but
-every later keep rule compares with the baseline check of every question,
-not with the kept candidate's focus runs.
+**Stacking.** A candidate kept on `focus` or by the search check is the next
+one's base model, but every later keep rule compares with the baseline check
+of every question, not with the kept candidate's screen.
 
-**Confirm check.** When a candidate was screened on `focus` and one was kept,
-measure every question once more before the pull request: `R measure`,
+**Confirm check.** When a candidate was screened and one was kept, measure
+every question once more: before the pull request, or as soon as the search
+loop reaches its bar (`../reference/boxes.md`, "The search loop"): `R measure`,
 `R measure`, `R check`, `R decide`. Its guards, against the baseline check:
 net above 0, and no holdout question that passed both baseline runs failing
 both confirm runs. A failure drops every kept candidate (their edits stack).

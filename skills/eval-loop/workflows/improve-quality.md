@@ -26,8 +26,8 @@ clears one held by a conductor that is gone.
 
 **Goal:** one pull request with every edit `R decide` kept, or a record of
 each candidate and what became of it. The stop rules are in `concepts.md`,
-"Candidate states". Candidates are screened on `focus` and confirmed on
-every question (`concepts.md`, "Selection").
+"Candidate states". Candidates are screened by the free search check or on
+`focus`, and confirmed on every question (`concepts.md`, "Selection").
 
 1. **Baseline.** `R begin --task improve-quality --target <target>`. On a
    laptop it refuses unless the model server watches the target
@@ -47,7 +47,9 @@ every question (`concepts.md`, "Selection").
    named rubric and run `R judge-check --again`, or go ahead with `R
    candidate --why "..."`, which leaves those questions out of its targets
    (`../reference/checking-the-judge.md`). To target one anyway,
-   `--target-ok <qid> --why "..."`.
+   `--target-ok <qid> --why "..."`. Then `R measure --search`: the free search
+   check of the base, sending the searches its check's answerer sent
+   (`../reference/boxes.md`, "The search loop").
 
 2. **Loop** until the stop rules end it (`concepts.md`, "Candidate states"),
    every question passed both runs of the base's check, or diagnose finds no
@@ -65,6 +67,11 @@ every question (`concepts.md`, "Selection").
         run b> --both-arms` on the two runs of the base's check (`R check`
         printed them). When the base is a candidate screened on `focus`,
         diagnose the baseline check's runs instead.
+      - Route by cause. A search finding in `R show` (not returned, low rank,
+        only under a sibling source) is fixed in the model and checked by
+        search first. A search the agent never asked, or a wrong answer built
+        from every field it needed, is not one: open its candidate with
+        `--skip-search "<why>"`.
       - Choose from clusters owned by `model` or `package-skill`, and from
         `UNDEFINED-TERM` issues (define the term: a dimension, a filter, or a
         doc that names the default). Diagnose's owner decides, not the flip's
@@ -107,10 +114,14 @@ every question (`concepts.md`, "Selection").
       and check the served model changed. `R measure` waits for the
       retrieval index to be ready and refuses when it stops making progress
       (`../reference/pinning-a-run.md`).
-   4. (person-run) **Measure:** `R measure --select focus`, `R measure`, `R
-      check`. Use `all` (no `--select`) when you want every working answer
-      now, for example an edit to a default most questions read. Note any
-      fallback reason for your reply.
+   4. (person-run) **Measure:** `R measure --search`, free. Dropped: undo
+      the edit and go back to 2.1; no answer run starts. Kept: back to 2.1,
+      until it says the bar is reached; then the answer check of the kept
+      edits (step 3), and `R measure --search` again. A `--skip-search`
+      candidate: `R measure --select focus`, `R measure`, `R check`; use
+      `all` (no `--select`) when you want every working answer now, for
+      example an edit to a default most questions read. Note any fallback
+      reason for your reply.
    5. (person-run) **Decide:** `R decide` (`../reference/keep-rule.md`).
       - When it asks for an explanation: read what diagnose wrote about the
         lost questions and their verdicts in `R show` (never a run's answer
@@ -135,8 +146,8 @@ every question (`concepts.md`, "Selection").
         (`<out>/audit/<workflow>.json`), and start again from a fresh
         session.
 
-3. **Confirm check.** If a candidate was kept and any was screened on
-   `focus`, serve the copy with every kept edit and run `R measure`, `R
+3. **Confirm check.** If a candidate was kept and any was screened (by
+   search or on `focus`), serve the copy with every kept edit and run `R measure`, `R
    measure`, `R check`, `R decide` (`concepts.md`, "Selection"). A failure
    drops every kept candidate and there is no pull request. An INVALID
    confirm check decides nothing: measure again or stop and report.
