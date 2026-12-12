@@ -12,7 +12,6 @@
 
 import { afterAll, beforeAll, describe, expect, it, spyOn } from "bun:test";
 import type { ModelMaterializer } from "@malloydata/malloy";
-import { installSettings } from "../../../src/test_helpers/settings_env";
 import {
    buildScenario,
    disposeScenarios,
@@ -20,6 +19,7 @@ import {
    type R4Fixture,
    type R4Query,
 } from "./harness";
+import type { ServedCopyServe } from "../../../src/service/materialization/serve/served_copy_serve";
 
 const seedSql = [
    `CREATE TABLE ev AS SELECT * FROM (VALUES
@@ -33,7 +33,7 @@ const seedSql = [
 const model = `##! experimental { persistence }
 source: ev is duckdb.table('ev')
 
-#@ persist name="daily" storage="lake"
+#@ persist
 source: daily is ev -> {
   group_by: region, d
   aggregate: total is amt.sum(), n is count()
@@ -60,7 +60,7 @@ source: weekly is daily -> {
 
 async function expectServedCopy(fixture: R4Fixture, query: R4Query) {
    const run = await fixture.run(query);
-   expect(run.servedFrom).toBe("storage");
+   expect(run.servedFrom).toBe("database");
    expect(run.servedVia).toBe("served_copy");
    expect(rowDifference(run.live, run.served)).toBeUndefined();
    return run;
@@ -86,17 +86,7 @@ const queries: R4Query[] = [
 ];
 
 describe("R4: the served copy answers equal to live", () => {
-   let restore: () => void;
-   beforeAll(() => {
-      restore = installSettings({
-         env: {
-            PERSIST_STORAGE_MODE: "on",
-            PUBLISHER_MATERIALIZE: "true",
-         },
-      }).restore;
-   });
    afterAll(async () => {
-      restore();
       await disposeScenarios();
    });
 
@@ -148,9 +138,11 @@ describe("R4: the served copy answers equal to live", () => {
          await servedCopy.compiledModelDef();
          const materializer = (
             servedCopy as unknown as {
-               compiledLanes: Map<number, { materializer: ModelMaterializer }>;
+               lanes: {
+                  kept(lane: number): { materializer: ModelMaterializer };
+               };
             }
-         ).compiledLanes.get(0)!.materializer;
+         ).lanes.kept(0).materializer;
          const compiles = spyOn(materializer, "loadRestrictedQuery");
          const miss = "run: ev -> { group_by: region }";
          for (let i = 0; i < 3; i++) {
@@ -176,8 +168,10 @@ describe("R4: the served copy answers equal to live", () => {
       });
 
       it("compiles once with no fresh binding, not on every query", async () => {
-         const servedCopy = fixture.servedCopy();
-         servedCopy.setBindings([]);
+         fixture.setBindings([]);
+         const servedCopy = (
+            fixture.model as unknown as { servedCopy: ServedCopyServe }
+         ).servedCopy;
          const compile = spyOn(
             servedCopy as unknown as { compile(): Promise<unknown> },
             "compile",
@@ -194,9 +188,11 @@ describe("R4: the served copy answers equal to live", () => {
          await servedCopy.compiledModelDef();
          const materializer = (
             servedCopy as unknown as {
-               compiledLanes: Map<number, { materializer: ModelMaterializer }>;
+               lanes: {
+                  kept(lane: number): { materializer: ModelMaterializer };
+               };
             }
-         ).compiledLanes.get(0)!.materializer;
+         ).lanes.kept(0).materializer;
          const compiles = spyOn(materializer, "loadRestrictedQuery");
          await expect(
             servedCopy.loadQuery("run: ev -> { group_by: region }"),
@@ -235,29 +231,5 @@ source: daily_plus is daily extend {
                "run: daily_plus -> { group_by: tiny; aggregate: n2 is n.sum() }",
          });
       });
-   });
-});
-
-describe("R4: with the served copy off, today's serve shape answers", () => {
-   let restore: () => void;
-   let fixture: R4Fixture;
-   beforeAll(async () => {
-      restore = installSettings({
-         env: { PERSIST_STORAGE_MODE: "on" },
-      }).restore;
-      fixture = await buildScenario({ files: { "m.malloy": model }, seedSql });
-   });
-   afterAll(async () => {
-      restore();
-      await disposeScenarios();
-   });
-   it("serves from storage without the served copy", async () => {
-      const run = await fixture.run({
-         name: "off",
-         malloy: "run: daily -> { group_by: region; aggregate: grand }",
-      });
-      expect(run.servedFrom).toBe("storage");
-      expect(run.servedVia).toBeUndefined();
-      expect(rowDifference(run.live, run.served)).toBeUndefined();
    });
 });

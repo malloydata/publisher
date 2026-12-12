@@ -1,5 +1,4 @@
 {
-  "droppedPersistSources": [],
   "internal": {
     "annotationFindings": [],
     "builds": [
@@ -13,8 +12,42 @@
         ]
       }
     ],
-    "droppedPersistSources": [],
-    "materializePlans": {},
+    "kinds": {
+      "daily@<hammer>/az/az.malloy": "materialize"
+    },
+    "materializePlans": {
+      "daily@<hammer>/az/az.malloy": {
+        "buildSourceName": "daily__mat",
+        "columns": [
+          {
+            "column": "order_date",
+            "computed": false,
+            "dimension": "order_date"
+          },
+          {
+            "column": "total_amount",
+            "computed": false,
+            "dimension": "total_amount"
+          }
+        ],
+        "persist": {
+          "name": "az_daily"
+        },
+        "sourceID": "daily@<hammer>/az/az.malloy",
+        "sourceName": "daily",
+        "storedColumns": [
+          {
+            "name": "order_date",
+            "type": "DATE"
+          },
+          {
+            "name": "total_amount",
+            "type": "DOUBLE"
+          }
+        ],
+        "zoneFreeRows": true
+      }
+    },
     "rollupPlans": {},
     "sourceGateOutcomes": {
       "daily@<hammer>/az/az.malloy": {
@@ -27,7 +60,6 @@
     }
   },
   "rollupsKeepingGates": [],
-  "rollupsOverStoredBase": [],
   "wirePlan": {
     "graphs": [
       {
@@ -44,16 +76,41 @@
     ],
     "omittedFiles": [],
     "omittedSources": [],
-    "refusedSources": {
+    "refusedSources": {},
+    "sources": {
       "daily@<hammer>/az/az.malloy": {
-        "message": "Source 'daily' cannot be materialized into a storage destination: it is protected by a gate — #(authorize) or #(access_filter), its own or a joined source's. Both are evaluated per request; a materialized-once table served frozen carries no gate, so it would be served to everyone, bypassing authorization. This is refused for safety. Serve this source live (drop 'storage=').",
+        "annotationFields": {
+          "name": "az_daily"
+        },
+        "columns": [
+          {
+            "name": "order_date",
+            "type": "date"
+          },
+          {
+            "name": "total_amount",
+            "type": "number"
+          }
+        ],
+        "connectionName": "orders_pg",
+        "dialect": "duckdb",
+        "freshness": null,
         "modelPath": "az.malloy",
         "name": "daily",
-        "reason": "authorize",
+        "origin": "materialize",
+        "preaggregate": null,
+        "queryMetadata": null,
+        "reads": [
+          {
+            "connectionName": "orders_pg",
+            "table": "public.az_orders"
+          }
+        ],
+        "refresh": null,
+        "sourceEntityId": "d24a1083213eacd69fbf83c57029a874fd551dc5007847bbfbf5248880e05bc7",
         "sourceID": "daily@<hammer>/az/az.malloy",
-        "tier": "storage"
+        "sql": "sha256:1bd988c46d2b96a9"
       }
-    },
-    "sources": {}
+    }
   }
 }

@@ -4,6 +4,7 @@
 import { MalloyError } from "@malloydata/malloy";
 import {
    BadRequestError,
+   isLoadRefusal,
    ModelCompilationError,
    PackageManifestError,
    ServiceUnavailableError,
@@ -13,6 +14,8 @@ import { logger } from "../logger";
 import type { LoadPackageOutcome } from "../package_load/package_load_pool";
 import { PackageLoadProtocolError } from "../package_load/protocol_decode";
 import type { PreparedCeilingQueries } from "./classification_report";
+import { ExtractDeclarationError } from "./extracts/extract_binding";
+import { EXTRACT_DECLARATIONS_HEADER } from "./extracts/extract_scan";
 import type { components } from "../api";
 import {
    DEFAULT_PACKAGE_RETRIEVAL,
@@ -20,7 +23,6 @@ import {
 } from "./package_retrieval_settings";
 
 type ApiPackage = components["schemas"]["Package"];
-type ApiPackageWarning = NonNullable<ApiPackage["warnings"]>[number];
 /** The listing fields a load is judged under. */
 type Listing = Pick<ApiPackage, "explores" | "queryableSources">;
 
@@ -29,14 +31,14 @@ export interface LoadGatedPackage {
    getPackageName(): string;
    prepareCeilingQueries(): Promise<PreparedCeilingQueries>;
    underListing<T>(listing: Listing | undefined, judge: () => T): T;
-   formatInvalidExplores(exploresOverride?: string[]): string;
+   formatInvalidExplores(): string;
    formatInvalidPersistencePolicy(): string;
-   formatInvalidIncrementalPolicy(): string;
-   formatInvalidPreaggregatePolicy(): string;
+   formatLoadGateText(): string;
    formatClassificationLeaks(): string;
+   formatArrayQueryJoins(): string;
    formatCarriesCeilingLeaks(prepared: PreparedCeilingQueries): string;
-   preaggregateAccessWarnings(): ApiPackageWarning[];
-   persistenceCollisionWarnings(): string[];
+   formatAuthorSqlRefusals(): Promise<string>;
+   formatExtractRefined(): string[];
 }
 
 /**
@@ -51,9 +53,11 @@ export async function loadOutcomeOrThrow(
    } catch (err: unknown) {
       // A pool rejection is an infra failure (shutdown, spawn, crash, RPC
       // timeout) the client should retry. Compile and manifest errors keep
-      // their class across the wire and bubble untouched for their 4xx. A
-      // protocol error is not retryable (the worker bundle disagrees with
-      // the server), so it bubbles untouched as an internal 500.
+      // their class across the wire and bubble untouched for their 4xx, as
+      // does an extract declaration the load cannot bind, which a retry
+      // refuses the same way. A protocol error is not retryable (the worker
+      // bundle disagrees with the server), so it bubbles untouched as an
+      // internal 500.
       const realError =
          err instanceof Error
             ? err
@@ -62,7 +66,11 @@ export async function loadOutcomeOrThrow(
          realError instanceof MalloyError ||
          realError instanceof ModelCompilationError ||
          realError instanceof PackageManifestError ||
-         realError instanceof PackageLoadProtocolError
+         realError instanceof ExtractDeclarationError ||
+         realError instanceof PackageLoadProtocolError ||
+         // Already a 503 (a busy database, a DuckDB instance being replaced or
+         // lost), and its message names the cause.
+         isLoadRefusal(realError)
       ) {
          throw realError;
       }
@@ -88,6 +96,20 @@ export function assertOutcomeStagesAvailable(
    );
 }
 
+/** Checked before anything is installed, so a worker that left out the walk or the source content sha fails the load instead of half of a reload. */
+export function assertServingIdentityShipped(
+   outcome: LoadPackageOutcome,
+): void {
+   if (
+      !outcome.packageMetadata.workflowsRead ||
+      outcome.sourceContentSha === undefined
+   ) {
+      throw new PackageLoadProtocolError(
+         `a load-package-result for an installing load has no workflows walk or source content sha`,
+      );
+   }
+}
+
 /**
  * Fail-safe at load: a bad explores entry doesn't fail the package
  * (its models still load and listModels hides the unmatched entry — it
@@ -107,17 +129,73 @@ export function warnInvalidExplores(pkg: LoadGatedPackage): void {
 
 /**
  * The manifest and persistence policy gates a freshly loaded package passes
- * before it serves. Most warn; an invalid incremental refresh or
- * pre-aggregation declaration fails the load. With a `listing`, the package is
+ * before it serves. An invalid materialization annotation (any route), an
+ * invalid incremental refresh or pre-aggregation declaration fails the load;
+ * the package manifest's own policy only warns. With a `listing`, the package is
  * judged as that listing would serve it, and keeps its own.
  */
 export async function applyLoadGates(
    pkg: LoadGatedPackage,
    listing?: Listing,
 ): Promise<void> {
-   // The only await, ahead of the listing, so no request is served under one the gates have not judged.
+   // Author SQL on a DuckDB connection reads as one SELECT, or the package
+   // does not load (duckdb_lockdown.ts): independent of any listing.
+   refuseAuthorSql(
+      pkg.getPackageName(),
+      await pkg.formatAuthorSqlRefusals(),
+      pkg.formatExtractRefined(),
+   );
+   // The only await ahead of the listing, so no request is served under one the gates have not judged.
    const prepared = await pkg.prepareCeilingQueries();
    pkg.underListing(listing, () => judgeLoadGates(pkg, prepared));
+}
+
+/**
+ * Fails the load when `refusals` (the package's author SQL refusals, one per
+ * line) or `extractRefined` (its extract-refined lines) holds one. A
+ * model-level refinement of an extract's target its copy cannot answer is a
+ * declaration finding of its extracts (docs/extracts.md, "Findings"), listed
+ * under their heading.
+ */
+export function refuseAuthorSql(
+   packageName: string,
+   refusals: string,
+   extractRefined: readonly string[],
+): void {
+   const authorSql = [
+      ...(extractRefined.length > 0
+         ? [EXTRACT_DECLARATIONS_HEADER, ...extractRefined]
+         : []),
+      ...(refusals ? [refusals] : []),
+   ].join("\n");
+   if (authorSql) {
+      logger.error(
+         `Package ${packageName} has author SQL that is not one SELECT`,
+         {
+            packageName,
+            detail: authorSql,
+         },
+      );
+      throw new BadRequestError(authorSql);
+   }
+}
+
+/**
+ * Fails the load with `invalid`, the load gate's text (`formatLoadGateText`),
+ * when it holds a line: every invalid annotation in the package, each with
+ * its code, so one republish fixes them all.
+ */
+export function refuseInvalidAnnotations(
+   packageName: string,
+   invalid: string,
+): void {
+   if (!invalid) return;
+   // Logged too: the throw is the author's copy, the log the operator's.
+   logger.error(`Package ${packageName} has an invalid annotation`, {
+      packageName,
+      detail: invalid,
+   });
+   throw new BadRequestError(invalid);
 }
 
 function judgeLoadGates(
@@ -126,7 +204,8 @@ function judgeLoadGates(
 ): void {
    const packageName = pkg.getPackageName();
    warnInvalidExplores(pkg);
-   // Same fail-safe split: warn at load, reject at publish.
+   // The package manifest's materialization policy (publisher.json schedule
+   // rules) keeps the fail-safe split: warn at load, reject at publish.
    const invalidPolicy = pkg.formatInvalidPersistencePolicy();
    if (invalidPolicy) {
       logger.warn(`Package ${packageName} has an invalid persistence policy`, {
@@ -134,23 +213,25 @@ function judgeLoadGates(
          detail: invalidPolicy,
       });
    }
-   // An invalid incremental `#@ persist` declaration fails the load, like a
-   // compile error. Publish cannot be the only strict point: a package loaded
-   // from control-plane storage never passes through POST/PATCH /packages, and
-   // a warning would leave the author with a source that silently rebuilds in
-   // full. BadRequestError gives a 400 (a control plane defaults to 424); the
-   // message carries every rejection so one republish fixes them all.
-   const invalidIncremental = pkg.formatInvalidIncrementalPolicy();
-   if (invalidIncremental) {
-      // Logged too: the throw is the author's copy, the log the operator's.
+   // An invalid materialization annotation fails the load, like a compile
+   // error, on every load path: a package loaded from control-plane storage
+   // never passes through POST/PATCH /packages, so a publish-only refusal
+   // would leave it serving with the mistake (an incremental declaration
+   // would silently rebuild in full, a rollup silently never build).
+   // BadRequestError gives a 400 (a control plane defaults to 424); the
+   // message carries every one, with its code, so one republish fixes them
+   // all. A valid annotation Publisher cannot build only warns.
+   refuseInvalidAnnotations(packageName, pkg.formatLoadGateText());
+   // A join inside a query on an array is read by none of the access checks,
+   // so a model that declares one refuses it rather than serve reads nothing
+   // accounts for (a `#(carries)` ceiling or a gate it would pass unseen).
+   const arrayQueryJoins = pkg.formatArrayQueryJoins();
+   if (arrayQueryJoins) {
       logger.error(
-         `Package ${packageName} has an invalid incremental refresh policy`,
-         {
-            packageName,
-            detail: invalidIncremental,
-         },
+         `Package ${packageName} joins a source inside a query on an array`,
+         { packageName, detail: arrayQueryJoins },
       );
-      throw new BadRequestError(invalidIncremental);
+      throw new BadRequestError(arrayQueryJoins);
    }
    // A `#(carries)` ceiling is strict at load too: a surface that lists what
    // it carries must not serve a field outside the list, and a warning would
@@ -170,39 +251,5 @@ function judgeLoadGates(
          { packageName, detail: ceiling },
       );
       throw new BadRequestError(ceiling);
-   }
-   // `#@ preaggregate` is strict at load too (see
-   // formatInvalidPreaggregatePolicy), except the access-modifier pair, which
-   // only warns.
-   const accessWarnings = pkg.preaggregateAccessWarnings();
-   if (accessWarnings.length > 0) {
-      logger.warn(
-         `Package ${packageName} pre-aggregates a field the source hides`,
-         {
-            packageName,
-            detail: accessWarnings.map((w) => w.message).join("\n"),
-         },
-      );
-   }
-   const invalidPreaggregate = pkg.formatInvalidPreaggregatePolicy();
-   if (invalidPreaggregate) {
-      logger.error(
-         `Package ${packageName} has an invalid pre-aggregation declaration`,
-         {
-            packageName,
-            detail: invalidPreaggregate,
-         },
-      );
-      throw new BadRequestError(invalidPreaggregate);
-   }
-   // Persist-target collisions only warn at load, whatever
-   // PERSIST_COLLISION_ENFORCE says; that flag (on by default) governs publish
-   // and build rejection.
-   const collisions = pkg.persistenceCollisionWarnings();
-   if (collisions.length > 0) {
-      logger.warn(`Package ${packageName} has persist-target collisions`, {
-         packageName,
-         detail: collisions.join("\n"),
-      });
    }
 }

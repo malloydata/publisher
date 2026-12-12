@@ -7,8 +7,7 @@
  *
  *   node scripts/seed-package-versions.mjs [--base http://localhost:4000] [--env demo] [--reset]
  *
- * The server must publish versions, as it does unless started with
- * `PUBLISHER_PACKAGE_VERSIONING=off` (promotion `on-publish`, the default).
+ * The server must promote on publish (`on-publish`, the default).
  * It must be on this machine (`--base` a loopback address): the script
  * deletes and recreates an environment.
  *
@@ -26,7 +25,7 @@
  * Under `scope: package` the tables are shared by every version, so only the
  * package's `latest` may auto-run; the older version's run is refused with
  * VERSION_NOT_LATEST, which the summary reports. Under `scope: version` each
- * version builds its own tables, named with a `__v<version>_<hash>` suffix.
+ * version builds its own tables, named with a `__v<version>__p<hash>` suffix.
  */
 
 import fs from "node:fs";
@@ -79,11 +78,9 @@ C-1,denver,75
 C-2,denver,8
 `;
 
-const SALES_V1 = `##! experimental.persistence
+const SALES_V1 = `source: raw_orders is duckdb.table('data/orders.csv')
 
-source: raw_orders is duckdb.table('data/orders.csv')
-
-#@ persist name="order_summary"
+#(materialize) name="order_summary"
 source: order_summary is raw_orders -> {
   group_by: category
   aggregate:
@@ -93,7 +90,7 @@ source: order_summary is raw_orders -> {
 `;
 
 const SALES_V2 = `${SALES_V1}
-#@ persist name="region_summary"
+#(materialize) name="region_summary"
 source: region_summary is raw_orders -> {
   group_by: region
   aggregate:
@@ -102,11 +99,9 @@ source: region_summary is raw_orders -> {
 }
 `;
 
-const INVENTORY_V1 = `##! experimental.persistence
+const INVENTORY_V1 = `source: stock is duckdb.table('data/stock.csv')
 
-source: stock is duckdb.table('data/stock.csv')
-
-#@ persist name="stock_by_warehouse"
+#(materialize) name="stock_by_warehouse"
 source: stock_by_warehouse is stock -> {
   group_by: warehouse
   aggregate:
@@ -116,7 +111,7 @@ source: stock_by_warehouse is stock -> {
 `;
 
 const INVENTORY_V2 = `${INVENTORY_V1}
-#@ persist name="low_stock"
+#(materialize) name="low_stock"
 source: low_stock is stock -> {
   where: qty < 10
   select: sku, warehouse, qty
@@ -227,13 +222,7 @@ async function main() {
       );
       process.exit(1);
    }
-   const status = await waitForServing();
-   if (status.packageVersioning !== "on") {
-      console.error(
-         `${BASE} has packageVersioning=${status.packageVersioning}; restart it without PUBLISHER_PACKAGE_VERSIONING=off.`,
-      );
-      process.exit(1);
-   }
+   await waitForServing();
 
    // Start clean, but never over an environment it was not told it may
    // delete: one that exists, or one it cannot tell is absent, is deleted

@@ -324,7 +324,9 @@ describe("getEmbeddingProvider / embeddingConfigured", () => {
       withSettings(
          { env: { EMBEDDING_API_KEY: "k", EMBEDDING_API_BASE: "not a url" } },
          () => {
-            expect(() => getEmbeddingProvider()).toThrow("EMBEDDING_API_BASE");
+            expect(() => getEmbeddingProvider()).toThrow(
+               "PUBLISHER_RETRIEVAL_EMBEDDING_BASE_URL",
+            );
             expect(embeddingConfigured()).toBe(true);
          },
       );

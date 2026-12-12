@@ -26,8 +26,6 @@ case, and still fails there.
 
 ## Publisher
 
-- PERSIST_STORAGE_MODE: on
-
 ## Data orders_pg.rss_orders
 
 | order_id:int | order_date:date | region:text | amount:num |
@@ -46,7 +44,7 @@ given: REGION :: filter<string> is f''
 
 source: orders is orders_pg.table('public.rss_orders')
 
-#@ persist name="rss_by_date" storage=lake
+#(materialize) name="rss_by_date"
 source: by_date is orders -> {
   group_by: order_date
   aggregate: total_amount is amount.sum()
@@ -56,7 +54,7 @@ source: scoped is orders extend {
   where: region ~ $REGION
 }
 
-#@ persist name="rss_scoped" storage=lake
+#(materialize) name="rss_scoped"
 source: scoped_rollup is scoped -> {
   group_by: order_date
   aggregate: t is amount.sum()
@@ -71,13 +69,13 @@ Expect:
 
 | source        | tier    | reason                   |
 | ------------- | ------- | ------------------------ |
-| scoped_rollup | storage | given_in_persisted_query |
+| scoped_rollup | database | reads_given |
 
 ## Publish
 
 The build completes: the refused source is skipped, not fatal.
 
-expect binding: by_date -> lake
+expect binding: by_date -> orders_pg
 
 ## Query date rollup
 
@@ -88,7 +86,7 @@ take this source down with it.
 run: by_date -> { select: order_date, total_amount; order_by: order_date asc }
 ```
 
-servedFrom: storage
+servedFrom: database
 
 Expect:
 

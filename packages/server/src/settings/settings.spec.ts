@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: MIT
 
 import { afterEach, describe, expect, it } from "bun:test";
+import fs from "fs";
+import os from "os";
 import path from "path";
 import { PROBES } from "../test_helpers/settings_probes";
 import { withSettings } from "../test_helpers/settings_env";
@@ -13,6 +15,8 @@ import {
    Settings,
    type SettingKey,
 } from ".";
+import { RETIRED_SETTINGS } from "./registry/retired";
+import { flagsTakingAValue, namesOf } from "./settings";
 import {
    BooleanType,
    EnumType,
@@ -25,7 +29,7 @@ import {
 const KEY = { EMBEDDING_API_KEY: "sk-test" };
 
 /**
- * The variable the configuration design (docs/configuration-design.md, "The
+ * The variable the configuration design (docs/publisher-v1.md, Appendix C, "The
  * mapping") gives each setting, read from step 2. A row the design marks
  * "unchanged" keeps today's name, which the derivation must reproduce.
  */
@@ -42,13 +46,18 @@ const DESIGN_VARIABLES: Partial<Record<SettingKey, string>> = {
    callerHeader: "PUBLISHER_CALLER_HEADER",
    packageInlineFields: "PUBLISHER_PACKAGE_INLINE_FIELDS",
    modelPage: "PUBLISHER_MODEL_PAGE",
-   packageVersioning: "PUBLISHER_PACKAGE_VERSIONING",
    versionPromotion: "PUBLISHER_VERSION_PROMOTION",
    root: "PUBLISHER_ROOT",
    config: "PUBLISHER_CONFIG",
    useBundledDefault: "PUBLISHER_USE_BUNDLED_DEFAULT",
    initializeStorage: "PUBLISHER_INITIALIZE_STORAGE",
    watchEnvironments: "PUBLISHER_WATCH_ENVIRONMENTS",
+   check: "PUBLISHER_CHECK",
+   checkFailOnWarnings: "PUBLISHER_CHECK_FAIL_ON_WARNINGS",
+   "logs.enabled": "PUBLISHER_LOGS_ENABLED",
+   "logs.package.enabled": "PUBLISHER_LOGS_PACKAGE_ENABLED",
+   "logs.retentionDays": "PUBLISHER_LOGS_RETENTION_DAYS",
+   "logs.toolArguments.enabled": "PUBLISHER_LOGS_TOOL_ARGUMENTS_ENABLED",
    "mcp.port": "PUBLISHER_MCP_PORT",
    "mcp.host": "PUBLISHER_MCP_HOST",
    "mcp.corsOrigins": "PUBLISHER_MCP_CORS_ORIGINS",
@@ -59,6 +68,11 @@ const DESIGN_VARIABLES: Partial<Record<SettingKey, string>> = {
    "mcp.trace": "PUBLISHER_MCP_TRACE",
    "admin.port": "PUBLISHER_ADMIN_PORT",
    "admin.host": "PUBLISHER_ADMIN_HOST",
+   "admin.allowedHosts": "PUBLISHER_ADMIN_ALLOWED_HOSTS",
+   "admin.requestTimeoutMs": "PUBLISHER_ADMIN_REQUEST_TIMEOUT_MS",
+   "admin.loadSlots": "PUBLISHER_ADMIN_LOAD_SLOTS",
+   "admin.memoryLimit": "PUBLISHER_ADMIN_MEMORY_LIMIT",
+   "admin.maxTempDirectorySize": "PUBLISHER_ADMIN_MAX_TEMP_DIRECTORY_SIZE",
    "admin.catalogDatabase": "PUBLISHER_ADMIN_CATALOG_DATABASE",
    "admin.storage.provider": "PUBLISHER_ADMIN_STORAGE_PROVIDER",
    "admin.storage.keyId": "PUBLISHER_ADMIN_STORAGE_KEY_ID",
@@ -72,6 +86,7 @@ const DESIGN_VARIABLES: Partial<Record<SettingKey, string>> = {
    "query.maxConcurrent": "PUBLISHER_QUERY_MAX_CONCURRENT",
    "query.metadataEnabled": "PUBLISHER_QUERY_METADATA_ENABLED",
    "postgres.poolMax": "PUBLISHER_POSTGRES_POOL_MAX",
+   "snowflake.applicationName": "PUBLISHER_SNOWFLAKE_APPLICATION_NAME",
    "memory.maxBytes": "PUBLISHER_MEMORY_MAX_BYTES",
    "memory.highWaterFraction": "PUBLISHER_MEMORY_HIGH_WATER_FRACTION",
    "memory.lowWaterFraction": "PUBLISHER_MEMORY_LOW_WATER_FRACTION",
@@ -82,39 +97,37 @@ const DESIGN_VARIABLES: Partial<Record<SettingKey, string>> = {
    "packageLoad.schemaCacheBytes": "PUBLISHER_PACKAGE_LOAD_SCHEMA_CACHE_BYTES",
    "duckdb.extensionFetchPolicy": "PUBLISHER_DUCKDB_EXTENSION_FETCH_POLICY",
    "duckdb.memoryLimit": "PUBLISHER_DUCKDB_MEMORY_LIMIT",
+   "duckdb.sessionsPerDestination": "PUBLISHER_DUCKDB_SESSIONS_PER_DESTINATION",
+   "duckdb.destinationMemoryLimit": "PUBLISHER_DUCKDB_DESTINATION_MEMORY_LIMIT",
+   "duckdb.destinationThreads": "PUBLISHER_DUCKDB_DESTINATION_THREADS",
+   "duckdb.destinationCacheValidation":
+      "PUBLISHER_DUCKDB_DESTINATION_CACHE_VALIDATION",
+   "duckdb.bulkDeallocationFlushThreshold":
+      "PUBLISHER_DUCKDB_BULK_DEALLOCATION_FLUSH_THRESHOLD",
    "duckdb.threads": "PUBLISHER_DUCKDB_THREADS",
    "duckdb.tempDirectory": "PUBLISHER_DUCKDB_TEMP_DIRECTORY",
-   "duckdb.partitionedWriteFlushThreshold":
-      "PUBLISHER_DUCKDB_PARTITIONED_WRITE_FLUSH_THRESHOLD",
+   "store.onUnusable": "PUBLISHER_STORE_ON_UNUSABLE",
    "ducklake.rowGroupSizeBytes": "PUBLISHER_DUCKLAKE_ROW_GROUP_SIZE_BYTES",
    "ducklake.targetFileSizeBytes": "PUBLISHER_DUCKLAKE_TARGET_FILE_SIZE_BYTES",
-   "persist.storageMode": "PUBLISHER_PERSIST_STORAGE_MODE",
-   "persist.addressIncludesDestination":
-      "PUBLISHER_PERSIST_ADDRESS_INCLUDES_DESTINATION",
-   "persist.collisionEnforcementEnabled":
-      "PUBLISHER_PERSIST_COLLISION_ENFORCEMENT_ENABLED",
-   "materialize.enabled": "PUBLISHER_MATERIALIZE_ENABLED",
-   "materialize.gatedSources": "PUBLISHER_MATERIALIZE_GATED_SOURCES",
-   "materialize.v1ServedCopy": "PUBLISHER_MATERIALIZE_V1_SERVED_COPY",
+   "duckdb.storageReadStats": "PUBLISHER_DUCKDB_STORAGE_READ_STATS",
+   "duckdb.streamStallTimeoutMs": "PUBLISHER_DUCKDB_STREAM_STALL_TIMEOUT_MS",
+   "materialize.simulate": "PUBLISHER_MATERIALIZE_SIMULATE",
    "materialization.schedulerEnabled":
       "PUBLISHER_MATERIALIZATION_SCHEDULER_ENABLED",
    "materialization.schedulerIntervalMs":
       "PUBLISHER_MATERIALIZATION_SCHEDULER_INTERVAL_MS",
-   "materialization.schedulerMaxFiresPerTick":
-      "PUBLISHER_MATERIALIZATION_SCHEDULER_MAX_FIRES_PER_TICK",
    "allow.proxyConnections": "PUBLISHER_ALLOW_PROXY_CONNECTIONS",
    "allow.duckdbSetupSql": "PUBLISHER_ALLOW_DUCKDB_SETUP_SQL",
    "allow.unverifiedSshHostKey": "PUBLISHER_ALLOW_UNVERIFIED_SSH_HOST_KEY",
    "allow.s3CredentialChain": "PUBLISHER_ALLOW_S3_CREDENTIAL_CHAIN",
    "authorize.bypassSecret": "PUBLISHER_AUTHORIZE_BYPASS_SECRET",
+   "authorize.bypassSecretPrevious":
+      "PUBLISHER_AUTHORIZE_BYPASS_SECRET_PREVIOUS",
    "logging.level": "PUBLISHER_LOGGING_LEVEL",
    "logging.responseBodiesEnabled": "PUBLISHER_LOGGING_RESPONSE_BODIES_ENABLED",
    "shutdown.drainDurationSeconds": "PUBLISHER_SHUTDOWN_DRAIN_DURATION_SECONDS",
    "shutdown.gracefulCloseTimeoutSeconds":
       "PUBLISHER_SHUTDOWN_GRACEFUL_CLOSE_TIMEOUT_SECONDS",
-   "workloadLog.store": "PUBLISHER_WORKLOAD_LOG_STORE",
-   "workloadLog.retentionDays": "PUBLISHER_WORKLOAD_LOG_RETENTION_DAYS",
-   "workloadLog.maxRows": "PUBLISHER_WORKLOAD_LOG_MAX_ROWS",
    "retrieval.embedding.apiKey": "PUBLISHER_RETRIEVAL_EMBEDDING_API_KEY",
    "retrieval.embedding.model": "PUBLISHER_RETRIEVAL_EMBEDDING_MODEL",
    "retrieval.embedding.baseUrl": "PUBLISHER_RETRIEVAL_EMBEDDING_BASE_URL",
@@ -124,6 +137,31 @@ const DESIGN_VARIABLES: Partial<Record<SettingKey, string>> = {
    "retrieval.embedding.connectionSchemaIndexingEnabled":
       "PUBLISHER_RETRIEVAL_EMBEDDING_CONNECTION_SCHEMA_INDEXING_ENABLED",
    "retrieval.llm.apiKey": "PUBLISHER_RETRIEVAL_LLM_API_KEY",
+   // "The other retrieval keys ... keep their file paths and gain derived
+   // variables and flags."
+   "retrieval.llm.provider": "PUBLISHER_RETRIEVAL_LLM_PROVIDER",
+   "retrieval.llm.model": "PUBLISHER_RETRIEVAL_LLM_MODEL",
+   "retrieval.llm.baseUrl": "PUBLISHER_RETRIEVAL_LLM_BASE_URL",
+   "retrieval.llm.projectId": "PUBLISHER_RETRIEVAL_LLM_PROJECT_ID",
+   "retrieval.llm.location": "PUBLISHER_RETRIEVAL_LLM_LOCATION",
+   "retrieval.llm.timeoutMs": "PUBLISHER_RETRIEVAL_LLM_TIMEOUT_MS",
+   "retrieval.llm.concurrency": "PUBLISHER_RETRIEVAL_LLM_CONCURRENCY",
+   "retrieval.llm.maxCallsPerSync":
+      "PUBLISHER_RETRIEVAL_LLM_MAX_CALLS_PER_SYNC",
+   "retrieval.llm.maxCallsPerRequest":
+      "PUBLISHER_RETRIEVAL_LLM_MAX_CALLS_PER_REQUEST",
+   "retrieval.embedding.provider": "PUBLISHER_RETRIEVAL_EMBEDDING_PROVIDER",
+   "retrieval.embedding.projectId": "PUBLISHER_RETRIEVAL_EMBEDDING_PROJECT_ID",
+   "retrieval.embedding.location": "PUBLISHER_RETRIEVAL_EMBEDDING_LOCATION",
+   "retrieval.embedding.queryPrefix":
+      "PUBLISHER_RETRIEVAL_EMBEDDING_QUERY_PREFIX",
+   "retrieval.embedding.documentPrefix":
+      "PUBLISHER_RETRIEVAL_EMBEDDING_DOCUMENT_PREFIX",
+   "retrieval.embedding.credentialFile":
+      "PUBLISHER_RETRIEVAL_EMBEDDING_CREDENTIAL_FILE",
+   "retrieval.llm.credentialFile": "PUBLISHER_RETRIEVAL_LLM_CREDENTIAL_FILE",
+   "retrieval.dimensionValues.enabled":
+      "PUBLISHER_RETRIEVAL_DIMENSION_VALUES_ENABLED",
 };
 
 /** The flags the design's tables name outright. */
@@ -134,12 +172,17 @@ const DESIGN_FLAGS: Partial<Record<SettingKey, string>> = {
    config: "--config",
    initializeStorage: "--initialize-storage",
    watchEnvironments: "--watch-environments",
+   check: "--check",
+   checkFailOnWarnings: "--check-fail-on-warnings",
    "mcp.port": "--mcp-port",
    "mcp.configFileEnabled": "--mcp-config-file-enabled",
    "mcp.includeHiddenFilesAndSources": "--mcp-include-hidden-files-and-sources",
    "admin.port": "--admin-port",
+   "admin.allowedHosts": "--admin-allowed-hosts",
+   "admin.requestTimeoutMs": "--admin-request-timeout-ms",
    "admin.storage.keyId": "--admin-storage-key-id",
    "query.maxRows": "--query-max-rows",
+   versionPromotion: "--version-promotion",
 };
 
 const named = REGISTRY.filter((entry) => entry.kind !== "structured");
@@ -186,9 +229,12 @@ describe("the registry", () => {
 
    it("gives a secret no flag, a launch setting no file key, and a structured one only a file key", () => {
       for (const entry of REGISTRY) {
-         if (entry.secret) expect(entry.aliases.flags ?? []).toEqual([]);
-         if (entry.kind === "launch") {
+         if (entry.secret || entry.noFlag) {
+            expect(entry.aliases.flags ?? []).toEqual([]);
+         }
+         if (entry.kind === "launch" || entry.fileForbidden) {
             expect(entry.aliases.file ?? []).toEqual([]);
+            expect(namesOf(entry).file, entry.key).toEqual([]);
          }
          if (entry.kind === "structured") {
             expect(entry.aliases.env ?? []).toEqual([]);
@@ -210,7 +256,12 @@ describe("the registry", () => {
       // With the aliases gone, today's names must change nothing: no code
       // outside the registry reads one.
       const stripped = REGISTRY.map((entry) => ({ ...entry, aliases: {} }));
-      const variables = named.flatMap((entry) => entry.aliases.env ?? []);
+      // Today's names the design renamed; an unchanged one is a current name.
+      const variables = named.flatMap((entry) =>
+         (entry.aliases.env ?? []).filter(
+            (name) => name !== derivedEnvName(entry.key),
+         ),
+      );
       const saved = { ...process.env };
       const observe = () =>
          Object.fromEntries(
@@ -226,7 +277,16 @@ describe("the registry", () => {
          Settings.install(
             Settings.load({ env, cwd: "/nonexistent", registry: stripped }),
          );
-      const previous = install({ NODE_ENV: "test" });
+      // The baseline is this process's own variables without today's names,
+      // so the comparison isolates them: a derived name the runner sets for
+      // every suite is in both loads.
+      const previous = install(
+         Object.fromEntries(
+            Object.entries(process.env).filter(
+               ([name]) => !variables.includes(name),
+            ),
+         ),
+      );
       try {
          const quiet = observe();
          for (const name of variables) process.env[name] = "1";
@@ -247,8 +307,8 @@ describe("settings.get", () => {
       withSettings({}, () => {
          const port: number = settings.get("mcp.port");
          const adminPort: number | undefined = settings.get("admin.port");
-         const mode: "off" | "write-only" | "on" = settings.get(
-            "persist.storageMode",
+         const mode: "on-demand" | "local-only" = settings.get(
+            "duckdb.extensionFetchPolicy",
          );
          // @ts-expect-error an admin port may be unset
          const strict: number = settings.get("admin.port");
@@ -257,7 +317,7 @@ describe("settings.get", () => {
          expect([port, adminPort, mode, strict]).toEqual([
             4040,
             undefined,
-            "off",
+            "on-demand",
             undefined,
          ]);
       });
@@ -286,7 +346,7 @@ describe("settings.get", () => {
    it("says where each value came from, and what a higher source hid", () => {
       withSettings(
          {
-            env: { EMBEDDING_MODEL: "from-env" },
+            env: { PUBLISHER_RETRIEVAL_EMBEDDING_MODEL: "from-env" },
             argv: ["--port", "4200"],
             file: { retrieval: { embedding: { model: "from-file" } } },
          },
@@ -295,15 +355,18 @@ describe("settings.get", () => {
                kind: "flag",
                name: "--port",
             });
-            expect(settings.get("retrieval.embedding.model")).toBe("from-file");
+            expect(settings.get("retrieval.embedding.model")).toBe("from-env");
             expect(settings.source("retrieval.embedding.model")).toEqual({
-               kind: "file",
-               name: path.join(serverRoot, "publisher.config.json"),
+               kind: "env",
+               name: "PUBLISHER_RETRIEVAL_EMBEDDING_MODEL",
             });
             expect(settings.shadowed("retrieval.embedding.model")).toEqual([
                {
-                  source: { kind: "env", name: "EMBEDDING_MODEL" },
-                  value: "from-env",
+                  source: {
+                     kind: "file",
+                     name: path.join(serverRoot, "publisher.config.json"),
+                  },
+                  value: "from-file",
                },
             ]);
             expect(settings.isSet("port")).toBe(true);
@@ -324,7 +387,7 @@ describe("defaults that depend on another setting", () => {
       });
    });
 
-   it("serves the bundled config only when no flag names a root or config, outside tests", () => {
+   it("serves the bundled config only when nothing names a root or config, outside tests", () => {
       const bundled = (input: {
          env?: Record<string, string>;
          argv?: string[];
@@ -335,7 +398,9 @@ describe("defaults that depend on another setting", () => {
          );
       expect(bundled({})).toBe(true);
       expect(bundled({ argv: ["--config", "/x.json"] })).toBe(false);
-      expect(bundled({ env: { SERVER_ROOT: "/x" } })).toBe(true);
+      expect(bundled({ env: { PUBLISHER_ROOT: "/x" } })).toBe(false);
+      // Step 1 counted only the flags; from step 2 the variable counts too.
+      expect(bundled({ env: { SERVER_ROOT: "/x" } })).toBe(false);
       expect(withSettings({}, () => settings.get("useBundledDefault"))).toBe(
          false,
       );
@@ -352,16 +417,283 @@ describe("flags", () => {
       });
    });
 
-   it("warns about a flag it does not know, naming the nearest, or today's name for a later one", () => {
+   it("warns about a flag it does not know, naming the nearest", () => {
       const warnings = Settings.load({
-         argv: ["--mcp-port", "5000", "--server-root", "/x", "--help"],
+         argv: ["--mcp_prot", "5000", "--server-root", "/x", "--help"],
          env: {},
          cwd: "/nonexistent",
       }).warnings.map((warning) => warning.message);
       expect(warnings).toEqual([
-         "--mcp-port is not read before a later release, so it is ignored; until then use --mcp_port.",
-         "Unknown flag --server-root, so it is ignored. Did you mean --server_root?",
+         "Unknown flag --mcp_prot, so it is ignored. Did you mean --mcp-port?",
+         "Unknown flag --server-root, so it is ignored.",
       ]);
+   });
+
+   it("warns that a removed setting is ignored, by each name still set, and not as unknown", () => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), "retired-"));
+      try {
+         fs.writeFileSync(
+            path.join(dir, "publisher.config.json"),
+            JSON.stringify({ materialize: { enabled: false } }),
+         );
+         const warnings = Settings.load({
+            argv: ["--no-materialize-enabled", "--materialize-enabled=false"],
+            env: { PUBLISHER_MATERIALIZE: "false" },
+            cwd: dir,
+         }).warnings.map((warning) => warning.message);
+         const why =
+            "is ignored: materialize.enabled was removed, and materialization v2 is always on (see the release notes).";
+         expect(warnings).toEqual([
+            `PUBLISHER_MATERIALIZE ${why}`,
+            `--no-materialize-enabled ${why}`,
+            `--materialize-enabled=false ${why}`,
+            `"materialize.enabled" in ${path.join(dir, "publisher.config.json")} ${why}`,
+         ]);
+      } finally {
+         fs.rmSync(dir, { recursive: true, force: true });
+      }
+   });
+
+   it("warns about each setting retired with storage serving, storage addresses, collision enforcement and gated sources", () => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), "retired-"));
+      try {
+         fs.writeFileSync(
+            path.join(dir, "publisher.config.json"),
+            JSON.stringify({ persist: { collisionEnforcementEnabled: false } }),
+         );
+         const warnings = Settings.load({
+            argv: [
+               "--persist-storage-mode",
+               "on",
+               "--materialize-gated-sources",
+            ],
+            // Set as the retired variables a deployment may still carry.
+            env: Object.fromEntries([
+               ["PERSIST_STORAGE_MODE", "on"],
+               ["PERSIST_COLLISION_ENFORCE", "false"],
+               ["PUBLISHER_PERSIST_ADDRESS_INCLUDES_DESTINATION", "true"],
+            ]),
+            cwd: dir,
+         }).warnings.map((warning) => warning.message);
+         expect(warnings).toEqual([
+            "PERSIST_STORAGE_MODE is ignored: persist.storageMode was removed, and a storage= declaration is rewritten at load into an extract (see the release notes).",
+            "--persist-storage-mode is ignored: persist.storageMode was removed, and a storage= declaration is rewritten at load into an extract (see the release notes).",
+            "PERSIST_COLLISION_ENFORCE is ignored: persist.collisionEnforcementEnabled was removed, and two persist sources resolving to the same table always fail the publish and the load (see the release notes).",
+            `"persist.collisionEnforcementEnabled" in ${path.join(dir, "publisher.config.json")} is ignored: persist.collisionEnforcementEnabled was removed, and two persist sources resolving to the same table always fail the publish and the load (see the release notes).`,
+            "PUBLISHER_PERSIST_ADDRESS_INCLUDES_DESTINATION is ignored: persist.addressIncludesDestination was removed, and no table is built in a storage destination but an extract, whose address is its own (see the release notes).",
+            "--materialize-gated-sources is ignored: materialize.gatedSources was removed, and it stays off until a security review: a stored table answers past a row-level gate only under its source's own gate (see the release notes).",
+         ]);
+      } finally {
+         fs.rmSync(dir, { recursive: true, force: true });
+      }
+   });
+
+   it("warns once about a retired retrieval.egress or retrieval.indexing block that holds anything, and never about an unset one", () => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), "retired-"));
+      const file = path.join(dir, "publisher.config.json");
+      const egress =
+         "is ignored: retrieval.egress.preset was removed, and the #(index) tag alone decides whether a dimension's values reach the configured embedding provider and LLM; to keep them on this machine, set retrieval.dimensionValues.enabled to false (see the release notes).";
+      const indexing = `"retrieval.indexing" in ${file} is ignored: retrieval.indexing.maxEntities was removed, and the search index has no entity cap (see the release notes).`;
+      const load = (retrieval: unknown, env: Record<string, string> = {}) => {
+         fs.writeFileSync(file, JSON.stringify({ retrieval }));
+         return Settings.load({ argv: [], env, cwd: dir }).warnings.map(
+            (warning) => warning.message,
+         );
+      };
+      try {
+         fs.writeFileSync(
+            file,
+            JSON.stringify({
+               retrieval: {
+                  egress: { preset: "full" },
+                  indexing: { maxEntities: 20000 },
+               },
+            }),
+         );
+         expect(
+            Settings.load({
+               argv: ["--retrieval-egress-preset", "full"],
+               env: { PUBLISHER_RETRIEVAL_EGRESS_PRESET: "default" },
+               cwd: dir,
+            }).warnings.map((warning) => warning.message),
+         ).toEqual([
+            `PUBLISHER_RETRIEVAL_EGRESS_PRESET ${egress}`,
+            `--retrieval-egress-preset ${egress}`,
+            `"retrieval.egress" in ${file} ${egress}`,
+            indexing,
+         ]);
+         // Whatever a block holds, one warning for it.
+         for (const held of [{ code: true }, "full", { preset: "wide" }]) {
+            expect(load({ egress: held })).toEqual([
+               `"retrieval.egress" in ${file} ${egress}`,
+            ]);
+         }
+         expect(load({ indexing: 5 })).toEqual([indexing]);
+         // Unset, as for every setting: null, blank, an empty block, and the
+         // example config's null leaves as an older copy carries them.
+         for (const unset of [
+            { egress: { preset: null }, indexing: { maxEntities: null } },
+            { egress: {}, indexing: {} },
+            { egress: null, indexing: { maxEntities: " " } },
+         ]) {
+            expect(load(unset)).toEqual([]);
+         }
+         expect(load({}, { PUBLISHER_RETRIEVAL_EGRESS_PRESET: "" })).toEqual(
+            [],
+         );
+      } finally {
+         fs.rmSync(dir, { recursive: true, force: true });
+      }
+   });
+
+   it("reads a retired name as unset where a live one is: an empty list, and a blank flag value", () => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), "retired-"));
+      const file = path.join(dir, "publisher.config.json");
+      const messages = (argv: string[], retrieval?: unknown) => {
+         fs.writeFileSync(
+            file,
+            JSON.stringify(retrieval === undefined ? {} : { retrieval }),
+         );
+         return Settings.load({ argv, env: {}, cwd: dir }).warnings.map(
+            (warning) => warning.message,
+         );
+      };
+      const ignored = (name: string) =>
+         `${name} is ignored: retrieval.egress.preset was removed`;
+      try {
+         // A list is set when anything in it is, as a block is.
+         expect(messages([], { egress: [] })).toEqual([]);
+         expect(messages([], { egress: [null, " "] })).toEqual([]);
+         expect(messages([], { egress: ["full"] })[0]).toStartWith(
+            ignored(`"retrieval.egress" in ${file}`),
+         );
+         // A blank value, joined or after the flag, is unset, as a blank
+         // variable is; the one after it is not consumed, by the rule every
+         // value flag follows, so the flag has no value.
+         expect(messages(["--retrieval-egress-preset="])).toEqual([]);
+         expect(messages(["--retrieval-egress-preset= "])).toEqual([]);
+         expect(messages(["--retrieval-egress-preset", ""])).toEqual([
+            "--retrieval-egress-preset has no value after it, so it is ignored.",
+         ]);
+         expect(messages(["--retrieval-egress-preset", " "])).toEqual([]);
+         expect(messages(["--retrieval-egress-preset=full"])[0]).toStartWith(
+            ignored("--retrieval-egress-preset=full"),
+         );
+      } finally {
+         fs.rmSync(dir, { recursive: true, force: true });
+      }
+   });
+
+   it("warns when a value flag, live or retired, takes a flag's name as its value, and parses it the same", () => {
+      const loaded = Settings.load({
+         argv: [
+            "--retrieval-egress-preset",
+            "--host",
+            "127.0.0.1",
+            "--config",
+            "--port",
+            "5000",
+         ],
+         env: {},
+         cwd: "/nonexistent",
+      });
+      const messages = loaded.warnings.map((warning) => warning.message);
+      expect(messages).toContain(
+         "--retrieval-egress-preset took '--host' as its value, so --host is not read as a flag. If --retrieval-egress-preset was meant to have a value of its own, write it after --retrieval-egress-preset.",
+      );
+      expect(messages).toContain(
+         "--config took '--port' as its value, so --port is not read as a flag. If --config was meant to have a value of its own, write it after --config.",
+      );
+      // Parsing is unchanged: neither --host nor --port was read.
+      Settings.install(loaded);
+      try {
+         expect(settings.source("host").kind).toBe("default");
+         expect(settings.source("port").kind).toBe("default");
+      } finally {
+         Settings.install(undefined);
+      }
+   });
+
+   it("warns that the workload log store's settings are ignored, by each name, without failing", () => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), "retired-"));
+      const file = path.join(dir, "publisher.config.json");
+      try {
+         fs.writeFileSync(
+            file,
+            JSON.stringify({
+               workloadLog: { retentionDays: 7, maxRows: null },
+            }),
+         );
+         const loaded = Settings.load({
+            argv: ["--workload-log-max-rows", "5"],
+            env: { PUBLISHER_WORKLOAD_LOG_STORE: "on" },
+            cwd: dir,
+         });
+         const why = (key: string) =>
+            `is ignored: ${key} was removed, and the access records are kept in the logs store, set by PUBLISHER_LOGS_ENABLED and PUBLISHER_LOGS_RETENTION_DAYS (see the release notes).`;
+         expect(loaded.warnings.map((warning) => warning.message)).toEqual([
+            `PUBLISHER_WORKLOAD_LOG_STORE ${why("workloadLog.store")}`,
+            `"workloadLog.retentionDays" in ${file} ${why("workloadLog.retentionDays")}`,
+            `--workload-log-max-rows ${why("workloadLog.maxRows")}`,
+         ]);
+      } finally {
+         fs.rmSync(dir, { recursive: true, force: true });
+      }
+   });
+
+   it("warns that packageVersioning is ignored, by each name, without failing", () => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), "retired-"));
+      const file = path.join(dir, "publisher.config.json");
+      try {
+         fs.writeFileSync(file, JSON.stringify({ packageVersioning: "off" }));
+         const loaded = Settings.load({
+            argv: [],
+            // Not a value it ever took: a retired name is not validated.
+            env: { PUBLISHER_PACKAGE_VERSIONING: "true" },
+            cwd: dir,
+         });
+         const why =
+            "is ignored: packageVersioning was removed, and a publish from a location always publishes the immutable version its publisher.json declares, and a missing or non-semver version is refused (400) (see the release notes).";
+         expect(loaded.warnings.map((warning) => warning.message)).toEqual([
+            `PUBLISHER_PACKAGE_VERSIONING ${why}`,
+            `"packageVersioning" in ${file} ${why}`,
+         ]);
+      } finally {
+         fs.rmSync(dir, { recursive: true, force: true });
+      }
+   });
+
+   it("warns that materialization.schedulerMaxFiresPerTick is ignored, by each name", () => {
+      const why =
+         "is ignored: materialization.schedulerMaxFiresPerTick was removed, and the scheduler fires at most 10 packages per sweep, and a capped package fires on a later one (see the release notes).";
+      expect(
+         Settings.load({
+            argv: ["--materialization-scheduler-max-fires-per-tick", "3"],
+            env: {
+               PUBLISHER_MATERIALIZATION_SCHEDULER_MAX_FIRES_PER_TICK: "3",
+            },
+            cwd: "/nonexistent",
+         }).warnings.map((warning) => warning.message),
+      ).toEqual([
+         `PUBLISHER_MATERIALIZATION_SCHEDULER_MAX_FIRES_PER_TICK ${why}`,
+         `--materialization-scheduler-max-fires-per-tick ${why}`,
+      ]);
+   });
+
+   it("lets a retired flag that took a value consume the next argument, and lists it among the value flags", () => {
+      withSettings(
+         { argv: ["--retrieval-egress-preset", "--host", "127.0.0.1"] },
+         () => {
+            // --host was the retired flag's value, so no host was given.
+            expect(settings.source("host").kind).toBe("default");
+         },
+      );
+      const valueFlags = flagsTakingAValue();
+      for (const retired of RETIRED_SETTINGS) {
+         for (const flag of retired.flags) {
+            expect(valueFlags.includes(flag)).toBe(retired.takesValue === true);
+         }
+      }
    });
 
    it("warns about a flag given without its value", () => {
@@ -406,6 +738,33 @@ describe("flags", () => {
          },
       );
    });
+
+   it("lets a later --no- turn off a switch an earlier flag turned on", () => {
+      // A scaffolded workspace's `npm start` passes --materialize-simulate,
+      // and its documented opt-out is `npm start -- --no-materialize-simulate`,
+      // which npm appends after it: the last flag wins.
+      withSettings(
+         {
+            argv: [
+               "--watch-env",
+               "default",
+               "--materialize-simulate",
+               "--no-materialize-simulate",
+            ],
+         },
+         () => {
+            expect(settings.get("materialize.simulate")).toBe(false);
+         },
+      );
+      withSettings(
+         {
+            argv: ["--no-materialize-simulate", "--materialize-simulate"],
+         },
+         () => {
+            expect(settings.get("materialize.simulate")).toBe(true);
+         },
+      );
+   });
 });
 
 describe("worker threads", () => {
@@ -438,7 +797,9 @@ describe("worker threads", () => {
 describe("step 1's rules", () => {
    const warningsFor = (input: Parameters<typeof withSettings>[0]) =>
       withSettings(input, () =>
-         Settings.current().warnings.map((warning) => warning.message),
+         Settings.current()
+            .warnings.filter((warning) => warning.kind !== "deprecated")
+            .map((warning) => warning.message),
       );
 
    it("keeps a boolean's meaning where readers disagree, and says how to write it", () => {
@@ -489,7 +850,7 @@ describe("step 1's rules", () => {
          {
             file: {
                adminApiEnable: false,
-               query: { maxRows: 5 },
+               query: { maxRows: 5, maxRow: 6 },
                mcp: { includeHiddenFiles: true },
                environments: [],
                retrieval: {},
@@ -505,16 +866,34 @@ describe("step 1's rules", () => {
       );
       expect(messages).toEqual([
          '<file> has "adminApiEnable", which no setting reads, so it is ignored. Did you mean "adminApiEnabled"?',
-         '"query" in <file> holds settings that are not read from the file before a later release, so it is ignored; set them by their variables or flags.',
+         '<file> has "query.maxRow", which no setting reads, so it is ignored. Did you mean "query.maxRows"?',
          '<file> has "mcp.includeHiddenFiles", which no setting reads, so it is ignored. Did you mean "mcp.includeHiddenFilesAndSources"?',
       ]);
    });
 
-   it("says a later step reads a registered key from the file, and what to set until then", () => {
-      const [message] = warningsFor({ file: { port: 4100 } });
+   it("says a launch setting in the file is ignored, and what to set instead", () => {
+      const [message] = warningsFor({ file: { root: "/srv" } });
       expect(message).toEndWith(
-         "is not read from the file before a later release, so it is ignored; until then use --port.",
+         "is a variable or a flag only (PUBLISHER_ROOT, --root).",
       );
+   });
+
+   it("ignores a setting the file must not carry, says so, and reads it from a variable", () => {
+      const [message] = warningsFor({
+         file: { materialize: { simulate: true } },
+      });
+      expect(message).toEndWith(
+         "is a variable or a flag only (PUBLISHER_MATERIALIZE_SIMULATE, --materialize-simulate).",
+      );
+      withSettings({ file: { materialize: { simulate: true } } }, () => {
+         expect(settings.get("materialize.simulate")).toBe(false);
+      });
+      withSettings({ env: { PUBLISHER_MATERIALIZE_SIMULATE: "true" } }, () => {
+         expect(settings.get("materialize.simulate")).toBe(true);
+      });
+      withSettings({ argv: ["--materialize-simulate"] }, () => {
+         expect(settings.get("materialize.simulate")).toBe(true);
+      });
    });
 
    it("leaves a structured setting's own keys to its parser", () => {
@@ -562,8 +941,13 @@ describe("every setting, under each of its names", () => {
          return { good: v, value: v, bad: "no-such-value" };
       }
       if (type instanceof ListType) return { good: "a,b", value: ["a", "b"] };
-      // Any text is a string; a string has no sad case as a variable.
-      return { good: "x", value: "x" };
+      // Any text is a string, so a string with no pattern has no sad case as
+      // a variable; one with a pattern takes a value the pattern allows, and
+      // refuses one it does not.
+      const text = ["x", "Acme_Publisher"].find((v) => type.allows(v))!;
+      return type.allows("x")
+         ? { good: text, value: text }
+         : { good: text, value: text, bad: "x" };
    }
 
    for (const entry of named) {
@@ -643,4 +1027,429 @@ describe("every setting, under each of its names", () => {
          });
       }
    }
+});
+
+describe("step 2: the derived names", () => {
+   /** A value each type reads, as a variable or flag and as the file holds it. */
+   function sample(entry: (typeof REGISTRY)[number]): {
+      raw: string;
+      json: unknown;
+      value: unknown;
+   } {
+      const type = entry.type;
+      if (type instanceof BooleanType)
+         return { raw: "true", json: true, value: true };
+      if (type instanceof IntegerType) {
+         const n = [5000, 1000, 100, 10, 2, 1, 0].find((v) => type.allows(v))!;
+         return { raw: String(n), json: n, value: n };
+      }
+      if (type instanceof NumberType)
+         return { raw: "0.5", json: 0.5, value: 0.5 };
+      if (type instanceof EnumType) {
+         const v = type.values[type.values.length - 1];
+         return { raw: v, json: v, value: v };
+      }
+      if (type instanceof ListType)
+         return { raw: "a,b", json: ["a", "b"], value: ["a", "b"] };
+      const text = ["x", "Acme_Publisher"].find((v) => type.allows(v))!;
+      return { raw: text, json: text, value: text };
+   }
+   const named = REGISTRY.filter((entry) => entry.kind !== "structured");
+
+   it("reads every setting from its derived variable", () => {
+      for (const entry of named) {
+         const { raw, value } = sample(entry);
+         const name = derivedEnvName(entry.key);
+         withSettings({ env: { [name]: raw } }, () => {
+            const key = entry.key as SettingKey;
+            expect(settings.get(key) as unknown, name).toEqual(value);
+            expect(settings.source(key)).toEqual({ kind: "env", name });
+         });
+      }
+   });
+
+   it("reads every setting but a secret from its derived flag, and a boolean's --no- form", () => {
+      for (const entry of named.filter(
+         (entry) => !entry.secret && !entry.noFlag,
+      )) {
+         const { raw, value } = sample(entry);
+         const flag = derivedFlagName(entry.key);
+         const isSwitch = entry.type instanceof BooleanType;
+         withSettings({ argv: isSwitch ? [flag] : [flag, raw] }, () => {
+            expect(
+               settings.get(entry.key as SettingKey) as unknown,
+               flag,
+            ).toEqual(value);
+         });
+         if (isSwitch) {
+            const off = `--no-${flag.slice(2)}`;
+            withSettings({ argv: [off] }, () => {
+               expect(
+                  settings.get(entry.key as SettingKey) as unknown,
+                  off,
+               ).toBe(false);
+            });
+         }
+      }
+      expect(
+         Settings.load({
+            argv: ["--admin-catalog-database", "x"],
+            env: {},
+            cwd: "/nonexistent",
+         }).warnings.map((warning) => warning.message),
+      ).toContain("Unknown flag --admin-catalog-database, so it is ignored.");
+      // No secrets, but the design gives them no flag: the flag their key
+      // would derive is unknown, and the setting keeps its default.
+      const noFlag: Array<[SettingKey, string, string, string]> = [
+         ["packageInlineFields", "--package-inline-fields", "on", "off"],
+         ["modelPage", "--model-page", "viewer", "explorer"],
+      ];
+      for (const [key, flag, given, unchanged] of noFlag) {
+         const loaded = Settings.load({
+            argv: [flag, given],
+            env: {},
+            cwd: "/nonexistent",
+         });
+         expect(loaded.get(key)).toBe(unchanged);
+         expect(
+            loaded.warnings.some((warning) =>
+               warning.message.startsWith(`Unknown flag ${flag}`),
+            ),
+         ).toBe(true);
+      }
+   });
+
+   it("reads every setting but a launch setting from its key in the file", () => {
+      for (const entry of named.filter(
+         (entry) => entry.kind !== "launch" && !entry.fileForbidden,
+      )) {
+         const { json, value } = sample(entry);
+         const file: Record<string, unknown> = {};
+         let node = file;
+         const parts = entry.key.split(".");
+         for (const part of parts.slice(0, -1)) {
+            node = (node[part] ??= {}) as Record<string, unknown>;
+         }
+         node[parts[parts.length - 1]] = entry.secret
+            ? "${SAMPLE_SECRET}"
+            : json;
+         withSettings({ env: { SAMPLE_SECRET: "x" }, file }, () => {
+            expect(
+               settings.get(entry.key as SettingKey) as unknown,
+               entry.key,
+            ).toEqual(entry.secret ? "x" : value);
+            expect(settings.source(entry.key as SettingKey).kind).toBe("file");
+         });
+      }
+   });
+
+   it("refuses a bad value under every derived variable, flag and file key", () => {
+      const bad = (entry: (typeof REGISTRY)[number]) => {
+         const type = entry.type;
+         if (type instanceof BooleanType) return { raw: "enabled", json: 1 };
+         if (type instanceof IntegerType) return { raw: "many", json: "many" };
+         if (type instanceof NumberType) return { raw: "half", json: "half" };
+         if (type instanceof EnumType) return { raw: "nope", json: "nope" };
+         if (type instanceof ListType) return { raw: undefined, json: 5 };
+         return { raw: undefined, json: 5 };
+      };
+      for (const entry of named) {
+         const key = entry.key as SettingKey;
+         const { raw, json } = bad(entry);
+         if (raw !== undefined) {
+            const name = derivedEnvName(entry.key);
+            withSettings({ env: { [name]: raw } }, () => {
+               expect(() => settings.get(key), name).toThrow(
+                  `${key} from ${name}`,
+               );
+            });
+            if (
+               !entry.secret &&
+               !entry.noFlag &&
+               !(entry.type instanceof BooleanType)
+            ) {
+               const flag = derivedFlagName(entry.key);
+               withSettings({ argv: [flag, raw] }, () => {
+                  expect(() => settings.get(key), flag).toThrow(
+                     `${key} from ${flag}`,
+                  );
+               });
+            }
+         }
+         if (entry.kind === "launch" || entry.fileForbidden || entry.secret) {
+            continue;
+         }
+         const file: Record<string, unknown> = {};
+         let node = file;
+         const parts = entry.key.split(".");
+         for (const part of parts.slice(0, -1)) {
+            node = (node[part] ??= {}) as Record<string, unknown>;
+         }
+         node[parts[parts.length - 1]] = json;
+         withSettings({ file }, () => {
+            expect(() => settings.get(key), `${entry.key} in the file`).toThrow(
+               entry.key,
+            );
+         });
+      }
+   });
+
+   it("fails a default that reads a setting that failed, and reports the failure once", () => {
+      withSettings({ file: { host: 5 } }, () => {
+         expect(() => settings.get("mcp.host")).toThrow("host from ");
+         expect(
+            Settings.current()
+               .errors()
+               .map((error) => error.message),
+         ).toEqual([
+            expect.stringContaining("host from ") as unknown as string,
+         ]);
+      });
+   });
+
+   it("has one precedence for every setting: flag, then variable, then file", () => {
+      withSettings(
+         {
+            env: { PUBLISHER_MCP_PORT: "4141" },
+            argv: ["--mcp-port", "4242"],
+            file: { mcp: { port: 4343 } },
+         },
+         () => expect(settings.get("mcp.port")).toBe(4242),
+      );
+      withSettings(
+         { env: { PUBLISHER_MCP_PORT: "4141" }, file: { mcp: { port: 4343 } } },
+         () => expect(settings.get("mcp.port")).toBe(4141),
+      );
+   });
+
+   it("still reads an old name, with one deprecation warning naming the new one", () => {
+      withSettings(
+         { env: { MCP_PORT: "4141" }, argv: ["--mcp_port", "4141"] },
+         () => {
+            expect(settings.get("mcp.port")).toBe(4141);
+            const current = Settings.current();
+            expect(
+               current.warnings
+                  .filter((warning) => warning.kind === "deprecated")
+                  .map((warning) => warning.message),
+            ).toEqual([
+               "--mcp_port is deprecated: use --mcp-port instead (mcp.port). A later release stops reading it.",
+               "MCP_PORT is deprecated: set PUBLISHER_MCP_PORT instead (mcp.port). A later release stops reading it.",
+            ]);
+            expect(current.deprecatedNames).toEqual(["--mcp_port", "MCP_PORT"]);
+         },
+      );
+   });
+
+   it("keeps the short flags the design keeps, without a warning", () => {
+      withSettings({ argv: ["--init", "--watch-env", "e"] }, () => {
+         expect(settings.get("initializeStorage")).toBe(true);
+         expect(settings.get("watchEnvironments")).toEqual(["e"]);
+         expect(Settings.current().deprecatedNames).toEqual([]);
+      });
+   });
+
+   it("fails a setting given different values under an old and a new name, compared after parsing", () => {
+      withSettings(
+         { env: { MCP_PORT: "4141", PUBLISHER_MCP_PORT: "4242" } },
+         () => {
+            expect(() => settings.get("mcp.port")).toThrow(
+               "mcp.port is given different values under its old and new names: MCP_PORT (4141) and PUBLISHER_MCP_PORT (4242). Remove the old one.",
+            );
+         },
+      );
+      // A negated old name agrees with the positive new one.
+      withSettings(
+         {
+            env: {
+               PUBLISHER_NO_MCP_CONFIG: "1",
+               PUBLISHER_MCP_CONFIG_FILE_ENABLED: "false",
+            },
+         },
+         () => expect(settings.get("mcp.configFileEnabled")).toBe(false),
+      );
+      withSettings(
+         {
+            env: {
+               PUBLISHER_NO_MCP_CONFIG: "1",
+               PUBLISHER_MCP_CONFIG_FILE_ENABLED: "true",
+            },
+         },
+         () =>
+            expect(() => settings.get("mcp.configFileEnabled")).toThrow(
+               "given different values",
+            ),
+      );
+   });
+
+   it("never shows a secret in a conflict", () => {
+      withSettings(
+         {
+            env: {
+               EMBEDDING_API_KEY: "sk-old",
+               PUBLISHER_RETRIEVAL_EMBEDDING_API_KEY: "sk-new",
+            },
+         },
+         () => {
+            let message = "";
+            try {
+               settings.get("retrieval.embedding.apiKey");
+            } catch (error) {
+               message = (error as Error).message;
+            }
+            expect(message).toContain("given different values");
+            expect(message).not.toContain("sk-");
+         },
+      );
+   });
+
+   it("fails a literal secret in the file, and reads one given as a ${VAR}", () => {
+      withSettings({ file: { authorize: { bypassSecret: "s3cret" } } }, () => {
+         expect(() => settings.get("authorize.bypassSecret")).toThrow(
+            "a secret in the file must be one ${VAR} reference and nothing else, not the value itself or part of it",
+         );
+      });
+      // A literal around a reference is still a literal in the file, even
+      // when the variable is empty.
+      withSettings(
+         {
+            env: { X: "" },
+            file: { retrieval: { llm: { apiKey: "sk-live-abc${X}" } } },
+         },
+         () =>
+            expect(() => settings.get("retrieval.llm.apiKey")).toThrow(
+               "must be one ${VAR} reference and nothing else",
+            ),
+      );
+      withSettings(
+         {
+            env: { BYPASS: "s3cret" },
+            file: { authorize: { bypassSecret: "${BYPASS}" } },
+         },
+         () => expect(settings.get("authorize.bypassSecret")).toBe("s3cret"),
+      );
+   });
+
+   it("fails an unset ${VAR} in the file only when no flag or variable gives the setting", () => {
+      const file = { retrieval: { llm: { apiKey: "${NOPE}" } } };
+      withSettings(
+         { env: { PUBLISHER_RETRIEVAL_LLM_API_KEY: "sk-env" }, file },
+         () => {
+            expect(settings.get("retrieval.llm.apiKey")).toBe("sk-env");
+            expect(Settings.current().errors()).toEqual([]);
+         },
+      );
+      withSettings({ file }, () =>
+         expect(() => settings.get("retrieval.llm.apiKey")).toThrow(
+            "${NOPE} is not set",
+         ),
+      );
+   });
+
+   it("collects a conflict on a launch setting rather than throwing out of the load", () => {
+      // The image's CMD passes --server_root; an operator sets the new variable.
+      const loaded = Settings.load({
+         argv: ["--server_root", "/publisher"],
+         env: { PUBLISHER_ROOT: "/data" },
+         cwd: "/nonexistent",
+      });
+      expect(loaded.errors().map((error) => error.message)).toEqual([
+         'root is given different values under its old and new names: --server_root ("/publisher") and PUBLISHER_ROOT ("/data"). Remove the old one.',
+      ]);
+      expect(loaded.configPath).toBeUndefined();
+      const config = Settings.load({
+         argv: [],
+         env: { PUBLISHER_CONFIG_PATH: "/a.json", PUBLISHER_CONFIG: "/b.json" },
+         cwd: "/nonexistent",
+      });
+      expect(config.errors()).toHaveLength(1);
+      expect(config.errors()[0].message).toContain(
+         "config is given different values",
+      );
+   });
+
+   it("compares a list's repeated flags as the list they build, and an unordered list as a set", () => {
+      withSettings(
+         {
+            env: { PUBLISHER_WATCH: "a,b" },
+            argv: ["--watch-env", "a", "--watch-env", "b"],
+         },
+         () => expect(settings.get("watchEnvironments")).toEqual(["a", "b"]),
+      );
+      // Only the first environment auto-reloads, so order matters there.
+      withSettings(
+         {
+            env: { PUBLISHER_WATCH: "a,b" },
+            argv: ["--watch-env", "b", "--watch-env", "a"],
+         },
+         () =>
+            expect(() => settings.get("watchEnvironments")).toThrow(
+               'PUBLISHER_WATCH (["a","b"]) and --watch-env (["b","a"])',
+            ),
+      );
+      withSettings(
+         {
+            env: {
+               MCP_CORS_ORIGINS: "https://a.test,https://b.test",
+               PUBLISHER_MCP_CORS_ORIGINS: "https://b.test,https://a.test",
+            },
+         },
+         () =>
+            expect(settings.get("mcp.corsOrigins")).toEqual([
+               "https://b.test",
+               "https://a.test",
+            ]),
+      );
+      withSettings(
+         {
+            env: {
+               MCP_CORS_ORIGINS: "https://a.test",
+               PUBLISHER_MCP_CORS_ORIGINS: "https://b.test",
+            },
+         },
+         () =>
+            expect(() => settings.get("mcp.corsOrigins")).toThrow(
+               "given different values",
+            ),
+      );
+   });
+
+   it("names the Kubernetes Service behind a tcp:// port variable", () => {
+      withSettings({ env: { PUBLISHER_MCP_PORT: "tcp://10.0.0.1:4040" } }, () =>
+         expect(() => settings.get("mcp.port")).toThrow(
+            'mcp.port from PUBLISHER_MCP_PORT: expected an integer from 0 to 65535, got "tcp://10.0.0.1:4040". That is the variable Kubernetes sets for a Service named "publisher-mcp" in the pod\'s namespace: set enableServiceLinks: false in the pod spec, or rename the Service.',
+         ),
+      );
+      withSettings({ env: { PUBLISHER_MCP_PORT: "40a0" } }, () => {
+         let message = "";
+         try {
+            settings.get("mcp.port");
+         } catch (error) {
+            message = (error as Error).message;
+         }
+         expect(message).not.toContain("Kubernetes");
+      });
+   });
+
+   it("warns that a boolean flag takes no value, and names the flag that turns it off", () => {
+      const loaded = Settings.load({
+         argv: ["--allow-proxy-connections", "false"],
+         env: {},
+         cwd: "/nonexistent",
+      });
+      expect(loaded.get("allow.proxyConnections")).toBe(true);
+      expect(loaded.warnings.map((warning) => warning.message)).toContain(
+         '--allow-proxy-connections takes no value, so the "false" after it is ignored and --allow-proxy-connections turns allow.proxyConnections on. To turn it off, write --no-allow-proxy-connections.',
+      );
+      const plain = Settings.load({
+         argv: ["--allow-proxy-connections", "--port", "4000"],
+         env: {},
+         cwd: "/nonexistent",
+      });
+      expect(
+         plain.warnings.some((warning) =>
+            warning.message.includes("takes no value"),
+         ),
+      ).toBe(false);
+   });
 });

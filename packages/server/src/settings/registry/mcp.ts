@@ -11,7 +11,7 @@ export const mcp = [
       type: integer({ min: 0, max: 65535 }),
       default: 4040,
       description: "MCP HTTP port.",
-      notes: "MCP HTTP port. Serves the MCP tools (`list_packages`, `get_context`, `execute_query`, `compile_model`, `reload_package`, `get_status`, `search_malloy_docs`, `search_database_schema`, `get_skill`, `get_agent`, `list_reports`, `show_report`, and the panel-only `report_api`) and the agent skills as MCP prompts. `list_packages` is listed first because it is where an agent starts: `get_context` requires an environment and package in its `scopes`, and those names come from there.",
+      notes: "MCP HTTP port. Serves the MCP tools (`list_packages`, `get_context`, `execute_query`, `compile_model`, `reload_package`, `get_status`, `search_malloy_docs`, `search_database_schema`, `get_skill`, `get_workflow`, `get_skill_set`, `list_reports`, `show_report`, and the panel-only `report_api`) and the agent skills as MCP prompts. `list_packages` is listed first because it is where an agent starts: `get_context` requires an environment and package in its `scopes`, and those names come from there.",
       aliases: {
          env: ["MCP_PORT"],
          flags: ["--mcp_port"],
@@ -33,7 +33,7 @@ export const mcp = [
    }),
    setting({
       key: "mcp.corsOrigins",
-      type: list(),
+      type: list({ ordered: false }),
       default: [],
       description:
          "Origins that may read MCP responses cross-origin; * allows any, none denies.",
@@ -45,8 +45,8 @@ export const mcp = [
       type: boolean(),
       default: true,
       description:
-         "Do not write .mcp.json into the working directory. Without it the file is written, so an agent opened there finds this server, unless the directory already has one, is your home directory or the filesystem root, is inside a git working tree, or the MCP port bound is not the one requested.",
-      notes: "Stops the server writing a `.mcp.json` into its working directory on startup. Accepts `1`/`true`/`yes`/`on` to disable and `0`/`false`/`no`/`off`/empty to leave on; anything else, including a value an env file left quotes around, is a startup error rather than a disable. See [The `.mcp.json` the server writes](#the-mcpjson-the-server-writes).",
+         "Write .mcp.json into the working directory, so an agent opened there finds this server, unless the directory already has one, is your home directory or the filesystem root, is inside a git working tree, or the MCP port bound is not the one requested.",
+      notes: "Whether the server writes a `.mcp.json` into its working directory on startup, so an agent opened there finds this server. It is skipped when the directory already has one, is your home directory or the filesystem root, is inside a git working tree, or the MCP port bound is not the one requested. The deprecated `PUBLISHER_NO_MCP_CONFIG` and `--no-mcp-config` say the opposite: `PUBLISHER_NO_MCP_CONFIG=1` is `false` here. A value no boolean reading accepts, including one an env file left quotes around, fails startup. See [The `.mcp.json` the server writes](#the-mcpjson-the-server-writes).",
       aliases: {
          env: ["PUBLISHER_NO_MCP_CONFIG"],
          flags: ["--no-mcp-config"],

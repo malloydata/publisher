@@ -9,6 +9,7 @@ import request from "supertest";
 import {
    EnvironmentNotFoundError,
    ModelCompilationError,
+   BuildPlanRefreshingError,
    ModelNotFoundError,
    NotQueryableError,
    PackageNotFoundError,
@@ -33,8 +34,13 @@ function buildController(
       getModel?: sinon.SinonStub;
       assertFileOnSurface?: () => void;
       showsFileText?: (text: string) => boolean;
+      lockOutcome?: (
+         name: string,
+         givens: Readonly<Record<string, unknown>>,
+      ) => Promise<"admit" | "deny" | "unresolvable">;
    },
    getModelFileText: sinon.SinonStub = sinon.stub().resolves(SOURCE_TEXT),
+   plan: { getServedBuildPlan?: () => unknown } = {},
 ) {
    // The text is read from the PACKAGE on getPackage's lock-free fast path,
    // never through the environment's locked read — the fake environment
@@ -43,9 +49,15 @@ function buildController(
       getModel: sinon.stub().returns({
          assertFileOnSurface: () => {},
          showsFileText: () => true,
+         annotationFacts: () => ({
+            indexed: new Map(),
+            declarationOf: () => undefined,
+         }),
          ...model,
       }),
       getModelFileText,
+      isBuildPlanUnavailable: () => plan.getServedBuildPlan === undefined,
+      ...plan,
    };
    const fakeEnv = { getPackage: sinon.stub().resolves(fakePackage) };
    const fakeStore = fakeOf<PackageLookup>({
@@ -79,6 +91,15 @@ describe("ModelController.getModel", () => {
       const { controller } = buildController({
          getType: () => "model",
          getModel: sinon.stub().resolves(compiled),
+         // `chart`'s lock, as the query route's evaluator decides it.
+         lockOutcome: async (
+            name: string,
+            givens: Readonly<Record<string, unknown>>,
+         ) =>
+            name !== "chart" ||
+            (Array.isArray(givens.ROLES) && givens.ROLES.includes("clinician"))
+               ? "admit"
+               : "deny",
       });
       const asBilling = await controller.getModel(
          "env",
@@ -118,6 +139,26 @@ describe("ModelController.getModel", () => {
       expect(getModelFileText.calledOnceWithExactly("flights.malloy")).toBe(
          true,
       );
+   });
+
+   it("returns the compiled model, without the plan's facts, while the build plan is refreshing", async () => {
+      const compiled = {
+         modelPath: "flights.malloy",
+         path: "flights.malloy",
+         sources: [{ name: "flights" }],
+         sourceInfos: [],
+      };
+      const { controller } = buildController(
+         { getType: () => "model", getModel: sinon.stub().resolves(compiled) },
+         sinon.stub().resolves(SOURCE_TEXT),
+         {
+            getServedBuildPlan: () => {
+               throw new BuildPlanRefreshingError("extracts still planning");
+            },
+         },
+      );
+      const result = await controller.getModel("env", "faa", "flights.malloy");
+      expect(result.sources).toEqual([{ name: "flights" }]);
    });
 
    it("still returns the compiled model when the text cannot be read", async () => {

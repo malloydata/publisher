@@ -2,6 +2,30 @@
 -- Addresses are computed with a fixed connection digest (golden-digest:<connection>),
 -- so they move exactly when the SQL or the folded layout moves.
 
+-- ==== source big_orders
+-- sourceID: big_orders@<hammer>/fmj/fmj.malloy
+-- connection: orders_pg
+-- sourceEntityId: 12947a8b49fa9f5f2081b0d2dcc7a398a3eb800823bf6f8e4494f89340a88e74
+-- compiler key: 20cbf8a728c69cdcdc50194c7da4b5e36de9e9fbaecdf74e229d32927e58c604
+-- build SQL:
+SELECT order_id, amount, region_id FROM public.fmj_orders
+
+-- ==== source broken_orders
+-- sourceID: broken_orders@<hammer>/fmj/fmj.malloy
+-- connection: orders_pg
+-- sourceEntityId: f876cebac232b0d36368548a60e71e8500d2c75ed9e1dd0da56eed67b1aac898
+-- compiler key: 20cbf8a728c69cdcdc50194c7da4b5e36de9e9fbaecdf74e229d32927e58c604
+-- build SQL:
+SELECT order_id, amount, region_id FROM public.fmj_orders
+
+-- ==== source north_orders
+-- sourceID: north_orders@<hammer>/fmj/fmj.malloy
+-- connection: orders_pg
+-- sourceEntityId: c316755ea23a8572000cf35157fcef1e7ec66531a8ad3effc91072d515674fca
+-- compiler key: 20cbf8a728c69cdcdc50194c7da4b5e36de9e9fbaecdf74e229d32927e58c604
+-- build SQL:
+SELECT order_id, amount, region_id FROM public.fmj_orders
+
 -- ==== source regions
 -- sourceID: regions@<hammer>/fmj/fmj.malloy
 -- connection: orders_pg
@@ -10,26 +34,42 @@
 -- build SQL:
 SELECT region_id, region_name FROM public.fmj_regions
 
--- ==== source north_orders
--- sourceID: north_orders@<hammer>/fmj/fmj.malloy
--- connection: orders_pg
--- sourceEntityId: 20cbf8a728c69cdcdc50194c7da4b5e36de9e9fbaecdf74e229d32927e58c604
--- compiler key: 20cbf8a728c69cdcdc50194c7da4b5e36de9e9fbaecdf74e229d32927e58c604 (the sourceEntityId)
--- build SQL:
-SELECT order_id, amount, region_id FROM public.fmj_orders
+-- generated files
 
--- ==== source broken_orders
--- sourceID: broken_orders@<hammer>/fmj/fmj.malloy
--- connection: orders_pg
--- sourceEntityId: 20cbf8a728c69cdcdc50194c7da4b5e36de9e9fbaecdf74e229d32927e58c604
--- compiler key: 20cbf8a728c69cdcdc50194c7da4b5e36de9e9fbaecdf74e229d32927e58c604 (the sourceEntityId)
--- build SQL:
-SELECT order_id, amount, region_id FROM public.fmj_orders
+-- ==== <hammer>/fmj/fmj.malloy
+##! experimental.persistence
+##! experimental.persistence
 
--- ==== source big_orders
--- sourceID: big_orders@<hammer>/fmj/fmj.malloy
--- connection: orders_pg
--- sourceEntityId: 20cbf8a728c69cdcdc50194c7da4b5e36de9e9fbaecdf74e229d32927e58c604
--- compiler key: 20cbf8a728c69cdcdc50194c7da4b5e36de9e9fbaecdf74e229d32927e58c604 (the sourceEntityId)
--- build SQL:
-SELECT order_id, amount, region_id FROM public.fmj_orders
+                               
+source: regions is orders_pg.sql('SELECT region_id, region_name FROM public.fmj_regions')
+
+source: tiers is orders_pg.table('public.fmj_tiers')
+
+                           
+source: north_orders is orders_pg.sql('SELECT order_id, amount, region_id FROM public.fmj_orders') extend {
+  join_one: regions on region_id = regions.region_id
+  where: regions.region_name = 'North'
+}
+
+                            
+source: broken_orders is orders_pg.sql('SELECT order_id, amount, region_id FROM public.fmj_orders') extend {
+  join_one: tiers on region_id = tiers.region_id
+  where: tiers.tier_name = 'Gold'
+}
+
+                         
+source: big_orders is orders_pg.sql('SELECT order_id, amount, region_id FROM public.fmj_orders') extend {
+  where: amount >= 100
+}
+
+#@ persist name="fmj_big"
+source: big_orders__persist is big_orders
+
+#@ persist name="fmj_broken"
+source: broken_orders__persist is broken_orders
+
+#@ persist name="fmj_north"
+source: north_orders__persist is north_orders
+
+#@ persist name="fmj_regions_t"
+source: regions__persist is regions

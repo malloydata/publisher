@@ -34,17 +34,17 @@
  * are read: a hidden source is not a place a caller can enter.
  */
 
+import { parseSourceID } from "./source_identity";
 import { isSourceDef, type ModelDef, type SourceDef } from "@malloydata/malloy";
-import { referencedGivenNames } from "./authorize";
+import { gateGivens } from "./governance/gate";
 import type { AnnotationsDef } from "./annotations";
-import { splitSourceId } from "./source_id";
 import {
    parseAuthorizeGrammarBody,
    type AuthorizeGrammarParsedTerm,
 } from "./authorize_grammar";
 import { ACCESS_FILTER_ROUTE, AUTHORIZE_ROUTE } from "./authorize_routes";
 import { isDeniedToAll, isDenyAll } from "./classification";
-import { packageSources } from "./classification_report";
+import { packageSources, type PackageSource } from "./classification_report";
 import {
    MAX_JOIN_PATHS,
    MAX_JOIN_RECURSION_DEPTH,
@@ -84,7 +84,7 @@ interface IrJoin {
 /** A join's path, with the source it joins when that differs from the join's own name. */
 function joinedLabel(field: IrJoin, path: string): string {
    // A join to `src extend { … }` has no sourceID of its own; `extends` names src.
-   const source = splitSourceId(field.sourceID ?? field.extends)?.source;
+   const source = parseSourceID(field.sourceID ?? field.extends)?.name;
    const name = field.as ?? field.name;
    return source && source !== name ? `${path} (source ${source})` : path;
 }
@@ -139,12 +139,9 @@ function readGatesOn(
 }
 
 function givensOf(exprs: readonly string[]): Set<string> {
-   const out = new Set<string>();
-   for (const expr of exprs) {
-      if (isDenyAll(expr) || isAdmitAll(expr)) continue;
-      for (const name of referencedGivenNames(expr)) out.add(name);
-   }
-   return out;
+   return new Set(
+      gateGivens(exprs.filter((e) => !isDenyAll(e) && !isAdmitAll(e))),
+   );
 }
 
 /** One `#(authorize)` term: what a caller must hold. */
@@ -209,7 +206,13 @@ function packageHasGate(models: ReadonlyMap<string, Model>): boolean {
       } catch {
          return true;
       }
-      if (!modelDef) return true;
+      if (!modelDef) {
+         // An empty or markdown-only notebook declares nothing to gate.
+         if (model.isNotebook() && model.getCompilationError() === undefined) {
+            continue;
+         }
+         return true;
+      }
       for (const source of Object.values(modelDef.contents)) {
          if (!isSourceDef(source)) continue;
          try {
@@ -228,6 +231,27 @@ function packageHasGate(models: ReadonlyMap<string, Model>): boolean {
 }
 
 /**
+ * Each source declaration once, however many listed models export it: as
+ * the model that declares it exports it, when that model is listed, else as
+ * the first that does.
+ */
+function declaredOnce(sources: Iterable<PackageSource>): PackageSource[] {
+   const byDeclaration = new Map<string, PackageSource>();
+   const declaresIt = (source: PackageSource, key: string) =>
+      key.split("#")[0].endsWith(`/${source.modelPath}`);
+   for (const source of sources) {
+      const key =
+         source.model.definitionIdentity(source.sourceInfo.name) ??
+         `${source.modelPath}\0${source.sourceInfo.name}`;
+      const held = byDeclaration.get(key);
+      if (!held || (!declaresIt(held, key) && declaresIt(source, key))) {
+         byDeclaration.set(key, source);
+      }
+   }
+   return [...byDeclaration.values()];
+}
+
+/**
  * Every author join in the package that bypasses a gate, one message each,
  * in the words the author fixes it by. Empty when there are none.
  */
@@ -238,7 +262,9 @@ export function joinBypasses(
 ): string[] {
    const messages: string[] = [];
    const truncated: string[] = [];
-   for (const source of packageSources(models, isListed, includeHidden)) {
+   for (const source of declaredOnce(
+      packageSources(models, isListed, includeHidden),
+   )) {
       const { modelPath, sourceInfo, apiSource, modelDef } = source;
       const entry = source.ir as IrJoin;
       if (apiSource && isDeniedToAll(apiSource)) continue;

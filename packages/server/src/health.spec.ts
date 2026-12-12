@@ -12,15 +12,13 @@ import {
    spyOn,
 } from "bun:test";
 import express from "express";
+import { readFileSync } from "fs";
 import { Server } from "http";
+import { join } from "path";
 import request from "supertest";
+import { markStoreUnrecoverable } from "./liveness";
 import { logger } from "./logger";
 import { __setPackageLoadPoolForTests } from "./package_load/package_load_pool";
-import {
-   setWorkloadLogSink,
-   workloadLogSink,
-   WorkloadLogStore,
-} from "./service/workload_log_store";
 
 type Health = typeof import("./health");
 
@@ -35,10 +33,13 @@ async function freshHealth(): Promise<Health> {
 }
 
 /** A bare app with the guard in front, the probes, and two ordinary routes. */
-function appFor(health: Health) {
+function appFor(
+   health: Health,
+   options?: Parameters<Health["registerHealthEndpoints"]>[1],
+) {
    const app = express();
    app.use(health.drainingGuard);
-   health.registerHealthEndpoints(app);
+   health.registerHealthEndpoints(app, options);
    app.get("/api/v0/status", (_req, res) => res.json({ ok: true }));
    app.get("/metrics", (_req, res) => res.send("metrics"));
    return app;
@@ -99,6 +100,112 @@ afterEach(() => {
 // this process would inherit a dead pool; reset it so they get a fresh one.
 afterAll(async () => {
    await __setPackageLoadPoolForTests(null);
+});
+
+describe("strict readiness", () => {
+   const failed = {
+      environment: "e",
+      package: "broken",
+      message: "Error(s) compiling model: FILE: a.malloy",
+   };
+   const stale = {
+      environment: "e",
+      package: "edited",
+      message: "line 1: unexpected end of input",
+      stale: true,
+      failedAt: "2026-11-18T00:00:00.000Z",
+   };
+
+   function strictApp(
+      health: Health,
+      problems: () => readonly Record<string, unknown>[],
+   ) {
+      const app = express();
+      health.registerHealthEndpoints(app, {
+         loadProblems: problems as never,
+      });
+      return app;
+   }
+
+   it("answers 503 naming a package that failed to load, while plain readiness stays 200", async () => {
+      const health = await freshHealth();
+      health.markReady();
+      const app = strictApp(health, () => [failed]);
+      const plain = await request(app).get("/health/readiness");
+      expect([plain.status, plain.body]).toEqual([200, { status: "UP" }]);
+      const res = await request(app).get("/health/readiness?strict=true");
+      expect(res.status).toBe(503);
+      // Names only: the cause, which can quote model source, stays on /status.
+      expect(res.body).toEqual({
+         status: "DOWN",
+         loadErrors: [{ environment: "e", package: "broken", stale: false }],
+         details:
+            "GET /api/v0/status names the cause of each under loadErrors.",
+      });
+      expect(JSON.stringify(res.body)).not.toContain("a.malloy");
+   });
+
+   it("answers 503 naming a package serving a stale model", async () => {
+      const health = await freshHealth();
+      health.markReady();
+      const res = await request(strictApp(health, () => [stale])).get(
+         "/health/readiness?strict=true",
+      );
+      expect(res.status).toBe(503);
+      expect(res.body.loadErrors).toEqual([
+         { environment: "e", package: "edited", stale: true },
+      ]);
+   });
+
+   it("answers 200 when everything loaded", async () => {
+      const health = await freshHealth();
+      health.markReady();
+      const res = await request(strictApp(health, () => [])).get(
+         "/health/readiness?strict=true",
+      );
+      expect([res.status, res.body]).toEqual([200, { status: "UP" }]);
+   });
+
+   it("answers 503 before ready, without reading the problems", async () => {
+      const health = await freshHealth();
+      let read = false;
+      const res = await request(
+         strictApp(health, () => {
+            read = true;
+            return [];
+         }),
+      ).get("/health/readiness?strict=true");
+      expect([res.status, res.body]).toEqual([503, { status: "DOWN" }]);
+      expect(read).toBe(false);
+   });
+
+   it("strict=false is plain readiness", async () => {
+      const health = await freshHealth();
+      health.markReady();
+      const res = await request(strictApp(health, () => [failed])).get(
+         "/health/readiness?strict=false",
+      );
+      expect(res.status).toBe(200);
+   });
+
+   it("refuses a strict value that is not true or false", async () => {
+      const health = await freshHealth();
+      health.markReady();
+      const res = await request(strictApp(health, () => [failed])).get(
+         "/health/readiness?strict=1",
+      );
+      expect(res.status).toBe(400);
+      expect(res.body.message).toContain('Invalid strict value "1"');
+   });
+
+   it("is plain readiness on a listener that loads no packages", async () => {
+      const health = await freshHealth();
+      health.markReady();
+      const res = await request(appFor(health)).get(
+         "/health/readiness?strict=true",
+      );
+      expect(res.status).toBe(200);
+   });
 });
 
 describe("operational state and probes", () => {
@@ -230,31 +337,124 @@ describe("performGracefulShutdownAfterDrain", () => {
       expect(calls.slice(close + 1)).toEqual(["exit:0"]);
    });
 
-   it("writes the workload log's buffered records and removes its sink before exiting", async () => {
-      const health = await freshHealth();
-      const store = new WorkloadLogStore(
-         {
-            isInitialized: () => false,
-            getDuckDbConnection: () => undefined as never,
+   it("writes an access record still waiting for its storage read before it closes the logger", async () => {
+      const { withAccessRecord } = await import("./service/access_record");
+      let settle: (outcome: {
+         storageReadUnavailable: "log_emptied";
+      }) => void = () => undefined;
+      await withAccessRecord(
+         { environment: "env", package: "pkg", adHoc: true },
+         undefined,
+         async (audit) => {
+            audit.storageRead = new Promise((resolve) => (settle = resolve));
          },
-         { retentionDays: 30, maxRows: 10 },
       );
-      let stopped = false;
-      store.stop = async () => {
-         stopped = true;
-         calls.push("workload-log-stop");
-      };
-      setWorkloadLogSink(store);
-      try {
-         await health.performGracefulShutdownAfterDrain(idle(), idle(), 0);
-         expect(stopped).toBe(true);
-         expect(workloadLogSink()).toBeUndefined();
-         expect(calls.indexOf("workload-log-stop")).toBeLessThan(
-            calls.indexOf("close"),
-         );
-      } finally {
-         setWorkloadLogSink(undefined);
-      }
+      // The read settles a little after the last step before the logger
+      // closes, so only a shutdown that waits for the record writes it.
+      (logger.info as unknown as ReturnType<typeof spyOn>).mockImplementation(((
+         msg: string,
+      ) => {
+         calls.push(`info:${msg}`);
+         if (msg === "Package-load worker pool shut down") {
+            setTimeout(
+               () => settle({ storageReadUnavailable: "log_emptied" }),
+               20,
+            );
+         }
+         return logger;
+      }) as never);
+      const health = await freshHealth();
+      await health.performGracefulShutdownAfterDrain(idle(), idle(), 0);
+
+      const record = calls.indexOf("info:Access record");
+      expect(record).toBeGreaterThanOrEqual(0);
+      expect(record).toBeLessThan(calls.indexOf("close"));
+   });
+
+   it("writes a pending access record before it closes the store", async () => {
+      const { withAccessRecord } = await import("./service/access_record");
+      let settle: (outcome: {
+         storageReadUnavailable: "log_emptied";
+      }) => void = () => undefined;
+      await withAccessRecord(
+         { environment: "env", package: "pkg", adHoc: true },
+         undefined,
+         async (audit) => {
+            audit.storageRead = new Promise((resolve) => (settle = resolve));
+         },
+      );
+      // The read settles after the pool shuts down: only a shutdown that waits
+      // for the record before closing the store writes it first.
+      (logger.info as unknown as ReturnType<typeof spyOn>).mockImplementation(((
+         msg: string,
+      ) => {
+         calls.push(`info:${msg}`);
+         if (msg === "Package-load worker pool shut down") {
+            setTimeout(
+               () => settle({ storageReadUnavailable: "log_emptied" }),
+               20,
+            );
+         }
+         return logger;
+      }) as never);
+      const health = await freshHealth();
+      await health.performGracefulShutdownAfterDrain(idle(), idle(), 0, [], {
+         close: async () => {
+            calls.push("store");
+         },
+      });
+
+      const record = calls.indexOf("info:Access record");
+      expect(record).toBeGreaterThanOrEqual(0);
+      expect(record).toBeLessThan(calls.indexOf("store"));
+   });
+
+   it("closes the store after the pool and the access records, before the logger", async () => {
+      const health = await freshHealth();
+      await health.performGracefulShutdownAfterDrain(idle(), idle(), 0, [], {
+         close: async () => {
+            calls.push("store");
+         },
+      });
+
+      const pool = calls.indexOf("info:Package-load worker pool shut down");
+      const store = calls.indexOf("store");
+      expect(pool).toBeGreaterThanOrEqual(0);
+      expect(store).toBeGreaterThan(pool);
+      expect(calls.slice(store + 1)).toEqual([
+         "info:Publisher's own database closed",
+         "close",
+         "exit:0",
+      ]);
+   });
+
+   it("exits when closing the store hangs past its bound, and says so", async () => {
+      const health = await freshHealth();
+      await health.performGracefulShutdownAfterDrain(idle(), idle(), 0, [], {
+         close: () => new Promise<void>(() => undefined),
+         timeoutMs: 20,
+      });
+
+      expect(logger.warn).toHaveBeenCalledWith(
+         "Publisher's own database did not close in time; exiting without it",
+         expect.objectContaining({ code: "store_close_timeout" }),
+      );
+      expect(calls.slice(-2)).toEqual(["close", "exit:0"]);
+   });
+
+   it("exits when closing the store fails, and says so", async () => {
+      const health = await freshHealth();
+      await health.performGracefulShutdownAfterDrain(idle(), idle(), 0, [], {
+         close: async () => {
+            throw new Error("boom");
+         },
+      });
+
+      expect(logger.warn).toHaveBeenCalledWith(
+         "Publisher's own database could not be closed; exiting without it",
+         expect.objectContaining({ code: "store_close_failed" }),
+      );
+      expect(calls.slice(-2)).toEqual(["close", "exit:0"]);
    });
 
    it("skips the wait when the graceful-close timeout is 0", async () => {
@@ -264,4 +464,132 @@ describe("performGracefulShutdownAfterDrain", () => {
       expect(calls.some((c) => c.startsWith("info:Waiting"))).toBe(false);
       expect(calls.slice(-2)).toEqual(["close", "exit:0"]);
    });
+});
+
+// The preload resets the store's fault after each test, so none leaks into the next.
+describe("liveness when a DuckDB instance cannot be recovered", () => {
+   /** The list `/status` reports under `unrecoverable`, injected as the server does. */
+   const listed = [
+      { environment: "sales", kind: "connection" as const, name: "lake" },
+   ];
+   const withList = (list: typeof listed) => ({ unrecoverable: () => list });
+
+   it("answers 200 UP while nothing is unrecoverable", async () => {
+      const res = await request(appFor(await freshHealth())).get(
+         "/health/liveness",
+      );
+      expect([res.status, res.body]).toEqual([200, { status: "UP" }]);
+   });
+
+   it("stays 200 UP while the list is non-empty, and answers 503 under ?strict=true", async () => {
+      const health = await freshHealth();
+      health.markReady();
+      const app = appFor(health, withList(listed));
+      const plain = await request(app).get("/health/liveness");
+      expect([plain.status, plain.body]).toEqual([200, { status: "UP" }]);
+      const strict = await request(app).get("/health/liveness?strict=true");
+      expect([strict.status, strict.body]).toEqual([
+         503,
+         { status: "DOWN", reason: "CONNECTION_UNRECOVERABLE" },
+      ]);
+   });
+
+   it("answers 200 UP under ?strict=true once the list is empty", async () => {
+      const health = await freshHealth();
+      const entries = [...listed];
+      const app = appFor(health, { unrecoverable: () => entries });
+      expect(
+         (await request(app).get("/health/liveness?strict=true")).status,
+      ).toBe(503);
+      entries.length = 0;
+      expect(
+         (await request(app).get("/health/liveness?strict=true")).status,
+      ).toBe(200);
+   });
+
+   it("livenessFailure is the one rule the route applies", async () => {
+      const health = await freshHealth();
+      expect(health.livenessFailure(true, [])).toBeUndefined();
+      expect(health.livenessFailure(false, listed)).toBeUndefined();
+      expect(health.livenessFailure(true, listed)).toBe(
+         "CONNECTION_UNRECOVERABLE",
+      );
+      markStoreUnrecoverable();
+      expect(health.livenessFailure(false, [])).toBe("STORE_UNRECOVERABLE");
+      expect(health.livenessFailure(true, listed)).toBe("STORE_UNRECOVERABLE");
+   });
+
+   it("answers 503 STORE_UNRECOVERABLE on the store, with or without ?strict=true", async () => {
+      const health = await freshHealth();
+      health.markReady();
+      markStoreUnrecoverable();
+      const app = appFor(health);
+      for (const path of [
+         "/health/liveness",
+         "/health/liveness?strict=true",
+         "/health/liveness?strict=false",
+      ]) {
+         const res = await request(app).get(path);
+         expect([res.status, res.body]).toEqual([
+            503,
+            { status: "DOWN", reason: "STORE_UNRECOVERABLE" },
+         ]);
+      }
+   });
+
+   it("names the store under ?strict=true when a connection is down too", async () => {
+      markStoreUnrecoverable();
+      const res = await request(
+         appFor(await freshHealth(), withList(listed)),
+      ).get("/health/liveness?strict=true");
+      expect(res.body).toEqual({
+         status: "DOWN",
+         reason: "STORE_UNRECOVERABLE",
+      });
+   });
+
+   it("refuses a strict value other than true or false with a 400", async () => {
+      const res = await request(appFor(await freshHealth())).get(
+         "/health/liveness?strict=1",
+      );
+      expect(res.status).toBe(400);
+   });
+
+   it("leaves readiness as it was and /health at 200, with livenessState following the plain probe", async () => {
+      const health = await freshHealth();
+      health.markReady();
+      const app = appFor(health, withList(listed));
+      expect((await request(app).get("/health")).body.components).toEqual({
+         livenessState: { status: "UP" },
+         readinessState: { status: "UP" },
+      });
+      markStoreUnrecoverable();
+      const probed = await request(app).get("/health");
+      expect(probed.status).toBe(200);
+      expect(probed.body.components).toEqual({
+         livenessState: { status: "DOWN" },
+         readinessState: { status: "UP" },
+      });
+      expect(probed.body.groups).toEqual(["livenessState", "readinessState"]);
+      const readiness = await request(app).get("/health/readiness");
+      expect([readiness.status, readiness.body]).toEqual([
+         200,
+         { status: "UP" },
+      ]);
+   });
+});
+
+describe("the shipped container healthchecks", () => {
+   // One container serves one deployment, so a connection it cannot recover is worth a restart.
+   it.each(["Dockerfile", "docker-compose.example.yml"])(
+      "%s probes the strict liveness form",
+      (file) => {
+         const text = readFileSync(
+            join(import.meta.dir, "../../..", file),
+            "utf8",
+         );
+         expect(text).toContain("/health/liveness?strict=true");
+         expect(text).not.toMatch(/\/health\/liveness(?!\?strict=true)/);
+      },
+   );
 });

@@ -4,8 +4,8 @@
 /**
  * Materialization characterization goldens over the repo's persist corpus
  * (phase 5, step 1): every hammer scenario model that materializes, through
- * v1 `#@ persist` / `#@ preaggregate` or v2 `#(materialize)` /
- * `#(preaggregate)` (`test_helpers/persist_corpus.ts`), compiled against its
+ * v1 `#@ persist` or v2 `#(materialize)` /
+ * `#(rollup)` (`test_helpers/persist_corpus.ts`), compiled against its
  * DuckDB stand-in and planned through `collectModelBuildPlan` with the
  * materialize switch on, as a package load plans each model. The persist fixtures are packages,
  * and run through the package goldens instead.
@@ -26,23 +26,15 @@
  *    UPDATE_GOLDENS=1 bun test --timeout 200000 tests/component/materialization_goldens
  */
 
-import {
-   FixedConnectionMap,
-   Runtime,
-   type URLReader,
-} from "@malloydata/malloy";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import { pathToFileURL } from "url";
 import {
-   collectModelBuildPlan,
-   deriveBuildPlanOutcome,
-   emptyBuildPlanParts,
-   type CompiledBuildPlan,
+   derivePackagePlan,
+   type FinishedBuildPlan,
 } from "../../../src/service/materialization/plan/build_plan";
-import { overlayKey } from "../../../src/service/overlay_key";
+import { planCorpusModel } from "../../../src/test_helpers/corpus_plan";
 import {
    closeCorpus,
    type CorpusModel,
@@ -50,7 +42,6 @@ import {
    materializes,
    releasingEach,
 } from "../../../src/test_helpers/persist_corpus";
-import { installSettings } from "../../../src/test_helpers/settings_env";
 import {
    addressesOf,
    GeneratedFiles,
@@ -67,87 +58,43 @@ import {
 } from "./golden_files";
 import { Normalizer } from "./normalize";
 
-/** The prefix the corpus gives a hammer model's in-memory URL. */
-const HAMMER_URL = "file:///hammer/";
+/** A compile error's first diagnostic line (`line 3: …`), if it has one. */
+function firstDiagnostic(message: string): string | undefined {
+   return message.split("\n").find((l) => /^line \d+:/.test(l));
+}
 
 interface Planned {
    plan: string;
    build: string | undefined;
 }
 
-/** A reader over `files`, with `overlay` (keyed by `overlayKey`) in front. */
-function readerOf(
-   files: ReadonlyMap<string, string>,
-   overlay: ReadonlyMap<string, string> = new Map(),
-): URLReader {
-   return {
-      readURL: async (url: URL) => {
-         const text = overlay.get(overlayKey(url)) ?? files.get(url.href);
-         if (text === undefined) throw new Error(`not found: ${url.href}`);
-         return text;
-      },
-   };
-}
-
 /**
- * Plan one corpus model as a package load plans a model, under `root`: its
- * files are rehomed from the corpus's `file:///hammer/` URLs to real paths,
- * so the companion URLs the planner derives from a package path agree on
- * every platform.
+ * Plan one corpus model as a package load plans a model, under `root`
+ * (`planCorpusModel`), and render its goldens.
  */
 async function planModel(model: CorpusModel, root: string): Promise<Planned> {
    const normalizer = new Normalizer().addRoot(root, "<hammer>");
-   const rehome = (url: string) =>
-      pathToFileURL(path.join(root, ...url.slice(HAMMER_URL.length).split("/")))
-         .href;
-   const files = new Map(
-      [...model.files].map(([url, text]) => [rehome(url), text] as const),
-   );
-   const relative = model.entry.slice(HAMMER_URL.length).split("/");
-   const packagePath = path.join(root, relative[0]);
-   const modelPath = relative.slice(1).join("/");
-   const entry = new URL(rehome(model.entry));
-   const connections = new FixedConnectionMap(
-      new Map([...model.connections]),
-      [...model.connections.keys()][0],
-   );
    const generated = new GeneratedFiles();
-   const runtimeOver = (overlay?: ReadonlyMap<string, string>) =>
-      new Runtime({ urlReader: readerOf(files, overlay), connections });
-   let compiled: CompiledBuildPlan;
+   let compiled: FinishedBuildPlan;
    try {
-      const runtime = runtimeOver();
-      const materializer = runtime.loadModel(entry);
-      const malloyModel = await materializer.getModel();
-      const parts = emptyBuildPlanParts();
-      await collectModelBuildPlan(parts, {
-         modelPath,
-         packagePath,
-         materializer,
-         malloyModel,
-         runtime,
-         getRuntime: async (overlay) => {
-            generated.addAll(overlay);
-            return {
-               runtime: runtimeOver(overlay),
-               importBaseURL: new URL(".", entry),
-            };
-         },
-      });
-      const connectionDigests: Record<string, string> = {};
-      for (const [name, c] of model.connections) {
-         connectionDigests[name] = await c.getDigest();
-      }
-      compiled = {
-         ...parts,
-         connectionDigests,
-         connections: new Map([...model.connections]),
-      };
+      compiled = await planCorpusModel(model, root, (overlay) =>
+         generated.addAll(overlay),
+      );
    } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       return {
          plan: JSON.stringify(
-            { compileError: normalizer.text(message.split("\n")[0]) },
+            {
+               compileError: normalizer.text(message.split("\n")[0]),
+               // The first diagnostic, so a change of cause is a golden diff.
+               ...(firstDiagnostic(message)
+                  ? {
+                       firstDiagnostic: normalizer.text(
+                          firstDiagnostic(message)!,
+                       ),
+                    }
+                  : {}),
+            },
             null,
             2,
          ),
@@ -157,7 +104,7 @@ async function planModel(model: CorpusModel, root: string): Promise<Planned> {
    const addresses = addressesOf(compiled);
    learnAddresses(normalizer, addresses);
    const { connections: _connections, ...collected } = compiled;
-   const outcome = deriveBuildPlanOutcome(collected, null);
+   const outcome = derivePackagePlan(collected, null);
    const wirePlan = outcome.plan && {
       ...outcome.plan,
       sources: Object.fromEntries(
@@ -170,8 +117,11 @@ async function planModel(model: CorpusModel, root: string): Promise<Planned> {
    return {
       plan: normalizer.json({
          wirePlan,
-         droppedPersistSources: outcome.droppedPersistSources,
-         rollupsOverStoredBase: outcome.rollupsOverStoredBase,
+         // A source refused alone as the plan is derived, which the wire plan
+         // then leaves out: an incremental declaration the corpus's DuckDB
+         // stand-in cannot honour (incremental_policy's rule 6), say. The
+         // compiled internals below still show what it would have planned.
+         ...refusedAloneOf(compiled, outcome),
          rollupsKeepingGates: outcome.rollupsKeepingGates,
          internal: internalPlans(compiled),
       }),
@@ -194,12 +144,8 @@ function stemOf(model: CorpusModel): string {
 const claimed = new Set<string>();
 const planned = new Map<string, Planned>();
 let root: string;
-let restore: () => void = () => {};
 
 beforeAll(async () => {
-   restore = installSettings({
-      env: { PERSIST_STORAGE_MODE: "on", PUBLISHER_MATERIALIZE: "true" },
-   }).restore;
    root = fs.mkdtempSync(path.join(os.tmpdir(), "mat-goldens-corpus-"));
    const { models } = await hammerModels(materializes);
    for await (const model of releasingEach(models)) {
@@ -210,7 +156,6 @@ beforeAll(async () => {
 }, 180000);
 
 afterAll(async () => {
-   restore();
    await closeCorpus();
    fs.rmSync(root, { recursive: true, force: true });
 });
@@ -253,3 +198,17 @@ describe("materialization goldens: the hammer persist corpus", () => {
       expect(stale).toEqual([]);
    });
 });
+
+/** The findings deriving the plan added: the sources it refused alone. */
+function refusedAloneOf(
+   compiled: { annotationFindings?: { message: string }[] },
+   outcome: { annotationFindings: { message: string }[] },
+): { refusedAlone?: unknown[] } {
+   const before = new Set(
+      (compiled.annotationFindings ?? []).map((f) => f.message),
+   );
+   const added = outcome.annotationFindings.filter(
+      (f) => !before.has(f.message),
+   );
+   return added.length > 0 ? { refusedAlone: added } : {};
+}

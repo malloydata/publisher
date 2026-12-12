@@ -91,36 +91,34 @@ A query, notebook cell or dashboard tile that reads a given with no default stil
 
 ### Annotations
 
-Givens accept the standard Malloy `#(...)` annotation syntax. Publisher surfaces annotations on introspection and uses the `description="..."` form as helper text in the notebook UI:
+A given's helper text is presentation, so under the [prefix rule](annotation-rules.md#1-the-prefix-rule)
+it is a plain tag, `# description="…"`, beside the other control tags (`label`, `control`,
+`rangeMin`, `rangeMax`, `suggest`):
 
 ```malloy
-#(description="Earliest report date to include")
+# description="Earliest report date to include"
 given: report_after :: date is @2024-01-01
 ```
 
-**Expect a `malformed-route` warning on that line, and ignore it.** Malloy reads an annotation's
-route from the sigil to the first whitespace, so a description of more than one word makes the
-route `#(description="Earliest` and the compiler warns that it is not well formed. The annotation
-still reaches the API and still renders as helper text; the warning is cosmetic.
+The server reads it off the declaration and returns it as `Given.description`, and the report builder
+writes this form. It compiles clean.
 
-It is called out here because the obvious ways to silence it are all worse, and each was tried
-against the compiler:
+`#(description="…")`, the app-route spelling, is deprecated
+([publisher-v1.md](publisher-v1.md#model-annotations)). Malloy reads an annotation's route from the
+sigil to the first whitespace, so a description of more than one word makes the route
+`#(description="Earliest` and the compiler warns `malformed-route` on every compile.
 
-| Instead of the form above                                                 | Compiles | Helper text                                                                                                                      |
-| ------------------------------------------------------------------------- | -------- | -------------------------------------------------------------------------------------------------------------------------------- |
-| `#(doc) Earliest report date to include`                                  | clean    | renders as `doc) Earliest report date to include`                                                                                |
-| `#(description) Earliest report date to include`                          | clean    | renders as `description) Earliest report date to include`                                                                        |
-| `# description="Earliest report date to include"` (a tag, note the space) | clean    | nothing renders: plain `#` tags are Malloy's reserved namespace and are filtered out before the annotation list reaches a client |
+**What the Console renders today.** The Console's given control still draws its helper text from the
+raw `#(…)` annotations, not from `Given.description`, so today only the deprecated spelling shows
+helper text there, and the examples on this page still carry it for that reason. Until the control
+reads `Given.description`, a model that wants helper text in the Console and a clean compile can
+carry both; they are read independently and neither overwrites the other.
 
-So for helper text in the notebook UI today, keep `#(description="…")`.
-
-The last row is about _rendering_, and it is narrowing. The server now reads a `# description="…"`
-tag off the declaration and returns it as `Given.description`, alongside the other control fields
-(`label`, `control`, `rangeMin`, `rangeMax`, `suggest`) it derives from the same plain `#` tags. That
-field is not what the notebook UI renders yet, so the row's "nothing renders" still holds for helper
-text, but the tag form is no longer invisible to a client and it is the form that compiles without
-the warning above. A model that wants both can carry both; they are read independently and neither
-overwrites the other.
+| Spelling                                                                  | Compiles                  | Console helper text                                                  |
+| ------------------------------------------------------------------------- | ------------------------- | -------------------------------------------------------------------- |
+| `# description="Earliest report date to include"`                         | clean                     | none yet; returned as `Given.description`                            |
+| `#(description="Earliest report date to include")` (deprecated)           | warns `malformed-route`   | renders                                                              |
+| `#(doc) Earliest report date to include`                                  | clean                     | renders as `doc) Earliest report date to include`                    |
 
 ## How It Works
 
@@ -159,16 +157,6 @@ There is one exception. On a source guarded by `#(access_filter)`, the authorize
 The `/compile` endpoint (with `includeSql: true`) follows the same handling: a bad given is surfaced rather than silently omitting `sql`.
 
 A given the entry model does not surface, but that some gate reads, is withheld from the query so the gate can still see it. It is not withheld when the query itself also reads a given of that name, for example a `where:` on a source imported from another file that declares its own `HIDE` with a default. Withholding it there would run that `where:` at its default and ignore the value the caller sent, so the request returns a **400** (`unknown given`). To fix it, import the given at the entry model so the query can bind the caller's value.
-
-### A notebook cell binds only the givens its own scope declares
-
-A notebook cell run ignores a given that the notebook declares only in a later cell,
-so a code cell that runs before the notebook's `import` of a given does not 400 when
-the caller sends that given's value. A given the cell's own imports declare, at any
-depth, is still forwarded, but forwarding is not binding: one declared deep and not
-surfaced by the cell's imports still 400s. A name declared nowhere in the notebook
-still 400s.
-Model queries are unaffected.
 
 ### A gate's givens must be on the gating model's own surface
 
@@ -233,13 +221,7 @@ Callers use this metadata to render input widgets without out-of-band knowledge 
 }
 ```
 
-**Execute a report cell** — a `.malloy` report's `run:` cell runs through the query endpoint above, its `text` as the `query` and the report's path as the model, with `givens` in the body. A legacy `.malloynb`'s cell runs at the deprecated `GET /api/v0/environments/:env/packages/:package/notebooks/:path/cells/:index`
-
-Query parameter `givens` accepts URL-encoded JSON:
-
-```
-?givens=%7B%22REGION%22%3A%22us-east%22%2C%22MIN_AMOUNT%22%3A500%7D
-```
+**Execute a report cell** — a report's tile, or a legacy `.malloynb`'s code cell, runs through the query endpoint above: its `run:` statement as the `query`, which for a `.malloynb` cell is the `runQuery` the reports read serves on it, and the report's path as the model, with `givens` in the body. Every cell of a `.malloynb` compiles into that one model, so every cell takes the notebook's givens. That works over REST and in the report panel MCP `show_report` draws; the MCP `execute_query` tool does not take a `.malloynb` path.
 
 ### MCP Tool
 
@@ -283,7 +265,7 @@ The model Explorer shows the same Filters panel whenever the model it opens decl
 The UI can also render a two-handled range slider for a `filter<number>` and a
 single- or multi-pick dropdown for a `filter<string>`, driven by the `label`,
 `control`, `rangeMin`, `rangeMax` and `suggest` fields on a given, which the
-server derives from the declaration's own tags (`# label="…" control=select
+server derives from the declaration's own tags (`# label="…" control="select"
 range_min=0 range_max=250 suggest { … }`). Where those fields are absent the
 control degrades to its row in the table rather than failing. A slider,
 dropdown or time-range control appears only where it can represent the filter
@@ -315,7 +297,8 @@ condition, so its list is filtered in the browser; when it comes back at the
 server's 1,000-row cap, the dropdown says the list is partial and that a value
 not listed can still be typed.
 
-`#(description="...")` annotations render as MUI helper text beneath the input. A
+`#(description="...")` annotations render as MUI helper text beneath the input (the Console does
+not yet render the `# description="..."` tag; see [Annotations](#annotations)). A
 **Reset** button appears next to the "Filters" heading whenever the controls
 differ from where the document starts them: a value typed, picked, or carried in
 by the URL, or a starting value cleared. A value the document itself starts with
@@ -344,12 +327,30 @@ below. Existing `#(filter)` models still run, and this section is for migrating
 them.
 
 A package with a source that declares `#(filter)` lists that source in its
-package `warnings` (one warning per source), as it lists each `.malloynb`
-notebook, so a client can say on the package what is left to migrate.
+package `warnings` (one warning per source, `deprecated-filter`), as
+it lists each `.malloynb` notebook, so a client can say on the package what is
+left to migrate.
+
+`#(filter)` is read by the route registry ([annotation-reference.md](annotation-reference.md)):
+written above a `source:` statement, with the keys `name`, `dimension`, `type`,
+and the bare flags `implicit` and `required` (`required`, never `required=true`).
+Keys and flags are read in any case, as they always were. A note that sets
+another key, has a bad value or sits anywhere else warns `filter-unknown-key` or
+`filter-invalid`, and one read as written that is not tag properties
+(`dimension=a.b`) warns `filter-unparseable`; the package still loads, and a
+later release may fail it.
+
+Two other spellings are not `#(filter)` at all. A field's JSON
+`#(filter) {"type": "Star"}` (or `"Retrieval"`, `"DateMinMax"`, `"Boolean"`) and a
+model file's `##(filters) ["source.dimension", …]` configured a notebook's filter
+bar, which Publisher no longer has. Each warns (`filter-invalid` on the field,
+`deprecated-filters` on the model). Converting the notebook to a [report](reports.md)
+replaces them: declare a `given:` for each filter, and the report renders it as
+a control bound on its tiles.
 
 The notebook's Filters panel is gone, so a model that relied on `#(filter)` or
 `##(filters)` annotations is no longer filterable from a notebook, and one with
-a `required` filter cannot be satisfied there at all. The annotations still work
+a `required` filter cannot be satisfied there at all. `#(filter)` still works
 everywhere else. `#(filter)` is not a security boundary against caller-authored query text or `bypassFilters`; use givens + `#(authorize)`. This is the UI half of the migration.
 
 There is no automatic conversion, because the two mechanisms are different

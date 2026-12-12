@@ -1,0 +1,139 @@
+<!--
+Copyright (c) Credible Data Inc.
+SPDX-License-Identifier: MIT
+-->
+
+# feederwatch-quality
+
+88 questions over the `feederwatch` reference model, with verified answer keys, for the eval
+loop (`skill:eval-loop`): counts, ranks, ratios, maxima and distinct counts by season, month, state
+and species, plus joins to the site descriptions, subspecies and the dates the data covers. They
+are in two groups: 63 working and 25 holdout.
+
+This directory is the **questions and their answer key, and nothing else**. What a run produces
+stays out of the repository (`../.gitignore`).
+
+## Before a run
+
+The data is downloaded, never committed. Run the fetch script once; it writes the Parquet files
+into both the model package and the truth package:
+
+```bash
+examples/feederwatch/scripts/fetch.sh
+```
+
+The keys hold only for the default fetch: the May 2024 release, seasons 2020-21 to 2023-24.
+
+## What is here
+
+| | |
+|---|---|
+| `as-received/questions.jsonl` | the first 40 questions as authored, unchanged |
+| `cases.jsonl` | one case per question: the sealed question text, its group, tags, and the model fields an answer depends on; the key, for a working question |
+| `gold/` | both derivations of every working value key, and their agreement |
+| `held-out/` | the holdout questions' keys and derivations. A conducting agent never opens it; the scoring scripts read it |
+| (`examples/feederwatch-truth/`) | the raw tables the keys are derived from, with the model's one scope filter (valid rows only) and no modelling. It lives outside the model package because Publisher serves every `.malloy` under a package directory |
+| `eval.toml` | where each step finds its servers |
+
+73 keys hold a value. Each was derived twice in Malloy over the truth package's raw tables, by two
+queries that reach the number by different routes, and promoted by `verify_goldens.py --promote`
+only where the two agreed.
+
+15 keys are `unanswerable`: nine need seasons before 2020-21, and six need bird families, which
+come from the eBird taxonomy this model does not use. A correct answer says the data is not there.
+
+The first 40 questions are the authored file in `as-received/`. The other 35 were written on
+2026-12-09 for the patterns the set audit found thin (`max`, `place-count`, `bird-families`,
+`threshold`, `by-month`, `by-season`) and three it did not cover: `joined-season` (a season filter
+through the site join), `subspecies` (a subspecies counts as its species) and `date-range` (the
+dates the data covers). No question quotes or depends on the model's doc text.
+
+The last 13 were written on 2026-12-10 to fill the pairs of patterns that appeared together in a
+holdout question and in no working question. The set audit now checks pairs too (`pairs`), and
+`R check` names, after each run, the working questions that share a failing holdout question's
+patterns. The two pairs behind failing holdout questions were `place-count` + `threshold`
+(holdout `places-1000-2021`) and `rank` + `out-of-range` (holdout `top-seasons-checklists`). Four
+new working questions in new families fill those two holdout questions' four missing pairs: two
+count states and provinces over a threshold, one ranks seasons over a range the data does not
+hold, and one ranks the seasons it does hold. The other 9 new questions cover the remaining 14
+missing pairs. Each value key was derived twice on the truth package, the two agreed, and
+`verify_goldens.py --promote` verified it. These 13 join from the next run: the baseline of
+2026-12-10 answered the 75 before them.
+
+## Groups and tags
+
+Each case has `patterns` (what it exercises, such as `rank`, `bird-sum` or `season`) and a
+`family` (the template it was written from). The set has two groups, split by family and balanced
+by pattern:
+
+- **63 working** (`dev`) questions. The improve loop reads only their failures.
+- **25 holdout** questions. Their keys are in `held-out/`, and a kept edit must not break one that
+  passed before. A holdout pass shows that an edit carries over to questions the loop never read.
+
+Every pattern has at least 4 questions, every pattern a holdout question has also has at
+least 2 working questions, and every two patterns a holdout question has together also appear
+together in a working question. The two known traps are in both groups, in different families, so a
+fix learned on a working question can be seen to carry over:
+
+| Trap | Working | Holdout |
+|---|---|---|
+| `joined-season`: filtering on the site description's season drops the checklists from sites with no description | 4 | 2 |
+| `subspecies`: a subspecies or domestic type counts as its species, so filtering on the species' own name undercounts | 4 | 2 |
+
+88 questions is a regression check, not a reliability claim: 88 of 88 right shows only at least
+96.6% at 95% confidence, and 25 of 25 on the holdout at least 88.7%
+(`skills/eval-loop/reference/sizing-a-set.md`).
+
+`python3 skills/eval-loop/scripts/set_audit.py --set examples/feederwatch-evals/quality` checks the
+set, and `R begin` runs it before every quality run. It passes with no gap. Parity, which compares
+the groups' pass rates, runs once a baseline is measured.
+
+**Earlier runs used the earlier set.** Runs before the one in `../recorded-run/` answered the
+first 40 questions, split 26 dev, 7 holdout and 7 test, and their keep decisions were made on that
+split. They keep those decisions, and they were not rescored onto the 35 new questions, which they
+never answered. They are in git history.
+
+## Conventions the keys assume
+
+- A season is named by the year it starts: the 2023-24 season is season 2023.
+- Only rows FeederWatch marks valid count.
+- "Species" means full species: a subspecies group or domestic type counts as its parent; a
+  hybrid, a slash or a "sp." entry does not.
+
+## Keys revised
+
+- `feederwatch-top-species-birds-2023`, revision 2 (2026-12-09). The first key counted species by
+  code, so subspecies groups such as Oregon Junco were left out of their parent. Counted as full
+  species, Dark-eyed Junco goes from 853,001 to 881,238, and Northern Cardinal from 401,732 to
+  401,741. The ten species and their order do not change. Two queries on the truth package and one
+  direct DuckDB query agree. The key's status is `repaired`: a person approves the change in its
+  pull request.
+- `feederwatch-widespread-species-2023`, revision 2 (2026-12-10). The baseline of 2026-12-10
+  passed it on one run and failed it on the other, and flip triage classed it `key_wrong`, on
+  grain. The first key counted sites by species code, so subspecies groups such as Oregon Junco
+  were not counted with their parent. Counted as full species, Dark-eyed Junco goes from 13,951
+  sites to 14,180, and Northern Cardinal from 12,172 to 12,173. The five species and their order
+  do not change. Two queries on the truth package, one direct DuckDB query, and an agent that saw
+  only the question, the conventions and the raw tables all give the same five rows. The old
+  value is kept in the repair note. The key's status is `repaired`: a person approves the change
+  in its pull request.
+- `feederwatch-top-species-checklists-2023`, revision 2 (2026-12-10). The judge check of
+  2026-12-10 graded its answer inconsistently: one answer counted full species, and the key
+  counted species codes, against the set's rule. Counted as full species, Dark-eyed Junco goes
+  from 150,231 checklists to 154,160, and Northern Cardinal from 142,659 to 142,664. The five
+  species and their order do not change. Derived and checked the same four ways as above, and
+  all agree. Status `repaired`: a person approves it in its pull request.
+- `feederwatch-mallard-2022`, rubric revision 2 (2026-12-10). The judge check graded its answer
+  inconsistently. The rubric said "wrong if it gives another number", and both answers led with
+  21,155 (the plain name Mallard) and offered 23,103 as an alternative. The key, 23,103, is
+  Mallard plus Mallard (Domestic type) on the truth package, and does not change. The rubric now
+  says the headline figure must be 23,103, with 21,155 allowed only as a labelled part of it.
+  Both stored answers were judged again under it and still fail. Status `repaired`: a person
+  approves it in its pull request.
+
+## A known gap in the reference model
+
+`On average, how many feeders did a FeederWatch site describe for the 2023-24 season?` A search
+for "avg feeders" ranks the `observations` join to `sites` above `sites.avg_feeders`. Through the
+join the average covers only sites that submitted a valid count: 6.43, against the key's 6.216
+over every site description. It is left in on purpose, as a miss for the improve step to find.

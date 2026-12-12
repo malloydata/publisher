@@ -1,0 +1,381 @@
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+/**
+ * A package load's read of the warehouse column types of the tables its
+ * persist sources read ({@link readUpstreamSchemas}), which every content
+ * address folds in (`domain/upstream_schemas.ts`), so a column retyped
+ * upstream re-addresses the sources that read it and their tables are
+ * rebuilt.
+ *
+ * The catalog queries are the bind's (`database_column_read.ts`): one per
+ * schema or dataset, bounded concurrency, each under a timeout. A DuckDB
+ * relation (a table, a file, a URL) is read as Malloy reads its schema,
+ * `DESCRIBE SELECT * FROM <path>`, in process.
+ *
+ * Readings are kept in this process, by connection (the object), its digest
+ * and the table, as Malloy keeps a table's schema: a load reads a table it has no
+ * reading of, and an explicit reload or publish (`refresh`) reads every
+ * table again. A read whose catalog query or connection failed is retried
+ * with backoff, within one read's timeout. A read that still fails keeps the
+ * table's last reading, so a transient failure never moves an address; with
+ * none, the table reads what failed (`connection_failed`, `timed_out`,
+ * `catalog_query_failed`, `not_read`), and the plan refuses each source that
+ * reads it (`upstream_unread`) rather than address it, until a read
+ * succeeds. A table the dialect gives no catalog to read reads `unparseable`,
+ * one the catalog does not hold `not_found`, and an unqualified name it holds
+ * in more than one schema `ambiguous`: each a stable fold. Never throws.
+ */
+
+import { errorCodeOf } from "../../../error_code";
+import { logger } from "../../../logger";
+import { redactSecrets } from "../../../redaction";
+import { isTransientDatabaseError } from "../../../transient_database_errors";
+import { isFailedRead } from "../domain/types";
+import {
+   type UpstreamSchemaReading,
+   type UpstreamTable,
+   upstreamTableKey,
+   type UpstreamReadConnection,
+} from "../domain/upstream_schemas";
+import { readTableColumns } from "./database_column_read";
+import { NATIVE_SCHEMA_ROW_LIMIT } from "./database_native_types";
+import { relationDescribeSQL } from "./warehouse_sql";
+
+/**
+ * How long a `DESCRIBE` or a catalog read may take before it reads as
+ * failed; a failed read's retries stay within it too.
+ */
+const DESCRIBE_TIMEOUT_MS = 15_000;
+
+type ColumnsReading = Extract<UpstreamSchemaReading, { columns: unknown }>;
+
+/**
+ * The last reading of each table that held columns, by the connection object
+ * that read it and then {@link cacheKey}. By the object, not its name: two
+ * packages' DuckDB sandboxes share a name and a digest, yet a relative path
+ * names a file in each package's own directory.
+ */
+const lastReadings = new WeakMap<object, Map<string, ColumnsReading>>();
+
+function cacheKey(digest: string, table: string): string {
+   return JSON.stringify([digest, table]);
+}
+
+/** The readings `connection` has made, by {@link cacheKey}. */
+function readingsOf(connection: object): Map<string, ColumnsReading> {
+   let readings = lastReadings.get(connection);
+   if (!readings) {
+      readings = new Map();
+      lastReadings.set(connection, readings);
+   }
+   return readings;
+}
+
+/**
+ * The reading of each of `tables`, by `upstreamTableKey`. `refresh` reads
+ * every table from its catalog again (an explicit reload or publish);
+ * otherwise a table read before in this process keeps that reading.
+ */
+export async function readUpstreamSchemas(args: {
+   tables: readonly UpstreamTable[];
+   connection: (connectionName: string) => Promise<UpstreamReadConnection>;
+   refresh: boolean;
+   /** Overrides the catalog read's timeout (a test's). */
+   timeoutMs?: number;
+   /**
+    * False reads a table whose read still fails as failed even when
+    * an earlier reading of it is known, for a caller that must tell a table
+    * it read from one it could not (`Package.withdrawChangedUpstreams`).
+    * Default true: the last reading stands in, so no address moves.
+    */
+   keepLastOnFailure?: boolean;
+   /**
+    * Filled with each table whose read failed, by key: whether the
+    * failure was a transient database error, and the driver's message
+    * (redacted), for a caller that treats the two apart.
+    */
+   failures?: Map<string, UpstreamReadFailure>;
+}): Promise<Record<string, UpstreamSchemaReading>> {
+   const keepLast = args.keepLastOnFailure ?? true;
+   const out: Record<string, UpstreamSchemaReading> = {};
+   const connections = new Map<string, UpstreamReadConnection | undefined>();
+   const connectionFailures = new Map<string, UpstreamReadFailure>();
+   const digests = new Map<string, string>();
+   for (const name of new Set(args.tables.map((t) => t.connectionName))) {
+      try {
+         const connection = await args.connection(name);
+         connections.set(name, connection);
+         digests.set(name, String((await connection.getDigest?.()) ?? ""));
+      } catch (err) {
+         connections.set(name, undefined);
+         connectionFailures.set(name, {
+            transient: isTransientDatabaseError(err),
+            detail: redactSecrets(
+               err instanceof Error ? err.message : String(err),
+            ),
+         });
+      }
+   }
+   const toRead: { key: string; table: UpstreamTable; cached: string }[] = [];
+   for (const table of args.tables) {
+      const key = upstreamTableKey(table);
+      if (!connections.get(table.connectionName)) {
+         const failure = connectionFailures.get(table.connectionName);
+         out[key] = {
+            unread: "connection_failed",
+            ...(failure?.detail !== undefined
+               ? { detail: failure.detail }
+               : {}),
+         };
+         if (failure) args.failures?.set(key, failure);
+         continue;
+      }
+      const cached = cacheKey(digests.get(table.connectionName)!, table.table);
+      const last = readingsOf(connections.get(table.connectionName)!).get(
+         cached,
+      );
+      if (last && !args.refresh) {
+         out[key] = last;
+         continue;
+      }
+      toRead.push({ key, table, cached });
+   }
+   if (toRead.length === 0) return out;
+   const timeoutMs = args.timeoutMs ?? DESCRIBE_TIMEOUT_MS;
+   const started = Date.now();
+   let pending = toRead;
+   for (let attempt = 0; ; attempt++) {
+      // One budget for the whole read, retries included: each attempt gets
+      // what is left of it.
+      const read = await readOnce(
+         pending,
+         connections,
+         Math.max(1, timeoutMs - (Date.now() - started)),
+      );
+      // A read that failed for a reason a retry may clear (the catalog query
+      // or the connection failed, not a timeout, which spent the budget, nor
+      // a table not found) is read again, after a backoff, while time is
+      // left in the budget.
+      const delay = RETRY_DELAYS_MS[attempt];
+      const retry = pending.filter(({ key }) => read.get(key)!.retryable);
+      if (
+         retry.length > 0 &&
+         delay !== undefined &&
+         Date.now() - started + delay < timeoutMs
+      ) {
+         for (const t of pending) {
+            if (!read.get(t.key)!.retryable) settle(t, read.get(t.key)!, out);
+         }
+         await new Promise((resolve) => setTimeout(resolve, delay));
+         pending = retry;
+         continue;
+      }
+      for (const t of pending) settle(t, read.get(t.key)!, out);
+      return out;
+   }
+
+   /** Record `t`'s reading, keeping its last reading in place of a failure. */
+   function settle(
+      t: (typeof toRead)[number],
+      { reading: read, reason, transient, detail }: TableRead,
+      into: Record<string, UpstreamSchemaReading>,
+   ): void {
+      if ("unread" in read && isFailedRead(read.unread)) {
+         args.failures?.set(t.key, {
+            transient: transient === true,
+            ...(detail !== undefined ? { detail } : {}),
+         });
+      }
+      const readings = readingsOf(connections.get(t.table.connectionName)!);
+      let reading = read;
+      if ("columns" in reading) {
+         reading = {
+            ...reading,
+            dialect: connections.get(t.table.connectionName)!.dialectName,
+         };
+         readings.set(t.cached, reading);
+      } else if (isFailedRead(reading.unread)) {
+         const last = keepLast ? readings.get(t.cached) : undefined;
+         logger.warn(
+            last
+               ? "Upstream table's columns could not be read; keeping its last reading"
+               : keepLast
+                 ? "Upstream table's columns could not be read; the sources that read it are refused until a read succeeds"
+                 : "Upstream table's columns could not be read; it reads as unread",
+            {
+               connectionName: t.table.connectionName,
+               table: t.table.table,
+               reason,
+               ...(detail !== undefined ? { detail } : {}),
+            },
+         );
+         if (last) reading = last;
+         else if (detail !== undefined) reading = { ...reading, detail };
+      }
+      into[t.key] = reading;
+   }
+}
+
+/** The pause before each retry of a failed catalog read, in order. */
+const RETRY_DELAYS_MS = [250, 1_000];
+
+/** One table's read: its reading, why it failed, and whether a retry may help. */
+interface TableRead {
+   reading: UpstreamSchemaReading;
+   reason?: string;
+   retryable: boolean;
+   /** A failed read's error was a transient database error. */
+   transient?: boolean;
+   /** A failed read's driver message, redacted. */
+   detail?: string;
+}
+
+/** Why a table's read failed ({@link readUpstreamSchemas}'s `failures`). */
+export interface UpstreamReadFailure {
+   transient: boolean;
+   detail?: string;
+}
+
+/** Read each of `tables` once, from its catalog or by DuckDB's `DESCRIBE`. */
+async function readOnce(
+   tables: readonly { key: string; table: UpstreamTable }[],
+   connections: ReadonlyMap<string, UpstreamReadConnection | undefined>,
+   timeoutMs: number,
+): Promise<Map<string, TableRead>> {
+   // A dialect that reads any relation as Malloy reads its schema (DuckDB's
+   // DESCRIBE, in process) reads every table so; the rest read the catalog.
+   const describeOf = (table: UpstreamTable) =>
+      relationDescribeSQL(
+         table.table,
+         connections.get(table.connectionName)!.dialectName,
+      );
+   const catalog = await readTableColumns({
+      tables: tables
+         .filter(({ table }) => describeOf(table) === undefined)
+         .map(({ key, table }) => ({
+            key,
+            connectionName: table.connectionName,
+            tableName: table.table,
+         })),
+      connection: async (name) => connections.get(name)!,
+      // A model's `connection.table('...')` path, resolved as SQL resolves it.
+      foldUnquoted: true,
+      timeoutMs,
+   });
+   const out = new Map<string, TableRead>();
+   for (const { key, table } of tables) {
+      const describe = describeOf(table);
+      if (describe !== undefined) {
+         const { reading, transient, detail } = await describeRelation(
+            connections.get(table.connectionName)!,
+            describe,
+            timeoutMs,
+         );
+         out.set(key, {
+            reading,
+            ...("unread" in reading ? { reason: "describe_failed" } : {}),
+            retryable: "unread" in reading && isFailedRead(reading.unread),
+            ...(transient ? { transient } : {}),
+            ...(detail !== undefined ? { detail } : {}),
+         });
+         continue;
+      }
+      const observed = catalog.get(key);
+      if (observed && "columns" in observed) {
+         out.set(key, {
+            reading: {
+               columns: observed.columns.map((c) => ({
+                  name: c.name,
+                  nativeType: c.nativeType ?? c.type ?? "",
+               })),
+            },
+            retryable: false,
+         });
+      } else if (observed?.unread === "unparseable") {
+         out.set(key, { reading: { unread: "unparseable" }, retryable: false });
+      } else if (
+         observed?.unread === "not_found" ||
+         observed?.unread === "ambiguous"
+      ) {
+         // What the catalog holds, not a failure to read it: a stable reading.
+         out.set(key, {
+            reading: { unread: observed.unread },
+            retryable: false,
+         });
+      } else {
+         const reason = observed?.unread ?? "not_read";
+         out.set(key, {
+            reading: { unread: reason },
+            reason,
+            ...(observed && "transient" in observed && observed.transient
+               ? { transient: true }
+               : {}),
+            ...(observed?.detail !== undefined
+               ? { detail: observed.detail }
+               : {}),
+            retryable:
+               reason === "catalog_query_failed" ||
+               reason === "connection_failed",
+         });
+      }
+   }
+   return out;
+}
+
+/**
+ * A relation read by `describe` ({@link relationDescribeSQL}) on the
+ * connection's own session, so its lockdown applies as it does to Malloy's
+ * own read of the relation's schema.
+ */
+async function describeRelation(
+   connection: UpstreamReadConnection,
+   describe: string,
+   timeoutMs: number,
+): Promise<{
+   reading: UpstreamSchemaReading;
+   transient?: boolean;
+   detail?: string;
+}> {
+   let timer: ReturnType<typeof setTimeout> | undefined;
+   let timedOut = false;
+   try {
+      const result = await Promise.race([
+         connection.runSQL(describe, { rowLimit: NATIVE_SCHEMA_ROW_LIMIT }),
+         new Promise<never>((_, reject) => {
+            timer = setTimeout(() => {
+               timedOut = true;
+               reject(new Error("the describe timed out"));
+            }, timeoutMs);
+         }),
+      ]);
+      const columns = (result.rows as Record<string, unknown>[])
+         .map((r) => ({
+            name: String(r.column_name ?? ""),
+            nativeType: String(r.column_type ?? ""),
+         }))
+         .filter((c) => c.name !== "" && c.nativeType !== "");
+      return {
+         reading:
+            columns.length > 0
+               ? { columns }
+               : { unread: "catalog_query_failed" },
+      };
+   } catch (err) {
+      // DuckDB's answer for a relation that does not exist ("Catalog Error:
+      // Table with name t does not exist!"): what it holds, not a failure.
+      if (/\bdoes not exist\b/i.test(err instanceof Error ? err.message : "")) {
+         return { reading: { unread: "not_found" } };
+      }
+      logger.warn("Upstream relation could not be described", {
+         code: errorCodeOf(err),
+      });
+      return {
+         reading: { unread: timedOut ? "timed_out" : "catalog_query_failed" },
+         transient: isTransientDatabaseError(err),
+         detail: err instanceof Error ? err.message : String(err),
+      };
+   } finally {
+      clearTimeout(timer);
+   }
+}

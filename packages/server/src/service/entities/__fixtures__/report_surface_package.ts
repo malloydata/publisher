@@ -54,7 +54,7 @@ query: shadow_count is orders -> { aggregate: n is count() }
    // A linear report. Like a grid one, an entry point whose own declarations
    // admit nothing by name.
    "notebooks/review.malloy": `
-## artifact { layout=linear tiles=["reviewed_orders -> { aggregate: n is count() }"] }
+## artifact { layout="linear" tiles=["reviewed_orders -> { aggregate: n is count() }"] }
 import "../orders.malloy"
 source: reviewed_orders is orders extend { where: amount > 5 }
 `,
@@ -119,15 +119,15 @@ source: shared_orders is orders extend {}
    // A grid report with the same basename as dashboards/overview.malloy. Two
    // reports may share one; neither hides the other.
    "reports/overview.malloy": `
-## artifact { layout=grid tiles=["dup_count"] }
+## artifact { layout="grid" tiles=["dup_count"] }
 import "../orders.malloy"
 source: dup_orders is orders extend {}
 
 query: dup_count is dup_orders -> { aggregate: n is count() }
 `,
-   // `layout=grid` with no tiles: not served until it names one.
+   // `layout="grid"` with no tiles: not served until it names one.
    "reports/tileless.malloy": `
-## artifact { layout=grid }
+## artifact { layout="grid" }
 import "../orders.malloy"
 source: tileless_orders is orders extend {}
 `,
@@ -137,35 +137,35 @@ source: tileless_orders is orders extend {}
 import "../orders.malloy"
 source: empty_orders is orders extend {}
 `,
-   // `layout=linear` written out.
+   // `layout="linear"` written out.
    "reports/linear.malloy": `
-## artifact { layout=linear tiles=["linear_orders -> { aggregate: n is count() }"] }
+## artifact { layout="linear" tiles=["linear_orders -> { aggregate: n is count() }"] }
 import "../orders.malloy"
 source: linear_orders is orders extend {}
 `,
    // A report at the package root: where a report lives means nothing.
    "top.malloy": `
-## artifact { layout=linear tiles=["top_orders -> { aggregate: n is count() }"] }
+## artifact { layout="linear" tiles=["top_orders -> { aggregate: n is count() }"] }
 import "orders.malloy"
 source: top_orders is orders extend {}
 `,
    // A report that imports the served source by name from the surface file,
    // the way the report builder writes one.
    "reports/named.malloy": `
-## artifact { layout=linear tiles=["named_open -> { aggregate: n is count() }"] }
+## artifact { layout="linear" tiles=["named_open -> { aggregate: n is count() }"] }
 import { orders } from "../index.malloy"
 source: named_open is orders extend { where: status = 'open' }
 `,
    // A report that imports the served source under another name. Publisher
    // admits a re-import by name, so it refuses `o` and anything built on it.
    "reports/aliased.malloy": `
-## artifact { layout=linear tiles=["aliased_orders -> { aggregate: n is count() }"] }
+## artifact { layout="linear" tiles=["aliased_orders -> { aggregate: n is count() }"] }
 import { o is orders } from "../index.malloy"
 source: aliased_orders is o extend {}
 `,
    // `public/` is served as static files, so nothing in it is a report.
    "public/page.malloy": `
-## artifact { layout=linear }
+## artifact { layout="linear" }
 import "../orders.malloy"
 source: page_orders is orders extend {}
 `,

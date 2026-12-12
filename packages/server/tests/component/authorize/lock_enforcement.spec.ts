@@ -26,6 +26,7 @@ import {
 import fs from "fs/promises";
 import os from "os";
 import path from "path";
+import { pathToFileURL } from "url";
 import {
    BYPASS_AUTHORIZE_HEADER,
    BYPASS_AUTHORIZE_SECRET_ENV,
@@ -38,7 +39,7 @@ import {
    ModelCompilationError,
 } from "../../../src/errors";
 import { logger } from "../../../src/logger";
-import { Model } from "../../../src/service/model";
+import { Model, ModelPolicy } from "../../../src/service/model";
 import {
    installSettings,
    withSettings,
@@ -523,36 +524,25 @@ query: secret is gated -> { aggregate: c }
 run: secret
 `,
          );
-         const model = await loadModel("rt_nb.malloynb");
-         // Cell 1 is `run: secret` — the lock refuses a mismatched given.
+         // Cell 1 is `run: secret`, sent to the notebook's own path. The lock
+         // refuses a mismatched given.
          await expect(
-            model.executeNotebookCell(unrecordedAudit(), 1, undefined, false, {
-               ROLE: "intern",
-            }),
+            runGated("rt_nb.malloynb", "run: secret", { ROLE: "intern" }),
          ).rejects.toBeInstanceOf(AccessDeniedError);
          // ...and allowed when the gate passes.
-         const ok = await model.executeNotebookCell(
-            unrecordedAudit(),
-            1,
-            undefined,
-            false,
-            {
-               ROLE: "analyst",
-            },
-         );
+         const ok = await runGated("rt_nb.malloynb", "run: secret", {
+            ROLE: "analyst",
+         });
          expect(ok.result).toBeDefined();
       });
 
       // Q21's third door, pinned deliberately. The guard covers REQUEST text; a
-      // notebook cell is PACKAGE content and is intentionally left unguarded (it
-      // also compiles unrestricted, via `loadQuery` rather than
-      // `loadRestrictedQuery`). The asymmetry is structural, not an oversight:
-      // `executeNotebookCell` takes a cell INDEX and no query text, so a caller
-      // cannot author a cell — only choose one the package author already wrote.
+      // notebook cell is PACKAGE content, compiled into the notebook's model.
       // The bytes below are byte-for-byte the first attack shape in the describe
-      // above; through the notebook channel they are the author's own curated
-      // extension and must still run. Do not "fix" this by extending the guard to
-      // notebook cells: that would break authors declaring gates in notebooks.
+      // above; written by the package author they are a curated extension, and
+      // a caller who runs `mine` on the notebook's path meets the author's gate.
+      // Do not "fix" this by extending the guard to notebook content: that would
+      // break authors declaring gates in notebooks.
       it("does NOT reject an authorize annotation in a NOTEBOOK cell (author content, not request text)", async () => {
          await writeModel(
             "rt_nb_authorize.malloynb",
@@ -566,25 +556,17 @@ source: mine is base_locked extend {
 run: mine -> { aggregate: cc }
 `,
          );
-         const model = await loadModel("rt_nb_authorize.malloynb");
+         const cell = "run: mine -> { aggregate: cc }";
          // Not rejected as forged caller policy — the author's gate is honored, so
          // it grants on the satisfying given...
-         const ok = await model.executeNotebookCell(
-            unrecordedAudit(),
-            1,
-            undefined,
-            false,
-            {
-               ROLE: "analyst",
-            },
-         );
+         const ok = await runGated("rt_nb_authorize.malloynb", cell, {
+            ROLE: "analyst",
+         });
          expect(ok.result).toBeDefined();
          // ...and still DENIES on a non-satisfying one. The cell's gate is
          // really enforced, not merely tolerated — this is a gate, not a hole.
          await expect(
-            model.executeNotebookCell(unrecordedAudit(), 1, undefined, false, {
-               ROLE: "nobody",
-            }),
+            runGated("rt_nb_authorize.malloynb", cell, { ROLE: "nobody" }),
          ).rejects.toBeInstanceOf(AccessDeniedError);
       });
 
@@ -601,12 +583,9 @@ query: secret_join is joiner -> { aggregate: c }
 run: secret_join
 `,
          );
-         const model = await loadModel("rt_locked_join.malloynb");
-         const ok = await model.executeNotebookCell(
-            unrecordedAudit(),
-            1,
-            undefined,
-            false,
+         const ok = await runGated(
+            "rt_locked_join.malloynb",
+            "run: secret_join",
             {},
          );
          expect(ok.result).toBeDefined();
@@ -777,6 +756,192 @@ source: top_join is duckdb.table('customers') extend {
             expect(rows[0].c).toBe(2);
          });
       }
+
+      // The pre-compile name scan reads text, so before this rule it refused
+      // `base_locked.name` here while `b.name` through joiner_aliased, the same
+      // join under another name, ran.
+      it("allows a field path through a join the admitted run target declares", async () => {
+         await writeModel("rt_locked.malloy", LOCKED_BASE);
+         const { compactResult } = await runGated(
+            "rt_locked.malloy",
+            "run: joiner -> { group_by: base_locked.name; aggregate: c; order_by: name }",
+            { DENY: ["y"] },
+         );
+         expect(compactResult).toEqual([
+            { name: "a", c: 1 },
+            { name: "b", c: 1 },
+         ]);
+         const model = await loadModel("rt_locked.malloy");
+         await expect(
+            model.assertAuthorizedForText(
+               "run: joiner -> { group_by: base_locked.name }",
+               { DENY: ["y"] },
+            ),
+         ).resolves.toBeUndefined();
+      });
+
+      it("allows the same path in a refinement of a declared query, on /query and /compile alike", async () => {
+         await writeModel(
+            "rt_named_query.malloy",
+            `${LOCKED_BASE}
+query: by_join is joiner -> { aggregate: c }
+query: on_locked is base_locked -> { aggregate: c }
+`,
+         );
+         const refused = { DENY: ["y"] };
+         const through = "run: by_join + { group_by: base_locked.name }";
+         const { compactResult } = await runGated(
+            "rt_named_query.malloy",
+            through,
+            refused,
+         );
+         expect(compactResult).toHaveLength(2);
+         const model = await loadModel("rt_named_query.malloy");
+         await expect(
+            model.assertAuthorizedForText(through, refused),
+         ).resolves.toBeUndefined();
+         // A query over the locked source is still that source's entry.
+         const onLocked = "run: on_locked + { group_by: name }";
+         await expect(
+            runGated("rt_named_query.malloy", onLocked, refused),
+         ).rejects.toBeInstanceOf(AccessDeniedError);
+         await expect(
+            model.assertAuthorizedForText(onLocked, refused),
+         ).rejects.toBeInstanceOf(AccessDeniedError);
+      });
+
+      it("allows a star through a join the admitted run target declares", async () => {
+         await writeModel("rt_locked.malloy", LOCKED_BASE);
+         // The `where:` is there for DuckDB: Malloy's SQL for a `select:` of
+         // only `join.*` names a join it never emits, under any join name.
+         const query =
+            "run: joiner -> { where: base_locked.id > 0; select: base_locked.* }";
+         const { compactResult } = await runGated("rt_locked.malloy", query, {
+            DENY: ["y"],
+         });
+         expect(compactResult).toHaveLength(2);
+         const model = await loadModel("rt_locked.malloy");
+         await expect(
+            model.assertAuthorizedForText(query, { DENY: ["y"] }),
+         ).resolves.toBeUndefined();
+      });
+
+      // At file scope the text replaces the saved file, so a query it redeclares
+      // is checked as written, not as the saved model declares it.
+      it("checks a query the compiled file redeclares as written, not as saved", async () => {
+         await writeModel(
+            "rt_redeclared_query.malloy",
+            `${LOCKED_BASE}
+query: q is base_locked -> { aggregate: c }
+`,
+         );
+         const refused = { DENY: ["y"] };
+         const model = await loadModel("rt_redeclared_query.malloy");
+         await expect(
+            model.assertAuthorizedForText(
+               `${LOCKED_BASE}
+query: q is joiner -> { aggregate: c }
+run: q
+`,
+               refused,
+               { wholeFile: true },
+            ),
+         ).resolves.toBeUndefined();
+         // Text that does not declare q (as when an import brings it in)
+         // still resolves it from the saved model.
+         await expect(
+            model.assertAuthorizedForText(`${LOCKED_BASE}\nrun: q\n`, refused, {
+               wholeFile: true,
+            }),
+         ).rejects.toBeInstanceOf(AccessDeniedError);
+      });
+
+      // The same join renamed was never refused, since the scan matches names:
+      // the join's name must not decide whether a caller is answered.
+      it("answers the join's name and a rename of it the same", async () => {
+         await writeModel("rt_locked.malloy", LOCKED_BASE);
+         for (const givens of [{ DENY: ["y"] }, { DENY: ["x"] }]) {
+            const byName = await runGated(
+               "rt_locked.malloy",
+               "run: joiner -> { group_by: base_locked.name; aggregate: c; order_by: name }",
+               givens,
+            );
+            const renamed = await runGated(
+               "rt_locked.malloy",
+               "run: joiner_aliased -> { group_by: b.name; aggregate: c; order_by: name }",
+               givens,
+            );
+            expect(byName.compactResult).toEqual(renamed.compactResult);
+         }
+      });
+
+      it("does not read a locked name in a comment or a string as a use of it", async () => {
+         await writeModel("rt_locked.malloy", LOCKED_BASE);
+         for (const query of [
+            "run: plain -> { aggregate: c } // base_locked",
+            "run: plain -> { aggregate: c } /* base_locked */",
+            "run: plain -> { where: name != 'base_locked'; aggregate: c }",
+            'run: plain -> { where: name != "base_locked"; aggregate: c }',
+         ]) {
+            const { compactResult } = await runGated(
+               "rt_locked.malloy",
+               query,
+               { DENY: ["y"] },
+            );
+            expect(compactResult).toEqual([{ c: 2 }]);
+         }
+      });
+
+      it("still decides the joined name when the code uses it any other way", async () => {
+         await writeModel(
+            "rt_locked.malloy",
+            `${LOCKED_BASE}
+source: outer_joiner is duckdb.table('customers') extend {
+  join_one: a is joiner on id = a.id
+}
+`,
+         );
+         for (const query of [
+            // Bare in code, beside the path.
+            "run: joiner -> { group_by: base_locked.name; where: base_locked is not null }",
+            // A path that does not start at the run target.
+            "run: plain -> { group_by: base_locked.name }",
+            // A path through another join: fails closed, though it would
+            // read only what the model publishes.
+            "run: outer_joiner -> { group_by: a.base_locked.name }",
+            // A run target the caller declares over the joiner: also fails
+            // closed, since the scan reads the joins of model sources only.
+            "source: mine is joiner\nrun: mine -> { group_by: base_locked.name }",
+         ]) {
+            await expect(
+               runGated("rt_locked.malloy", query, { DENY: ["y"] }),
+            ).rejects.toThrow(
+               new AccessDeniedError('Access denied for source "base_locked".'),
+            );
+         }
+      });
+
+      it("still refuses a run target its own lock refuses, whatever joins it declares", async () => {
+         await writeModel(
+            "rt_gated_joiner.malloy",
+            `${LOCKED_BASE}
+#(authorize) 'analyst' = $ROLE
+source: gated_joiner is duckdb.table('customers') extend {
+  join_one: base_locked on id = base_locked.id
+  measure: c is count()
+}
+`,
+         );
+         await expect(
+            runGated(
+               "rt_gated_joiner.malloy",
+               "run: gated_joiner -> { group_by: base_locked.name }",
+               { ROLE: "viewer", DENY: ["x"] },
+            ),
+         ).rejects.toThrow(
+            new AccessDeniedError('Access denied for source "gated_joiner".'),
+         );
+      });
 
       it("still denies (opaquely) the locked base when it IS the entry point", async () => {
          // The control that keeps the block above meaningful: the gate is real,
@@ -1975,8 +2140,53 @@ source: plain is duckdb.table('customers') extend {
       );
    });
 
+   // As a Package serves it: the inherited-filter guard resolves a base an
+   // import leaves out of the entry's compile through each file's own
+   // compile, and denies a filter it cannot place on the declaration that
+   // wrote it.
+   async function runPackaged(
+      entry: string,
+      query: string,
+      givens: Record<string, GivenValue>,
+   ) {
+      const files = [
+         "og_base.malloy",
+         "og_gate.malloy",
+         "og_hub.malloy",
+         "og_entry.malloy",
+         "og_alias.malloy",
+      ];
+      const byUrl = new Map(
+         await Promise.all(
+            files.map(
+               async (f) =>
+                  [
+                     pathToFileURL(path.join(TEST_PKG_DIR, f)).toString(),
+                     (await loadModel(f)).getModelDef(),
+                  ] as const,
+            ),
+         ),
+      );
+      const model = await Model.create(
+         "test-pkg",
+         TEST_PKG_DIR,
+         entry,
+         getConnections(),
+         {
+            policy: ModelPolicy.fixed({
+               siblingModelDefResolver: (url) => byUrl.get(url),
+            }),
+         },
+      );
+      return model.runQuery(
+         unrecordedAudit(),
+         { query, givens, responseShape: "full" },
+         QueryPrivileges.of({}),
+      );
+   }
+
    async function expectUnknownHide(query: string, entry = "og_entry.malloy") {
-      const err = await runGated(entry, query, {
+      const err = await runPackaged(entry, query, {
          HIDE: "us-west",
       }).catch((e: unknown) => e);
       // MalloyError is what the HTTP layer maps to 400.
@@ -3661,6 +3871,34 @@ source: dm_mixed is duckdb.table('customers') extend {
          const result = await runGated(
             "dm_gated.malloy",
             "run: dm_gated -> { aggregate: c }",
+            {},
+            undefined,
+            readBypassAuthorize({
+               headers: { [BYPASS_AUTHORIZE_HEADER]: BYPASS_SECRET },
+            }),
+         );
+         expect(countOf(result.compactResult)).toBe(2);
+      });
+
+      // A `.malloynb` cell runs as a query on the notebook's path, so the
+      // header reaches it as it reaches any query. The removed cell route
+      // accepted no bypass.
+      it("honours the bypass on a .malloynb cell sent to the notebook's path", async () => {
+         await writeModel(
+            "dm_gated_nb.malloynb",
+            `>>>malloy
+${GATED}
+>>>malloy
+run: dm_gated -> { aggregate: c }
+`,
+         );
+         const cell = "run: dm_gated -> { aggregate: c }";
+         await expect(
+            runGated("dm_gated_nb.malloynb", cell, {}),
+         ).rejects.toThrow();
+         const result = await runGated(
+            "dm_gated_nb.malloynb",
+            cell,
             {},
             undefined,
             readBypassAuthorize({

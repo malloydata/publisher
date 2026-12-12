@@ -1,3 +1,116 @@
 {
-  "compileError": "Error(s) compiling model:"
+  "internal": {
+    "annotationFindings": [],
+    "builds": [
+      {
+        "connectionName": "orders_pg",
+        "dependsOn": {
+          "high_value_daily@<hammer>/f2b/f2b.malloy": []
+        },
+        "order": [
+          "high_value_daily@<hammer>/f2b/f2b.malloy"
+        ]
+      }
+    ],
+    "kinds": {
+      "high_value_daily@<hammer>/f2b/f2b.malloy": "materialize"
+    },
+    "materializePlans": {
+      "high_value_daily@<hammer>/f2b/f2b.malloy": {
+        "buildSourceName": "high_value_daily__mat",
+        "columns": [
+          {
+            "column": "order_date",
+            "computed": false,
+            "dimension": "order_date"
+          },
+          {
+            "column": "total",
+            "computed": false,
+            "dimension": "total"
+          }
+        ],
+        "persist": {
+          "name": "f2b_high_value_daily"
+        },
+        "sourceID": "high_value_daily@<hammer>/f2b/f2b.malloy",
+        "sourceName": "high_value_daily",
+        "storedColumns": [
+          {
+            "name": "order_date",
+            "type": "DATE"
+          },
+          {
+            "name": "total",
+            "type": "DOUBLE"
+          }
+        ],
+        "zoneFreeRows": true
+      }
+    },
+    "rollupPlans": {},
+    "sourceGateOutcomes": {
+      "high_value_daily@<hammer>/f2b/f2b.malloy": {
+        "attributed": true,
+        "classification": "row_level"
+      }
+    },
+    "sourceModelPaths": {
+      "high_value_daily@<hammer>/f2b/f2b.malloy": "f2b.malloy"
+    }
+  },
+  "rollupsKeepingGates": [],
+  "wirePlan": {
+    "graphs": [
+      {
+        "connectionName": "orders_pg",
+        "nodes": [
+          [
+            {
+              "dependsOn": [],
+              "sourceID": "high_value_daily@<hammer>/f2b/f2b.malloy"
+            }
+          ]
+        ]
+      }
+    ],
+    "omittedFiles": [],
+    "omittedSources": [],
+    "refusedSources": {},
+    "sources": {
+      "high_value_daily@<hammer>/f2b/f2b.malloy": {
+        "annotationFields": {
+          "name": "f2b_high_value_daily"
+        },
+        "columns": [
+          {
+            "name": "order_date",
+            "type": "date"
+          },
+          {
+            "name": "total",
+            "type": "number"
+          }
+        ],
+        "connectionName": "orders_pg",
+        "dialect": "duckdb",
+        "freshness": null,
+        "modelPath": "f2b.malloy",
+        "name": "high_value_daily",
+        "origin": "materialize",
+        "preaggregate": null,
+        "queryMetadata": null,
+        "reads": [
+          {
+            "connectionName": "orders_pg",
+            "table": "public.f2b_orders"
+          }
+        ],
+        "refresh": null,
+        "sourceEntityId": "9e7034eac87bf441508559fc4279c17b73797315b568c870a3bba385b02f6d4b",
+        "sourceID": "high_value_daily@<hammer>/f2b/f2b.malloy",
+        "sql": "sha256:6a8c0795e5b95725"
+      }
+    }
+  }
 }

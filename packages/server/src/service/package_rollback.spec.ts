@@ -6,7 +6,7 @@ import * as fs from "fs/promises";
 import * as os from "os";
 import * as path from "path";
 
-import { BadRequestError } from "../errors";
+import { BadRequestError, ModelCompilationError } from "../errors";
 import { Environment } from "./environment";
 import { writePackageFiles } from "../test_helpers/temp_package";
 
@@ -89,18 +89,14 @@ describe("publish-validation rollback (real Environment)", () => {
       expect(modelText).toBe(GOOD_MODEL);
    });
 
-   it("Fix 2: a rejected location reinstall restores the previous tree", async () => {
+   it("Fix 2: a reinstall whose tree fails to load restores the previous tree", async () => {
       const env = await Environment.create("testEnv", envPath, []);
 
       const goodFixture = path.join(rootDir, "good");
       const badFixture = path.join(rootDir, "bad");
       await writePackageDir(goodFixture, {}, GOOD_MODEL);
-      // A cron schedule needs "scope": "version"; the default is "package".
-      await writePackageDir(
-         badFixture,
-         { materialization: { schedule: "0 * * * *" } },
-         BAD_MODEL,
-      );
+      // A model that does not compile fails the load.
+      await writePackageDir(badFixture, {}, "source: nope is \n");
 
       // First install: the good tree is served.
       await env.installPackage("pkg", (stagingPath) =>
@@ -110,14 +106,12 @@ describe("publish-validation rollback (real Environment)", () => {
          GOOD_MODEL,
       );
 
-      // Reinstall with an invalid-policy tree, validated inside the swap.
+      // Reinstall with a tree that fails to load, inside the swap.
       await expect(
-         env.installPackage(
-            "pkg",
-            (stagingPath) => copyDir(badFixture, stagingPath),
-            (pkg) => pkg.formatInvalidPersistencePolicy(),
+         env.installPackage("pkg", (stagingPath) =>
+            copyDir(badFixture, stagingPath),
          ),
-      ).rejects.toBeInstanceOf(BadRequestError);
+      ).rejects.toBeInstanceOf(ModelCompilationError);
 
       // The previous (good) tree is still the one on disk — the rejected tree
       // was rolled back, not swapped in.
@@ -140,10 +134,8 @@ describe("publish-validation rollback (real Environment)", () => {
       await env.installPackage("pkg", (stagingPath) =>
          copyDir(goodFixture, stagingPath),
       );
-      await env.installPackage(
-         "pkg",
-         (stagingPath) => copyDir(nextFixture, stagingPath),
-         (pkg) => pkg.formatInvalidPersistencePolicy(),
+      await env.installPackage("pkg", (stagingPath) =>
+         copyDir(nextFixture, stagingPath),
       );
       expect(await env.getModelFileText("pkg", "model.malloy")).toBe(BAD_MODEL);
    });
@@ -178,10 +170,11 @@ describe("publish-validation rollback (real Environment)", () => {
    // DEPRECATED FEATURE COVERAGE — delete together with
    // `.malloynb` notebooks (see RELEASE_NOTES deprecations).
    describe("deprecated: .malloynb notebooks", () => {
-      it("compileSource rejects a notebook path; a model path still compiles", async () => {
-         // /compile appends source to the target MODEL's content for context; a
-         // notebook isn't a valid target and must be rejected up front (not left to
-         // a confusing downstream parse error).
+      it("compileSource checks a notebook path at append, refuses it at file, and a model path still compiles", async () => {
+         // At append, /compile checks the text against the notebook's Malloy
+         // cells, as /query runs it. At file scope a notebook is not Malloy
+         // text, so it is refused up front rather than left to a confusing
+         // downstream parse error.
          const env = await Environment.create("testEnv", envPath, []);
          const pkgDir = path.join(envPath, "pkg");
          await writePackageDir(pkgDir, {}, GOOD_MODEL);
@@ -191,8 +184,26 @@ describe("publish-validation rollback (real Environment)", () => {
          );
          await env.addPackage("pkg");
 
+         // This notebook has no code cells, so `ones` is not defined there.
+         const appended = await env.compileSource(
+            "pkg",
+            "report.malloynb",
+            "run: ones",
+         );
+         expect(
+            appended.problems.some(
+               (p) => p.severity === "error" && p.message.includes("ones"),
+            ),
+         ).toBe(true);
          await expect(
-            env.compileSource("pkg", "report.malloynb", "run: ones"),
+            env.compileSource(
+               "pkg",
+               "report.malloynb",
+               "run: ones",
+               false,
+               undefined,
+               "file",
+            ),
          ).rejects.toBeInstanceOf(BadRequestError);
 
          // The .malloy model still compiles ad-hoc source (no regression).

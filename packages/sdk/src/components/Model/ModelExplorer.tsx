@@ -71,8 +71,7 @@ export interface ModelExplorerProps {
     * `givens` alone says which parameters to write but not which to REMOVE, so
     * a host that guesses by deleting everything it did not just receive
     * deletes the unrelated parameters it has no business touching. Same
-    * contract as `Dashboard` and `Notebook`, so a host can treat every surface
-    * alike.
+    * contract as `Report`, so a host can treat every surface alike.
     */
    onGivensChange?: (
       givens: Record<string, string>,
@@ -111,7 +110,7 @@ export function ModelExplorer({
    // If data is not provided, fetch it internally
    const {
       data: fetchedData,
-      isError,
+      isLoadingError,
       isLoading,
       error,
    } = useModelData(resourceUri, !data); // we shld only fetch when data is not provided
@@ -153,7 +152,7 @@ export function ModelExplorer({
       return <Loading text="Fetching Model..." />;
    }
 
-   if (isError && !data) {
+   if (isLoadingError && !data) {
       console.log("error", error);
       return (
          <ApiErrorDisplay

@@ -1,118 +1,120 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+/**
+ * Build-scoped DuckDB sessions on a storage destination: the isolated
+ * session a build runs in, the native passthrough read that lets the source
+ * warehouse compute the rows ({@link wrapPassthrough},
+ * {@link issuePassthroughRead}), the CTAS that writes an extract's table with
+ * its declared types ({@link buildGeneration},
+ * {@link createTableWithDeclaredTypes}), and the destination sessions the
+ * destination's admin operations (storage_admin.ts) run on. Each source
+ * type's part in the read is its passthrough build's (passthrough_build.ts).
+ * Read by the extract builds, table sites, storage admin, table loads and
+ * catalog_admin.ts.
+ *
+ * Effects: SQL in the source warehouse (through the passthrough) and in the
+ * destination; logs and counts.
+ */
+
+import { ExtractBuildRefusedError } from "./extract_build_errors";
+import { BuildCancelledError } from "../domain/build_cancelled";
+import { assertAttachableCatalogName } from "../../reserved_catalog_names";
 import { DuckDBConnection } from "@malloydata/db-duckdb";
-import {
-   FixedConnectionMap,
-   InMemoryURLReader,
-   Runtime,
-   type PersistSource,
-} from "@malloydata/malloy";
+import { type QueryRecord, type RunSQLOptions } from "@malloydata/malloy";
 import {
    existsSync,
    mkdirSync,
    mkdtempSync,
    readdirSync,
    rmSync,
+   statSync,
 } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import type { components } from "../../../api";
-import {
-   BadRequestError,
-   MaterializationEligibilityError,
-   StorageCatalogNotFoundError,
-} from "../../../errors";
+import { duckDBByteSize, getDuckDBMemoryLimit } from "../../../config";
+import { settings } from "../../../settings";
+import { BadRequestError } from "../../../errors";
 import { logger } from "../../../logger";
-import { errorCodeOf } from "./error_code";
-import { getPartitionedWriteFlushThreshold } from "../../../config";
+import { errorCodeOf } from "../../../error_code";
 import { errMessage } from "../../../utils";
-import { quoteIdentifier, quoteManifestTablePath } from "../../quoting";
-import { fromSubselect } from "../subselect";
+import {
+   runAsInternalStatement,
+   tokenizeDuckDBSQL,
+} from "../../duckdb_lockdown";
+import { quoteIdentifier, TablePath } from "../../quoting";
+import type { TableCollations } from "../domain/collation";
+import { collationCatalogBatches } from "./warehouse_sql";
+import { ContractCaptureFailedError } from "../../../errors";
+import { fakedCollations } from "./column_contract_capture";
 import {
    type BuildCastOptions,
+   canonicalRenames,
    castToDeclaredTypes,
+   wideIntegerColumns,
    isCastConversionError,
-   STORED_COLUMN_TYPE_MISMATCH_CODE,
-   storageBuildCasts,
+   keepsWarehouseType,
    type DeclaredColumn,
 } from "../stored_column_types";
-import { recordStoredColumnTypeMismatch } from "../../../materialization_metrics";
+import { recordStoredColumnTypeMismatch } from "./run_telemetry";
+import { resultRows, type BuildReadCost } from "./build_read_cost";
 import {
-   buildSQLOf,
-   plannedSources,
-   projectToPublicColumns,
-} from "../plan/build_plan";
-import {
-   bigQueryQueryLabelValue,
-   snowflakeQueryTagValue,
-   snowflakeSetQueryTagSQL,
-} from "./build_query_tag";
-import {
-   BIGQUERY_COST_COLUMNS,
-   bigQueryReadCost,
-   pickSnowflakeReadRow,
-   snowflakeCostSQL,
-   snowflakeReadCost,
-   str,
-   type BuildReadCost,
-} from "./build_read_cost";
-import { recordAttributionSkipped } from "../../../materialization_metrics";
+   passthroughBuildOf,
+   type PassthroughDeps,
+   type PassthroughRead,
+} from "./passthrough_build";
 import type { QueryMetadata } from "../../query_metadata";
 import {
-   applySessionResourceLimits,
    attachDuckLakeReadOnlyIfPresent,
    attachDuckLakeReadWrite,
-   escapeSQL,
-   managedSearchPathSql,
+} from "../../connection";
+import { DUCKDB_FATAL_ERROR } from "../../duckdb_fatal";
+import { hardCloseWhenIdle } from "../../duckdb_hard_close";
+import { withDuckDBIsolationScope } from "../../duckdb_instance_sharing";
+import { TRANSACTION_PROBE } from "../../duckdb_open_transaction";
+import { withStatementGate } from "../../duckdb_statement_gate";
+import { showAliasAsConnection } from "../../dialects/postgres";
+import {
+   connectionDialectOf,
    federateSourceForPassthrough,
    type FederatedSourceType,
-   type PartitionKey,
-} from "../../connection";
-import type { WatermarkBound } from "./incremental_apply";
-import { storageDestinationRoot } from "../../connection_config";
+} from "../../dialects";
+import type { DestinationDialect } from "../../dialects/types";
 import {
-   assertServesInDuckDB,
-   type ServeBinding,
-} from "../serve/materialization_serve_transform";
+   applySessionResourceLimits,
+   escapeSQL,
+} from "../../duckdb_session_setup";
+import { NO_TRANSACTION } from "./incremental_apply";
+import {
+   storageDestinationFile,
+   storageDestinationRoot,
+} from "../../connection_config";
+import {
+   allowedForLockdown,
+   hasUrlScheme,
+   lockDownDuckDBSession,
+} from "../../duckdb_lockdown";
 import {
    DEFAULT_DESTINATION_SCHEMA,
    destinationSchemaOf,
    storageTablePath,
-} from "./storage_table_path";
-import { carriesAuthorSql, isSameCatalog } from "./same_catalog_build";
+} from "../domain/storage_table_path";
+import { PASSTHROUGH_SOURCE_TYPES } from "../domain/source_connection_type";
+import { capabilitiesOf, STORAGE_DIALECT } from "../domain/dialect";
+import { runSQLBounded } from "../../bounded_sql";
 
 type ApiConnection = components["schemas"]["Connection"];
 
-/**
- * The process-wide session the build-time servability gate compiles against.
- * Created on first use and never disposed: it holds no attach and no
- * credentials, and a session per build was the largest per-build memory cost.
- */
-let sharedGateSession: DuckDBConnection | undefined;
 type WireColumn = components["schemas"]["Column"];
-
-/** Source warehouse types the native query-passthrough build supports. */
-const PASSTHROUGH_SOURCE_TYPES: readonly FederatedSourceType[] = [
-   "bigquery",
-   "snowflake",
-   "postgres",
-];
 
 /**
  * Warehouse types the build can materialize INTO. Wider than
  * `DECLARABLE_STORAGE_DESTINATION_TYPES`, which is what a storage destination may
  * be declared as and admits `ducklake` only — so the `duckdb` branch here is not
- * reachable from configuration today.
+ * reachable from configuration.
  */
 const STORAGE_DESTINATION_TYPES = ["ducklake", "duckdb"] as const;
-
-/**
- * The Malloy dialect every storage destination speaks (both types are
- * DuckDB-family): the dialect of a stored table's DDL, DML and identifier
- * quoting, which is NOT the source's.
- */
-export const STORAGE_TARGET_DIALECT = "duckdb";
 
 /**
  * Wrap a source-dialect SELECT as a native per-engine query-passthrough call, so
@@ -126,214 +128,17 @@ export function wrapPassthrough(
    handle: string,
    innerSQL: string,
 ): string {
-   const sql = `'${escapeSQL(innerSQL)}'`;
-   const h = `'${escapeSQL(handle)}'`;
-   switch (sourceType) {
-      case "bigquery":
-         // bigquery_query(<project/db>, <sql>) — secret resolved by bq:// scope.
-         return `SELECT * FROM bigquery_query(${h}, ${sql})`;
-      case "postgres":
-         // postgres_query(<attached-db alias>, <sql>).
-         return `SELECT * FROM postgres_query(${h}, ${sql})`;
-      case "snowflake":
-         // snowflake_query(<sql>, <secret name>) — SQL FIRST for this engine.
-         return `SELECT * FROM snowflake_query(${sql}, ${h})`;
-      default: {
-         // Exhaustiveness: a new FederatedSourceType must add a case above.
-         const exhaustive: never = sourceType;
-         throw new BadRequestError(
-            `Unsupported passthrough source type: ${String(exhaustive)}`,
-         );
-      }
-   }
-}
-
-/**
- * The SELECT a partitioned insert reads, ordered by the partition columns.
- *
- * DuckDB's partitioned COPY (what a DuckLake insert into a laid-out table
- * plans) charges each appender one vector per column for every partition it
- * has met, before flushing any. Rows in partition order keep that set at one or
- * two partitions; interleaved rows bring in every partition within a few
- * chunks, and a wide, many-partition insert then exceeds `memory_limit` at any
- * flush threshold.
- *
- * Applied only at the top of a passthrough-sourced partitioned INSERT, so what
- * the warehouse runs and is attributed for is unchanged. Sorted by DuckDB
- * (out of core, against the session's spill directory) rather than by the
- * warehouse, because a multi-stream read (BigQuery) re-interleaves a sorted
- * result. Wrapped as a subselect so the SELECT is not parsed.
- */
-export function orderByPartitionColumns(
-   selectSQL: string,
-   partitionColumns: readonly string[],
-   dialect: string,
-): string {
-   return orderByExpressions(
-      selectSQL,
-      partitionColumns.map((name) => quoteIdentifier(name, dialect)),
-   );
-}
-
-/** {@link orderByPartitionColumns}, for order terms already rendered as SQL. */
-export function orderByExpressions(
-   selectSQL: string,
-   expressions: readonly string[],
-): string {
-   if (expressions.length === 0) {
-      return selectSQL;
-   }
-   return `SELECT * ${fromSubselect(selectSQL, "partitioned_build")} ORDER BY ${expressions.join(", ")}`;
-}
-
-/**
- * Tag every subsequent read on a Snowflake build session with this build's
- * query metadata.
- *
- * Snowflake only: its passthrough reuses ONE session across `snowflake_query()`
- * calls, so a session-level `QUERY_TAG` reaches the following read. BigQuery
- * labels as part of issuing the read (see {@link issuePassthroughRead});
- * Postgres has no tag to set.
- *
- * Best-effort: a refused tag costs this build's attribution, never the build.
- */
-async function tagSnowflakeSession(
-   session: DuckDBConnection,
-   sourceType: FederatedSourceType,
-   handle: string,
-   queryMetadata: QueryMetadata | undefined,
-): Promise<void> {
-   if (sourceType !== "snowflake") return;
-   const sql = snowflakeSetQueryTagSQL(queryMetadata, handle);
-   if (sql === undefined) return;
-   try {
-      await session.runSQL(sql);
-   } catch (error) {
-      logger.warn("Could not tag the Snowflake build session", {
-         error: error instanceof Error ? error.message : String(error),
-      });
-      // Untagged, the read is unattributable in the customer's query history AND
-      // unfindable by the cost lookup, which keys on that same tag.
-      recordAttributionSkipped("tag_failed");
-   }
-}
-
-/**
- * Can this connection list the job records the split read depends on?
- *
- * The split locates its result table through the job listing, a permission the
- * direct `bigquery_query()` path never needs. Probing with a one-row listing
- * BEFORE the read means a missing permission costs attribution, not the build:
- * once the read has run, falling back would bill it a second time.
- *
- * Not cached: caching would have to key on credentials and survive rotation.
- */
-async function canSplitBigQueryRead(
-   session: DuckDBConnection,
-   handle: string,
-): Promise<boolean> {
-   try {
-      await session.runSQL(
-         `SELECT job_id FROM bigquery_jobs('${escapeSQL(handle)}', maxResults := 1)`,
+   const passthrough = connectionDialectOf(sourceType)?.passthrough;
+   if (passthrough === undefined) {
+      throw new BadRequestError(
+         `Unsupported passthrough source type: ${String(sourceType)}`,
       );
-      return true;
-   } catch (error) {
-      logger.warn(
-         "Cannot list BigQuery jobs for this connection, so this build's " +
-            "warehouse read will not be labelled or costed",
-         {
-            error: error instanceof Error ? error.message : String(error),
-         },
-      );
-      recordAttributionSkipped("job_listing_unavailable");
-      return false;
    }
+   return passthrough.wrap(handle, innerSQL);
 }
 
 /**
- * A build failed AFTER its warehouse read had run and been billed.
- *
- * Everything else this path throws happens before anything is charged. Here the
- * rows live in an anonymous table the build could not locate, so a retry pays
- * for the same read twice: treat it as an operator decision, not something to
- * re-drive automatically. Without the job record there are no rows to capture,
- * so this fails the build rather than degrading to "no cost".
- */
-export class BilledReadNotCapturedError extends Error {
-   constructor(message: string, options?: { cause?: unknown }) {
-      super(message, options);
-      this.name = "BilledReadNotCapturedError";
-   }
-}
-
-const BIGQUERY_LOOKUP_ATTEMPTS = 3;
-const BIGQUERY_LOOKUP_BACKOFF_MS = 250;
-
-/**
- * Re-ask for the job record a few times before failing a build whose read has
- * already been billed. The capability probe showed this connection CAN list
- * jobs, so a failure here is likely transient (5xx, quota, rotated credential).
- * Bounded and short: the session still holds federated credentials, and a
- * warehouse that is down should fail the build rather than stall it.
- */
-async function withBigQueryLookupRetry<T>(
-   work: () => Promise<T>,
-   /** Named in the terminal error: the only handle on a read that was paid for. */
-   parentJobId: string,
-): Promise<T> {
-   let lastError: unknown;
-   for (let attempt = 1; attempt <= BIGQUERY_LOOKUP_ATTEMPTS; attempt++) {
-      try {
-         return await work();
-      } catch (error) {
-         lastError = error;
-         if (attempt < BIGQUERY_LOOKUP_ATTEMPTS) {
-            logger.warn(
-               "Could not read the BigQuery job record for a build's read; retrying",
-               {
-                  attempt,
-                  of: BIGQUERY_LOOKUP_ATTEMPTS,
-                  parentJobId,
-                  error: error instanceof Error ? error.message : String(error),
-               },
-            );
-            await new Promise((resolve) =>
-               setTimeout(resolve, BIGQUERY_LOOKUP_BACKOFF_MS * attempt),
-            );
-         }
-      }
-   }
-   // Names the parent job: it is an operator's only handle on the billed read,
-   // since a script's child job is absent from the default listing.
-   throw new BilledReadNotCapturedError(
-      `Could not read the BigQuery job record for a build's read (parent job ` +
-         `${parentJobId}) after ${BIGQUERY_LOOKUP_ATTEMPTS} attempts, so its ` +
-         `rows cannot be captured: ` +
-         `${lastError instanceof Error ? lastError.message : String(lastError)}`,
-      { cause: lastError },
-   );
-}
-
-/**
- * What the CTAS reads from, plus the warehouse's id for the read when its shape
- * yields one. `jobId` lets a build's cost be recovered by exact key rather than
- * by matching query text.
- */
-interface PassthroughRead {
-   /** The SELECT the CTAS wraps. */
-   selectSQL: string;
-   /** The warehouse's id for the read, null when this shape does not produce one. */
-   jobId: string | null;
-   /**
-    * What the read cost, when the shape that issued it also reported it. Read
-    * from the same job record that located the result table: a script's child
-    * job is reachable only through its parent, so no later lookup can find it.
-    */
-   cost: BuildReadCost | null;
-}
-
-/**
- * Issue the source-warehouse read for a `storage=` build and return what the
+ * Issue the source-warehouse read for an extract build and return what the
  * CTAS should select from. Two shapes, chosen by whether there is a BigQuery
  * label to apply:
  *
@@ -357,163 +162,21 @@ export async function issuePassthroughRead(
    buildSQL: string,
    queryMetadata: QueryMetadata | undefined,
 ): Promise<PassthroughRead> {
-   const label =
-      sourceType === "bigquery"
-         ? bigQueryQueryLabelValue(queryMetadata)
-         : undefined;
-   // Probed BEFORE anything runs: past this point the read is billed, and an
-   // unusable split could only be recovered by billing the read twice.
-   if (label === undefined || !(await canSplitBigQueryRead(session, handle))) {
+   // The engine's own preparation: BigQuery marks the read so a cancelled
+   // build can find its job, and labels it when it can split
+   // (passthrough/bigquery.ts); any other engine reads it as written.
+   const build = passthroughBuildOf(sourceType);
+   const prepared = build
+      ? await build.prepareRead(session, handle, buildSQL, queryMetadata)
+      : { sql: buildSQL };
+   if (prepared.label === undefined || build?.splitRead === undefined) {
       return {
-         selectSQL: wrapPassthrough(sourceType, handle, buildSQL),
+         selectSQL: wrapPassthrough(sourceType, handle, prepared.sql),
          jobId: null,
          cost: null,
       };
    }
-
-   // BigQuery creates a parent job for the script and one child per statement;
-   // the child that ran the SELECT carries both the label and the cost.
-   const script = `SET @@query_label = "${label}";\n${buildSQL};`;
-   const executed = await session.runSQL(
-      `SELECT * FROM bigquery_execute('${escapeSQL(handle)}', '${escapeSQL(script)}')`,
-   );
-   const parentJobId = firstColumn(executed, "job_id");
-   if (parentJobId === null) {
-      throw new BilledReadNotCapturedError(
-         "bigquery_execute returned no job_id for the build's read, so its " +
-            "result table cannot be located",
-      );
-   }
-
-   // The result table is anonymous, so its name comes from the job record.
-   // Newest first, because the listing order is undocumented and the SELECT is
-   // the script's last statement; `SET @@query_label` is not observed to produce
-   // a child with a destination table, but that is not guaranteed.
-   const located = await withBigQueryLookupRetry(async () => {
-      const child = await session.runSQL(`
-      SELECT job_id,
-             json_extract_string(configuration, '$.query.destinationTable.projectId') AS project,
-             json_extract_string(configuration, '$.query.destinationTable.datasetId') AS dataset,
-             json_extract_string(configuration, '$.query.destinationTable.tableId')   AS table,
-             ${BIGQUERY_COST_COLUMNS}
-      FROM (SELECT * FROM bigquery_jobs('${escapeSQL(handle)}',
-                                        parentJobId := '${escapeSQL(parentJobId)}')
-            WHERE job_type = 'QUERY')
-      ORDER BY creation_time DESC`);
-      const row = resultRows(child).find((r) => str(r.dataset) && str(r.table));
-      if (row === undefined) {
-         // Retried: a listing can answer 200 before it enumerates the child.
-         throw new Error(
-            `no child job with a result table under parent ${parentJobId}`,
-         );
-      }
-      return row;
-   }, parentJobId);
-
-   const path = [
-      str(located.project) ?? handle,
-      str(located.dataset),
-      str(located.table),
-   ].join(".");
-   const jobId = str(located.job_id);
-   return {
-      selectSQL: `SELECT * FROM bigquery_scan('${escapeSQL(path)}')`,
-      jobId,
-      cost: bigQueryReadCost(located, jobId, parentJobId),
-   };
-}
-
-/**
- * Ask Snowflake what the build's read just cost, scoped by the tag the build set
- * on its session. Scoped by tag rather than `LAST_QUERY_ID()`, because the ADBC
- * driver issues `SELECT 1` probes around each passthrough call and
- * `LAST_QUERY_ID()` returns a probe.
- *
- * Best-effort: the rows are already captured, so a failure costs a number,
- * never the build.
- */
-async function snowflakeReadCostAfterBuild(
-   session: DuckDBConnection,
-   sourceType: FederatedSourceType,
-   handle: string,
-   buildSQL: string,
-   queryMetadata: QueryMetadata | undefined,
-   /**
-    * The source connection's configured database, if any. `INFORMATION_SCHEMA`
-    * is per-database — see {@link snowflakeCostSQL}.
-    */
-   database: string | null | undefined,
-): Promise<BuildReadCost | null> {
-   if (sourceType !== "snowflake") return null;
-   // Untagged: nothing to scope the history by, and no attribution was asked for.
-   const tag = snowflakeQueryTagValue(queryMetadata);
-   if (tag === undefined) return null;
-   try {
-      const costResult = await session.runSQL(
-         passthroughSnowflake(snowflakeCostSQL(tag, database), handle),
-      );
-      const candidates = resultRows(costResult);
-      const row = pickSnowflakeReadRow(candidates, buildSQL);
-      if (row === null) {
-         // Counted: the likeliest Snowflake miss (QUERY_TEXT must match buildSQL
-         // byte for byte after the driver round trip), invisible otherwise.
-         recordAttributionSkipped(
-            candidates.length === 0
-               ? "read_row_not_found"
-               : "read_row_ambiguous",
-         );
-         return null;
-      }
-      return snowflakeReadCost(row);
-   } catch (error) {
-      logger.warn("Could not read back what the Snowflake build read cost", {
-         error: error instanceof Error ? error.message : String(error),
-      });
-      recordAttributionSkipped("cost_query_failed");
-      return null;
-   }
-}
-
-/** Snowflake-dialect SQL sent through the passthrough, which is the only route to it. */
-function passthroughSnowflake(innerSQL: string, handle: string): string {
-   return `SELECT * FROM snowflake_query('${escapeSQL(innerSQL)}', '${escapeSQL(handle)}')`;
-}
-
-/** Rows from a `runSQL` result, which is either the array itself or wraps one. */
-function resultRows(result: unknown): Record<string, unknown>[] {
-   if (Array.isArray(result)) return result as Record<string, unknown>[];
-   const rows = (result as { rows?: unknown })?.rows;
-   return Array.isArray(rows) ? (rows as Record<string, unknown>[]) : [];
-}
-
-/** One named column from the first row, or null when it is absent or empty. */
-function firstColumn(result: unknown, column: string): string | null {
-   const rows = resultRows(result);
-   return rows.length > 0 ? str(rows[0][column]) : null;
-}
-
-/**
- * Clear the session's `QUERY_TAG` before the session is released.
- *
- * {@link tagSnowflakeSession} may fail, and the driver may hand out a session
- * that was already tagged; a stale tag would misattribute the read, which is
- * worse than no attribution. Best-effort: cleanup must not fail a good build.
- */
-async function clearSnowflakeSessionTag(
-   session: DuckDBConnection,
-   sourceType: FederatedSourceType,
-   handle: string | undefined,
-): Promise<void> {
-   if (sourceType !== "snowflake" || handle === undefined) return;
-   try {
-      await session.runSQL(
-         passthroughSnowflake("ALTER SESSION UNSET QUERY_TAG", handle),
-      );
-   } catch (error) {
-      logger.warn("Could not clear the Snowflake build session's query tag", {
-         error: error instanceof Error ? error.message : String(error),
-      });
-   }
+   return build.splitRead(session, handle, prepared.sql, prepared.label);
 }
 
 /** Narrow a connection's declared type to a supported passthrough source type. */
@@ -524,10 +187,10 @@ export function passthroughSourceType(
    if ((PASSTHROUGH_SOURCE_TYPES as readonly string[]).includes(type ?? "")) {
       return type as FederatedSourceType;
    }
-   if (type === "ducklake") {
+   if (isCatalogDestination(sourceConnection)) {
       // Reached only when isSameCatalog said no: say why, not just "unsupported".
       throw new BadRequestError(
-         `Cannot materialize a 'ducklake' source into a storage destination ` +
+         `Cannot extract a '${type}' source into a storage destination ` +
             `that is a different catalog. A DuckLake source builds only into its ` +
             `own catalog, matched by the catalog database's host, port and ` +
             `databaseName (a connectionString is never matched), its ` +
@@ -535,11 +198,291 @@ export function passthroughSourceType(
       );
    }
    throw new BadRequestError(
-      `Cannot materialize a '${type}' source into a storage destination: the ` +
+      `Cannot extract a '${type}' source into a storage destination: the ` +
          `native query-passthrough build supports source connections of type ` +
          `${PASSTHROUGH_SOURCE_TYPES.join(", ")} only.`,
    );
 }
+
+const BUILD_DIR_PREFIX = "malloy-build-";
+
+/** Whether a process with `pid` exists; EPERM is one this process may not signal. */
+function processAlive(pid: number): boolean {
+   try {
+      process.kill(pid, 0);
+      return true;
+   } catch (err) {
+      return (err as NodeJS.ErrnoException).code === "EPERM";
+   }
+}
+
+/**
+ * Removes the working directories of sessions an earlier process never
+ * disposed: an OOM kill restarts the container with its emptyDir, so their
+ * spill still counts against the ephemeral-storage limit. A directory is named
+ * for its process (`malloy-build-<pid>-…`), and goes when that process is gone.
+ * One named for this process's own pid goes only if it predates this process,
+ * since a restarted container reuses its pids (pid 1); a directory of another
+ * live process is never touched, nor a live session's. One with no pid in its
+ * name (an earlier release's) is left alone. Liveness is by pid, so the temp
+ * root must not be shared across PID namespaces. Returns how many it removed.
+ */
+export function removeStaleBuildDirs(
+   root: string = os.tmpdir(),
+   startedAtMs: number = Date.now() - process.uptime() * 1000,
+   ownPid: number = process.pid,
+): number {
+   let removed = 0;
+   try {
+      for (const entry of readdirSync(root, { withFileTypes: true })) {
+         if (!entry.isDirectory() || !entry.name.startsWith(BUILD_DIR_PREFIX)) {
+            continue;
+         }
+         const dir = path.join(root, entry.name);
+         const owner = /^malloy-build-(\d+)-/.exec(entry.name)?.[1];
+         // With no pid there is no telling whether an older publisher sharing this temp root still uses it.
+         if (owner === undefined) continue;
+         const pid = Number(owner);
+         try {
+            if (
+               pid !== ownPid
+                  ? processAlive(pid)
+                  : statSync(dir).mtimeMs >= startedAtMs
+            ) {
+               continue;
+            }
+            rmSync(dir, { recursive: true, force: true });
+            removed += 1;
+         } catch (err) {
+            logger.warn("Failed to remove a stale build working directory", {
+               dir,
+               code: errorCodeOf(err),
+            });
+         }
+      }
+   } catch (err) {
+      logger.warn("Failed to list stale build working directories", {
+         root,
+         code: errorCodeOf(err),
+      });
+   }
+   if (removed > 0) {
+      logger.info("Removed stale build working directories", { removed });
+   }
+   return removed;
+}
+
+/**
+ * The error types DuckDB does not abort a transaction on
+ * (`Exception::InvalidatesTransaction`), matched by message prefix because
+ * node-api exposes no error type.
+ */
+const TRANSACTION_SAFE_ERROR =
+   /^(Binder|Catalog|Connection|Parameter Not Allowed|Parser|Permission) Error:/;
+
+/** Whether `sql` is a ROLLBACK (or its alias ABORT), the one statement a refusing session still runs. */
+function isRollback(sql: string): boolean {
+   const [verb, ...rest] = tokenizeDuckDBSQL(sql).filter(
+      (token) => token.kind !== "comment",
+   );
+   if (
+      verb?.kind !== "word" ||
+      (verb.value !== "rollback" && verb.value !== "abort")
+   ) {
+      return false;
+   }
+   // At most one modifier: DuckDB's parser refuses `ROLLBACK WORK WORK`.
+   const [modifier, ...tail] = rest;
+   const after =
+      modifier?.kind === "word"
+         ? modifier.value === "transaction" || modifier.value === "work"
+            ? tail
+            : undefined
+         : rest;
+   return (
+      after !== undefined &&
+      after.every((token) => token.kind === "punct" && token.value === ";")
+   );
+}
+
+/** An error DuckDB answered a statement with, as opposed to one raised before it reached native code. */
+const DUCKDB_ERROR = /^[A-Za-z ]+ Error:/;
+
+/** A statement DuckDB refused to parse, so nothing of it ran. */
+const PARSER_ERROR = /^Parser Error:/;
+
+/** Whether DuckDB answered a statement with `error`: not a refusal the session made before the statement reached native code, nor a parse failure. */
+export function answeredByDuckDB(error: unknown): boolean {
+   const message = errMessage(error);
+   return DUCKDB_ERROR.test(message) && !PARSER_ERROR.test(message);
+}
+
+/** After a fatal error, keeps a local DuckDB-file catalog's write-ahead log instead of checkpointing possibly broken in-memory state into it on close. */
+const NO_SHUTDOWN_CHECKPOINT = "PRAGMA disable_checkpoint_on_shutdown";
+
+/**
+ * The connection of a build-scoped session. It opens its instance with
+ * `disable_database_invalidation`, so an INTERNAL or FATAL error fails its
+ * statement and the instance lives. Otherwise DuckDB 1.5 refuses the
+ * ROLLBACK, and the ClientContext destructor's DuckLake rollback throws and
+ * aborts the process (DuckDB issue 26132, fixed in 2.0). The setting also lifts
+ * DuckDB's refusal of statements after an error, which this class restores for
+ * every transaction on the session: after a fatal error, an error that aborts
+ * the open transaction, or a cancel, every statement but a rollback is refused.
+ * The check, the statement and the latch run under one hold of the statement
+ * gate, so no other statement interleaves. After a fatal error it also turns
+ * off the checkpoint on close, so a DuckLake catalog kept in a local DuckDB
+ * file keeps its write-ahead log. The one gap is DuckDB's own default: a Binder
+ * or Catalog error mid-script leaves the earlier statements committable.
+ * Revisit the setting, and with it these guards, on DuckDB >= 2.0.1.
+ */
+export class IsolatedSessionConnection extends DuckDBConnection {
+   /** The first INTERNAL or FATAL error: permanent. */
+   private fatalError: Error | undefined;
+   /** The error that aborted the open transaction: cleared by a rollback. */
+   private abortedBy: Error | undefined;
+   private cancelled = false;
+   /** Publisher's own statement is running: a statement-scoped interrupt must not kill it. */
+   private ownStatement = false;
+
+   /** The first fatal error the session latched. */
+   get fatal(): Error | undefined {
+      return this.fatalError;
+   }
+
+   /** Whether the native connection exists: false until the instance is up, and for good if it failed to open. */
+   get opened(): boolean {
+      return this.connection !== null;
+   }
+
+   /** Refuse everything but a rollback from now on, and interrupt the statement in flight ({@link interruptOnAbort}). */
+   cancel(): void {
+      this.cancelled = true;
+      this.interrupt();
+   }
+
+   /** Interrupt the statement in flight; DuckDB stops it at its next poll. A no-op while Publisher's own statement runs, which is not the one being given up. */
+   interrupt(): void {
+      if (!this.ownStatement) this.connection?.interrupt();
+   }
+
+   protected override runDuckDBQuery(
+      sql: string,
+   ): Promise<{ rows: QueryRecord[]; totalRows: number }> {
+      const rollback = isRollback(sql);
+      return withStatementGate(this, async () => {
+         if (!rollback) this.refuseIfEnded();
+         let answered = true;
+         try {
+            return await super.runDuckDBQuery(sql);
+         } catch (err) {
+            answered = answeredByDuckDB(err);
+            await this.latch(err, rollback);
+            throw err;
+         } finally {
+            // DuckDB clears the transaction before it rolls back, so even a failed rollback leaves none open; a refusal or a parse error never reached it.
+            if (rollback && answered) this.abortedBy = undefined;
+         }
+      });
+   }
+
+   /** Refuses only at the start, outside the gate, and latches nothing: no build session streams. */
+   override async *runSQLStream(
+      sql: string,
+      options?: RunSQLOptions,
+   ): AsyncIterableIterator<QueryRecord> {
+      this.refuseIfEnded();
+      yield* super.runSQLStream(sql, options);
+   }
+
+   private refuseIfEnded(): void {
+      if (this.cancelled) throw new BuildCancelledError();
+      if (this.fatalError) {
+         throw new Error(
+            "The build session refuses statements after a fatal DuckDB error",
+            { cause: this.fatalError },
+         );
+      }
+      if (this.abortedBy) {
+         throw new Error(
+            "The build session's transaction was aborted by an earlier error and can only be rolled back",
+            { cause: this.abortedBy },
+         );
+      }
+   }
+
+   private async latch(err: unknown, rollback: boolean): Promise<void> {
+      const error = err instanceof Error ? err : new Error(String(err));
+      if (DUCKDB_FATAL_ERROR.test(error.message)) {
+         await this.latchFatal(error);
+      } else if (
+         !rollback &&
+         !this.cancelled &&
+         !TRANSACTION_SAFE_ERROR.test(error.message)
+      ) {
+         if (await this.transactionIsOpen()) this.abortedBy ??= error;
+      }
+   }
+
+   /** The first fatal error is permanent; it also turns off the checkpoint on close. */
+   private async latchFatal(error: Error): Promise<void> {
+      if (this.fatalError) return;
+      this.fatalError = error;
+      try {
+         await this.runOwnStatement(NO_SHUTDOWN_CHECKPOINT);
+      } catch {
+         // Best effort: the session is already refusing everything.
+      }
+   }
+
+   /**
+    * Whether a transaction is open, asked of DuckDB. A fatal error from the
+    * probe is latched; any failure counts as open, so the next rollback
+    * clears it.
+    */
+   private async transactionIsOpen(): Promise<boolean> {
+      try {
+         await this.runOwnStatement(TRANSACTION_PROBE);
+         return false;
+      } catch (err) {
+         const error = err instanceof Error ? err : new Error(String(err));
+         if (DUCKDB_FATAL_ERROR.test(error.message))
+            await this.latchFatal(error);
+         return true;
+      }
+   }
+
+   /** Publisher's own statement: a locked instance admits it, and an interrupt meant for the caller's statement does not kill it. */
+   private async runOwnStatement(sql: string): Promise<void> {
+      const outer = this.ownStatement;
+      this.ownStatement = true;
+      try {
+         await runAsInternalStatement(sql, () => super.runDuckDBQuery(sql));
+      } finally {
+         this.ownStatement = outer;
+      }
+   }
+}
+
+// db-duckdb's option builder is private and has no hook for an instance setting.
+// It is looked up when called, never captured: Publisher patches it (thread cap, open-time lockdown) and that must still apply.
+// It runs inside the base constructor, so it reads no field of the subclass.
+type InstanceOptionsBuilder = (opts?: unknown) => Record<string, string>;
+(
+   IsolatedSessionConnection.prototype as unknown as {
+      buildInstanceOptions: InstanceOptionsBuilder;
+   }
+).buildInstanceOptions = function (this: DuckDBConnection, opts?: unknown) {
+   const base = (
+      DuckDBConnection.prototype as unknown as {
+         buildInstanceOptions: InstanceOptionsBuilder;
+      }
+   ).buildInstanceOptions;
+   return {
+      ...base.call(this, opts),
+      disable_database_invalidation: "true",
+   };
+};
 
 /**
  * A build-scoped DuckDB session on its OWN in-memory instance, plus a disposer
@@ -560,7 +503,7 @@ export function passthroughSourceType(
  * spill (`temp_directory`) and nothing else; removal on dispose is best-effort.
  */
 export function createIsolatedBuildSession(sessionName: string): {
-   session: DuckDBConnection;
+   session: IsolatedSessionConnection;
    dispose: () => Promise<void>;
    /**
     * The session's private working directory. Returned so the caller can point
@@ -570,65 +513,99 @@ export function createIsolatedBuildSession(sessionName: string): {
     */
    workDir: string;
 } {
-   const workDir = mkdtempSync(path.join(os.tmpdir(), "malloy-build-"));
+   const workDir = mkdtempSync(
+      path.join(os.tmpdir(), `${BUILD_DIR_PREFIX}${process.pid}-`),
+   );
    // The disposer that owns removing workDir does not exist until this function
    // returns, so a throw from the constructor would strand the directory with
    // nothing left holding a reference to it.
-   let session: DuckDBConnection;
+   let session: IsolatedSessionConnection;
    try {
       // Lifts db-duckdb's default `rowLimit` of 10, which `runSQL` enforces by
       // slicing. `DESCRIBE` and `duckdb_columns()` return one row per COLUMN, so
       // the default would truncate a wide table's schema: the delta path would
       // see a shape mismatch and rebuild forever, and the manifest would declare
       // a short schema.
-      session = new DuckDBConnection(sessionName, ":memory:", workDir, {
-         rowLimit: Number.MAX_SAFE_INTEGER,
-      });
+      // Its own isolation scope too, keyed by the unique directory, so the
+      // session stays private whatever db-duckdb's share key digests.
+      session = withDuckDBIsolationScope(
+         { owner: "session", root: workDir, kind: "session" },
+         () =>
+            new IsolatedSessionConnection(sessionName, ":memory:", workDir, {
+               rowLimit: Number.MAX_SAFE_INTEGER,
+            }),
+      );
    } catch (err) {
       rmSync(workDir, { recursive: true, force: true });
       throw err;
    }
    const dispose = async () => {
-      // `close()` alone does not end the session: the node-api Connection's C++
-      // ClientContext keeps the instance refcount above zero, so the database —
-      // with the destination ATTACH and federated source credentials — survives
-      // (e.g. idle Postgres backends stranded until process exit).
-      //
-      // db-duckdb cannot disconnect unconditionally (reverted upstream in
-      // PR #2793: malloy's translate layer holds weak_ptrs to the
-      // Connection). A build session is server-owned and single-use, so it can.
-      // Reached through a cast because the handle is library-internal; use an
-      // explicit hard-close if db-duckdb adds one.
-      const nodeConnection = (
-         session as unknown as { connection?: { disconnectSync?: () => void } }
-      ).connection;
+      await rollbackBeforeDisconnect(session, sessionName);
+      // close() leaves the native ClientContext, with its attaches and credentials, alive until disconnected.
       try {
          await session.close();
       } catch (err) {
          logger.warn("Failed to close build session (leaked session)", {
             sessionName,
-            error: err instanceof Error ? err.message : String(err),
+            code: errorCodeOf(err),
          });
       }
-      try {
-         nodeConnection?.disconnectSync?.();
-      } catch (err) {
-         logger.warn("Failed to disconnect build session (leaked connection)", {
-            sessionName,
-            error: err instanceof Error ? err.message : String(err),
-         });
-      }
+      hardCloseWhenIdle(session);
       try {
          rmSync(workDir, { recursive: true, force: true });
       } catch (err) {
          logger.warn("Failed to remove build session working directory", {
             sessionName,
             workDir,
-            error: err instanceof Error ? err.message : String(err),
+            code: errorCodeOf(err),
          });
       }
    };
    return { session, dispose, workDir };
+}
+
+/** A session already closed, or not yet open: a second dispose, or one before any statement. */
+const SESSION_CLOSED =
+   /^Connection not open$|^DuckDB connection ".*" is closed$/;
+
+/**
+ * Roll back whatever `session` left open before it is disconnected: the
+ * disconnect's destructor rolls an open DuckLake transaction back itself, and
+ * a failure there throws past the destructor and aborts the process. DuckDB
+ * clears the transaction before it rolls back, so this protects even when the
+ * ROLLBACK fails (the rule in duckdb_open_transaction.ts). Never throws.
+ */
+async function rollbackBeforeDisconnect(
+   session: IsolatedSessionConnection,
+   sessionName: string,
+): Promise<void> {
+   if (session.fatal) {
+      // Only the matched type, never the message, which can quote a value.
+      const fatalType = DUCKDB_FATAL_ERROR.exec(session.fatal.message)?.[1];
+      logger.error("A fatal DuckDB error ended a build session", {
+         sessionName,
+         fatalType,
+      });
+   }
+   // No native connection (never opened, or its open failed) means no transaction, and a ROLLBACK would only raise the open's error.
+   if (!session.opened) return;
+   try {
+      // Queues behind a statement still in flight; no isolated session streams, which is what would hold the gate.
+      await session.runRawSQL("ROLLBACK");
+   } catch (err) {
+      const message = errMessage(err);
+      if (NO_TRANSACTION.test(message)) {
+         logger.debug("No transaction was open when a build session closed", {
+            sessionName,
+            code: errorCodeOf(err),
+         });
+      } else if (!SESSION_CLOSED.test(message)) {
+         logger.warn("Could not roll back a build session before closing it", {
+            sessionName,
+            code: errorCodeOf(err),
+         });
+      }
+   }
 }
 
 /**
@@ -646,134 +623,309 @@ export async function pinSessionToUTC(
    await session.runSQL("SET TimeZone='UTC'");
 }
 
-/** Result of building one source into a storage destination. */
-export interface StorageBuildResult {
+/**
+ * Run `fn` on an isolated session ({@link createIsolatedBuildSession}) with
+ * its resource limits applied, then dispose it. The limits come first, before
+ * any attach: a DuckLake attach applies (and latches) them without the
+ * session's own `tempDirectory`, so spill would go to the shared configured
+ * path, outliving `dispose` and colliding between builds. They also bound
+ * memory during the attach itself, and even a DROP is bounded: the sum of
+ * caps across all live instances is what has to fit the container.
+ */
+export async function withIsolatedSession<T>(
+   sessionName: string,
+   fn: (session: IsolatedSessionConnection) => Promise<T>,
+): Promise<T> {
+   const { session, dispose, workDir } =
+      createIsolatedBuildSession(sessionName);
+   try {
+      await applySessionResourceLimits(session, { tempDirectory: workDir });
+      return await fn(session);
+   } finally {
+      await dispose();
+   }
+}
+
+/**
+ * Run `fn` on an isolated session named `<purpose>_<destination>`, with a
+ * storage destination attached read-write (as `attachAs`, its own name by
+ * default): the serve attach is read-only, and isolation keeps the attach
+ * from colliding with another tenant's ({@link createIsolatedBuildSession}).
+ *
+ * `build`: a build writes a table here, so the destination's schema must
+ * exist, DuckLake row inlining is off (rows land as Parquet in the data
+ * store, never in a shared catalog's Postgres; the catalog's persisted
+ * options are untouched), and the session is pinned to UTC
+ * ({@link pinSessionToUTC}).
+ */
+export async function withDestinationSession<T>(
+   destination: {
+      destinationName: string;
+      destinationConnection: ApiConnection;
+      environmentPath: string;
+   },
+   options: {
+      purpose: string;
+      attachAs?: string;
+      build?: boolean;
+      /**
+       * The run's cancel signal: on abort the session is interrupted
+       * ({@link interruptOnAbort}), so its statement in flight stops at
+       * DuckDB's next poll and nothing after it runs.
+       */
+      signal?: AbortSignal;
+      /**
+       * `"caller"`: the caller confines the session itself, after setup of
+       * its own (a build that federates its source first). By default the
+       * session is confined to the destination before `fn` runs.
+       */
+      lockdown?: "caller";
+      /**
+       * Attach the destination read-only, for a read that only looks (a
+       * bind's read of its tables). Never with `build`.
+       */
+      readOnly?: boolean;
+   },
+   fn: (session: IsolatedSessionConnection) => Promise<T>,
+): Promise<T> {
+   const { destinationName, destinationConnection, environmentPath } =
+      destination;
+   assertSupportedDestination(destinationName, destinationConnection);
+   const alias = options.attachAs ?? destinationName;
+   return withIsolatedSession(
+      `${options.purpose}_${destinationName}`,
+      async (session) => {
+         const stopInterrupting = interruptOnAbort(session, options.signal);
+         try {
+            return await onDestinationSession(session);
+         } finally {
+            stopInterrupting();
+         }
+      },
+   );
+
+   async function onDestinationSession(
+      session: IsolatedSessionConnection,
+   ): Promise<T> {
+      if (options.readOnly) {
+         await attachDestinationReadOnly(
+            session,
+            { alias, destinationName },
+            destinationConnection,
+            environmentPath,
+         );
+      } else {
+         await attachDestinationReadWrite(
+            session,
+            { alias, destinationName },
+            destinationConnection,
+            environmentPath,
+         );
+      }
+      if (options.build) {
+         await assertDestinationSchemaExists(
+            session,
+            alias,
+            destinationName,
+            destinationConnection,
+         );
+         for (const setting of catalogDestinationOf(destinationConnection)
+            ?.buildSettings ?? []) {
+            await session.runSQL(setting);
+         }
+         await pinSessionToUTC(session);
+      }
+      if (options.build) {
+         // A build writes table files here: its local data path must exist
+         // before the session is locked, whoever locks it.
+         createLocalDataPaths(session, destinationAllowlist(destination));
+      }
+      if (options.lockdown !== "caller") {
+         // Setup done (the destination attached): confine the session to it
+         // (duckdb_lockdown.ts) before any of its work runs.
+         await lockDownDestinationSession(
+            session,
+            destinationAllowlist(destination),
+         );
+      }
+      return fn(session);
+   }
+}
+
+/**
+ * The bounds for an admin table load, which runs beside the server's
+ * other work in a pod sized for it: a memory cap below the pod's (the
+ * operator's own `duckdb.memoryLimit` when that is lower), a spill cap under
+ * its ephemeral storage, unordered output (so the writer streams), and
+ * the HTTP metadata cache for the many small reads of a remote scan.
+ */
+export async function applyLoadSessionSettings(
+   session: DuckDBConnection,
+): Promise<void> {
+   const cap = settings.get("admin.memoryLimit");
+   const configured = getDuckDBMemoryLimit();
+   const memoryLimit =
+      configured !== undefined &&
+      duckDBByteSize(configured) < duckDBByteSize(cap)
+         ? configured
+         : cap;
+   for (const setting of [
+      `memory_limit='${escapeSQL(memoryLimit)}'`,
+      `max_temp_directory_size='${escapeSQL(settings.get("admin.maxTempDirectorySize"))}'`,
+      "preserve_insertion_order=false",
+      // No parquet_metadata_cache: DuckDB < 2.0 fails the second read of an encrypted file it cached (DuckDB issue 24311).
+      "enable_http_metadata_cache=true",
+   ]) {
+      await session.runSQL(`SET ${setting}`);
+   }
+}
+
+/**
+ * Confine a destination session to `allow` and the paths its setup recorded
+ * (duckdb_lockdown.ts). The configuration is left unlocked: a build sets
+ * per-step options (a search path).
+ */
+export async function lockDownDestinationSession(
+   session: DuckDBConnection,
+   allow: readonly string[],
+): Promise<void> {
+   await lockDownDuckDBSession(session, {
+      allow: [...allow],
+      lockConfiguration: false,
+   });
+}
+
+/**
+ * Create each local directory among `allow` and the paths the session's
+ * attaches have recorded so far, for a session that writes table files into
+ * its destination: once locked, a session may create directories only inside
+ * an allowed path, never the path itself, so the first write into a fresh
+ * local DuckLake data path would fail. Called after the destination's attach
+ * and before any other (a copy's source, a build's federation), so only the
+ * destination's own paths are created. An object-store prefix is left alone.
+ *
+ * Best effort: a path that cannot be created here (a read-only or foreign
+ * mount, a path recorded on another host) is logged and skipped, and the
+ * lock proceeds; a write that needs it is still refused by DuckDB.
+ */
+export function createLocalDataPaths(
+   session: DuckDBConnection,
+   allow: readonly string[],
+): void {
+   for (const dir of new Set([...allow, ...allowedForLockdown(session)])) {
+      if (dir === "" || hasUrlScheme(dir)) continue;
+      try {
+         mkdirSync(dir, { recursive: true });
+      } catch (err) {
+         logger.debug(
+            "Could not create a destination's local data path; locking without it",
+            {
+               path: dir,
+               code: (err as NodeJS.ErrnoException).code,
+            },
+         );
+      }
+   }
+}
+
+/**
+ * Stop `session`'s work when `signal` aborts (now, if it already has), until
+ * the returned function is called. A statement in flight is interrupted,
+ * and DuckDB stops it at its next poll; every statement after the abort is
+ * refused with {@link BuildCancelledError} before it starts (a rollback is
+ * not, so a transaction ends in place), so an abort that lands while the
+ * session is idle (between the federation and the CTAS, say) is not lost. A
+ * read DuckDB makes through a warehouse extension (BigQuery's) is not
+ * cancelled in the warehouse by the interrupt: a BigQuery build cancels its
+ * jobs itself (passthrough/bigquery.ts).
+ */
+export function interruptOnAbort(
+   session: IsolatedSessionConnection,
+   signal: AbortSignal | undefined,
+): () => void {
+   if (!signal) return () => {};
+   const interrupt = () => {
+      // Single-use: the session stays cancelled after the release.
+      try {
+         session.cancel();
+      } catch (err) {
+         logger.warn("Could not interrupt a cancelled build's session", {
+            code: errorCodeOf(err),
+         });
+      }
+   };
+   const release = () => signal.removeEventListener("abort", interrupt);
+   if (signal.aborted) {
+      interrupt();
+      return release;
+   }
+   signal.addEventListener("abort", interrupt, { once: true });
+   return release;
+}
+
+/** What building one extract generation wrote. */
+export interface GenerationBuildResult {
    /** The connection the physical table now lives in (the destination). */
    storageDestinationName: string;
    /** Authoritative DuckDB column schema, captured post-build via DESCRIBE. */
    schema: WireColumn[];
    /**
+    * The table's column collations, read from its definition in the same
+    * session ({@link storedCollations}), for its column contract. Undefined
+    * when the read failed.
+    */
+   collations?: TableCollations;
+   /**
     * Rows in the table after the build, counted in the destination (cheap in
-    * DuckDB and DuckLake, which keep row counts with their files), and
-    * recorded as the manifest entry's `rowCount`. Null when the count could
-    * not be read; the build stands either way.
+    * DuckDB and DuckLake, which keep row counts with their files). Null when
+    * the count could not be read; the build stands either way.
     */
    rowCount: number | null;
    /**
     * What the source warehouse charged for the read, when its shape reported it.
-    * Null means unknown, not free (except on a chained build, which reads no
-    * warehouse).
+    * Null means unknown, not free.
     */
-   readCost: BuildReadCost | null;
-   /** Present only when the table was advanced IN PLACE rather than rebuilt. */
-   refresh?: StorageRefreshOutcome;
-   /**
-    * For an incremental source that was rebuilt: where the new table reaches,
-    * the boundary that lets the NEXT refresh be a delta.
-    */
-   seededThrough?: WatermarkBound;
-   /**
-    * For a source that reads a persisted upstream: whether its rows were
-    * computed from the upstream's STORED table in the destination (`reused`),
-    * or by recomputing the upstream from the source warehouse with it inlined
-    * (`recomputed`). Absent for a source with no persisted upstream, whose only
-    * build reads the warehouse.
-    */
-   upstreamReuse?: "reused" | "recomputed";
-   /** Why the stored upstream was not read, when `upstreamReuse` is `recomputed`. */
-   upstreamRecomputeReason?: string;
-}
-
-/** What an in-place refresh did, for the manifest entry to report. */
-interface StorageRefreshOutcome {
-   /** Absent for a refresh that applied nothing (the watermark had not moved). */
-   durationMs?: number;
-   /** The boundary now in force — where the next refresh starts. */
-   coveredThrough?: WatermarkBound;
-   /** `delta` advanced the table; `none` found nothing to apply. */
-   refresh: "delta" | "none";
-   /** What the delta's own warehouse read cost, when its shape reported it. */
    readCost: BuildReadCost | null;
 }
 
 /**
- * A caller's chance to advance the table IN PLACE instead of rebuilding it,
- * handed a session that already holds the destination read-write and the source
- * federated. A callback because the decision is the caller's but the session
- * (whose credentials must not outlive this build) is owned here. Returning
- * undefined means "rebuild", which then runs on the same session.
+ * An incremental extract's delta (extract_delta.ts, `commitDelta`), run on
+ * the build's session once it holds the destination read-write and the
+ * source federated under `handle`, in place of the full CTAS. The session's
+ * credentials must not outlive the build, so the delta runs here rather
+ * than on a session of its caller's.
  */
-export interface StorageIncrementalRefresh {
-   /**
-    * Advance the table in place, or return undefined to have it rebuilt. Runs
-    * after the attach and the federation, before the CTAS.
-    */
-   plan: (deps: {
-      session: DuckDBConnection;
-      sourceType: FederatedSourceType;
-      handle: string;
-      /** The destination-qualified, quoted path the DML must name. */
-      quotedTablePath: string;
-   }) => Promise<StorageRefreshOutcome | undefined>;
-   /**
-    * Record where the table a REBUILD just wrote reaches, so the next refresh can
-    * be a delta, and return that boundary. Runs on the same session after the
-    * CTAS, since the boundary is probed from the table. Undefined when there is
-    * no boundary (an empty source), so the next refresh rebuilds again.
-    */
-   afterSeed: (deps: {
-      session: DuckDBConnection;
-      quotedTablePath: string;
-   }) => Promise<WatermarkBound | undefined>;
-}
+export type GenerationDelta = (deps: {
+   session: IsolatedSessionConnection;
+   sourceType: FederatedSourceType;
+   handle: string;
+}) => Promise<void>;
 
-/** See `buildSourceIntoStorage`'s `deps`. */
+/** See `buildGeneration`'s `deps`. */
 export interface BuildSessionDeps {
    federate?: typeof federateSourceForPassthrough;
    read?: typeof issuePassthroughRead;
+   /** The Postgres column-type read a build stores exact numerics by. */
+   numericColumns?: PassthroughDeps["numericColumns"];
+   /** The BigQuery jobs API a cancelled build cancels its reads through. */
+   bigQueryJobs?: PassthroughDeps["bigQueryJobs"];
 }
 
-/**
- * Build one persist source into a `storage=` destination via native
- * query-passthrough CTAS, on a build-scoped DuckDB session created and disposed
- * here — so the read-write destination attach and the source credentials exist
- * only for the build and NEVER on the serve connection (least privilege).
- *
- * Attach destination read-write → federate source → `CREATE OR REPLACE TABLE`
- * from the passthrough → DESCRIBE the result → dispose. DuckLake's catalog swap
- * is transactional, so the replace is atomic.
- *
- * @returns the destination name and the captured schema, recorded on the
- *   manifest entry for the serve transform.
- */
-export async function buildSourceIntoStorage(params: {
+/** What {@link buildGeneration} builds, and where. */
+export interface GenerationBuildParams {
    destinationName: string;
    destinationConnection: ApiConnection;
    sourceConnection: ApiConnection;
    /** The source-dialect compiled SELECT (the target's `buildSQL` output), verbatim. */
    buildSQL: string;
-   /**
-    * Whether the source's compiled definition carries SQL its author wrote
-    * ({@link carriesAuthorSql}). Read only for a same-catalog build, which runs
-    * on a read-write session and must refuse author SQL; absent counts as true.
-    */
-   sourceCarriesAuthorSql?: boolean;
    /** Logical, unquoted physical table path (may carry a container path). */
    physicalTableName: string;
    /**
-    * Columns to lay the destination table out by (`#@ persist partition=`),
-    * already resolved against the source's public projection. Empty means a
-    * single-statement CTAS.
-    */
-   partitionColumns?: string[];
-   /**
-    * The source's public columns as Malloy declares them; the CTAS casts the
+    * The source's columns as Malloy declares them; the CTAS casts the
     * ones with a single faithful DuckDB type to it ({@link castToDeclaredTypes}).
     * Absent or empty stores whatever the warehouse returned.
     */
    declaredColumns?: readonly DeclaredColumn[];
-   /** What decides a build cast beyond the declared type (see BuildCastOptions). */
-   castOptions?: BuildCastOptions;
    environmentPath: string;
    /**
     * Per-query metadata for the warehouse read, already resolved. Applied here
@@ -782,212 +934,127 @@ export async function buildSourceIntoStorage(params: {
     */
    queryMetadata?: QueryMetadata;
    /**
-    * Offered the chance to advance this table in place before the CTAS runs.
-    * Absent for a non-incremental source, which always builds in full.
+    * An incremental generation's delta, run in place of the CTAS. Absent
+    * for a full build.
     */
-   incremental?: StorageIncrementalRefresh;
-   /** The name holds this package's own `name=` view, which the table replaces. */
-   replacesNameView?: boolean;
+   delta?: GenerationDelta;
+   /**
+    * An extract's generation (run/extract_build.ts): the table is written
+    * once, `CREATE TABLE` (an existing one fails the build, never replaced),
+    * and `beforeCommit` runs last in its transaction, on the session that
+    * holds the destination's catalog attached as `alias`.
+    */
+   extract?: {
+      beforeCommit: (session: DuckDBConnection) => Promise<void>;
+      /** Called once the transaction's COMMIT has returned. */
+      afterCommit?: () => void;
+   };
+   /** The run's cancel signal: interrupts the build's session on abort. */
+   signal?: AbortSignal;
    /**
     * Test seam for federation and the passthrough read; production passes
     * nothing. Lets a spec prove the `finally` closes a proxied source's tunnel
     * without a live warehouse.
     */
    deps?: BuildSessionDeps;
-}): Promise<StorageBuildResult> {
-   const {
-      destinationName,
-      destinationConnection,
-      sourceConnection,
-      buildSQL,
-      physicalTableName,
-      environmentPath,
-      queryMetadata,
-   } = params;
+}
+
+/**
+ * Build one extract generation into its destination via native
+ * query-passthrough CTAS, or run its incremental delta, on a build-scoped
+ * DuckDB session created and disposed here — so the read-write destination
+ * attach and the source credentials exist only for the build and NEVER on
+ * the serve connection (least privilege).
+ *
+ * Attach destination read-write → federate source → the delta, or the CTAS
+ * from the passthrough → DESCRIBE the result → dispose.
+ *
+ * @returns the destination name and the table's captured schema, row count
+ *   and collations: for a full build, recorded on the manifest entry for the
+ *   serve transform; for a delta, read after it (a delta reports its own
+ *   generation).
+ */
+export async function buildGeneration(
+   params: GenerationBuildParams,
+): Promise<GenerationBuildResult> {
+   const { destinationName, destinationConnection, sourceConnection } = params;
    const federate = params.deps?.federate ?? federateSourceForPassthrough;
-   const read = params.deps?.read ?? issuePassthroughRead;
 
    assertSupportedDestination(destinationName, destinationConnection);
-   if (isSameCatalog(sourceConnection, destinationConnection)) {
-      return buildSameCatalogIntoStorage(params);
-   }
    const sourceType = passthroughSourceType(sourceConnection);
 
-   // Its own instance, so its attach and credentials cannot collide with any
-   // other connection (see createIsolatedBuildSession).
-   const { session, dispose, workDir } = createIsolatedBuildSession(
-      `build_${destinationName}`,
-   );
-   let federatedHandle: string | undefined;
-   // A proxied source's tunnel, if any: closed in the finally, because disposing
-   // the session does not close a listener opened outside it.
+   // A proxied source's tunnel, if any: closed once the session is disposed,
+   // which does not close a listener opened outside it.
    let federatedClose: (() => Promise<void>) | undefined;
    try {
-      // Before the destination attach, which applies (and latches) the limits
-      // without a `tempDirectory` for DuckLake: afterwards, spill would go to the
-      // shared configured path, outliving `dispose` and colliding between
-      // builds. It also bounds memory during the attach itself.
-      await applySessionResourceLimits(session, { tempDirectory: workDir });
-      await attachDestinationReadWrite(
-         session,
-         destinationName,
-         destinationConnection,
-         environmentPath,
-      );
-      await assertDestinationSchemaExists(
-         session,
-         destinationName,
-         destinationName,
-         destinationConnection,
-      );
-
-      if (destinationConnection.type === "ducklake") {
-         // Disable row inlining for this session so rows land as Parquet in the
-         // data store, not in the catalog database — in a shared catalog,
-         // inlining would push tenant data into the catalog Postgres.
-         // Session-scoped; the catalog's persisted options are untouched.
-         await session.runSQL("SET ducklake_default_data_inlining_row_limit=0");
-      }
-      // Before any predicate is rendered (incremental refresh only); see
-      // pinSessionToUTC.
-      await pinSessionToUTC(session);
-
-      const federated = await federate(
-         session,
-         sourceType,
-         sourceFederationConfig(sourceConnection),
-      );
-      federatedClose = federated.close;
-      federatedHandle = federated.handle;
-
-      await tagSnowflakeSession(
-         session,
-         sourceType,
-         federated.handle,
-         queryMetadata,
-      );
-
-      // Qualified with the destination catalog: an unqualified name would land
-      // in the session's throwaway in-memory catalog and vanish with it.
-      // quoteManifestTablePath, NOT quoteTablePath, to match how the serve side
-      // renders the path (an already-quoted name passes through). A mismatch
-      // surfaces only at run time, past the live fallback, and 400s every query.
-      const target = quoteManifestTablePath(
-         storageTablePath(
-            destinationName,
-            physicalTableName,
-            destinationSchemaOf(destinationConnection),
-         ),
-         STORAGE_TARGET_DIALECT,
-      );
-
-      // After the attach and federation, because the plan probes this
-      // destination to decide; a seed then continues on the same session.
-      if (params.incremental) {
-         // A delta into a laid-out table is the same partitioned COPY as the
-         // seed, whose memory scales with width x partitions. The threshold and
-         // single appender apply via the session; the ordered read is the
-         // seed's alone (see createTableAndDescribe).
-         const partitioned = (params.partitionColumns?.length ?? 0) > 0;
-         const flushThreshold = getPartitionedWriteFlushThreshold();
-         const boundDelta = partitioned && flushThreshold !== undefined;
-         if (boundDelta) {
-            await session.runSQL(
-               `SET partitioned_write_flush_threshold = ${flushThreshold}`,
-            );
-            await session.runSQL("SET threads = 1");
-         }
-         let refreshed;
-         try {
-            refreshed = await params.incremental.plan({
+      return await withDestinationSession(
+         params,
+         {
+            purpose: "build",
+            build: true,
+            signal: params.signal,
+            lockdown: "caller",
+         },
+         async (session) => {
+            const federated = await federate(
                session,
                sourceType,
-               handle: federated.handle,
-               quotedTablePath: target,
-            });
-         } finally {
-            if (boundDelta) {
-               try {
-                  await session.runSQL("RESET threads");
-                  await session.runSQL(
-                     "RESET partitioned_write_flush_threshold",
-                  );
-               } catch {
-                  // best-effort, as in createTableAndDescribe
-               }
+               sourceFederationConfig(sourceConnection),
+            );
+            federatedClose = federated.close;
+            // A BigQuery read outlives DuckDB's interrupt, so a cancel also
+            // cancels the build's jobs in BigQuery, under the read's own key.
+            const stopTrackingJobs =
+               passthroughBuildOf(sourceType)?.trackJobs?.(
+                  session,
+                  params.signal,
+                  federated.handle,
+                  sourceConnection,
+                  params.deps ?? {},
+               ) ?? (async () => {});
+            // Setup done (the destination attached, the source federated):
+            // confine the session to them (duckdb_lockdown.ts). The
+            // configuration is left unlocked because the build itself sets
+            // per-step options; no caller
+            // or author SQL runs in DuckDB here, as the build's SQL runs in the
+            // source warehouse through the passthrough.
+            await lockDownDestinationSession(
+               session,
+               destinationAllowlist(params),
+            );
+            try {
+               return await buildOnFederatedSession(
+                  params,
+                  session,
+                  sourceType,
+                  federated.handle,
+               );
+            } catch (e) {
+               // A read that echoes the source's internal alias names the
+               // connection instead.
+               throw federated.privateAlias
+                  ? showAliasAsConnection(
+                       e,
+                       federated.privateAlias,
+                       sourceConnection.name ?? "src",
+                    )
+                  : e;
+            } finally {
+               await stopTrackingJobs();
+               await passthroughBuildOf(sourceType)?.release?.(
+                  session,
+                  federated.handle,
+               );
             }
-         }
-         if (refreshed) {
-            return {
-               storageDestinationName: destinationName,
-               // A delta cannot change the shape, but the manifest entry
-               // declares the schema on every publication; omitting it would
-               // leave the source unservable until its next full build.
-               schema: await describeTable(session, target),
-               rowCount: await countStoredRows(session, target),
-               readCost: refreshed.readCost,
-               refresh: refreshed,
-            };
-         }
-      }
-
-      const passthrough = await read(
-         session,
-         sourceType,
-         federated.handle,
-         buildSQL,
-         queryMetadata,
-      );
-
-      // The serve transform declares exactly this schema, and the compiler does
-      // not type-check a virtual source's declared columns.
-      // Cast in DuckDB, around the passthrough: the warehouse runs exactly
-      // the build SQL, and only the stored types change.
-      const schema = await createTableWithDeclaredTypes(
-         session,
-         target,
-         passthrough.selectSQL,
-         { columns: params.declaredColumns ?? [], ...params.castOptions },
-         params.partitionColumns ?? [],
-         {
-            sourceType,
-            ...(params.replacesNameView ? { replacesView: true } : {}),
          },
       );
-      // Record where the new snapshot reaches, so the next refresh can be a
-      // delta. On this session: the attach does not outlive this function.
-      const seededThrough = await params.incremental?.afterSeed({
-         session,
-         quotedTablePath: target,
-      });
-
-      return {
-         seededThrough,
-         storageDestinationName: destinationName,
-         schema,
-         rowCount: await countStoredRows(session, target),
-         // BigQuery's labelled read reports its cost; Snowflake's must be asked
-         // after the read, while the session still holds the credentials.
-         readCost:
-            passthrough.cost ??
-            (await snowflakeReadCostAfterBuild(
-               session,
-               sourceType,
-               federated.handle,
-               buildSQL,
-               queryMetadata,
-               sourceConnection.snowflakeConnection?.database,
-            )),
-      };
    } finally {
-      await clearSnowflakeSessionTag(session, sourceType, federatedHandle);
-      // Releases every secret and attach; nothing federated survives the build.
-      await dispose();
-      // Then the tunnel, once the attach using it is gone. Best-effort.
+      // The tunnel, once the attach using it is gone. Best-effort.
       if (federatedClose) {
          await federatedClose().catch((e) =>
             logger.warn(
-               `Failed to close the SSH proxy a storage build federated through: ${String(e)}`,
+               "Failed to close the SSH proxy an extract build federated through",
+               { code: errorCodeOf(e) },
             ),
          );
       }
@@ -995,615 +1062,156 @@ export async function buildSourceIntoStorage(params: {
 }
 
 /**
- * A source that reads the catalog it is built into (a file loaded into a data
- * store, then persisted there): a plain CTAS on one read-write attach, with no
- * federation, no passthrough and no egress.
- *
- * The session is read-write on the catalog, so it runs only SQL Malloy
- * generated: a source whose compiled definition carries author SQL (an `.sql()`
- * source, a `sql_number()` and its kind) is refused, as every DuckLake source
- * was before, which keeps the invariant the build path has always held: no
- * user SQL runs on a read-write lake session.
- *
- * The catalog is attached under the SOURCE connection's name, not the
- * destination's: the two may differ (sameness is decided by catalog identity),
- * and the compiled SQL names tables as that connection resolves them, either
- * bare (a managed connection, so the session's search path is its `main`) or
- * qualified with the connection's own name. The target is written under the
- * same alias, so it lands in the one attached catalog either way.
- *
- * Always a full build: an incremental refresh is offered only to a passthrough
- * source, so `incremental` is not consulted here.
+ * {@link buildGeneration}'s build on its session, once the source is
+ * federated under `handle`: the delta when one is given, else the
+ * passthrough CTAS.
  */
-async function buildSameCatalogIntoStorage(params: {
-   destinationName: string;
-   destinationConnection: ApiConnection;
-   sourceConnection: ApiConnection;
-   buildSQL: string;
-   sourceCarriesAuthorSql?: boolean;
-   physicalTableName: string;
-   partitionColumns?: string[];
-   declaredColumns?: readonly DeclaredColumn[];
-   castOptions?: BuildCastOptions;
-   environmentPath: string;
-   replacesNameView?: boolean;
-}): Promise<StorageBuildResult> {
-   const { destinationName, destinationConnection, physicalTableName } = params;
-   const alias = params.sourceConnection.name || destinationName;
-   if (params.sourceCarriesAuthorSql !== false) {
-      throw new BadRequestError(
-         `Cannot materialize a source that reads storage destination ` +
-            `'${destinationName}' and carries SQL its author wrote (an .sql() source ` +
-            `or a sql_* expression) or reads a file or URL as a table: a build on the catalog ` +
-            `runs only Malloy's own SQL over the catalog's tables. Express it that way. ` +
-            `Dropping storage= does not help when the source's own connection is the catalog.`,
-      );
-   }
-   const { session, dispose, workDir } = createIsolatedBuildSession(
-      `build_${destinationName}`,
-   );
-   try {
-      await applySessionResourceLimits(session, { tempDirectory: workDir });
-      await attachDestinationReadWrite(
-         session,
-         alias,
-         destinationConnection,
-         params.environmentPath,
-      );
-      await assertDestinationSchemaExists(
-         session,
-         alias,
-         destinationName,
-         destinationConnection,
-      );
-      await session.runSQL("SET ducklake_default_data_inlining_row_limit=0");
-      await pinSessionToUTC(session);
-      await session.runSQL(managedSearchPathSql(alias));
-      const target = quoteManifestTablePath(
-         storageTablePath(
-            alias,
-            physicalTableName,
-            destinationSchemaOf(destinationConnection),
-         ),
-         STORAGE_TARGET_DIALECT,
-      );
-      const schema = await createTableWithDeclaredTypes(
-         session,
-         target,
-         params.buildSQL,
-         { columns: params.declaredColumns ?? [], ...params.castOptions },
-         params.partitionColumns ?? [],
-         params.replacesNameView ? { replacesView: true } : {},
-      );
-      // Reads no warehouse, as a chained build does: nothing was charged.
-      return {
-         storageDestinationName: destinationName,
-         schema,
-         rowCount: await countStoredRows(session, target),
-         readCost: null,
-      };
-   } finally {
-      await dispose();
-   }
-}
-
-/**
- * Compile a chained `storage=` build's transient model over `connections`
- * (the destination alone) and plan its downstream under `virtualMap`: the
- * SQL to CTAS, projected to its public columns, and the downstream it built.
- * The only SHAPE step of a chained build: every failure is a
- * {@link MaterializationEligibilityError}, so the caller may fall back.
- */
-export async function planChainedDownstream(params: {
-   transientModel: string;
-   downstreamName: string;
-   virtualMap: Map<string, Map<string, string>>;
-   connections: FixedConnectionMap;
-}): Promise<{ sql: string; downstream: PersistSource }> {
-   const { transientModel, downstreamName, virtualMap } = params;
-   // The upstream virtual sources declare their captured schema, so compiling
-   // reads no tables; the CTAS below runs the real SQL.
-   const root = "file:///chained-build/";
-   const url = `${root}m.malloy`;
-   const runtime = new Runtime({
-      urlReader: new InMemoryURLReader(new Map([[url, transientModel]])),
-      connections: params.connections,
-   });
-   // The only SHAPE step here: a compile failure means the downstream cannot
-   // be expressed over its rebound parents, so the caller may fall back to
-   // recomputing. Infrastructure failures (attach, CTAS, DESCRIBE) would fail
-   // the same way on fallback, so only shape failures are marked eligible.
-   let model;
-   try {
-      model = await runtime
-         .loadModel(new URL(url), { importBaseURL: new URL(root) })
-         .getModel();
-   } catch (err) {
-      throw new MaterializationEligibilityError({
-         message: `Chained build model did not compile over the rebound parents: ${errMessage(err)}`,
-      });
-   }
-   // Planning renders every source's SQL, and the rebound virtual parents
-   // render only through the `virtualMap`.
-   const targets = await runtime.getBuildTargets(model, { virtualMap });
-   const unbuildable = targets.unbuildable.find(
-      (u) => u.source.name === downstreamName,
-   );
-   if (unbuildable) {
-      throw new MaterializationEligibilityError({
-         message:
-            `Chained build model could not plan '${downstreamName}' over ` +
-            `the rebound parents: ${unbuildable.problem.message}`,
-      });
-   }
-   const downstream = plannedSources(targets).find(
-      (ps) => ps.name === downstreamName,
-   );
-   if (!downstream) {
-      // The downstream references something the rebind model lacks (an
-      // uncarried parent refinement, a live leaf). The caller falls back.
-      throw new MaterializationEligibilityError({
-         message:
-            `Chained build model did not yield a persist source named ` +
-            `'${downstreamName}' (the downstream references something the ` +
-            `rebound parents don't provide).`,
-      });
-   }
-   // The CTAS runs on a read-write session on the destination, as a
-   // same-catalog build does, so the same rule holds: only SQL Malloy
-   // generated. The rebound parents are virtual, so this reads the
-   // downstream's own definition. Marked eligible, so the caller recomputes
-   // from raw, where author SQL runs in the source warehouse (or a
-   // same-catalog source is refused).
-   if (carriesAuthorSql(downstream._sourceDef)) {
-      throw new MaterializationEligibilityError({
-         message:
-            `Chained source '${downstreamName}' carries SQL its author wrote ` +
-            `(an .sql() source, a sql_* expression, or a file or URL table), ` +
-            `which does not run on the destination's read-write session.`,
-      });
-   }
-   // Projected to public columns so hidden (`except:` / access-restricted)
-   // values are not stored at rest.
-   const sql = projectToPublicColumns(
-      downstream,
-      buildSQLOf(downstream, { entries: {} }),
-   );
-   return { sql, downstream };
-}
-
-/**
- * Build a CHAINED `storage=` source from its upstreams' already-materialized
- * tables in the destination, instead of recomputing them from the warehouse.
- * The downstream is then a pure function of the parents' STORED rows.
- *
- * `transientModel` (see {@link buildChainedStorageBuildModel}) rebinds every
- * upstream to a virtual source on this destination and re-declares the
- * downstream as a persist source over them. It is compiled against the build
- * session, and the downstream's `buildSQL` (planned under the `virtualMap`) is
- * CTAS'd into the destination; nothing is federated and nothing leaves DuckDB.
- * Session lifecycle mirrors {@link buildSourceIntoStorage}.
- *
- * @returns the destination name and the captured schema.
- */
-export async function buildDownstreamIntoStorage(params: {
-   destinationName: string;
-   destinationConnection: ApiConnection;
-   /** Transient rebind model: upstream virtuals + persist-annotated downstream. */
-   transientModel: string;
-   /** The downstream source's Malloy name, to locate it in the transient plan. */
-   downstreamName: string;
-   /** destinationName → handle → quoted physical path for the upstream virtuals. */
-   virtualMap: Map<string, Map<string, string>>;
-   /** Logical, unquoted physical table path for the downstream's own table. */
-   physicalTableName: string;
-   /**
-    * Columns to lay the destination table out by (`#@ persist partition=`),
-    * already resolved against the source's public projection. Empty means a
-    * single-statement CTAS.
-    */
-   partitionColumns?: string[];
-   environmentPath: string;
-   /** The name holds this package's own `name=` view, which the table replaces. */
-   replacesNameView?: boolean;
-}): Promise<StorageBuildResult> {
+async function buildOnFederatedSession(
+   params: GenerationBuildParams,
+   session: IsolatedSessionConnection,
+   sourceType: FederatedSourceType,
+   handle: string,
+): Promise<GenerationBuildResult> {
    const {
       destinationName,
       destinationConnection,
-      transientModel,
-      downstreamName,
-      virtualMap,
+      sourceConnection,
+      buildSQL,
       physicalTableName,
-      environmentPath,
+      queryMetadata,
    } = params;
+   const read = params.deps?.read ?? issuePassthroughRead;
+   const build = passthroughBuildOf(sourceType);
+   await build?.beforeRead?.(session, handle, queryMetadata);
 
-   assertSupportedDestination(destinationName, destinationConnection);
-
-   const { session, dispose, workDir } = createIsolatedBuildSession(
-      `build_${destinationName}`,
-   );
-   try {
-      // Before the destination attach — see buildSourceIntoStorage.
-      await applySessionResourceLimits(session, { tempDirectory: workDir });
-      await attachDestinationReadWrite(
-         session,
-         destinationName,
-         destinationConnection,
-         environmentPath,
-      );
-      await assertDestinationSchemaExists(
-         session,
-         destinationName,
-         destinationName,
-         destinationConnection,
-      );
-      if (destinationConnection.type === "ducklake") {
-         // See buildSourceIntoStorage: keep rows out of the catalog database.
-         await session.runSQL("SET ducklake_default_data_inlining_row_limit=0");
-      }
-      // No predicate runs here today (chained sources are excluded from the
-      // delta path); pinned so lifting that exclusion stays correct.
-      await pinSessionToUTC(session);
-
-      const { sql, downstream } = await planChainedDownstream({
-         transientModel,
-         downstreamName,
-         virtualMap,
-         connections: new FixedConnectionMap(
-            new Map([[destinationName, session]]),
-            destinationName,
-         ),
-      });
-
-      // Quoted as in buildSourceIntoStorage, to match the serve side.
-      const target = quoteManifestTablePath(
-         storageTablePath(
-            destinationName,
-            physicalTableName,
-            destinationSchemaOf(destinationConnection),
-         ),
-         STORAGE_TARGET_DIALECT,
-      );
-      // The downstream's own declared types, as for a recompute.
-      const casts = storageBuildCasts(downstream);
-      const schema = await createTableWithDeclaredTypes(
-         session,
-         target,
-         sql,
-         { columns: casts.declaredColumns, ...casts.castOptions },
-         params.partitionColumns ?? [],
-         params.replacesNameView ? { replacesView: true } : {},
-      );
-
-      return {
-         storageDestinationName: destinationName,
-         schema,
-         rowCount: await countStoredRows(session, target),
-         // Reads no source warehouse: here, uniquely, null means "spent nothing".
-         readCost: null,
-         upstreamReuse: "reused",
-      };
-   } finally {
-      await dispose();
-   }
-}
-
-/**
- * Build-time servability gate: compile the source's serve shape in DuckDB
- * against the captured (post-build) schema and refuse the build if it does not
- * compile. The served table lives in DuckDB, so this turns a serve-time error
- * into a build-time 422. No SQL runs and no table is read, so an in-memory
- * session with no attach suffices.
- *
- * @throws {MaterializationEligibilityError} (HTTP 422) if the shape can't compile.
- */
-export async function assertStorageServeShapeCompiles(params: {
-   destinationName: string;
-   /** The destination's schema (see storageTablePath); absent is `main`. */
-   destinationSchema?: string;
-   sourceName: string;
-   virtualHandle: string;
-   physicalTableName: string;
-   schema: WireColumn[];
-}): Promise<void> {
-   const { destinationName, sourceName, virtualHandle, physicalTableName } =
-      params;
-   // No `origin`: the gate compiles from the captured schema alone, so it treats
-   // a rollup's table and an authored one alike.
-   const binding: ServeBinding = {
-      sourceName,
-      destinationName,
-      virtualHandle,
-      tablePath: storageTablePath(
+   // Qualified with the destination catalog: an unqualified name would land
+   // in the session's throwaway in-memory catalog and vanish with it.
+   // TablePath.renderManifest, as the serve side renders the path (an
+   // already-quoted name is parsed and re-quoted). A mismatch
+   // surfaces only at run time, past the live fallback, and 400s every query.
+   const target = TablePath.renderManifest(
+      storageTablePath(
          destinationName,
          physicalTableName,
-         params.destinationSchema,
+         destinationSchemaOf(destinationConnection),
       ),
-      schema: params.schema
-         .filter((c) => c.name && c.type)
-         .map((c) => ({ name: c.name as string, type: c.type as string })),
+      STORAGE_DIALECT,
+   );
+
+   // After the attach and federation: the delta reads the origin through
+   // the passthrough and writes the destination.
+   if (params.delta) {
+      await params.delta({ session, sourceType, handle });
+      return {
+         storageDestinationName: destinationName,
+         // A delta cannot change the shape: the table's schema, as a full
+         // build reports it.
+         schema: await describeTable(session, target),
+         rowCount: await countStoredRows(session, target),
+         // A delta wrote in place, outside any transaction, and never
+         // changes the column set: read again, a failure fails the step
+         // after the write (its caller logs it; the generation stands).
+         collations: await readCollationsOrFail(session, target),
+         readCost: null,
+      };
+   }
+
+   // A Postgres numeric DuckDB would read as DOUBLE is read as its exact
+   // text instead, staged, and stored as the DECIMAL that holds it
+   // (passthrough/postgres.ts).
+   const recast = capabilitiesOf(sourceType).passthroughNumericAsDouble
+      ? await build?.recastColumns?.(
+           session,
+           handle,
+           buildSQL,
+           sourceType,
+           params.deps ?? {},
+        )
+      : undefined;
+   const passthrough = await read(
+      session,
+      sourceType,
+      handle,
+      recast?.readSQL ?? buildSQL,
+      queryMetadata,
+   );
+   const staged = await recast?.stage?.(passthrough.selectSQL, target);
+
+   // The serve transform declares exactly this schema, and the compiler does
+   // not type-check a virtual source's declared columns.
+   // Cast in DuckDB, around the passthrough: the warehouse runs the build
+   // SQL (at most reading a numeric as its text), and only the stored types
+   // change.
+   let schema: WireColumn[];
+   const captured: { collations?: TableCollations } = {};
+   try {
+      schema = await createTableWithDeclaredTypes(
+         session,
+         target,
+         staged?.selectSQL ?? passthrough.selectSQL,
+         { columns: params.declaredColumns ?? [] },
+         {
+            captured,
+            sourceType,
+            ...(recast?.described ? { described: recast.described } : {}),
+            ...(params.extract
+               ? {
+                    writeOnce: true,
+                    beforeCommit: () => params.extract!.beforeCommit(session),
+                    ...(params.extract.afterCommit
+                       ? { afterCommit: params.extract.afterCommit }
+                       : {}),
+                 }
+               : {}),
+         },
+      );
+   } finally {
+      await staged?.drop();
+   }
+   return {
+      storageDestinationName: destinationName,
+      schema,
+      rowCount: await countStoredRows(session, target),
+      ...(captured.collations ? { collations: captured.collations } : {}),
+      // BigQuery's labelled read reports its cost; Snowflake's must be asked
+      // after the read, while the session still holds the credentials.
+      readCost:
+         passthrough.cost ??
+         (await build?.readCost?.(
+            session,
+            handle,
+            buildSQL,
+            queryMetadata,
+            sourceConnection,
+         )) ??
+         null,
    };
-   // ONE session for the process: this gate neither attaches nor federates, so
-   // it has no cross-tenant collision surface, and an instance per build was
-   // the bulk of the build path's unreclaimed memory growth. The risk is a
-   // shared catalog (earlier declarations leaking into later compiles); the
-   // spec pins that refusals still refuse and recompiles see new schemas.
-   //
-   // Assigned synchronously: an `await` before the assignment would let two
-   // concurrent callers each create a session, orphaning one for the life of
-   // the process.
-   sharedGateSession ??= createIsolatedBuildSession("gate_shared").session;
-   // Bounded on every use (idempotent per connection) so the line above stays
-   // synchronous. It must be bounded here: it is the longest-lived instance and
-   // reaches no connection lookup or attach that would bound it otherwise. No
-   // session-owned spill directory: one would accumulate for the process's life,
-   // so it uses the configured one.
-   await applySessionResourceLimits(sharedGateSession);
-   await assertServesInDuckDB(
-      sourceName,
-      binding,
-      new FixedConnectionMap(
-         new Map([[destinationName, sharedGateSession]]),
-         destinationName,
-      ),
-   );
-}
-
-/** DDL to drop a storage table by its recorded name, catalog-qualified for DuckDB. */
-export function dropStorageTableSql(
-   destinationName: string,
-   physicalTableName: string,
-   schema?: string,
-): string {
-   // Must name the table the way the build CREATEd it (see the CTAS sites).
-   return `DROP TABLE IF EXISTS ${quoteManifestTablePath(
-      storageTablePath(destinationName, physicalTableName, schema),
-      STORAGE_TARGET_DIALECT,
-   )}`;
 }
 
 /**
- * Drop one materialized table from a `storage=` destination, on an isolated
- * read-write session (the serve attach is read-only; isolation keeps the attach
- * from colliding with another tenant's — see {@link createIsolatedBuildSession}).
- *
- * Exactly one named table, never a pattern or scan, so the caller decides what
- * goes: a name Publisher recorded building, or one an orchestrator assigned.
+ * How a catalog of `connection`'s type is attached and set up for a build
+ * (its type's registry entry: DuckLake's), or undefined for a type that is
+ * no catalog, which a plain DuckDB file destination is not.
  */
-export async function dropStorageTable(params: {
-   destinationName: string;
-   destinationConnection: ApiConnection;
-   physicalTableName: string;
-   environmentPath: string;
-   /**
-    * More tables to drop in the same session once the table is dropped (or
-    * found not to be one): a table's own backup name (reclaimer.ts).
-    */
-   alsoDrop?: string[];
-}): Promise<void> {
-   const {
-      destinationName,
-      destinationConnection,
-      physicalTableName,
-      environmentPath,
-   } = params;
-   // Fail fast (pre-session, pre-attach) on a destination the build can't target.
-   assertSupportedDestination(destinationName, destinationConnection);
-
-   const { session, dispose, workDir } = createIsolatedBuildSession(
-      `gc_${destinationName}`,
-   );
-   try {
-      // Bounded even for a DROP: the sum of caps across all live instances is
-      // what has to fit the container.
-      await applySessionResourceLimits(session, { tempDirectory: workDir });
-      await attachDestinationReadWrite(
-         session,
-         destinationName,
-         destinationConnection,
-         environmentPath,
-      );
-      const schema = destinationSchemaOf(destinationConnection);
-      let dropErr: unknown;
-      try {
-         await session.runSQL(
-            dropStorageTableSql(destinationName, physicalTableName, schema),
-         );
-      } catch (err) {
-         dropErr = err;
-      }
-      for (const table of params.alsoDrop ?? []) {
-         await session.runSQL(
-            dropStorageTableSql(destinationName, table, schema),
-         );
-      }
-      if (dropErr !== undefined) throw dropErr;
-   } finally {
-      await dispose();
-   }
+function catalogDestinationOf(
+   connection: ApiConnection | undefined,
+): DestinationDialect | undefined {
+   return connectionDialectOf(connection?.type)?.destination;
 }
 
 /**
- * Run `fn` on an isolated read-write session with a `storage=` destination
- * attached under its own name, as {@link dropStorageTable} reaches it. For
- * statements on one named object (the `name=` view), never a scan.
+ * Whether `connection` is a catalog a build writes into and a serve reads
+ * from (DuckLake's), rather than a plain DuckDB file destination or no
+ * destination at all.
  */
-export async function withStorageDestinationSession<T>(
-   params: {
-      destinationName: string;
-      destinationConnection: ApiConnection;
-      environmentPath: string;
-   },
-   fn: (session: DuckDBConnection) => Promise<T>,
-): Promise<T> {
-   const { destinationName, destinationConnection, environmentPath } = params;
-   assertSupportedDestination(destinationName, destinationConnection);
-   const { session, dispose, workDir } = createIsolatedBuildSession(
-      `view_${destinationName}`,
-   );
-   try {
-      await applySessionResourceLimits(session, { tempDirectory: workDir });
-      await attachDestinationReadWrite(
-         session,
-         destinationName,
-         destinationConnection,
-         environmentPath,
-      );
-      return await fn(session);
-   } finally {
-      await dispose();
-   }
-}
-
-/**
- * The tables in one schema of a `storage=` destination, in name order.
- * Tables only: a `name=` view (name_view.ts) is never listed, so a sweep
- * that drops what it lists never reaches one.
- *
- * Read-only, on an isolated instance. A plain DuckDB destination with no
- * database file yet is reported empty rather than created by looking.
- *
- * A DuckLake destination with no catalog yet is a 404
- * ({@link StorageCatalogNotFoundError}), not empty: an empty listing invites a
- * follow-up drop or cleanup, and those attach read-write, creating the catalog.
- */
-export async function listStorageTables(params: {
-   destinationName: string;
-   destinationConnection: ApiConnection;
-   schemaName: string;
-   environmentPath: string;
-}): Promise<string[]> {
-   const {
-      destinationName,
-      destinationConnection,
-      schemaName,
-      environmentPath,
-   } = params;
-   assertSupportedDestination(destinationName, destinationConnection);
-
-   const { session, dispose, workDir } = createIsolatedBuildSession(
-      `list_${destinationName}`,
-   );
-   try {
-      await applySessionResourceLimits(session, { tempDirectory: workDir });
-      if (destinationConnection.type === "ducklake") {
-         const cfg = requireDuckLakeConfig(
-            destinationName,
-            destinationConnection,
-         );
-         if (
-            !(await attachDuckLakeReadOnlyIfPresent(
-               session,
-               destinationName,
-               cfg,
-            ))
-         ) {
-            throw new StorageCatalogNotFoundError(
-               `Storage destination '${destinationName}' has no catalog ` +
-                  `yet: nothing has been built into it.`,
-            );
-         }
-      } else {
-         // Existence is checked by listing the environment's destinations
-         // directory, so the request-supplied name is only compared, never used
-         // to reach the filesystem before the attach.
-         const destinationRoot = storageDestinationRoot(environmentPath);
-         const fileName = `${destinationName}.duckdb`;
-         if (
-            !existsSync(destinationRoot) ||
-            !readdirSync(destinationRoot).includes(fileName)
-         ) {
-            return [];
-         }
-         const dbPath = path.join(destinationRoot, fileName);
-         await session.runSQL(
-            `ATTACH '${escapeSQL(dbPath)}' AS ${quoteIdentifier(destinationName, STORAGE_TARGET_DIALECT)} (READ_ONLY)`,
-         );
-      }
-      const rows = resultRows(
-         await session.runSQL(
-            `SELECT table_name FROM duckdb_tables() ` +
-               `WHERE database_name = '${escapeSQL(destinationName)}' ` +
-               `AND schema_name = '${escapeSQL(schemaName)}' ` +
-               `ORDER BY table_name`,
-         ),
-      );
-      return rows.map((row) => String(row.table_name));
-   } finally {
-      await dispose();
-   }
-}
-
-/** What one storage file cleanup reclaimed. */
-interface StorageFileCleanupResult {
-   expiredSnapshots: number;
-   deletedFiles: number;
-}
-
-/**
- * Reclaim object-storage bytes in a DuckLake destination.
- *
- * Dropping a DuckLake table only retires it in the catalog; its files stay while
- * any snapshot references them. Two calls, in order:
- *
- *  1. `ducklake_expire_snapshots(older_than)` — forgets snapshots older than the
- *     cutoff (never the latest) and schedules files only they referenced. This
- *     cutoff is the recovery window for a dropped table.
- *  2. `ducklake_cleanup_old_files(older_than)` — deletes files scheduled before
- *     the cutoff, protecting a reader still scanning a just-expired snapshot.
- *
- * NOT `CHECKPOINT` or `ducklake_delete_orphaned_files`: both delete untracked
- * files, which include another catalog's live files on a shared data path and a
- * concurrent build's uncommitted ones. Non-DuckLake destinations are refused.
- */
-export async function cleanupStorageFiles(params: {
-   destinationName: string;
-   destinationConnection: ApiConnection;
-   snapshotsOlderThan: Date;
-   filesOlderThan: Date;
-}): Promise<StorageFileCleanupResult> {
-   const {
-      destinationName,
-      destinationConnection,
-      snapshotsOlderThan,
-      filesOlderThan,
-   } = params;
-   if (destinationConnection.type !== "ducklake") {
-      throw new BadRequestError(
-         `Storage destination '${destinationName}' is type ` +
-            `'${destinationConnection.type ?? ""}'; file cleanup applies only to ` +
-            `'ducklake' destinations.`,
-      );
-   }
-   const cfg = requireDuckLakeConfig(destinationName, destinationConnection);
-
-   const { session, dispose, workDir } = createIsolatedBuildSession(
-      `cleanup_${destinationName}`,
-   );
-   try {
-      await applySessionResourceLimits(session, { tempDirectory: workDir });
-      await attachDuckLakeReadWrite(session, destinationName, cfg);
-      const catalog = escapeSQL(destinationName);
-      const expired = resultRows(
-         await session.runSQL(
-            `CALL ducklake_expire_snapshots('${catalog}', older_than => ` +
-               `TIMESTAMPTZ '${snapshotsOlderThan.toISOString()}')`,
-         ),
-      );
-      const deleted = resultRows(
-         await session.runSQL(
-            `CALL ducklake_cleanup_old_files('${catalog}', older_than => ` +
-               `TIMESTAMPTZ '${filesOlderThan.toISOString()}')`,
-         ),
-      );
-      return { expiredSnapshots: expired.length, deletedFiles: deleted.length };
-   } finally {
-      await dispose();
-   }
+export function isCatalogDestination(
+   connection: ApiConnection | undefined,
+): boolean {
+   return catalogDestinationOf(connection) !== undefined;
 }
 
 /** A DuckLake destination's catalog config, or a clean 400 when it has none. */
-function requireDuckLakeConfig(
+export function requireDuckLakeConfig(
    destinationName: string,
    destinationConnection: ApiConnection,
 ): components["schemas"]["DucklakeConnection"] {
@@ -1617,41 +1225,85 @@ function requireDuckLakeConfig(
    return cfg;
 }
 
-/** Where a plain DuckDB destination's database file lives. */
-function destinationDatabasePath(
+/**
+ * {@link attachDestinationReadWrite}, read-only: a DuckLake catalog through
+ * its read-only attach, a plain DuckDB destination's file `READ_ONLY`. A
+ * destination nothing has written yet attaches nothing (its tables then
+ * read as not found).
+ */
+async function attachDestinationReadOnly(
+   session: DuckDBConnection,
+   /**
+    * What it is attached as, and the configured destination whose file or
+    * catalog it is: the file's path is derived from the destination's own
+    * name (storageDestinationFile), never from the alias.
+    */
+   names: { alias: string; destinationName: string },
+   destinationConnection: ApiConnection,
    environmentPath: string,
-   destinationName: string,
-): string {
-   return path.join(
-      storageDestinationRoot(environmentPath),
-      `${destinationName}.duckdb`,
+): Promise<void> {
+   const { alias, destinationName } = names;
+   if (isCatalogDestination(destinationConnection)) {
+      const cfg = requireDuckLakeConfig(destinationName, destinationConnection);
+      await attachDuckLakeReadOnlyIfPresent(session, alias, cfg);
+      return;
+   }
+   const dbPath = storageDestinationFile(environmentPath, destinationName);
+   if (!existsSync(dbPath)) return;
+   assertAttachableCatalogName(alias);
+   await session.runSQL(
+      `ATTACH '${escapeSQL(dbPath)}' AS ${quoteIdentifier(alias, STORAGE_DIALECT)} (READ_ONLY)`,
    );
 }
 
 /** Attach the destination connection read-write on the build session. */
 async function attachDestinationReadWrite(
    session: DuckDBConnection,
-   destinationName: string,
+   /**
+    * What it is attached as, and the configured destination whose file or
+    * catalog it is: the file's path is derived from the destination's own
+    * name (storageDestinationFile), never from the alias.
+    */
+   names: { alias: string; destinationName: string },
    destinationConnection: ApiConnection,
    environmentPath: string,
 ): Promise<void> {
-   if (destinationConnection.type === "ducklake") {
+   const { alias, destinationName } = names;
+   if (isCatalogDestination(destinationConnection)) {
       const cfg = requireDuckLakeConfig(destinationName, destinationConnection);
-      await attachDuckLakeReadWrite(session, destinationName, cfg);
+      await attachDuckLakeReadWrite(session, alias, cfg);
       return;
    }
    // Plain DuckDB: the file lives under the destinations root (as connection
    // assembly derives it) so it cannot collide with a same-named connection.
    // Created here because a build may be the first thing to touch it.
    mkdirSync(storageDestinationRoot(environmentPath), { recursive: true });
-   const dbPath = destinationDatabasePath(environmentPath, destinationName);
+   const dbPath = storageDestinationFile(environmentPath, destinationName);
+   assertAttachableCatalogName(alias);
    await session.runSQL(
-      `ATTACH '${escapeSQL(dbPath)}' AS ${quoteIdentifier(destinationName, STORAGE_TARGET_DIALECT)}`,
+      `ATTACH '${escapeSQL(dbPath)}' AS ${quoteIdentifier(alias, STORAGE_DIALECT)}`,
    );
 }
 
+/**
+ * What a build session on a destination reads and writes, beyond what its
+ * attach recorded (duckdb_lockdown.ts): the plain-DuckDB destinations' root,
+ * and the DuckLake destination's configured data path.
+ */
+export function destinationAllowlist(params: {
+   destinationConnection: ApiConnection;
+   environmentPath: string;
+}): string[] {
+   const dataPath =
+      params.destinationConnection.ducklakeConnection?.storage?.bucketUrl;
+   return [
+      storageDestinationRoot(params.environmentPath),
+      ...(dataPath ? [dataPath] : []),
+   ];
+}
+
 /** Throw a clean 422 unless the destination is a supported storage type. */
-function assertSupportedDestination(
+export function assertSupportedDestination(
    destinationName: string,
    destinationConnection: ApiConnection,
 ): void {
@@ -1659,7 +1311,7 @@ function assertSupportedDestination(
    if (!(STORAGE_DESTINATION_TYPES as readonly string[]).includes(type)) {
       throw new BadRequestError(
          `Storage destination '${destinationName}' is type '${type}', but ` +
-            `'storage=' destinations must be one of ` +
+            `storage destinations must be one of ` +
             `${STORAGE_DESTINATION_TYPES.join(", ")}.`,
       );
    }
@@ -1679,15 +1331,23 @@ async function assertDestinationSchemaExists(
 ): Promise<void> {
    const schema = destinationSchemaOf(destinationConnection);
    if (schema === DEFAULT_DESTINATION_SCHEMA) return;
-   const result = await session.runSQL(
+   const result = await runSQLBounded(
+      session,
       `SELECT 1 FROM duckdb_schemas() WHERE database_name = '${escapeSQL(attachName)}' ` +
          // DuckDB resolves identifiers case-insensitively, as the CTAS would.
          `AND lower(schema_name) = lower('${escapeSQL(schema)}')`,
    );
    const rows = Array.isArray(result) ? result : (result.rows ?? []);
    if (rows.length === 0) {
+      // A managed connection's build session attaches its own catalog here
+      // (managed_build.ts): named as what it is, not as a destination.
+      // Every destination is a DuckLake catalog, so `managed` alone says which.
+      const what =
+         destinationConnection.managed === true
+            ? "Managed connection"
+            : "Storage destination";
       throw new BadRequestError(
-         `Storage destination '${destinationName}' declares destinationSchema ` +
+         `${what} '${destinationName}' declares destinationSchema ` +
             `'${schema}', but its catalog has no schema by that name. Create it ` +
             `in the catalog, or correct destinationSchema.`,
       );
@@ -1710,294 +1370,344 @@ function sourceFederationConfig(sourceConnection: ApiConnection): {
       bigqueryConnection: sourceConnection.bigqueryConnection,
       snowflakeConnection: sourceConnection.snowflakeConnection,
       postgresConnection: sourceConnection.postgresConnection,
-      // federatePostgres opens the tunnel; buildSourceIntoStorage closes it.
+      // federatePostgres opens the tunnel; buildGeneration closes it.
       proxy: sourceConnection.proxy,
    };
 }
 
 /**
  * {@link createTableAndDescribe} over `selectSQL` with its columns cast to their
- * declared types (ms2data/service#6642). A value a cast cannot convert (a
- * boolean the warehouse returned as 'Y'/'N') retries the CTAS without the
- * casts, storing what the warehouse returned, rather than failing a build that
- * used to succeed; the serve side then decides that column. Never TRY_CAST,
- * whose NULLs would be wrong answers. The retry re-reads the source, so it is
- * paid only by a source whose data the cast rejects.
+ * declared types (stored_types_ducklake.spec.ts). A value a cast cannot
+ * convert (a boolean the warehouse returned as 'Y'/'N', an integer past 38
+ * digits) fails the build: an extract holds its declared types or is not
+ * written. Never TRY_CAST, whose NULLs would be wrong answers.
  */
 export async function createTableWithDeclaredTypes(
-   session: DuckDBConnection,
+   session: IsolatedSessionConnection,
    quotedTablePath: string,
    selectSQL: string,
    declared: { columns: readonly DeclaredColumn[] } & BuildCastOptions,
-   partitionColumns: readonly string[],
-   options: Parameters<typeof createTableAndDescribe>[4] = {},
+   options: {
+      /**
+       * The passthrough engine the SELECT reads from; absent on a chained
+       * build. Decides which declared columns are cast ({@link columnsToCast}).
+       */
+      sourceType?: FederatedSourceType;
+      /**
+       * The source's columns as the session reads them, when the caller has
+       * already described the passthrough: {@link columnsToCast} reads them
+       * rather than describing it again.
+       */
+      described?: readonly { name: string; type: string }[];
+   } & Parameters<typeof createTableAndDescribe>[3] = {},
 ): Promise<WireColumn[]> {
-   const cast = castToDeclaredTypes(selectSQL, declared.columns, declared);
-   if (cast === selectSQL) {
-      return createTableAndDescribe(
-         session,
-         quotedTablePath,
-         selectSQL,
-         partitionColumns,
-         options,
-      );
-   }
+   const columns = await columnsToCast(
+      session,
+      selectSQL,
+      declared.columns,
+      options.sourceType,
+      options.described,
+   );
+   options = {
+      ...options,
+      declaredNames: declared.columns.map((c) => c.name),
+   };
+   const exactIntegers = await computedWideIntegers(
+      session,
+      selectSQL,
+      options.sourceType,
+      options.described,
+   );
+   const sql = castToDeclaredTypes(selectSQL, columns, {
+      ...declared,
+      exactIntegers,
+   });
    try {
       return await createTableAndDescribe(
          session,
          quotedTablePath,
-         cast,
-         partitionColumns,
+         sql,
          options,
       );
    } catch (err) {
       if (!isCastConversionError(err)) throw err;
       recordStoredColumnTypeMismatch("build", "cast_failed");
+      const errorCode = errorCodeOf(err);
       logger.warn(
-         "A declared-type cast could not convert a stored value; storing the warehouse's types instead",
+         "A declared-type cast could not convert a stored value; the build fails",
          {
-            code: STORED_COLUMN_TYPE_MISMATCH_CODE,
-            table: quotedTablePath,
+            finding: "declared_type_cast_failed",
+            physicalTableName: quotedTablePath,
             // Not the message: it quotes the value the cast refused.
-            errorCode: errorCodeOf(err),
+            code: errorCode,
          },
       );
-      return await createTableAndDescribe(
-         session,
-         quotedTablePath,
-         selectSQL,
-         partitionColumns,
-         options,
+      // Not the message either: it reaches the run's failures.
+      throw new ExtractBuildRefusedError(
+         `a value could not be cast to its column's declared type${errorCode ? ` (${errorCode})` : ""}, so no generation was written: the origin holds a value the copy's column cannot`,
       );
    }
 }
 
 /**
- * Build the table and read back its schema.
+ * The output columns a DuckDB-computed build (same-catalog or chained: no
+ * passthrough `sourceType`) produces as a 128-bit integer, which DuckLake
+ * would store as a DOUBLE: stored as `DECIMAL(38,0)` instead
+ * ({@link wideIntegerColumns}). Read by describing the SELECT in the
+ * destination's session, which prepares it and runs nothing: the SELECT
+ * reads only the destination's own tables. A passthrough's columns arrive
+ * in the warehouse's types (a BigQuery INT64 as BIGINT, a Snowflake or
+ * Postgres number as DECIMAL), so it is not described, though a description
+ * the caller already holds is read. A describe that fails casts nothing; the
+ * build itself reports the error.
+ */
+async function computedWideIntegers(
+   session: DuckDBConnection,
+   selectSQL: string,
+   sourceType: FederatedSourceType | undefined,
+   described: readonly { name: string; type: string }[] | undefined,
+): Promise<string[]> {
+   if (described) return wideIntegerColumns(described);
+   if (sourceType !== undefined) return [];
+   try {
+      return wideIntegerColumns(await describeTable(session, `(${selectSQL})`));
+   } catch (err) {
+      logger.warn(
+         "Could not describe an extract build's computed columns; storing its integers as computed",
+         { code: errorCodeOf(err) },
+      );
+      return [];
+   }
+}
+
+/**
+ * The declared columns a build casts: all of them, less the ones whose
+ * warehouse type the build keeps ({@link keepsWarehouseType}: a Postgres
+ * `bytea` or `interval`, which the dialect declares `string`).
  *
- * Without partition columns, a CTAS; with them, create-empty / lay out / insert,
- * because DuckLake applies a layout only to files written after it is set.
- * Either way the table is created and read back in ONE transaction: the
- * physical name is stable across generations (`selfAssignTableName`), so a
- * rebuild replaces the table being SERVED, and a failure anywhere, the
- * read-back included, rolls back to the previous generation (or, on a first
- * build, to no table, which no reclaim would otherwise find: the caller
- * records nothing until this returns).
+ * The warehouse's types are read by describing the SELECT in the destination's
+ * session, for a source whose passthrough build keeps them (Postgres's) only:
+ * there the describe prepares the statement and runs nothing, and only
+ * Postgres's dialect declares such a column `string`. No other passthrough is described: whether it runs (and
+ * bills) the query is not known. A describe that fails changes nothing: every
+ * column is cast, and the build itself reports the error.
+ */
+async function columnsToCast(
+   session: DuckDBConnection,
+   selectSQL: string,
+   declared: readonly DeclaredColumn[],
+   sourceType: FederatedSourceType | undefined,
+   alreadyDescribed?: readonly { name: string; type: string }[],
+): Promise<readonly DeclaredColumn[]> {
+   if (
+      sourceType === undefined ||
+      passthroughBuildOf(sourceType)?.keepsWarehouseTypes !== true
+   ) {
+      return declared;
+   }
+   if (!declared.some((d) => d.type === "string")) return declared;
+   let described: readonly WireColumn[];
+   try {
+      described =
+         alreadyDescribed ?? (await describeTable(session, `(${selectSQL})`));
+   } catch (err) {
+      logger.warn(
+         "Could not describe an extract build's source columns; casting every declared column",
+         { code: errorCodeOf(err) },
+      );
+      return declared;
+   }
+   const kept = new Set(
+      described.flatMap((c) => {
+         const d = declared.find(
+            (x) => x.name.toLowerCase() === c.name?.toLowerCase(),
+         );
+         return d && c.type && keepsWarehouseType(c.type, d.type)
+            ? [d.name]
+            : [];
+      }),
+   );
+   return kept.size === 0
+      ? declared
+      : declared.filter((d) => !kept.has(d.name));
+}
+
+/**
+ * Build the table and read back its schema, as a CTAS created and read back in
+ * ONE transaction: the physical name is stable across generations
+ * (`selfAssignTableName`), so a rebuild replaces the table being SERVED, and a
+ * failure anywhere, the read-back included, rolls back to the previous
+ * generation (or, on a first build, to no table, which no reclaim would
+ * otherwise find: the caller records nothing until this returns).
  */
 export async function createTableAndDescribe(
-   session: DuckDBConnection,
+   session: IsolatedSessionConnection,
    quotedTablePath: string,
    selectSQL: string,
-   partitionColumns: readonly string[] = [],
    options: {
       /**
-       * The passthrough engine the SELECT reads from; absent on a chained build.
-       * Its presence (not its value) enables the partitioned path's memory
-       * bounds — ordered insert, single thread, flush threshold — since the
-       * failure they prevent is the writer's, whatever the source.
+       * Run first in the same transaction: what it
+       * reads of the catalog is the snapshot the CREATE reads. It throws to
+       * refuse the build, which rolls back.
        */
-      sourceType?: FederatedSourceType;
+      beforeCreate?: () => Promise<void>;
       /**
-       * The name holds this package's own `name=` view, which the table
-       * replaces: the view is dropped in the same transaction, so a failure
-       * leaves it (see viewToTableSwap in name_view.ts).
+       * The column names the build source declares: a stored column that
+       * matches one only by a unique case fold is renamed to it, in the same
+       * transaction ({@link canonicalRenames}).
        */
-      replacesView?: boolean;
+      declaredNames?: readonly string[];
+      /**
+       * Filled with the table's column collations, read in the same
+       * transaction: one that does not read rolls the build back
+       * ({@link readCollationsOrFail}), so the previous generation keeps
+       * serving.
+       */
+      captured?: { collations?: TableCollations };
+      /**
+       * Write-once (an extract's generation): `CREATE TABLE`, which fails
+       * when the table exists, never `CREATE OR REPLACE`.
+       */
+      writeOnce?: boolean;
+      /**
+       * Run last in the same transaction, before its COMMIT: an extract's
+       * build tags the commit with the generation it writes.
+       */
+      beforeCommit?: () => Promise<void>;
+      /** Run once its COMMIT has returned: what an extract's build knows landed. */
+      afterCommit?: () => void;
    } = {},
 ): Promise<WireColumn[]> {
-   if (partitionColumns.length === 0) {
-      // In the transaction, not create-then-drop-on-failure: a DROP after the
-      // CREATE OR REPLACE committed would delete the name the previous
-      // manifest serves from.
-      return await inTransaction(session, quotedTablePath, async () => {
-         if (options.replacesView) {
-            await session.runSQL(`DROP VIEW IF EXISTS ${quotedTablePath}`);
-         }
-         await session.runSQL(
-            `CREATE OR REPLACE TABLE ${quotedTablePath} AS (${selectSQL})`,
-         );
-         return await describeTable(session, quotedTablePath);
-      });
-   }
-   return await writePartitionedTable(session, {
-      quotedTablePath,
-      selectSQL,
-      keys: partitionColumns.map((column) => ({
-         column,
-         transform: "identity",
-      })),
-      createStatement: "CREATE OR REPLACE TABLE",
-      bounded: options.sourceType !== undefined,
-      read: () => describeTable(session, quotedTablePath),
-      ...(options.replacesView ? { replacesView: true } : {}),
-   });
-}
-
-const TIME_TRANSFORMS = new Set(["year", "month", "day", "hour"]);
-const BUCKET_TRANSFORM = /^bucket\((\d+)\)$/;
-
-/**
- * A partition key as `ALTER TABLE … SET PARTITIONED BY` takes it, from the
- * transform DuckLake records for it. A transform outside the ones DuckLake
- * defines is refused rather than written as some other layout.
- */
-export function partitionKeySql(key: PartitionKey): string {
-   const column = quoteIdentifier(key.column, STORAGE_TARGET_DIALECT);
-   if (key.transform === "identity") return column;
-   if (TIME_TRANSFORMS.has(key.transform)) return `${key.transform}(${column})`;
-   const bucket = BUCKET_TRANSFORM.exec(key.transform);
-   if (bucket) return `bucket(${Number(bucket[1])}, ${column})`;
-   throw new BadRequestError(
-      `Partition transform '${key.transform}' on column '${key.column}' is not one ` +
-         "DuckLake defines (identity, year, month, day, hour, bucket(N)), so the " +
-         "table cannot be written with that layout.",
-   );
-}
-
-/**
- * The ORDER BY terms that bring a partitioned insert's rows in partition order:
- * each key as DuckLake partitions on it (`year("day")`, not `"day"`, so a year's
- * categories are not interleaved across its days), then each transformed key's
- * own column, so a time partition's rows also arrive in time order. Each term
- * once, in key order.
- *
- * A `bucket(N)` key cannot be ordered by: DuckDB has no scalar `bucket`, only
- * the partition transform. It orders by its column, which does not group a
- * bucket's rows, so on a bucketed key the appender can meet every bucket at
- * once and the memory bound the order exists for does not hold for that key.
- */
-export function partitionOrderSql(keys: readonly PartitionKey[]): string[] {
-   const terms: string[] = [];
-   const add = (term: string) => {
-      if (!terms.includes(term)) terms.push(term);
-   };
-   for (const key of keys) {
-      if (!BUCKET_TRANSFORM.test(key.transform)) add(partitionKeySql(key));
-   }
-   for (const key of keys) {
-      if (key.transform !== "identity") {
-         add(quoteIdentifier(key.column, STORAGE_TARGET_DIALECT));
-      }
-   }
-   return terms;
-}
-
-/**
- * Create `quotedTablePath` empty, lay it out by `keys`, fill it from `selectSQL`,
- * then run `read`, all in ONE transaction, and return what `read` returns.
- * Shared by a partitioned build and a partitioned copy (the admin API's).
- *
- * Create-empty / lay out / insert because DuckLake applies a layout only to files
- * written after it is set. Run bare, `WITH NO DATA` would serve zero rows until
- * the INSERT lands, and a failed INSERT would lose the previous generation; a
- * ROLLBACK keeps it.
- *
- * The layout only means something because the session disabled inlining
- * (`ducklake_default_data_inlining_row_limit=0`); inlined rows have no files.
- *
- * @param params.bounded Turn on the memory bounds (ordered insert, single
- *   thread, flush threshold) unless the flush threshold is configured `off`.
- */
-export async function writePartitionedTable<T>(
-   session: DuckDBConnection,
-   params: {
-      quotedTablePath: string;
-      selectSQL: string;
-      keys: readonly PartitionKey[];
-      createStatement: "CREATE TABLE" | "CREATE OR REPLACE TABLE";
-      bounded: boolean;
-      read: () => Promise<T>;
-      /** Drop this package's own `name=` view at the name first, in the transaction. */
-      replacesView?: boolean;
-   },
-): Promise<T> {
-   const { quotedTablePath, selectSQL, keys } = params;
-   const layout = keys.map(partitionKeySql).join(", ");
-   const order = partitionOrderSql(keys);
-   // One switch: `off` on the threshold disables all three bounds, which only
-   // work together.
-   const flushThreshold = getPartitionedWriteFlushThreshold();
-   const bounded = params.bounded && flushThreshold !== undefined;
-   if (bounded) {
-      // Bounds the rows each appender holds before flushing to partition files
-      // (see getPartitionedWriteFlushThreshold). The session is this build's
-      // own instance, so the setting reaches nothing else.
+   // In the transaction, not create-then-drop-on-failure: a DROP after the
+   // CREATE OR REPLACE committed would delete the name the previous manifest
+   // serves from.
+   const described = await inTransaction(session, quotedTablePath, async () => {
+      await options.beforeCreate?.();
       await session.runSQL(
-         `SET partitioned_write_flush_threshold = ${flushThreshold}`,
+         `${options.writeOnce ? "CREATE TABLE" : "CREATE OR REPLACE TABLE"} ${quotedTablePath} AS (${selectSQL})`,
       );
-      // One appender: a sorted result is read in parallel, so with several
-      // threads each meets every partition again and the insert runs out of
-      // memory. Costs scan parallelism only on the labelled BigQuery split
-      // (`bigquery_scan` is multi-stream). `SET threads` is NOT transactional,
-      // so the RESET in the finally is what restores it after a rollback.
-      await session.runSQL("SET threads = 1");
-   }
-   try {
-      return await inTransaction(session, quotedTablePath, async () => {
-         if (params.replacesView) {
-            await session.runSQL(`DROP VIEW IF EXISTS ${quotedTablePath}`);
-         }
+      let described = await describeTable(session, quotedTablePath);
+      const renames = canonicalRenames(described, options.declaredNames ?? []);
+      for (const { from, to } of renames) {
          await session.runSQL(
-            `${params.createStatement} ${quotedTablePath} AS (${selectSQL}) WITH NO DATA`,
+            `ALTER TABLE ${quotedTablePath} RENAME COLUMN ${quoteIdentifier(from, STORAGE_DIALECT)} TO ${quoteIdentifier(to, STORAGE_DIALECT)}`,
          );
-         await session.runSQL(
-            `ALTER TABLE ${quotedTablePath} SET PARTITIONED BY (${layout})`,
-         );
-         // See orderByPartitionColumns.
-         const inserted = bounded
-            ? orderByExpressions(selectSQL, order)
-            : selectSQL;
-         await session.runSQL(`INSERT INTO ${quotedTablePath} (${inserted})`);
-         return await params.read();
-      });
-   } finally {
-      // Best-effort: the session is disposed with the build, so a stuck setting
-      // dies with it.
-      if (bounded) {
-         try {
-            await session.runSQL("RESET threads");
-         } catch {
-            // see above
-         }
       }
+      if (renames.length > 0) {
+         described = await describeTable(session, quotedTablePath);
+      }
+      if (options.captured) {
+         options.captured.collations = await readCollationsOrFail(
+            session,
+            quotedTablePath,
+         );
+      }
+      await options.beforeCommit?.();
+      return described;
+   });
+   options.afterCommit?.();
+   return described;
+}
+
+/** A COMMIT that failed with its outcome unknown: the catalog database may have committed it before the reply was lost. */
+export class CommitOutcomeUnknownError extends Error {
+   constructor(
+      cause: unknown,
+      /** The snapshot the transaction read: what the commit landed above. */
+      readonly fromSnapshot: number,
+   ) {
+      super(cause instanceof Error ? cause.message : String(cause), { cause });
    }
 }
 
 /**
  * Run a build's statements as one transaction: COMMIT when `body` returns,
  * ROLLBACK when it throws, which restores the previous generation of the
- * table. A failed rollback is logged, never raised over the error that caused
- * it.
+ * table. A failed rollback is logged as `rollbackFailure`, never raised over
+ * the error that caused it. A failed COMMIT of a body that read a snapshot
+ * (`snapshotOf`) and that DuckDB answered is a {@link CommitOutcomeUnknownError}:
+ * it may have committed.
  */
-async function inTransaction<T>(
-   session: DuckDBConnection,
+export async function inTransaction<T>(
+   session: IsolatedSessionConnection,
    quotedTablePath: string,
    body: () => Promise<T>,
+   rollbackFailure = "Failed to roll back an extract build; the served generation may have been replaced",
+   snapshotOf?: (result: T) => number | undefined,
 ): Promise<T> {
    await session.runSQL("BEGIN TRANSACTION");
    let result: T;
+   let committing = false;
    try {
       result = await body();
+      committing = true;
       await session.runSQL("COMMIT");
-   } catch (buildErr) {
+   } catch (failure) {
+      // A COMMIT the session refused never reached DuckDB, so nothing of it committed.
+      const fromSnapshot =
+         committing && answeredByDuckDB(failure)
+            ? snapshotOf?.(result!)
+            : undefined;
+      const buildErr =
+         fromSnapshot === undefined
+            ? failure
+            : new CommitOutcomeUnknownError(failure, fromSnapshot);
       try {
          await session.runSQL("ROLLBACK");
       } catch (rollbackErr) {
-         logger.warn(
-            "Failed to roll back a storage build; the served generation may " +
-               "have been replaced",
-            {
-               table: quotedTablePath,
-               error: errMessage(rollbackErr),
+         // A failed COMMIT has already ended the transaction.
+         if (NO_TRANSACTION.test(errMessage(rollbackErr))) {
+            logger.debug("No transaction was open to roll back", {
+               physicalTableName: quotedTablePath,
+            });
+         } else {
+            logger.warn(rollbackFailure, {
+               physicalTableName: quotedTablePath,
+               code: errorCodeOf(rollbackErr),
                // The build's error can quote its SQL or a value; it is
                // rethrown to the run's record.
-               causeCode: errorCodeOf(buildErr),
-            },
-         );
+               causeCode: errorCodeOf(failure),
+            });
+         }
       }
       throw buildErr;
    }
    return result;
+}
+
+/**
+ * The column collations of the table at `target` (quoted), as the bind's
+ * read finds them (`collationCatalogBatches`, from its definition), in the
+ * session that wrote it: so a stored table's contract records what a bind
+ * will read. Throws {@link ContractCaptureFailedError} when they do not read.
+ */
+async function readCollationsOrFail(
+   session: DuckDBConnection,
+   target: string,
+): Promise<TableCollations> {
+   const faked = fakedCollations();
+   if (faked) return faked;
+   const parts = TablePath.parts(target, STORAGE_DIALECT);
+   const [batch] = parts
+      ? collationCatalogBatches([{ key: "t", parts }], STORAGE_DIALECT)
+      : [];
+   let read: TableCollations | undefined;
+   if (batch) {
+      try {
+         const result = await runSQLBounded(session, batch.sql);
+         const rows = Array.isArray(result) ? result : (result.rows ?? []);
+         read = batch.collationsOf(rows as Record<string, unknown>[]).get("t");
+      } catch {
+         read = undefined;
+      }
+   }
+   if (!read) {
+      throw new ContractCaptureFailedError(
+         target,
+         "its column collations did not read",
+      );
+   }
+   return read;
 }
 
 /**
@@ -2010,15 +1720,16 @@ async function countStoredRows(
    quotedTablePath: string,
 ): Promise<number | null> {
    try {
-      const result = await session.runSQL(
+      const result = await runSQLBounded(
+         session,
          `SELECT count(*) AS n FROM ${quotedTablePath}`,
       );
       const n = Number(resultRows(result)[0]?.n);
       return Number.isFinite(n) ? n : null;
    } catch (error) {
       logger.debug("Could not count a built table's rows", {
-         table: quotedTablePath,
-         error: errMessage(error),
+         physicalTableName: quotedTablePath,
+         code: errorCodeOf(error),
       });
       return null;
    }
@@ -2028,7 +1739,7 @@ async function describeTable(
    session: DuckDBConnection,
    quotedTablePath: string,
 ): Promise<WireColumn[]> {
-   const result = await session.runSQL(`DESCRIBE ${quotedTablePath}`);
+   const result = await runSQLBounded(session, `DESCRIBE ${quotedTablePath}`);
    const rows = Array.isArray(result) ? result : (result.rows ?? []);
    const columns: WireColumn[] = [];
    for (const row of rows as Record<string, unknown>[]) {

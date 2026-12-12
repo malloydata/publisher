@@ -5,44 +5,40 @@ SPDX-License-Identifier: MIT
 
 # Chaining: one stored source built over another
 
-A `storage=` source may read another `storage=` source. When both land in the same destination, the downstream is built by **reading the upstream's stored table** in the destination's own engine - the upstream is never re-scanned from the warehouse - and the chain is consistent by construction: the child is a pure function of the parent's stored rows. Chaining is what turns a package of independent rebuilds into one that touches the warehouse only for its roots.
+A stored source can be built over another stored source's table instead of recomputing it from raw. Under `#(materialize)` that link is an **extension**: a source that `extend`s a materialized source and declares its own `#(materialize)` gets a table of its own, built in the warehouse over its parent's stored table, so the child is a function of the parent's stored rows.
 
 ```malloy
-#@ persist name="daily_orders" storage=lake
-source: daily_orders is orders -> { group_by: order_date; aggregate: total_amount is amount.sum() }
+#(materialize) name="analytics.daily_orders"
+source: daily_orders is orders -> { group_by: order_date; aggregate: total_amount is amount.sum() } extend {
+  measure: amount_total is total_amount.sum()
+}
 
-#@ persist name="monthly_orders" storage=lake
-source: monthly_orders is daily_orders -> { group_by: order_month is order_date.month; aggregate: monthly_total is total_amount.sum() }
+// Its own table, built over daily_orders' stored table (the plan's buildsOver and dependsOn name daily_orders).
+#(materialize) name="analytics.recent_orders"
+source: recent_orders is daily_orders extend {
+  where: order_date >= @2024-02-01
+}
 ```
 
-The downstream need not name the upstream directly. Non-persisted sources between them - a `select: *` wrapper, an `extend` that adds a dimension, a named source over an inline `(parent extend { ... }) -> { ... }`, a query over the upstream, a parent reached only through an `import` - are carried into the build in dependency order, under the `##!` flags of the files that declare them, and declaring the author model's `given:`s, so the downstream still reads the upstream's table through them.
+**A query-shaped `#(materialize)` source over another does not chain.** `#(materialize)` on `monthly_orders is daily_orders -> { group_by: order_month is order_date.month; … }` starts a build of its own: it depends on nothing, and its build recomputes `daily_orders`' query from the warehouse. That is correct, only not cheaper. To roll a stored source up to a coarser grain without recomputing it, put `#(rollup) grain=[…]` on its measure instead (a rollup over a persisted base builds from the base's table; `docs/preaggregation.md`).
 
-## The four rules that decide reuse
+**Legacy `#@ persist` chains** do link through a query: `#@ persist` on both `daily_orders` and `monthly_orders is daily_orders -> { … }` builds `monthly_orders` over `daily_orders`' table. In such a chain the downstream need not name the upstream directly. Non-materialized sources between them - a `select: *` wrapper, an `extend` that adds a dimension, a named source over an inline `(parent extend { ... }) -> { ... }`, a query over the upstream, a parent reached only through an `import` - are carried into the build in dependency order, under the `##!` flags of the files that declare them, and declaring the author model's `given:`s, so the downstream still reads the upstream's table through them.
+
+## The two rules that decide reuse
 
 1. **Declare the stored roots before the sources that read them.** Malloy resolves names in file order. A rollup rewired to read a stored root that is declared further down fails to compile with `Reference to undefined object`, and so does everything after it. When you chain an existing package onto its roots, move the roots up.
-2. **An extension of a stored source is the same table, not a new one.** `rollup_base is daily_orders extend { ... }` inherits the parent's persist tag and the same content address, so the publisher treats the two names as one build target. To make a distinct non-persisted intermediate, pipe through a query first: `rollup_base is daily_orders -> { select: * } extend { ... }`. (A host that checks persist names for collisions can refuse the bare `extend` outright, since two names now point at one table.)
-3. **Every join on the path must land on a stored table.** An intermediate that joins a source nothing materializes - a `join_cross: sp is species_live` where only `species_base` is stored - reaches the warehouse, and the whole downstream is recomputed from the warehouse with the upstream inlined. Point the join at the stored sibling instead.
-4. **A chained build runs in the destination's engine, under its memory bound.** The rows are read from the lake and rolled up in DuckDB with the build session's `memory_limit`. A grouped rollup fits; a self-join or a wide hash aggregate over a large fact may not, and fails with DuckDB's `Out of Memory Error` on every attempt. Such a source belongs in the warehouse: keep its input unpersisted so it is built there and only its result is copied in. Placement is a cost decision the build does not make for you.
+2. **An extension decides for itself whether it is a new table.** `rollup_base is daily_orders extend { ... }` with no `#(materialize)` of its own reads the parent's table and is not a build target. With its own `#(materialize)` it gets a table of its own, built by reading the parent's table rather than recomputing the chain. The same holds for an extension of a source that still carries v1 `#@ persist`: its own `#(materialize)` builds over the base's stored table.
 
 ## What the build does when it cannot reuse
 
-If the downstream cannot be built over the stored tables - it reaches the warehouse through an intermediate (rule 3), or reads a field on the parent that is not a stored column - the publisher **recomputes the upstream from the warehouse**, inlining it, and the build succeeds. Under `strictUpstreams` (what an orchestrating host sets on every build) this is the **one** recompute strict permits, because no build over the stored tables exists for that shape. Strict still refuses what it exists to refuse: a persisted upstream the build neither materialized nor was handed by reference, one whose table lives in a *different* destination, and a source over stored upstreams that the build could not carry (a refinement the ladder below drops). A refusal names the upstream and where it lives.
+A chained build (an extension with its own `#(materialize)`, or a legacy `#@ persist` downstream) that cannot be built over its upstreams' stored tables is **refused, never built by recomputing its upstreams from raw**, in every build, standalone or orchestrated. A query-shaped `#(materialize)` source over another materialized source is not a chained build: it is built from the warehouse, as above. Where the plan can tell, it refuses when the package is planned, as `upstream_table_unusable` with a message naming the upstream and why (for example an upstream that is itself refused, or not planned, so it has no table). What only a run can find fails that run's build: a materialized upstream the build neither materialized nor was handed by reference, or an upstream table altered since its build (`schema_incompatible`, retryable: the plan is derived again). Either way the source answers live. `strictUpstreams` and `warehouseReach` are accepted and ignored.
 
-A chained build re-declares on each parent's binding what the parent's `extend` block adds - its `where:`, dimensions, measures, joins and views - and thins them when they do not compile in the destination, in tiers: a view first, then a join, then a dimension or measure that reads a join the destination cannot bind. **The `where:` is never thinned**: a stored source declared `extend { where: total > 100 }` holds every row and is filtered when read, so a child built over it without that filter would sum the unfiltered rows.
+**The `where:` is never dropped**: a stored source declared `extend { where: total > 100 }` holds every row and is filtered when read, so a child built over it applies that filter too.
 
 ## Reading which happened
 
-Every manifest entry for a source that reads a persisted upstream carries:
+A manifest entry for a chained build carries `upstreamReuse: "reused"`: every materialized upstream was read from its table, so the rows are a function of those snapshots. A chained build that cannot read its upstreams' tables is refused or fails, and carries no `upstreamReuse`. A query-shaped `#(materialize)` source over another is not a chained build, so its entry carries no `upstreamReuse`: it was built from the warehouse, and its rows reflect the warehouse at _that build's_ time rather than the upstream's snapshot, so the two can disagree when their refresh cadences differ. The field is not a location and never names a table.
 
-- `upstreamReuse: "reused"` - every persisted upstream was read from its table.
-- `upstreamReuse: "recomputed"` - at least one was recomputed from its definition; `upstreamRecomputeReason` names which and why (for example, which intermediate reached the warehouse through which join).
+## A limit to know
 
-It is reported on both tiers, since a table built in the source's own warehouse also inlines a `storage=` upstream it cannot read there. The field is not a location and never names a table. A recomputed source's rows reflect the warehouse at *that build's* time rather than the upstream's snapshot, so the two can disagree when their refresh cadences differ - this field is how to tell.
-
-The `publisher_storage_chained_build_total{outcome}` counter reports the path each chained build took: `parent_reuse`, `inline_fallback` (non-strict recompute), `strict_shape_fallback` (the strict-permitted recompute), `strict_refused`, `infra_failure` (the destination was unreachable or the build died in it - kept distinct so a store outage or an out-of-memory is not read as an un-carriable shape).
-
-## Three limits to know
-
-- A refresh of a chained `refresh="incremental"` source always rebuilds in full (`chained_storage` reason): its parent's delta can restate rows below the child's own frontier where no delta of the child's would revisit them.
-- A `#@ persist` without `storage=` (built in the source's warehouse) never substitutes a `storage=` upstream's table, because the warehouse cannot see the lake; it inlines the upstream and reports `recomputed`.
-- A chained build carries the intermediates' *text*, written for the source warehouse, into the destination's dialect. A construct the destination lacks fails the carry, and under strict that is a refusal rather than a recompute.
+A `#(materialize)` extension of an incremental `#(materialize)` parent follows the parent's refresh. On the parent's watermark it deltas from no later than the parent's delta start. On another watermark it rebuilds whenever the parent changed (`upstream_watermark_differs`). After a missed parent refresh it rebuilds (`upstream_generation_skipped`).

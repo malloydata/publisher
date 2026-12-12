@@ -1,0 +1,251 @@
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+// Choosing what a release run does: finish a tagged draft, delete a staging
+// that never reached its tag, or take the newest commit whose marks pass.
+
+import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { RELEASE_BOT } from "./draft.mjs";
+import { formatRecord, verifyRecord } from "./record.mjs";
+import {
+  destinations,
+  newestPassing,
+  reconcile,
+  releasesOfTags,
+  resumeConflict,
+  versionSummary,
+} from "./release-candidate.mjs";
+import { GATES, latestByContext, passed } from "./statuses.mjs";
+
+const APP = "publisher-release[bot]";
+
+function status(context: string, state: string, login = APP) {
+  return { context, state, creator: { login } };
+}
+
+describe("latestByContext", () => {
+  it("counts only the release App's marks, newest first", () => {
+    const latest = latestByContext(
+      [
+        status("publisher/cross-platform", "success", "someone"),
+        status("publisher/cross-platform", "failure"),
+        status("publisher/cross-platform", "success"),
+      ],
+      APP,
+    );
+    expect(latest.get("publisher/cross-platform")?.state).toBe("failure");
+  });
+
+  it("passes a commit only when every gate is a success", () => {
+    const both = latestByContext(
+      GATES.map((context) => status(context, "success")),
+      APP,
+    );
+    expect(passed(both)).toBe(true);
+    const one = latestByContext([status(GATES[0], "success")], APP);
+    expect(passed(one)).toBe(false);
+  });
+});
+
+describe("newestPassing", () => {
+  const green = new Map(GATES.map((c) => [c, { state: "success" }]));
+  const red = new Map(GATES.map((c) => [c, { state: "failure" }]));
+  const none = new Map();
+
+  it("takes the newest commit whose gates passed, passing over red and unmarked ones", async () => {
+    const marks: Record<string, Map<string, { state: string }>> = {
+      c3: none,
+      c2: red,
+      c1: green,
+      c0: green,
+    };
+    expect(
+      await newestPassing(["c3", "c2", "c1", "c0"], async (sha) => marks[sha]),
+    ).toBe("c1");
+  });
+
+  it("is null when no commit passed", async () => {
+    expect(await newestPassing(["c1"], async () => red)).toBeNull();
+  });
+});
+
+describe("where a release goes", () => {
+  const plan = (line: string, version: string) => ({
+    releases: [{ line, version }],
+    primary: { line },
+  });
+
+  it("a Publisher release: npm latest, its version, GitHub's latest", () => {
+    expect(destinations(plan("publisher", "0.19.1"))).toEqual({
+      dist_tag: "latest",
+      publisher_version: "0.19.1",
+      latest: "true",
+    });
+  });
+
+  it("reads a resumed release's destinations from its tags alone", () => {
+    expect(
+      destinations(
+        releasesOfTags(["v0.19.5", "@malloy-publisher/skills@0.2.0"]),
+      ),
+    ).toEqual({
+      dist_tag: "latest",
+      publisher_version: "0.19.5",
+      latest: "true",
+    });
+  });
+
+  it("a skills-only release: no image, and not GitHub's latest release", () => {
+    expect(destinations(plan("skills", "0.1.66"))).toEqual({
+      dist_tag: "latest",
+      publisher_version: "",
+      latest: "false",
+    });
+  });
+});
+
+describe("reconcile", () => {
+  const release = (
+    tag: string,
+    id = 1,
+    { draft = true, author = RELEASE_BOT } = {},
+  ) => ({ id, tag, draft, author });
+  const state = (
+    tags: string[],
+    { finished = [] as string[], recorded = tags } = {},
+  ) => ({
+    tagExists: (tag: string) => tags.includes(tag),
+    firstTagOf: (tag: string) => (recorded.includes(tag) ? tag : null),
+    finished: new Set(finished),
+  });
+
+  it("finishes a tagged draft, and deletes one whose tag does not exist", () => {
+    const { resume, stale } = reconcile(
+      [release("v0.19.6", 3), release("v0.19.5", 2)],
+      state(["v0.19.5"]),
+    );
+    expect(resume?.tag).toBe("v0.19.5");
+    expect(stale.map((d) => d.tag)).toEqual(["v0.19.6"]);
+  });
+
+  it("finishes a release someone published by hand, since its mark is missing", () => {
+    const { resume } = reconcile(
+      [release("v0.19.5", 2, { draft: false })],
+      state(["v0.19.5"]),
+    );
+    expect(resume?.tag).toBe("v0.19.5");
+  });
+
+  it("leaves a finished release, and one whose tag carries no record, alone", () => {
+    expect(
+      reconcile(
+        [release("v0.19.5", 2, { draft: false }), release("v0.18.10", 1)],
+        state(["v0.19.5", "v0.18.10"], {
+          finished: ["v0.19.5"],
+          recorded: ["v0.19.5"],
+        }),
+      ),
+    ).toEqual({ resume: null, stale: [] });
+  });
+
+  it("finishes the release created first, when there are several", () => {
+    const { resume } = reconcile(
+      [release("v0.19.10", 7), release("@malloy-publisher/skills@0.2.0", 5)],
+      state(["v0.19.10", "@malloy-publisher/skills@0.2.0"]),
+    );
+    expect(resume?.tag).toBe("@malloy-publisher/skills@0.2.0");
+  });
+
+  it("leaves someone else's draft alone, even one named for a release tag", () => {
+    const { resume, stale } = reconcile(
+      [
+        release("v0.19.5", 4, { author: "a-maintainer" }),
+        release("v0.19.6", 5, { author: "a-maintainer" }),
+      ],
+      state(["v0.19.5"]),
+    );
+    expect(resume).toBeNull();
+    expect(stale).toEqual([]);
+  });
+
+  it("leaves a draft that is not named for a release tag alone", () => {
+    const { resume, stale } = reconcile([release("notes-draft")], state([]));
+    expect(resume).toBeNull();
+    expect(stale).toEqual([]);
+  });
+});
+
+describe("resuming a release whose version was overridden", () => {
+  let dir: string;
+  const tags = ["v0.19.1", "@malloy-publisher/create-malloy-package@0.0.95"];
+  const git = (...args: string[]) =>
+    execFileSync("git", args, {
+      cwd: dir,
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        GIT_AUTHOR_NAME: "a",
+        GIT_AUTHOR_EMAIL: "a@example.com",
+        GIT_COMMITTER_NAME: "a",
+        GIT_COMMITTER_EMAIL: "a@example.com",
+      },
+    }).trim();
+
+  beforeAll(() => {
+    dir = mkdtempSync(path.join(tmpdir(), "resume-override-"));
+    git("init", "-q", "-b", "main");
+    writeFileSync(path.join(dir, "a.txt"), "a");
+    git("add", "-A");
+    git("commit", "-q", "-m", "feat(server)!: breaking (#1)");
+    const sha = git("rev-parse", "HEAD");
+    const message = formatRecord({
+      sha,
+      tags,
+      tarballs: [],
+      override: { computed: "0.20.0", version: "0.19.1" },
+    });
+    for (const tag of tags) git("tag", "-a", tag, sha, "-m", message);
+  });
+
+  afterAll(() => rmSync(dir, { recursive: true, force: true }));
+
+  it("takes the version from the record, never recomputing it", () => {
+    const { record, problems } = verifyRecord("v0.19.1", "main", dir);
+    expect(problems).toEqual([]);
+    expect(record?.override).toEqual({ computed: "0.20.0", version: "0.19.1" });
+    expect(destinations(releasesOfTags(record!.tags)).publisher_version).toBe(
+      "0.19.1",
+    );
+  });
+
+  it("goes on when the dispatch names no version or the recorded one", () => {
+    expect(resumeConflict(tags, null)).toBeNull();
+    expect(resumeConflict(tags, "0.19.1")).toBeNull();
+  });
+
+  it("fails a second dispatch that names a different version", () => {
+    expect(resumeConflict(tags, "0.19.2")).toBe(
+      "v0.19.1 is tagged and not finished as Publisher 0.19.1; it is finished at that version before any other is released, so version 0.19.2 cannot be used now",
+    );
+    expect(
+      resumeConflict(["@malloy-publisher/skills@0.2.0"], "0.19.2"),
+    ).toContain("@malloy-publisher/skills@0.2.0 is tagged and not finished;");
+  });
+
+  it("says in the job summary that the version was overridden, with both values", () => {
+    const summary = versionSummary({
+      action: "resume",
+      primary: "v0.19.1",
+      override: { computed: "0.20.0", version: "0.19.1" },
+    });
+    expect(summary).toContain("resuming v0.19.1");
+    expect(summary).toContain("computed **0.20.0**, released as **0.19.1**");
+    expect(
+      versionSummary({ action: "release", primary: "v0.19.1", override: null }),
+    ).not.toContain("overridden");
+  });
+});

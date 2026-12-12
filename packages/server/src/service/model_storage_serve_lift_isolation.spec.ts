@@ -14,7 +14,6 @@ import { DuckDBConnection } from "@malloydata/db-duckdb";
 import {
    FixedConnectionMap,
    InMemoryURLReader,
-   MalloyConfig,
    modelDefToModelInfo,
    Runtime,
 } from "@malloydata/malloy";
@@ -23,7 +22,7 @@ import * as fs from "fs/promises";
 import * as os from "os";
 import * as path from "path";
 import { pathToFileURL } from "url";
-import type { ServeBinding } from "./materialization/serve/materialization_serve_transform";
+import type { Binding } from "./materialization/domain/binding";
 import { Model } from "./model";
 import { installSettings } from "../test_helpers/settings_env";
 import { QueryPrivileges } from "./model_query_request";
@@ -31,15 +30,10 @@ import { QueryPrivileges } from "./model_query_request";
 /** Puts back the settings the current test installed. */
 let restoreSettings: (() => void) | undefined;
 
-/**
- * Install PERSIST_STORAGE_MODE=`mode` for this test, before its model is built;
- * every other setting is at its default.
- */
-function setStorageMode(mode: string): void {
+/** Install the default settings for this test, before its model is built. */
+function useDefaultSettings(): void {
    restoreSettings?.();
-   restoreSettings = installSettings({
-      env: { PERSIST_STORAGE_MODE: mode },
-   }).restore;
+   restoreSettings = installSettings({}).restore;
 }
 
 afterEach(() => {
@@ -55,7 +49,7 @@ afterEach(() => {
 const MODEL = `##! experimental.persistence
 source: other is duckdb.sql("SELECT 1 AS id, 'x' AS label")
 
-#@ persist name="mz_fact" storage=duckdb
+#(materialize) name="mz_fact"
 source: fact is duckdb.sql("SELECT 0 AS id, 0 AS amount WHERE false") -> { select: * } extend {
   join_one: j is other on id = j.id
 }
@@ -67,9 +61,11 @@ source: bad is fact -> { group_by: j.label; aggregate: n is count() }
 const STORED = `CREATE OR REPLACE TABLE mz_fact AS
    SELECT * FROM (VALUES (1, 10), (1, 20)) AS t(id, amount)`;
 
-const BINDING: ServeBinding = {
+const BINDING: Binding = {
+   kind: "persist",
+   tier: "database",
    sourceName: "fact",
-   destinationName: "duckdb",
+   connectionName: "duckdb",
    virtualHandle: "h_fact",
    tablePath: "mz_fact",
    schema: [
@@ -116,9 +112,7 @@ async function buildModel(): Promise<Model> {
       givens: [],
       modelInfo: modelDefToModelInfo(modelDef),
    });
-   const serveConfig = new MalloyConfig({ connections: {} });
-   serveConfig.wrapConnections(() => new FixedConnectionMap(connMap, "duckdb"));
-   model.setServeDestinationConfig(() => serveConfig);
+   model.setServedCopyContext(dir, connMap);
    model.setServeBindings([BINDING]);
    return model;
 }
@@ -133,8 +127,8 @@ async function rows(model: Model, query: string): Promise<unknown[]> {
 }
 
 describe("a lifted wrapper that does not compile costs only itself", () => {
-   it("keeps serving the clean wrapper from storage beside a broken one", async () => {
-      setStorageMode("on");
+   it("keeps serving the clean wrapper from the stored table beside a broken one", async () => {
+      useDefaultSettings();
       const model = await buildModel();
 
       // Two stored rows. Live is empty, so two rows means the wrapper was on

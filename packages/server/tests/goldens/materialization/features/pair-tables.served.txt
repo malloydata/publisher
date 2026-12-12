@@ -80,8 +80,8 @@ source: lines is lines_raw extend {
 }
 
 // One join_many: a one-hop pair table.
-#(materialize) storage="lake" inline=["lines"]
-source: orders_pair is __served_copy_alias_of_lake.virtual('19d80b436ce31978acec04b3d99ce0adea58a8c832e8f450c8d8052ce14b7016')::orders_pair__served extend {
+#(materialize) inline=["lines"]
+source: orders_pair is duckdb.virtual('19d80b436ce31978acec04b3d99ce0adea58a8c832e8f450c8d8052ce14b7016')::orders_pair__served extend {
   internal rename:
     __parent_row__pair is __parent_row
     lines__line_id__pair is lines__line_id
@@ -89,20 +89,22 @@ source: orders_pair is __served_copy_alias_of_lake.virtual('19d80b436ce31978acec
     lines__sku__pair is lines__sku
     lines__qty__pair is lines__qty
 } extend {
-  internal rename:
+  private rename:
     id__stored is id
     customer_id__stored is customer_id
     order__stored is order
   dimension:
-    id is id__stored::"HUGEINT"
-    customer_id is customer_id__stored::"HUGEINT"
-    order is order__stored::"HUGEINT"
+    id is id__stored::"BIGINT"
+    customer_id is customer_id__stored::"BIGINT"
+    order is order__stored::"BIGINT"
   dimension: lines is {
-    line_id is lines__line_id__pair::"HUGEINT",
-    order_id is lines__order_id__pair::"HUGEINT",
+    line_id is lines__line_id__pair::"BIGINT",
+    order_id is lines__order_id__pair::"BIGINT",
     sku is lines__sku__pair,
-    qty is lines__qty__pair::"HUGEINT"
+    qty is lines__qty__pair::"BIGINT"
   }
+  internal dimension:
+    __lines__present__pair is lines.line_id is not null
   measure:
     order_n is count()
     amount_sum is amount.sum()
@@ -112,9 +114,11 @@ source: orders_pair is __served_copy_alias_of_lake.virtual('19d80b436ce31978acec
   internal rename:
     order_n__pair is order_n
     amount_sum__pair is amount_sum
+    line_n__pair is line_n
   measure:
     order_n is order_n__pair { where: __parent_row__pair }
     amount_sum is amount_sum__pair { where: __parent_row__pair }
+    line_n is line_n__pair { where: __lines__present__pair }
 }
 
 source: orders_with_lines is orders_raw extend {
@@ -122,8 +126,8 @@ source: orders_with_lines is orders_raw extend {
 }
 
 // A path of two join_manys: one table, a row flag per level.
-#(materialize) storage="lake" inline=["orders", "orders.lines"]
-source: customers_path is __served_copy_alias_of_lake.virtual('86beef7e3f90b49adcf4a9b57106ab241236ddb36df39ba354767030f794e373')::customers_path__served extend {
+#(materialize) inline=["orders", "orders.lines"]
+source: customers_path is duckdb.virtual('86beef7e3f90b49adcf4a9b57106ab241236ddb36df39ba354767030f794e373')::customers_path__served extend {
   internal rename:
     __parent_row__pair is __parent_row
     __child_row__pair is __child_row
@@ -141,27 +145,29 @@ source: customers_path is __served_copy_alias_of_lake.virtual('86beef7e3f90b49ad
     orders__lines__sku__pair is orders__lines__sku
     orders__lines__qty__pair is orders__lines__qty
 } extend {
-  internal rename:
+  private rename:
     id__stored is id
   dimension:
-    id is id__stored::"HUGEINT"
+    id is id__stored::"BIGINT"
   dimension: orders is {
-    id is orders__id__pair::"HUGEINT",
-    customer_id is orders__customer_id__pair::"HUGEINT",
+    id is orders__id__pair::"BIGINT",
+    customer_id is orders__customer_id__pair::"BIGINT",
     region is orders__region__pair,
     status is orders__status__pair,
     amount is orders__amount__pair,
     discount is orders__discount__pair,
     order_date is orders__order_date__pair,
     created_at is orders__created_at__pair,
-    order is orders__order__pair::"HUGEINT",
+    order is orders__order__pair::"BIGINT",
     lines is {
-      line_id is orders__lines__line_id__pair::"HUGEINT",
-      order_id is orders__lines__order_id__pair::"HUGEINT",
+      line_id is orders__lines__line_id__pair::"BIGINT",
+      order_id is orders__lines__order_id__pair::"BIGINT",
       sku is orders__lines__sku__pair,
-      qty is orders__lines__qty__pair::"HUGEINT"
+      qty is orders__lines__qty__pair::"BIGINT"
     }
   }
+  internal dimension:
+    __orders__present__pair is orders.id is not null
   measure:
     customer_n is count()
     order_n is orders.count()
@@ -172,12 +178,12 @@ source: customers_path is __served_copy_alias_of_lake.virtual('86beef7e3f90b49ad
     order_n__pair is order_n
   measure:
     customer_n is customer_n__pair { where: __parent_row__pair }
-    order_n is order_n__pair { where: __child_row__pair }
+    order_n is order_n__pair { where: __child_row__pair, __orders__present__pair }
 }
 
 // A path and another join_many: two blocks of one table.
-#(materialize) storage="lake" inline=["orders.lines", "big_orders"]
-source: customers_blocks is __served_copy_alias_of_lake.virtual('c058478f6fd7ba6db74b5a5bfc1e6e83509095e4f9088595a8f3d8f110b275a9')::customers_blocks__served extend {
+#(materialize) inline=["orders.lines", "big_orders"]
+source: customers_blocks is duckdb.virtual('c058478f6fd7ba6db74b5a5bfc1e6e83509095e4f9088595a8f3d8f110b275a9')::customers_blocks__served extend {
   internal rename:
     __parent_row__pair is __parent_row
     __child_row__pair is __child_row
@@ -206,37 +212,37 @@ source: customers_blocks is __served_copy_alias_of_lake.virtual('c058478f6fd7ba6
     big_orders__order__pair is big_orders__order
   where: __pair_lane__pair = 0
 } extend {
-  internal rename:
+  private rename:
     id__stored is id
   dimension:
-    id is id__stored::"HUGEINT"
+    id is id__stored::"BIGINT"
   dimension: orders is {
-    id is orders__id__pair::"HUGEINT",
-    customer_id is orders__customer_id__pair::"HUGEINT",
+    id is orders__id__pair::"BIGINT",
+    customer_id is orders__customer_id__pair::"BIGINT",
     region is orders__region__pair,
     status is orders__status__pair,
     amount is orders__amount__pair,
     discount is orders__discount__pair,
     order_date is orders__order_date__pair,
     created_at is orders__created_at__pair,
-    order is orders__order__pair::"HUGEINT",
+    order is orders__order__pair::"BIGINT",
     lines is {
-      line_id is orders__lines__line_id__pair::"HUGEINT",
-      order_id is orders__lines__order_id__pair::"HUGEINT",
+      line_id is orders__lines__line_id__pair::"BIGINT",
+      order_id is orders__lines__order_id__pair::"BIGINT",
       sku is orders__lines__sku__pair,
-      qty is orders__lines__qty__pair::"HUGEINT"
+      qty is orders__lines__qty__pair::"BIGINT"
     }
   }
   dimension: big_orders is {
-    id is big_orders__id__pair::"HUGEINT",
-    customer_id is big_orders__customer_id__pair::"HUGEINT",
+    id is big_orders__id__pair::"BIGINT",
+    customer_id is big_orders__customer_id__pair::"BIGINT",
     region is big_orders__region__pair,
     status is big_orders__status__pair,
     amount is big_orders__amount__pair,
     discount is big_orders__discount__pair,
     order_date is big_orders__order_date__pair,
     created_at is big_orders__created_at__pair,
-    order is big_orders__order__pair::"HUGEINT"
+    order is big_orders__order__pair::"BIGINT"
   }
   measure:
     customer_n is count()
@@ -328,8 +334,8 @@ source: lines is lines_raw extend {
 }
 
 // One join_many: a one-hop pair table.
-#(materialize) storage="lake" inline=["lines"]
-source: orders_pair is __served_copy_alias_of_lake.virtual('19d80b436ce31978acec04b3d99ce0adea58a8c832e8f450c8d8052ce14b7016')::orders_pair__served extend {
+#(materialize) inline=["lines"]
+source: orders_pair is duckdb.virtual('19d80b436ce31978acec04b3d99ce0adea58a8c832e8f450c8d8052ce14b7016')::orders_pair__served extend {
   internal rename:
     __parent_row__pair is __parent_row
     lines__line_id__pair is lines__line_id
@@ -337,20 +343,22 @@ source: orders_pair is __served_copy_alias_of_lake.virtual('19d80b436ce31978acec
     lines__sku__pair is lines__sku
     lines__qty__pair is lines__qty
 } extend {
-  internal rename:
+  private rename:
     id__stored is id
     customer_id__stored is customer_id
     order__stored is order
   dimension:
-    id is id__stored::"HUGEINT"
-    customer_id is customer_id__stored::"HUGEINT"
-    order is order__stored::"HUGEINT"
+    id is id__stored::"BIGINT"
+    customer_id is customer_id__stored::"BIGINT"
+    order is order__stored::"BIGINT"
   dimension: lines is {
-    line_id is lines__line_id__pair::"HUGEINT",
-    order_id is lines__order_id__pair::"HUGEINT",
+    line_id is lines__line_id__pair::"BIGINT",
+    order_id is lines__order_id__pair::"BIGINT",
     sku is lines__sku__pair,
-    qty is lines__qty__pair::"HUGEINT"
+    qty is lines__qty__pair::"BIGINT"
   }
+  internal dimension:
+    __lines__present__pair is lines.line_id is not null
   measure:
     order_n is count()
     amount_sum is amount.sum()
@@ -360,9 +368,11 @@ source: orders_pair is __served_copy_alias_of_lake.virtual('19d80b436ce31978acec
   internal rename:
     order_n__pair is order_n
     amount_sum__pair is amount_sum
+    line_n__pair is line_n
   measure:
     order_n is order_n__pair { where: __parent_row__pair }
     amount_sum is amount_sum__pair { where: __parent_row__pair }
+    line_n is line_n__pair { where: __lines__present__pair }
 }
 
 source: orders_with_lines is orders_raw extend {
@@ -370,8 +380,8 @@ source: orders_with_lines is orders_raw extend {
 }
 
 // A path of two join_manys: one table, a row flag per level.
-#(materialize) storage="lake" inline=["orders", "orders.lines"]
-source: customers_path is __served_copy_alias_of_lake.virtual('86beef7e3f90b49adcf4a9b57106ab241236ddb36df39ba354767030f794e373')::customers_path__served extend {
+#(materialize) inline=["orders", "orders.lines"]
+source: customers_path is duckdb.virtual('86beef7e3f90b49adcf4a9b57106ab241236ddb36df39ba354767030f794e373')::customers_path__served extend {
   internal rename:
     __parent_row__pair is __parent_row
     __child_row__pair is __child_row
@@ -389,27 +399,29 @@ source: customers_path is __served_copy_alias_of_lake.virtual('86beef7e3f90b49ad
     orders__lines__sku__pair is orders__lines__sku
     orders__lines__qty__pair is orders__lines__qty
 } extend {
-  internal rename:
+  private rename:
     id__stored is id
   dimension:
-    id is id__stored::"HUGEINT"
+    id is id__stored::"BIGINT"
   dimension: orders is {
-    id is orders__id__pair::"HUGEINT",
-    customer_id is orders__customer_id__pair::"HUGEINT",
+    id is orders__id__pair::"BIGINT",
+    customer_id is orders__customer_id__pair::"BIGINT",
     region is orders__region__pair,
     status is orders__status__pair,
     amount is orders__amount__pair,
     discount is orders__discount__pair,
     order_date is orders__order_date__pair,
     created_at is orders__created_at__pair,
-    order is orders__order__pair::"HUGEINT",
+    order is orders__order__pair::"BIGINT",
     lines is {
-      line_id is orders__lines__line_id__pair::"HUGEINT",
-      order_id is orders__lines__order_id__pair::"HUGEINT",
+      line_id is orders__lines__line_id__pair::"BIGINT",
+      order_id is orders__lines__order_id__pair::"BIGINT",
       sku is orders__lines__sku__pair,
-      qty is orders__lines__qty__pair::"HUGEINT"
+      qty is orders__lines__qty__pair::"BIGINT"
     }
   }
+  internal dimension:
+    __orders__present__pair is orders.id is not null
   measure:
     customer_n is count()
     order_n is orders.count()
@@ -420,12 +432,12 @@ source: customers_path is __served_copy_alias_of_lake.virtual('86beef7e3f90b49ad
     order_n__pair is order_n
   measure:
     customer_n is customer_n__pair { where: __parent_row__pair }
-    order_n is order_n__pair { where: __child_row__pair }
+    order_n is order_n__pair { where: __child_row__pair, __orders__present__pair }
 }
 
 // A path and another join_many: two blocks of one table.
-#(materialize) storage="lake" inline=["orders.lines", "big_orders"]
-source: customers_blocks is __served_copy_alias_of_lake.virtual('c058478f6fd7ba6db74b5a5bfc1e6e83509095e4f9088595a8f3d8f110b275a9')::customers_blocks__served extend {
+#(materialize) inline=["orders.lines", "big_orders"]
+source: customers_blocks is duckdb.virtual('c058478f6fd7ba6db74b5a5bfc1e6e83509095e4f9088595a8f3d8f110b275a9')::customers_blocks__served extend {
   internal rename:
     __parent_row__pair is __parent_row
     __pair_lane__pair is __pair_lane
@@ -453,38 +465,40 @@ source: customers_blocks is __served_copy_alias_of_lake.virtual('c058478f6fd7ba6
     orders__lines__qty__pair is orders__lines__qty
   where: __pair_lane__pair = 1
 } extend {
-  internal rename:
+  private rename:
     id__stored is id
   dimension:
-    id is id__stored::"HUGEINT"
+    id is id__stored::"BIGINT"
   dimension: orders is {
-    id is orders__id__pair::"HUGEINT",
-    customer_id is orders__customer_id__pair::"HUGEINT",
+    id is orders__id__pair::"BIGINT",
+    customer_id is orders__customer_id__pair::"BIGINT",
     region is orders__region__pair,
     status is orders__status__pair,
     amount is orders__amount__pair,
     discount is orders__discount__pair,
     order_date is orders__order_date__pair,
     created_at is orders__created_at__pair,
-    order is orders__order__pair::"HUGEINT",
+    order is orders__order__pair::"BIGINT",
     lines is {
-      line_id is orders__lines__line_id__pair::"HUGEINT",
-      order_id is orders__lines__order_id__pair::"HUGEINT",
+      line_id is orders__lines__line_id__pair::"BIGINT",
+      order_id is orders__lines__order_id__pair::"BIGINT",
       sku is orders__lines__sku__pair,
-      qty is orders__lines__qty__pair::"HUGEINT"
+      qty is orders__lines__qty__pair::"BIGINT"
     }
   }
   dimension: big_orders is {
-    id is big_orders__id__pair::"HUGEINT",
-    customer_id is big_orders__customer_id__pair::"HUGEINT",
+    id is big_orders__id__pair::"BIGINT",
+    customer_id is big_orders__customer_id__pair::"BIGINT",
     region is big_orders__region__pair,
     status is big_orders__status__pair,
     amount is big_orders__amount__pair,
     discount is big_orders__discount__pair,
     order_date is big_orders__order_date__pair,
     created_at is big_orders__created_at__pair,
-    order is big_orders__order__pair::"HUGEINT"
+    order is big_orders__order__pair::"BIGINT"
   }
+  internal dimension:
+    __big_orders__present__pair is big_orders.id is not null
   measure:
     customer_n is count()
     qty_sum is orders.lines.qty.sum()
@@ -492,6 +506,8 @@ source: customers_blocks is __served_copy_alias_of_lake.virtual('c058478f6fd7ba6
 } extend {
   internal rename:
     customer_n__pair is customer_n
+    big_n__pair is big_n
   measure:
     customer_n is customer_n__pair { where: __parent_row__pair }
+    big_n is big_n__pair { where: __big_orders__present__pair }
 }

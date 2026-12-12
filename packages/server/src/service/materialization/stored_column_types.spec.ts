@@ -1,38 +1,27 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import { queryTimezoneOf } from "../governance/ir/compiled_model";
 import { DuckDBConnection } from "@malloydata/db-duckdb";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import {
-   PackageMaterialization,
-   type PackageMaterializationOwner,
-} from "./package_materialization";
-import {
    bigIntegerReads,
+   ducklakeStoresAsDouble,
+   isZonedTimestamp,
    castToDeclaredTypes,
    liveKeepsBigIntegers,
    nativeTypeLookup,
-   STORED_COLUMN_TYPE_MISMATCH_CODE,
    declaredColumnsOf,
    persistSourceDeclaredColumns,
    isCastConversionError,
-   queryTimezoneOf,
-   rebuildWouldRecast,
+   keepsWarehouseType,
    serveTypePlan,
    storedColumnsOfOutput,
    storedColumnTypeMismatches,
-   storageBuildCasts,
+   spelledNativeType,
+   storedMalloyType,
    storedTypeServesAs,
 } from "./stored_column_types";
-import {
-   FixedConnectionMap,
-   InMemoryURLReader,
-   Runtime,
-} from "@malloydata/malloy";
-import { plannedSources } from "./plan/build_plan";
-import { mkdtempSync, rmSync } from "fs";
-import { tmpdir } from "os";
-import { join } from "path";
 
 describe("storedTypeServesAs", () => {
    const cases: [string, string, boolean | undefined][] = [
@@ -203,55 +192,6 @@ describe("castToDeclaredTypes", () => {
    });
 });
 
-describe("PackageMaterialization.storedColumnTypeWarnings", () => {
-   it("warns once per source and column, keyed by the source's sourceID", () => {
-      const of = (sourceID: string, handling: "cast" | "live") => [
-         {
-            sourceName: "orders",
-            sourceID,
-            mismatches: [
-               {
-                  column: "order_month",
-                  storedType: "TIMESTAMP",
-                  declaredType: "date",
-                  handling,
-               },
-            ],
-         },
-      ];
-      const models = new Map<string, unknown>([
-         // a.malloy declares orders; b.malloy imports the same source.
-         [
-            "a.malloy",
-            { storedColumnTypeMismatches: () => of("orders@a", "cast") },
-         ],
-         [
-            "b.malloy",
-            { storedColumnTypeMismatches: () => of("orders@a", "cast") },
-         ],
-         // c.malloy declares an orders of its own: reported too.
-         [
-            "c.malloy",
-            { storedColumnTypeMismatches: () => of("orders@c", "live") },
-         ],
-         ["d.malloy", {}],
-      ]);
-      const materialization = new PackageMaterialization({
-         models: () => models,
-      } as unknown as PackageMaterializationOwner);
-      const warnings = materialization.storedColumnTypeWarnings();
-      expect(warnings.map((w) => w.model)).toEqual(["a.malloy", "c.malloy"]);
-      expect(warnings[0]).toMatchObject({
-         subject: "orders",
-         code: STORED_COLUMN_TYPE_MISMATCH_CODE,
-         severity: "warn",
-      });
-      expect(warnings[0].message).toContain("`order_month` as TIMESTAMP");
-      expect(warnings[0].message).toContain("read through a cast");
-      expect(warnings[1].message).toContain("answered live");
-   });
-});
-
 describe("the serve-side cast plan", () => {
    const m = (column: string, storedType: string, declaredType: string) => ({
       column,
@@ -320,78 +260,20 @@ describe("the build cast under a query time zone", () => {
    });
 });
 
-describe("rebuildWouldRecast", () => {
-   it("names only what a rebuild would cast", () => {
-      expect(
-         rebuildWouldRecast(
-            [
-               { name: "d", type: "TIMESTAMP" },
-               { name: "n", type: "VARCHAR" },
-            ],
-            [
-               { name: "d", type: "date" },
-               { name: "n", type: "number" },
-            ],
-         ).map((x) => x.column),
-      ).toEqual(["d"]);
-   });
-
-   it("re-seeds for a string column whatever it was stored as, since any value renders as text", () => {
-      expect(
-         rebuildWouldRecast(
-            [{ name: "code", type: "INTEGER" }],
-            [{ name: "code", type: "string" }],
-         ).map((x) => x.column),
-      ).toEqual(["code"]);
-   });
-
-   // The table a build leaves when its cast could not convert a value: every
-   // column stored as the warehouse returned it. A re-seed would fail the same
-   // cast and store the same table, a full read on every run.
-   it("names none when a column's cast could fail, even beside castable ones", () => {
-      const declared = [
-         { name: "d", type: "date" },
-         { name: "flag", type: "boolean" },
-         { name: "is_open", type: "boolean" },
-      ];
-      expect(
-         rebuildWouldRecast([{ name: "is_open", type: "VARCHAR" }], declared),
-      ).toEqual([]);
-      expect(
-         rebuildWouldRecast(
-            [
-               { name: "d", type: "TIMESTAMP" },
-               { name: "flag", type: "INTEGER" },
-               { name: "is_open", type: "VARCHAR" },
-            ],
-            declared,
-         ),
-      ).toEqual([]);
-      expect(
-         rebuildWouldRecast([{ name: "d", type: "VARCHAR" }], declared),
-      ).toEqual([]);
-   });
-
-   it("re-seeds for exactly the boolean and date columns the serve side reads through a cast", () => {
-      const schema = [
-         { name: "flag", type: "BIGINT" },
-         { name: "d", type: "TIMESTAMP_MS" },
-         { name: "day_of", type: "TIMESTAMP WITH TIME ZONE" },
-      ];
-      const declared = [
-         { name: "flag", type: "boolean" },
-         { name: "d", type: "date" },
-         { name: "day_of", type: "date" },
-      ];
-      const served = serveTypePlan(storedColumnTypeMismatches(schema, declared))
-         .casts.map((c) => c.column)
-         .sort();
-      expect(
-         rebuildWouldRecast(schema, declared)
-            .map((m) => m.column)
-            .sort(),
-      ).toEqual(served);
-      expect(served).toEqual(["d", "day_of", "flag"]);
+describe("keepsWarehouseType", () => {
+   it.each([
+      ["BLOB", "string", true],
+      ["INTERVAL", "string", true],
+      [" interval ", "string", true],
+      ["VARCHAR", "string", false],
+      ["UUID", "string", false],
+      ["INTEGER", "string", false],
+      ["TIME", "string", false],
+      // Only a declared `string` is cast to text in the first place.
+      ["BLOB", "sql native", false],
+      ["INTERVAL", "number", false],
+   ])("%s declared %s: %p", (stored, declared, kept) => {
+      expect(keepsWarehouseType(stored, declared)).toBe(kept);
    });
 });
 
@@ -405,81 +287,6 @@ describe("isCastConversionError", () => {
          ),
       ).toBe(true);
       expect(isCastConversionError(new Error("Binder Error: x"))).toBe(false);
-   });
-});
-
-// Every storage build path takes its casts from storageBuildCasts, so this pins
-// what a real build of a real persist source casts, from the compiler's output.
-describe("storageBuildCasts over a compiled persist source", () => {
-   // File-backed: db-duckdb shares one in-memory instance between connections.
-   const dir = mkdtempSync(join(tmpdir(), "build-casts-"));
-   const duckdb = new DuckDBConnection("duckdb", join(dir, "casts.duckdb"));
-   afterAll(async () => {
-      await duckdb.close();
-      rmSync(dir, { recursive: true, force: true });
-   });
-
-   async function persisted(model: string) {
-      const runtime = new Runtime({
-         urlReader: new InMemoryURLReader(
-            new Map([["file:///m.malloy", model]]),
-         ),
-         connections: new FixedConnectionMap(
-            new Map([["duckdb", duckdb]]),
-            "duckdb",
-         ),
-      });
-      const compiled = await runtime
-         .loadModel(new URL("file:///m.malloy"))
-         .getModel();
-      return plannedSources(await runtime.getBuildTargets(compiled));
-   }
-
-   it("declares each output column with its Malloy type, and the query time zone", async () => {
-      await duckdb.runSQL(
-         "CREATE OR REPLACE TABLE ev AS SELECT 1 AS id, DATE '2026-01-31' AS d, TIMESTAMPTZ '2026-01-31 23:00:00+00' AS tz",
-      );
-      const [zoned, plain] =
-         await persisted(`##! experimental { persistence sql_functions }
-source: ev is duckdb.table('ev')
-
-#@ persist name="zoned" storage="lake"
-source: zoned is ev -> {
-  timezone: 'Asia/Tokyo'
-  select: id, d_next is d + 1 month, flag is sql_boolean("\${id} = 1"), day_of is sql_date("\${tz}")
-} extend {
-  measure: n is count()
-  view: by_flag is { group_by: flag; aggregate: n }
-}
-
-#@ persist name="plain" storage="lake"
-source: plain is ev -> { select: id, label is concat('x', id::string) }
-`);
-      const casts = storageBuildCasts(zoned);
-      expect(casts.declaredColumns).toEqual([
-         { name: "id", type: "number" },
-         { name: "d_next", type: "date" },
-         { name: "flag", type: "boolean" },
-         { name: "day_of", type: "date" },
-      ]);
-      expect(casts.castOptions).toEqual({ queryTimezone: "Asia/Tokyo" });
-      // Under the zone a date is not cast at build; the boolean still is.
-      expect(
-         castToDeclaredTypes(
-            "SELECT 1",
-            casts.declaredColumns,
-            casts.castOptions,
-         ),
-      ).toBe(
-         'SELECT * REPLACE (CAST("flag" AS BOOLEAN) AS "flag") FROM (\nSELECT 1\n) AS __declared_types',
-      );
-
-      const plainCasts = storageBuildCasts(plain);
-      expect(plainCasts.declaredColumns).toEqual([
-         { name: "id", type: "number" },
-         { name: "label", type: "string" },
-      ]);
-      expect(plainCasts.castOptions).toEqual({ queryTimezone: undefined });
    });
 });
 
@@ -498,35 +305,19 @@ describe("bigIntegerReads (known limitation 12)", () => {
       { name: "label", type: "VARCHAR" },
    ];
 
-   it("reads a bigint field stored as any DuckDB integer, or a DECIMAL with no scale, as HUGEINT", () => {
-      for (const t of [
-         "BIGINT",
-         "HUGEINT",
-         "UBIGINT",
-         "INTEGER",
-         "DECIMAL(38,0)",
-         "NUMERIC(20, 0)",
-      ]) {
-         expect(
-            bigIntegerReads(schema(t), fields, { dialect: "duckdb" }),
-         ).toEqual([{ column: "id", castTo: "HUGEINT" }]);
+   it("knows the 128-bit integers DuckLake stores as a DOUBLE", () => {
+      for (const t of ["HUGEINT", "INT128", "UHUGEINT", "hugeint"]) {
+         expect(ducklakeStoresAsDouble(t)).toBe(true);
       }
-      expect(
-         bigIntegerReads(schema("UHUGEINT"), fields, { dialect: "duckdb" }),
-      ).toEqual([{ column: "id", castTo: "UHUGEINT" }]);
-   });
-
-   it("leaves out a bigint field stored as a float, whose digits are gone", () => {
-      for (const t of ["DOUBLE", "FLOAT", "DECIMAL(18,2)", "VARCHAR"]) {
-         expect(
-            bigIntegerReads(schema(t), fields, { dialect: "duckdb" }),
-         ).toEqual([{ column: "id" }]);
+      for (const t of ["BIGINT", "DECIMAL(38,0)", "UBIGINT", "DOUBLE"]) {
+         expect(ducklakeStoresAsDouble(t)).toBe(false);
       }
    });
 
    it("never touches a field live reads through a number: count(), a 32-bit sum, a DECIMAL", () => {
       const reads = bigIntegerReads(schema("BIGINT"), fields, {
          dialect: "duckdb",
+         nativeTypeOf: () => "BIGINT",
       });
       expect(reads.map((r) => r.column)).toEqual(["id"]);
    });
@@ -535,27 +326,20 @@ describe("bigIntegerReads (known limitation 12)", () => {
       expect(
          bigIntegerReads([{ name: "ID", type: "BIGINT" }], [big], {
             dialect: "duckdb",
+            nativeTypeOf: () => "BIGINT",
          }),
-      ).toEqual([{ column: "ID", castTo: "HUGEINT" }]);
+      ).toEqual([{ column: "ID", castTo: "BIGINT" }]);
    });
 
-   it("keeps a storage= table of a source whose live answer rounds as it is: served equals live", () => {
-      expect(liveKeepsBigIntegers("postgres")).toBe(false);
-      expect(
-         bigIntegerReads(schema("BIGINT"), fields, { dialect: "postgres" }),
-      ).toEqual([]);
-   });
-
-   const colocated = (dialect: string, nativeType: string | undefined) =>
+   const database = (dialect: string, nativeType: string | undefined) =>
       bigIntegerReads(schema("DOUBLE"), fields, {
          dialect,
-         colocated: true,
          nativeTypeOf: nativeTypeLookup(
             nativeType === undefined ? [] : [{ name: "id", type: nativeType }],
          ),
       });
 
-   it("reads a colocated column through a cast to exactly the warehouse type its build captured", () => {
+   it("reads a database column through a cast to exactly the warehouse type its build captured", () => {
       for (const [dialect, nativeType] of [
          ["postgres", "bigint"],
          ["duckdb", "BIGINT"],
@@ -568,30 +352,38 @@ describe("bigIntegerReads (known limitation 12)", () => {
          ["sqlserver", "decimal(38,0)"],
          ["mysql", "decimal(38,0)"],
       ] as const) {
-         expect(colocated(dialect, nativeType)).toEqual([
+         expect(database(dialect, nativeType)).toEqual([
             { column: "id", castTo: nativeType },
          ]);
       }
    });
 
-   it("leaves a colocated column out when no cast is exact in live's representation", () => {
+   it("leaves a database column out when no cast is exact in live's representation", () => {
       // Postgres stores a sum of BIGINTs as `numeric`, which can hold values
       // past 2^63 (a cast back to BIGINT failed) and which Malloy reads as a
       // float (a cast to it changes the representation): answered live.
-      expect(colocated("postgres", "numeric")).toEqual([{ column: "id" }]);
-      expect(colocated("duckdb", "DECIMAL(38,0)")).toEqual([{ column: "id" }]);
-      expect(colocated("standardsql", "BIGNUMERIC")).toEqual([
-         { column: "id" },
-      ]);
+      expect(database("postgres", "numeric")).toEqual([{ column: "id" }]);
+      expect(database("duckdb", "DECIMAL(38,0)")).toEqual([{ column: "id" }]);
+      expect(database("standardsql", "BIGNUMERIC")).toEqual([{ column: "id" }]);
       // MySQL's CAST takes no integer type by name (only SIGNED or
       // UNSIGNED, which Malloy does not read as a number): a cast to the
       // captured `bigint` is a syntax error, so the column answers live.
-      expect(colocated("mysql", "bigint")).toEqual([{ column: "id" }]);
-      expect(colocated("mysql", "bigint unsigned")).toEqual([{ column: "id" }]);
+      expect(database("mysql", "bigint")).toEqual([{ column: "id" }]);
+      expect(database("mysql", "bigint unsigned")).toEqual([{ column: "id" }]);
       // No type captured (a table built before the capture, a host manifest
       // without it): nothing is known to be exact.
-      expect(colocated("postgres", undefined)).toEqual([{ column: "id" }]);
-      expect(colocated("duckdb", undefined)).toEqual([{ column: "id" }]);
+      expect(database("postgres", undefined)).toEqual([{ column: "id" }]);
+      expect(database("duckdb", undefined)).toEqual([{ column: "id" }]);
+      expect(database("snowflake", undefined)).toEqual([{ column: "id" }]);
+      expect(database("sqlserver", undefined)).toEqual([{ column: "id" }]);
+   });
+
+   it("reads an uncaptured database BigQuery column through INT64, its only integer type", () => {
+      expect(database("standardsql", undefined)).toEqual([
+         { column: "id", castTo: "INT64" },
+      ]);
+      // A captured type still decides, even on BigQuery.
+      expect(database("standardsql", "BIGNUMERIC")).toEqual([{ column: "id" }]);
    });
 
    it("matches a captured type to its column by a unique case fold", () => {
@@ -615,7 +407,7 @@ describe("bigIntegerReads (known limitation 12)", () => {
 describe("storedColumnsOfOutput: a bigint read back from a table", () => {
    it("is a BIGINT when asked (a schema read off a table), and a DOUBLE as before otherwise", () => {
       // Malloy reads a 64-bit integer column back as numberType `bigint`
-      // (a captured colocated schema, the v1 cutover); a compiled output's
+      // (a captured database schema, the v1 cutover); a compiled output's
       // integer says `integer`. A #(materialize) plan's compiled output keeps
       // its mapping (`bigint` as DOUBLE).
       const fields = [
@@ -635,5 +427,83 @@ describe("storedColumnsOfOutput: a bigint read back from a table", () => {
          { name: "b", type: "BIGINT" },
          { name: "c", type: "DOUBLE" },
       ]);
+   });
+});
+
+describe("spelledNativeType of a catalog's nested type", () => {
+   it("spells BigQuery's ARRAY and STRUCT as a capture spells the same columns", () => {
+      const cases: [string, string][] = [
+         ["ARRAY<STRING>", "VARCHAR[]"],
+         ["ARRAY<INT64>", "BIGINT[]"],
+         [
+            "STRUCT<first_trip TIMESTAMP, last_trip TIMESTAMP>",
+            'STRUCT("first_trip" TIMESTAMP, "last_trip" TIMESTAMP)',
+         ],
+         [
+            "ARRAY<STRUCT<a STRING, `b c` NUMERIC(10, 2), d DATE>>",
+            'STRUCT("a" VARCHAR, "b c" DOUBLE, "d" DATE)[]',
+         ],
+         [
+            "STRUCT<s STRUCT<x BOOL>, l ARRAY<FLOAT64>>",
+            'STRUCT("s" STRUCT("x" BOOLEAN), "l" DOUBLE[])',
+         ],
+      ];
+      for (const [native, spelled] of cases) {
+         expect(spelledNativeType(native, "standardsql")).toBe(spelled);
+      }
+      // Read back as the Malloy type live declares.
+      expect(storedMalloyType("VARCHAR[]")).toBe("string[]");
+   });
+
+   it("spells none for a part with no spelling, or a type that does not parse", () => {
+      for (const native of [
+         "ARRAY<GEOGRAPHY>",
+         "STRUCT<a STRING, b BYTES>",
+         "STRUCT<a DATETIME>",
+         "ARRAY<JSON>",
+         "STRUCT<>",
+         "STRUCT<a>",
+         "ARRAY<STRING",
+         "STRUCT<a STRING>>",
+      ]) {
+         expect(spelledNativeType(native, "standardsql")).toBeUndefined();
+      }
+   });
+
+   it("spells none where a table holds no nests natively", () => {
+      expect(spelledNativeType("ARRAY<STRING>", "postgres")).toBeUndefined();
+      expect(spelledNativeType("text[]", "postgres")).toBeUndefined();
+      expect(spelledNativeType("ARRAY", "snowflake")).toBeUndefined();
+      expect(spelledNativeType("OBJECT", "snowflake")).toBeUndefined();
+      // DuckDB's catalog names its own spelling, which a capture reads
+      // through Malloy's schema reader instead.
+      expect(spelledNativeType("VARCHAR[]", "duckdb")).toBeUndefined();
+   });
+});
+
+describe("isZonedTimestamp", () => {
+   it("reads a zoned timestamp spelled either way, case and padding aside", () => {
+      for (const type of [
+         "TIMESTAMP WITH TIME ZONE",
+         "timestamptz",
+         " TimestampTZ ",
+         "timestamp with time zone",
+      ]) {
+         expect(isZonedTimestamp(type)).toBe(true);
+      }
+   });
+
+   it("reads no other type, and no nested one, as zoned", () => {
+      for (const type of [
+         "TIMESTAMP",
+         "TIMESTAMP_NS",
+         "TIMESTAMP WITHOUT TIME ZONE",
+         "TIMESTAMP  WITH TIME ZONE",
+         "STRUCT(t TIMESTAMPTZ)",
+         "TIMESTAMPTZ[]",
+         "VARCHAR",
+      ]) {
+         expect(isZonedTimestamp(type)).toBe(false);
+      }
    });
 });

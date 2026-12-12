@@ -13,7 +13,6 @@ import {
    getMaxQueryRows,
    getMaxResponseBytes,
    getMemoryGovernorConfig,
-   getPersistCollisionEnforce,
    getPostgresPoolMax,
    getProcessedPublisherConfig,
    getPublisherConfig,
@@ -1583,38 +1582,6 @@ describe("getPublisherConfigDir", () => {
       // node_modules would be meaningless, so the caller falls back to the
       // server root, which is what this did before the anchor moved.
       expect(anchorWith({ PUBLISHER_USE_BUNDLED_DEFAULT: "true" })).toBeNull();
-   });
-});
-
-describe("PERSIST_COLLISION_ENFORCE", () => {
-   // The flag decides whether a persist-target collision blocks a publish, so
-   // mis-parsing it leaves the check warn-only — failing open in exactly the
-   // direction it exists to prevent. An ad-hoc `=== "true"` did that for `1`,
-   // `yes` and `on`.
-   const enforce = (value?: string) =>
-      readWith("PERSIST_COLLISION_ENFORCE", value, getPersistCollisionEnforce);
-
-   it("enforces by default, when unset or empty", () => {
-      expect(enforce()).toBe(true);
-      expect(enforce("   ")).toBe(true);
-   });
-
-   it("enforces for every spelling of true an operator might use", () => {
-      for (const raw of ["true", "TRUE", " True ", "1", "yes", "on"]) {
-         expect(enforce(raw)).toBe(true);
-      }
-   });
-
-   it("stays warn-only for every spelling of false", () => {
-      for (const raw of ["false", "FALSE", "0", "no", "off"]) {
-         expect(enforce(raw)).toBe(false);
-      }
-   });
-
-   it("throws on a value that is neither, rather than guessing", () => {
-      expect(() => enforce("enabled")).toThrow(
-         'persist.collisionEnforcementEnabled from PERSIST_COLLISION_ENFORCE: expected a boolean (true/false, 1/0, yes/no or on/off), got "enabled"',
-      );
    });
 });
 

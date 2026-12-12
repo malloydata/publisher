@@ -1,18 +1,19 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import { assertEnvironmentWritable } from "../service/logs/builtin_environment";
 import { createHash } from "node:crypto";
 import { components } from "../api";
 import {
    BadRequestError,
    CompileRefusedError,
-   DashboardNotFoundError,
    EnvironmentNotFoundError,
    FrozenConfigError,
    InstalledFromLocationError,
    InvalidModelPathError,
    PackageNotFoundError,
    PackageVersionError,
+   ReportNotFoundError,
    WriteConflictError,
    WriteRollbackFailedError,
    WriteRolledBackError,
@@ -30,6 +31,10 @@ import {
    readReportTagOfText,
    reportWritePathProblem,
 } from "../service/report";
+import {
+   annotationLimitProblem,
+   assertAnnotationsWithinLimits,
+} from "../service/annotation_size";
 import { formatProblem } from "../service/query_text";
 import type {
    ConfigFreezeReader,
@@ -93,8 +98,10 @@ function outcomeOf(error: Error): {
    if (error instanceof WriteRolledBackError)
       return { outcome: "rolled_back", reason: "reload_failed" };
    const reason: ReportWriteReason =
-      error instanceof InstalledFromLocationError
-         ? "installed_from_location"
+      error instanceof InstalledFromLocationError ||
+      (error instanceof PackageVersionError &&
+         error.reason === "PACKAGE_IS_VERSIONED")
+         ? "versioned"
          : error instanceof ReportWriteRefusedError
            ? error.reason
            : error instanceof InvalidModelPathError
@@ -160,7 +167,7 @@ export class ReportController {
             ? await p.getReport(reportPath)
             : undefined;
       if (!report) {
-         throw new DashboardNotFoundError(
+         throw new ReportNotFoundError(
             `Report ${reportPath} does not exist in package ${packageName}`,
          );
       }
@@ -194,7 +201,8 @@ export class ReportController {
          typeof modelPath === "string" &&
          typeof body?.source === "string" &&
          !this.environmentStore.publisherConfigIsFrozen &&
-         reportWritePathProblem(modelPath) === undefined
+         reportWritePathProblem(modelPath) === undefined &&
+         annotationLimitProblem([body.source]) === undefined
             ? readReportTagOfText(body.source)
             : undefined;
       const layout: ReportLayout =
@@ -228,11 +236,12 @@ export class ReportController {
       body: ApiModelSourceWrite,
       versionId: VersionRef = VersionRef.LATEST,
    ): Promise<ApiModelSourceWriteResult> {
-      if (this.environmentStore.publisherConfigIsFrozen) {
-         throw new FrozenConfigError(
-            'Cannot write a report: publisher.config.json has "frozenConfig": true.',
-         );
-      }
+      await assertEnvironmentWritable(
+         this.environmentStore,
+         environmentName,
+         "writing a report",
+         'Cannot write a report: publisher.config.json has "frozenConfig": true.',
+      );
       try {
          assertSafeRelativeModelPath(modelPath);
       } catch (error) {
@@ -250,14 +259,15 @@ export class ReportController {
             "The request body needs a `source`: the whole file's Malloy text.",
          );
       }
+      assertAnnotationsWithinLimits([body.source]);
       // An untagged file is a model that other files may import, not a
       // report. A tag that does not parse, or that sets `kind=`, passes here so
       // the compile below refuses it with the lint's fix.
       if (!carriesArtifactTag(body.source)) {
          throw new ReportWriteRefusedError(
             "untagged",
-            `\`${modelPath}\` has no artifact tag (\`## artifact { layout=grid … }\` ` +
-               `or \`## artifact { layout=linear … }\`), so it is not a report. ` +
+            `\`${modelPath}\` has no artifact tag (\`## artifact { layout="grid" … }\` ` +
+               `or \`## artifact { layout="linear" … }\`), so it is not a report. ` +
                `Only a report can be written here.`,
          );
       }

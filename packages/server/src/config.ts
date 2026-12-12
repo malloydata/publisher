@@ -11,11 +11,16 @@ import {
    PUBLISHER_CONFIG_NAME,
 } from "./constants";
 import { logger } from "./logger";
+import { caseVariantOf } from "./path_safety";
 import { defaultOpenAiBaseUrl } from "./retrieval/llm/openai_compatible";
 import {
+   describeSource,
    referencedVariable,
+   REGISTRY,
+   RetrievalSettingsError,
    settings,
    Settings,
+   type SettingKey,
    type SettingValue,
 } from "./settings";
 import type {
@@ -24,7 +29,6 @@ import type {
    ProviderName,
 } from "./retrieval/llm/types";
 import {
-   DEFAULT_SEMANTIC_INDEX_MAX_ENTITIES,
    loadedRetrievalConfig,
    parseRetrievalConfig,
    type RetrievalConfig,
@@ -35,7 +39,6 @@ import {
 // Re-exported: callers import these from here.
 export {
    DEFAULT_EMBEDDING_MIN_SIMILARITY,
-   DEFAULT_SEMANTIC_INDEX_MAX_ENTITIES,
    parseRetrievalConfig,
    type RetrievalConfig,
 };
@@ -152,24 +155,11 @@ export type PublisherConfig = {
 };
 
 /**
- * `PUBLISHER_PACKAGE_VERSIONING`: `on` (the default) or `off`. A TRANSITION
- * flag, read from the environment only, and checked in one place: the publish
- * from a location. Off, that publish installs the package in place as before
- * versions; on, it publishes the version its publisher.json declares and
- * refuses a tree that declares none. The flag and the off branch go together,
- * once every deployment runs with it on.
- */
-export type PackageVersioningMode = "off" | "on";
-
-/**
  * `PUBLISHER_MODEL_PAGE`: which page the Console shows for a model, `explorer`
  * (the default) or `viewer`. Read from the environment only, and reported on
  * `/status` as `modelPage`, where the Console reads it; the Console keeps both
- * pages. The Explorer writes the queries it builds back to Malloy text through
- * `@malloydata/malloy-interfaces`, which puts a string value in unescaped
- * (`escapeString` is a TODO), so a drilled value holding a double quote
- * rewrites the query. `viewer` shows a page that builds no query, and takes
- * the Explorer out of the legacy notebook too.
+ * pages. `viewer` shows a page that builds no query, and takes the Explorer out
+ * of the legacy notebook too.
  */
 export type ModelPageMode = "explorer" | "viewer";
 
@@ -285,6 +275,53 @@ export const getDuckDBThreads = (): string | undefined => {
 };
 
 /**
+ * `PUBLISHER_DUCKDB_SESSIONS_PER_DESTINATION` as given; undefined for the
+ * derived default, which destination_sessions.ts computes from the native
+ * pool. See docs/configuration.md.
+ */
+export const getDuckDBSessionsPerDestination = (): number | undefined =>
+   settings.get("duckdb.sessionsPerDestination");
+
+/**
+ * `memory_limit` of a storage destination's DuckDB instance: its own setting,
+ * else the one every other instance takes ({@link getDuckDBMemoryLimit}).
+ * Undefined only when neither bounds it.
+ */
+export const getDuckDBDestinationMemoryLimit = (): string | undefined =>
+   settings.get("duckdb.destinationMemoryLimit") ?? getDuckDBMemoryLimit();
+
+/**
+ * Threads of a storage destination's DuckDB instance, as DuckDB's option
+ * string; undefined when unset, which keeps the pool the instance opened with
+ * ({@link getDuckDBThreads}).
+ */
+export const getDuckDBDestinationThreads = (): string | undefined => {
+   const threads = settings.get("duckdb.destinationThreads");
+   return threads === undefined ? undefined : String(threads);
+};
+
+/**
+ * `validate_external_file_cache` of a storage destination's DuckDB instance;
+ * undefined leaves DuckDB's default.
+ */
+export const getDuckDBDestinationCacheValidation = ():
+   | "VALIDATE_ALL"
+   | "VALIDATE_REMOTE"
+   | "NO_VALIDATION"
+   | undefined => settings.get("duckdb.destinationCacheValidation");
+
+/**
+ * DuckDB's `allocator_bulk_deallocation_flush_threshold` for every Publisher-owned
+ * session: a release of DuckDB memory larger than this is handed back to the
+ * operating system at once. `memory_limit` bounds what DuckDB holds, not what its
+ * allocator keeps after a free, and a one-thread session has no worker threads
+ * to flush it, so without this the process grows past the limit statement by
+ * statement. See docs/performance.md.
+ */
+export const getDuckDBBulkDeallocationFlushThreshold = (): string =>
+   settings.get("duckdb.bulkDeallocationFlushThreshold");
+
+/**
  * Bytes DuckLake buffers per column before flushing a Parquet row group
  * (`PUBLISHER_DUCKLAKE_ROW_GROUP_SIZE_BYTES`, e.g. `16MB`); unset issues
  * nothing on attach. Write memory scales with table WIDTH and sits outside
@@ -309,29 +346,6 @@ export const getDuckLakeTargetFileSizeBytes = (): string | undefined =>
    settings.get("ducklake.targetFileSizeBytes");
 
 /**
- * How many rows the appender buffers before a partitioned storage build flushes
- * them to the partition files (`partitioned_write_flush_threshold`,
- * `PUBLISHER_PARTITIONED_WRITE_FLUSH_THRESHOLD`). Default 8192 rows. `off` turns
- * the whole partitioned-insert treatment off -- this threshold, the ordered
- * insert and the single appender thread together -- and leaves DuckDB's own
- * behaviour, which is the one the treatment exists to avoid; it is the escape
- * hatch for a source that built fine before, at the cost of the sort.
- *
- * A partitioned COPY buffers rows per partition per thread inside the buffer
- * manager, so this term fails as `failed to pin block`. The threshold bounds
- * rows buffered before a flush; the per-partition up-front cost is bounded by
- * the ordered, single-threaded insert (`orderByPartitionColumns` in
- * service/materialization/run/materialization_build_session.ts). Neither half suffices alone. See
- * docs/configuration.md.
- */
-export const DEFAULT_PARTITIONED_WRITE_FLUSH_THRESHOLD = 8192;
-
-export const getPartitionedWriteFlushThreshold = (): number | undefined => {
-   const raw = settings.get("duckdb.partitionedWriteFlushThreshold");
-   return raw.toLowerCase() === "off" ? undefined : Number(raw);
-};
-
-/**
  * Directory DuckDB spills to. A materialization build overrides this with its
  * own disposable working directory; every other session and instance uses this.
  *
@@ -343,13 +357,27 @@ export const getDuckDBTempDirectory = (): string | undefined =>
 
 /**
  * The byte sizes DuckDB itself accepts (probed against v1.5.5): the 1000^i and
- * 1024^i units up to TB/TiB, no bare byte count. Shared by every size setting
+ * 1024^i units up to TB/TiB, with `K`/`M`/`G`/`T` as short forms of `KB`..`TB`,
+ * and no bare byte count. Only ASCII whitespace may separate the amount from the
+ * unit: DuckDB rejects a non-breaking space, which `\s` would let through, and
+ * session setup would then leave the setting at DuckDB's default. Shared by every size setting
  * because a validator narrower than the engine fails the pod on a value DuckDB
  * would take. Zero is rejected: DuckDB stores `0MB`, and no setting here has a
  * sensible zero.
  */
 const DUCKDB_BYTE_SIZE =
-   /^(?!0+(\.0+)?\s*[A-Za-z])\d+(\.\d+)?\s*(B|KB|KIB|MB|MIB|GB|GIB|TB|TIB)$/i;
+   /^(?!0+(\.0+)?[ \t\n\v\f\r]*[A-Za-z])(?<amount>\d+(\.\d+)?)[ \t\n\v\f\r]*(?<unit>B|K|KB|KIB|M|MB|MIB|G|GB|GIB|T|TB|TIB)$/i;
+
+/** A size {@link DUCKDB_BYTE_SIZE} accepts, in bytes: `GB` is 1000^3 and `GiB` 1024^3, as DuckDB reads them. */
+export function duckDBByteSize(size: string): number {
+   const groups = DUCKDB_BYTE_SIZE.exec(size.trim())?.groups;
+   if (!groups) throw new Error(`Not a DuckDB size: "${size}"`);
+   const unit = groups.unit.toUpperCase();
+   return (
+      Number(groups.amount) *
+      (unit.includes("I") ? 1024 : 1000) ** "BKMGT".indexOf(unit[0])
+   );
+}
 
 /**
  * Validate the DuckDB resource settings at boot, and create the spill
@@ -365,6 +393,32 @@ export function assertDuckDBResourceConfig(): void {
          `Invalid value for PUBLISHER_DUCKDB_MEMORY_LIMIT: expected a size like ` +
             `"1GB" or "512MB" (or "off" to disable), got "${memoryLimit}"`,
       );
+   }
+   const destinationMemoryLimit = settings.get("duckdb.destinationMemoryLimit");
+   if (
+      destinationMemoryLimit !== undefined &&
+      !DUCKDB_BYTE_SIZE.test(destinationMemoryLimit)
+   ) {
+      throw new Error(
+         `Invalid value for PUBLISHER_DUCKDB_DESTINATION_MEMORY_LIMIT: expected a ` +
+            `size like "2GB" or "1536MB", got "${destinationMemoryLimit}"`,
+      );
+   }
+   for (const [key, variable] of [
+      ["admin.memoryLimit", "PUBLISHER_ADMIN_MEMORY_LIMIT"],
+      ["admin.maxTempDirectorySize", "PUBLISHER_ADMIN_MAX_TEMP_DIRECTORY_SIZE"],
+      [
+         "duckdb.bulkDeallocationFlushThreshold",
+         "PUBLISHER_DUCKDB_BULK_DEALLOCATION_FLUSH_THRESHOLD",
+      ],
+   ] as const) {
+      const size = settings.get(key);
+      if (!DUCKDB_BYTE_SIZE.test(size)) {
+         throw new Error(
+            `Invalid value for ${variable}: expected a size like "1.5GB" or ` +
+               `"6GiB", got "${size}"`,
+         );
+      }
    }
    const rowGroupSizeBytes = getDuckLakeRowGroupSizeBytes();
    if (
@@ -384,19 +438,6 @@ export function assertDuckDBResourceConfig(): void {
       throw new Error(
          `Invalid value for PUBLISHER_DUCKLAKE_TARGET_FILE_SIZE_BYTES: expected a ` +
             `size like "256MB", got "${targetFileSizeBytes}"`,
-      );
-   }
-   const flushThreshold = settings.get("duckdb.partitionedWriteFlushThreshold");
-   if (
-      flushThreshold.toLowerCase() !== "off" &&
-      !/^[1-9]\d{0,8}$/.test(flushThreshold)
-   ) {
-      // At most nine digits: above a billion rows the bound is
-      // indistinguishable from `off`, so a larger value is a typo.
-      throw new Error(
-         `Invalid value for PUBLISHER_PARTITIONED_WRITE_FLUSH_THRESHOLD: expected a ` +
-            `row count like "8192" (up to nine digits), or "off" to turn the ` +
-            `partitioned-insert bounds off, got "${flushThreshold}"`,
       );
    }
    const threads = settings.get("duckdb.threads");
@@ -449,23 +490,25 @@ export interface EmbeddingConfig {
    /** Put before a search query / before indexed text. Default ''. */
    queryPrefix?: string;
    documentPrefix?: string;
+   /** Extra request headers, from a credential file; never replace the client's own. */
+   headers?: Record<string, string>;
 }
 
 const DEFAULT_EMBEDDING_MODEL = "text-embedding-3-small";
 const DEFAULT_EMBEDDING_API_BASE = "https://api.openai.com/v1";
 
-type FileFirstEmbeddingKey =
+type EmbeddingFileKey =
    | "retrieval.embedding.model"
    | "retrieval.embedding.baseUrl"
    | "retrieval.embedding.dimensions";
 
 /**
- * A `retrieval.embedding` key the file gives ahead of its variable. With no
- * `file`, because the `retrieval` block was rejected, the file's value is set
- * aside for the variable's, as it was before the registry: a block the server
+ * A `retrieval.embedding` key the file can give. With no `file`, because the
+ * `retrieval` block was rejected, the file's value is set aside for a lower
+ * source's, or the default, as it was before the registry: a block the server
  * refused must not choose where the embedding key is sent.
  */
-function embeddingValue<K extends FileFirstEmbeddingKey>(
+function embeddingValue<K extends EmbeddingFileKey>(
    key: K,
    file: RetrievalEmbeddingConfig | undefined,
 ): SettingValue<K> | undefined {
@@ -479,8 +522,26 @@ function embeddingValue<K extends FileFirstEmbeddingKey>(
 }
 
 /**
+ * A Google or Vertex embedding key: from a flag, a current variable
+ * (`PUBLISHER_RETRIEVAL_EMBEDDING_*`) or the file, never from `EMBEDDING_MODEL`,
+ * `EMBEDDING_API_BASE` or `EMBEDDING_DIMENSIONS`. Those were only ever the
+ * OpenAI-compatible provider's, and a leftover `EMBEDDING_API_BASE` would send
+ * the Google key, and the text embedded, to that endpoint.
+ */
+function googleEmbeddingValue<K extends EmbeddingFileKey>(
+   key: K,
+): SettingValue<K> | undefined {
+   if (!fromOldVariable(key)) return settings.get(key);
+   const file = settings
+      .shadowed(key)
+      .find((shadowed) => shadowed.source.kind === "file");
+   return file?.value as SettingValue<K> | undefined;
+}
+
+/**
  * Embedding-provider settings for semantic `get_context` retrieval, or `null`
- * when disabled (no `EMBEDDING_API_KEY`), leaving lexical ranking.
+ * when disabled (no `EMBEDDING_API_KEY` and no credential file), leaving
+ * lexical ranking.
  *
  * An ambient key such as `OPENAI_API_KEY` is deliberately NOT read: this
  * sends entity names, `#(doc)` text and queries to the endpoint, and that
@@ -497,15 +558,16 @@ export const getEmbeddingConfig = (
    if (provider === "google" || provider === "vertex") return null;
    const envKey = settings.get("retrieval.embedding.apiKey");
    // Ollama serves without a key; for every other provider no key means the
-   // feature is off, never an error.
-   if (!envKey && provider !== "ollama") {
+   // feature is off, never an error. A credential file turns it on whatever
+   // the file holds now: its key is read at each call.
+   if (!envKey && provider !== "ollama" && !file?.credentialFile) {
       return null;
    }
    const apiKey = envKey || "ollama";
 
-   // model, baseUrl and dimensions come from the file before their variables,
-   // as the registry records (retrieval.embedding.*, `fileFirst`), unless the
-   // block was rejected.
+   // model, baseUrl and dimensions come from a flag, a variable or the file,
+   // with one precedence; the provider's default applies when none gives one.
+   // A rejected block's file values are set aside.
    const rawBase = embeddingValue("retrieval.embedding.baseUrl", file);
    const baseUrl = (
       rawBase ||
@@ -516,7 +578,7 @@ export const getEmbeddingConfig = (
       new URL(baseUrl);
    } catch {
       throw new Error(
-         `Invalid value for EMBEDDING_API_BASE: expected a URL, got "${rawBase}"`,
+         `Invalid value for PUBLISHER_RETRIEVAL_EMBEDDING_BASE_URL: expected a URL, got "${rawBase}"`,
       );
    }
 
@@ -551,7 +613,9 @@ function embeddingMinSimilarity(): number {
  * The embedding provider settings in force, for every provider, or `null`
  * when the feature is off. On iff the provider is named and has what it needs
  * (a key in `EMBEDDING_API_KEY`, or the provider is Ollama or Vertex, which
- * need none), or, with no provider named, `EMBEDDING_API_KEY` is set.
+ * need none), or, with no provider named, `EMBEDDING_API_KEY` is set. A
+ * credential file (`retrieval.embedding.credentialFile`) also turns it on: the
+ * key it holds is read at each call, not here.
  */
 export function getEmbeddingSettings(
    file?: RetrievalEmbeddingConfig,
@@ -561,35 +625,49 @@ export function getEmbeddingSettings(
    const provider = file?.provider;
    if (provider === "google" || provider === "vertex") {
       const apiKey = settings.get("retrieval.embedding.apiKey") || undefined;
-      if (provider === "google" && !apiKey) return null;
-      if (!file?.model) return null;
+      // Vertex authenticates with Application Default Credentials, so it has
+      // no key for a credential file to hold.
+      const credentialFile =
+         provider === "google" ? file?.credentialFile : undefined;
+      if (provider === "google" && !apiKey && !credentialFile) return null;
+      const model = googleEmbeddingValue("retrieval.embedding.model");
+      if (!model) return null;
       return {
          provider,
-         model: file.model,
-         dimensions: file.dimensions,
-         baseUrl: file.baseUrl,
-         projectId: file.projectId,
-         location: file.location,
+         model,
+         dimensions: googleEmbeddingValue("retrieval.embedding.dimensions"),
+         baseUrl: googleEmbeddingValue("retrieval.embedding.baseUrl"),
+         projectId: file?.projectId,
+         location: file?.location,
          // Vertex authenticates with Application Default Credentials.
          apiKey: provider === "google" ? apiKey : undefined,
          minSimilarity: embeddingMinSimilarity(),
          queryPrefix,
          documentPrefix,
+         ...(credentialFile ? { credentialFile } : {}),
       };
    }
    const config = getEmbeddingConfig(file);
    if (!config) return null;
-   const keyless =
-      provider === "ollama" && !settings.get("retrieval.embedding.apiKey");
+   const envKey = settings.get("retrieval.embedding.apiKey");
+   const keyless = provider === "ollama" && !envKey;
+   const credentialFile = file?.credentialFile;
    return {
       provider: config.provider ?? "openai-compatible",
       model: config.model,
       dimensions: config.dimensions,
       baseUrl: config.baseUrl,
-      apiKey: keyless ? undefined : config.apiKey,
+      // With a credential file the configured key is only the fallback for a
+      // file that names none.
+      apiKey: credentialFile
+         ? envKey || undefined
+         : keyless
+           ? undefined
+           : config.apiKey,
       minSimilarity: config.minSimilarity,
       queryPrefix,
       documentPrefix,
+      ...(credentialFile ? { credentialFile } : {}),
    };
 }
 
@@ -611,9 +689,9 @@ const hostOf = (url: string): string => {
  * What the startup log should say about the embedding settings that would
  * otherwise act silently:
  *
- * - a provider that needs a key is named but `EMBEDDING_API_KEY` is unset, so
- *   semantic search is off.
- * - a file value overrides a different `EMBEDDING_*` variable, and a changed
+ * - a provider that needs a key is named but `EMBEDDING_API_KEY` is unset and
+ *   no credential file is set, so semantic search is off.
+ * - a variable or flag overrides a different value in the file, and a changed
  *   model or dimensions re-embeds every package.
  *
  * A base URL is shown as its host only: the URL can carry credentials.
@@ -625,8 +703,11 @@ export function embeddingStartupNotices(
    const notices: StartupNotice[] = [];
    const key = settings.get("retrieval.embedding.apiKey");
    const provider = file.provider;
+   // A credential file turns semantic search on whatever it holds now, so
+   // its key is not missing here.
    if (
       !key &&
+      !file.credentialFile &&
       (provider === "openai" ||
          provider === "openai-compatible" ||
          provider === "google")
@@ -634,69 +715,81 @@ export function embeddingStartupNotices(
       notices.push({
          level: "warn",
          message:
-            `retrieval.embedding names provider "${provider}" but EMBEDDING_API_KEY is not set, so semantic search is off and get_context ranks lexically. ` +
-            `Fix: set EMBEDDING_API_KEY in the server's environment.`,
+            `retrieval.embedding names provider "${provider}" but PUBLISHER_RETRIEVAL_EMBEDDING_API_KEY is not set, so semantic search is off and get_context ranks lexically. ` +
+            `Fix: set PUBLISHER_RETRIEVAL_EMBEDDING_API_KEY in the server's environment.`,
       });
    }
    const reembeds =
       "Changing the model or its dimensions re-embeds every package.";
-   const envModel = fromVariable("retrieval.embedding.model");
-   if (file.model && envModel && envModel !== file.model) {
+   const model = overriddenFileValue("retrieval.embedding.model");
+   if (model) {
       notices.push({
          level: "info",
-         message: `retrieval.embedding.model "${file.model}" in publisher.config.json overrides EMBEDDING_MODEL "${envModel}". ${reembeds}`,
+         message: `${model.by} "${model.value}" overrides retrieval.embedding.model "${model.file}" in publisher.config.json. ${reembeds}`,
       });
    }
-   const envDimensions = fromVariable("retrieval.embedding.dimensions");
+   const dimensions = overriddenFileValue("retrieval.embedding.dimensions");
+   if (dimensions) {
+      notices.push({
+         level: "info",
+         message: `${dimensions.by} ${dimensions.value} overrides retrieval.embedding.dimensions ${dimensions.file} in publisher.config.json. ${reembeds}`,
+      });
+   }
+   const base = overriddenFileValue("retrieval.embedding.baseUrl");
    if (
-      file.dimensions !== undefined &&
-      envDimensions !== undefined &&
-      String(envDimensions) !== String(file.dimensions)
+      base &&
+      String(base.value).replace(/\/+$/, "") !==
+         String(base.file).replace(/\/+$/, "")
    ) {
       notices.push({
          level: "info",
-         message: `retrieval.embedding.dimensions ${file.dimensions} in publisher.config.json overrides EMBEDDING_DIMENSIONS ${envDimensions}. ${reembeds}`,
-      });
-   }
-   const envBase = fromVariable("retrieval.embedding.baseUrl");
-   if (
-      file.baseUrl &&
-      typeof envBase === "string" &&
-      envBase.replace(/\/+$/, "") !== file.baseUrl.replace(/\/+$/, "")
-   ) {
-      notices.push({
-         level: "info",
-         message: `retrieval.embedding.baseUrl (host "${hostOf(file.baseUrl)}") in publisher.config.json overrides EMBEDDING_API_BASE (host "${hostOf(envBase)}").`,
+         message: `${base.by} (host "${hostOf(String(base.value))}") overrides retrieval.embedding.baseUrl (host "${hostOf(String(base.file))}") in publisher.config.json.`,
       });
    }
    return notices;
 }
 
-/** A variable's value that the file's value overrides, if one was given. */
-function fromVariable(
+/**
+ * The file's value of an embedding setting that a variable or flag overrides
+ * with a different one, and the name that overrides it.
+ */
+function overriddenFileValue(
    key:
       | "retrieval.embedding.model"
       | "retrieval.embedding.dimensions"
       | "retrieval.embedding.baseUrl",
-): unknown {
-   return settings
+): { by: string; value: unknown; file: unknown } | undefined {
+   const source = settings.source(key);
+   if (source.kind !== "env" && source.kind !== "flag") return undefined;
+   const file = settings
       .shadowed(key)
-      .find((shadowed) => shadowed.source.kind === "env")?.value;
+      .find((shadowed) => shadowed.source.kind === "file");
+   const value = settings.get(key);
+   if (!file || String(file.value) === String(value)) return undefined;
+   return { by: source.name, value, file: file.value };
 }
 
 /**
  * The LLM settings in force, or `null` when every LLM feature is off. On iff
  * `retrieval.llm.provider` is set and either `LLM_API_KEY` is present or the
- * provider needs none (Ollama, Vertex). The key is an environment variable and
- * never a file entry. An ambient `OPENAI_API_KEY`-style variable is not read,
+ * provider needs none (Ollama, Vertex), or a credential file
+ * (`retrieval.llm.credentialFile`) holds it, read at each call. The key is a
+ * variable, or in the file
+ * one `${VAR}` reference, never a literal. An ambient `OPENAI_API_KEY`-style variable is not read,
  * for the reason {@link getEmbeddingConfig} gives.
  */
 export function getLlmSettings(file?: RetrievalLlmConfig): LlmSettings | null {
    if (!file) return null;
    const apiKey = settings.get("retrieval.llm.apiKey") || undefined;
    const needsKey = file.provider !== "ollama" && file.provider !== "vertex";
-   if (needsKey && !apiKey) return null;
+   // Vertex has no key for a credential file to hold. Any other provider with
+   // a credential file is on whatever the file holds now: its key is read at
+   // each call.
+   const credentialFile =
+      file.provider === "vertex" ? undefined : file.credentialFile;
+   if (needsKey && !apiKey && !credentialFile) return null;
    return {
+      ...(credentialFile ? { credentialFile } : {}),
       provider: file.provider,
       model: file.model,
       baseUrl: file.baseUrl,
@@ -742,8 +835,11 @@ export const schemaEmbeddingEnabled = (): boolean =>
 export interface MaterializationSchedulerConfig {
    /** Cadence of the due-schedule sweep, in milliseconds. */
    tickIntervalMs: number;
-   /** Max packages fired per tick — a stampede guard for large deployments. */
-   maxFiresPerTick: number;
+   /**
+    * Max packages fired per tick, a stampede guard. Not a setting: the
+    * scheduler's own MAX_FIRES_PER_TICK unless a test sets it.
+    */
+   maxFiresPerTick?: number;
 }
 
 /**
@@ -762,9 +858,6 @@ export const getMaterializationSchedulerConfig =
       }
       return {
          tickIntervalMs: settings.get("materialization.schedulerIntervalMs"),
-         maxFiresPerTick: settings.get(
-            "materialization.schedulerMaxFiresPerTick",
-         ),
       };
    };
 
@@ -816,6 +909,16 @@ export const getMaxConcurrentQueries = (): number =>
  */
 export const getPostgresPoolMax = (): number =>
    settings.get("postgres.poolMax");
+
+/**
+ * The client application every Snowflake session reports
+ * (`PUBLISHER_SNOWFLAKE_APPLICATION_NAME`), or undefined to leave each driver's
+ * own. A variable only, as the ADBC driver shim reads it too. The registry's
+ * type refuses a value snowflake-sdk would refuse, when the settings load, so
+ * every startup path fails on it before any connection is built.
+ */
+export const getSnowflakeApplicationName = (): string | undefined =>
+   settings.get("snowflake.applicationName");
 
 /**
  * DuckDB extension-fetch policy. Governs whether Publisher's explicit extension
@@ -883,82 +986,6 @@ export type ConnectionOrigin = "connection" | "storage-destination";
  */
 export const getS3CredentialChainPolicy = (): S3CredentialChainPolicy =>
    settings.get("allow.s3CredentialChain");
-
-/**
- * The three `#@ persist storage=<conn>` deployment modes, read from
- * `PERSIST_STORAGE_MODE`. A runtime kill switch: flipping DOWN must never fail
- * an already-loaded package, only change how `storage=` is honored.
- *
- *  - `off` (default): `storage=` is inert; sources build and serve in their own
- *    warehouse, and a source declaring it is served live with a package warning.
- *  - `write-only`: builds materialize into the destination, but serving stays
- *    live.
- *  - `on`: build into storage AND serve from it, falling back to live per query
- *    for anything the transform cannot serve.
- *
- * No mode hard-fails a package on `storage=`; a stricter policy is the caller's.
- */
-export type PersistStorageMode = "off" | "write-only" | "on";
-
-/**
- * The `storage=` deployment mode from `PERSIST_STORAGE_MODE` (default `off`).
- * Case-insensitive; throws on an unrecognized value.
- */
-export const getPersistStorageMode = (): PersistStorageMode =>
-   settings.get("persist.storageMode");
-
-/**
- * Whether a `storage=` source's destination is folded into its content
- * address (materialization v2's P12), from
- * `PUBLISHER_PERSIST_ADDRESS_INCLUDES_DESTINATION` (default `false`). Turning
- * it on re-addresses every `storage=` table once, so it is a scheduled rollout.
- */
-export const getPersistAddressIncludesDestination = (): boolean =>
-   settings.get("persist.addressIncludesDestination");
-
-/**
- * Whether `#(materialize)` is read and its generated `#@ persist` sources built
- * (materialization v2, phase 3), from `PUBLISHER_MATERIALIZE` (default
- * `false`). Off, the build plan is exactly what it was without it.
- */
-export const getMaterializeEnabled = (): boolean =>
-   settings.get("materialize.enabled");
-
-/**
- * Whether the served copy may answer a query through a row-level gate, with
- * the gate grafted on it (materialization v2's R3), from
- * `PUBLISHER_MATERIALIZE_GATED_SOURCES` (default `false`). Only with
- * {@link getMaterializeEnabled}.
- */
-export const getMaterializeGatedSources = (): boolean =>
-   getMaterializeEnabled() && settings.get("materialize.gatedSources");
-
-/**
- * How v1 `#@ persist` tables are served (materialization v2's v1 cutover),
- * from `PUBLISHER_V1_SERVED_COPY` (default `off`):
- *
- *  - `off`: today's storage serve shape, `#@ preaggregate` composite and
- *    colocated build manifest, unchanged;
- *  - `shadow`: served as `off`, with the `on` answer computed beside it and
- *    any difference logged;
- *  - `on`: the served copy, the rollup and persisted-view legs, or live.
- */
-export type V1ServedCopyMode = "off" | "shadow" | "on";
-
-/** See {@link V1ServedCopyMode}. Case-insensitive; throws on an unknown value. */
-export const getV1ServedCopyMode = (): V1ServedCopyMode =>
-   settings.get("materialize.v1ServedCopy");
-
-/**
- * Whether a within-package persist-target COLLISION (two distinct persist
- * sources resolving to the same physical table in the same destination) is a
- * hard publish (and build) rejection, from `PERSIST_COLLISION_ENFORCE`
- * (default `true`). `false` opts out, for a deployment whose existing packages
- * carry a latent collision it cannot fix yet: the collision is then a warning,
- * and still never served from (`sharedTables`). Load is ALWAYS warn-only.
- */
-export const getPersistCollisionEnforce = (): boolean =>
-   settings.get("persist.collisionEnforcementEnabled");
 
 /**
  * Which origins may read a cross-origin response from the MCP endpoint, from
@@ -1114,7 +1141,10 @@ export const getPublisherConfig = (serverRoot: string): PublisherConfig => {
             `--config path not found: ${explicitPath}. Using default empty config.`,
          );
       }
-      return { environments: [] };
+      // With no file, the retrieval block can still come from flags and
+      // variables.
+      const retrieval = retrievalInForce(undefined);
+      return { ...(retrieval ? { retrieval } : {}), environments: [] };
    }
    const publisherConfigPath = resolved.path;
    if (resolved.isBundledDefault) {
@@ -1187,7 +1217,7 @@ export const getPublisherConfig = (serverRoot: string): PublisherConfig => {
       "publisher.config.json",
    );
 
-   const retrieval = parseRetrievalConfig(
+   const retrieval = retrievalInForce(
       processedConfig && typeof processedConfig === "object"
          ? (processedConfig as { retrieval?: unknown }).retrieval
          : undefined,
@@ -1201,31 +1231,23 @@ export const getPublisherConfig = (serverRoot: string): PublisherConfig => {
 };
 
 /**
- * `PUBLISHER_PACKAGE_INLINE_FIELDS`: `on` (the default) or `off`. A TRANSITION
+ * `PUBLISHER_PACKAGE_INLINE_FIELDS`: `off` (the default) or `on`. A TRANSITION
  * flag. On, a package response still carries the fields that moved off
- * `Package` (`buildPlan`, `agents`, `secureGivens`, `embeddingIndex`, the
+ * `Package` (`buildPlan`, `secureGivens`, `embeddingIndex`, the
  * manifest-binding and serving fields), marked deprecated, as it did before
  * they moved. Off, it carries only the package's own fields, and each moved
- * field is read where it now lives: `GET …/build-plan`, `…/agents`,
+ * field is read where it now lives: `GET …/build-plan`,
  * `…/entities`, `…/embedding-index`, or the package's entry in `GET /status`. A later
- * release turns it off by default, and the one after removes it with the
- * fields.
+ * release removes it with the fields.
  */
 export type PackageInlineFieldsMode = "off" | "on";
 
 /**
  * Whether a package response carries the moved fields inline
- * (`PUBLISHER_PACKAGE_INLINE_FIELDS`; on when unset).
+ * (`PUBLISHER_PACKAGE_INLINE_FIELDS`; off when unset).
  */
 export const isPackageInlineFieldsEnabled = (): boolean =>
    settings.get("packageInlineFields") === "on";
-
-/**
- * Whether a publish from a location publishes versions
- * (`PUBLISHER_PACKAGE_VERSIONING`, on unless set to `off`).
- */
-export const isVersioningEnabled = (): boolean =>
-   settings.get("packageVersioning") === "on";
 
 /**
  * The Console's model page, {@link ModelPageMode}: `PUBLISHER_MODEL_PAGE`, or
@@ -1241,32 +1263,169 @@ export const getModelPageMode = (): ModelPageMode => settings.get("modelPage");
 export const getVersionPromotionMode = (): VersionPromotionMode =>
    settings.get("versionPromotion");
 
+/** The `retrieval` block's leaves that the block's parser reads; not its secrets. */
+const RETRIEVAL_LEAVES = REGISTRY.filter(
+   (entry) =>
+      entry.key.startsWith("retrieval.") &&
+      entry.kind !== "structured" &&
+      !entry.secret,
+);
+
+/** Whether a setting's value came from one of today's variables, not its derived one. */
+function fromOldVariable(key: SettingKey): boolean {
+   const source = settings.source(key);
+   return (
+      source.kind === "env" &&
+      (REGISTRY.find((entry) => entry.key === key)?.aliases.env ?? []).includes(
+         source.name,
+      )
+   );
+}
+
+/** The leaves a Google or Vertex embedding provider takes from the file or a current name only. */
+const OPENAI_COMPATIBLE_LEAVES: readonly string[] = [
+   "retrieval.embedding.model",
+   "retrieval.embedding.baseUrl",
+   "retrieval.embedding.dimensions",
+];
+
 /**
- * The entity cap for the semantic index: `retrieval.indexing.maxEntities`
- * from publisher.config.json, or {@link DEFAULT_SEMANTIC_INDEX_MAX_ENTITIES}.
- * Read once at startup. Throws, with the fix, on an invalid value; a config
- * file that cannot be read or parsed gives the default.
+ * The `retrieval` block as one object from every source: the file's block,
+ * with each leaf a flag or variable gives laid over it, by the one precedence.
+ * A leaf that is null in the file is unset, as for every setting. A Google or
+ * Vertex embedding provider takes no leaf from `EMBEDDING_MODEL`,
+ * `EMBEDDING_API_BASE` or `EMBEDDING_DIMENSIONS` (see
+ * {@link googleEmbeddingValue}); those are returned as `ignored`. A section
+ * left empty, and a block left empty, are absent, so the example config's
+ * block of unset leaves is no block. Undefined when neither the file nor a
+ * flag or variable gives any of it.
  */
-export const getSemanticIndexMaxEntities = (serverRoot: string): number => {
-   try {
-      return (
-         getPublisherConfig(serverRoot).retrieval?.indexing?.maxEntities ??
-         DEFAULT_SEMANTIC_INDEX_MAX_ENTITIES
-      );
-   } catch (error) {
-      // An unparseable file is reported where the config is used (/status
-      // names it). This runs at module load, before /status exists, so
-      // throwing would kill the process unexplained. An invalid `retrieval`
-      // value still throws.
-      if (
-         error instanceof Error &&
-         error.message.startsWith("Failed to parse ")
-      ) {
-         return DEFAULT_SEMANTIC_INDEX_MAX_ENTITIES;
-      }
-      throw error;
+export function assembleRetrieval(file: unknown): {
+   block: unknown;
+   ignored: ReadonlySet<string>;
+} {
+   const ignored = new Set<string>();
+   // Not an object: the parser says so, naming the file's value.
+   if (file !== undefined && file !== null && !isPlainObject(file)) {
+      return { block: file, ignored };
    }
-};
+   const block = (file ? structuredClone(file) : {}) as Record<string, unknown>;
+   // Every leaf, the keys and file-only leaves included: null is unset for each.
+   for (const leaf of REGISTRY.filter((entry) =>
+      entry.key.startsWith("retrieval."),
+   )) {
+      const pathInBlock = leaf.key.split(".").slice(1);
+      const parent = nodeAt(block, pathInBlock.slice(0, -1));
+      const last = pathInBlock[pathInBlock.length - 1];
+      if (parent && parent[last] === null) delete parent[last];
+   }
+   for (const [section, value] of Object.entries(block)) {
+      if (isPlainObject(value) && Object.keys(value).length === 0) {
+         delete block[section];
+      }
+   }
+   let overlaid = false;
+   // The provider first: it decides which variables the others may come from.
+   const ordered = [...RETRIEVAL_LEAVES].sort(
+      (a, b) =>
+         Number(!a.key.endsWith(".provider")) -
+         Number(!b.key.endsWith(".provider")),
+   );
+   for (const leaf of ordered) {
+      const key = leaf.key as SettingKey;
+      const kind = settings.source(key).kind;
+      if (kind !== "flag" && kind !== "env") continue;
+      const pathInBlock = leaf.key.split(".").slice(1);
+      if (OPENAI_COMPATIBLE_LEAVES.includes(leaf.key) && fromOldVariable(key)) {
+         const provider = nodeAt(block, ["embedding"])?.provider;
+         if (provider === "google" || provider === "vertex") {
+            ignored.add(leaf.key);
+            continue;
+         }
+      }
+      const parent = nodeAt(block, pathInBlock.slice(0, -1), true);
+      // A section the file holds as something other than an object is the
+      // parser's to refuse, with the file's value.
+      if (!parent) continue;
+      parent[pathInBlock[pathInBlock.length - 1]] = settings.get(key);
+      overlaid = true;
+   }
+   if (!overlaid && Object.keys(block).length === 0) {
+      return { block: undefined, ignored };
+   }
+   return { block, ignored };
+}
+
+/**
+ * The validated `retrieval` block in force, assembled by
+ * {@link assembleRetrieval}. A failure names, after the parser's message, the
+ * source of each field given in the section it cites, so a variable that
+ * switched `provider` is found beside the file's other fields.
+ */
+function retrievalInForce(file: unknown): RetrievalConfig | undefined {
+   const { block, ignored } = assembleRetrieval(file);
+   try {
+      return parseRetrievalConfig(block);
+   } catch (error) {
+      if (!(error instanceof Error)) throw error;
+      const sections = new Set(
+         [...error.message.matchAll(/\bretrieval\.([a-zA-Z]+)/g)].map(
+            (match) => `retrieval.${match[1]}.`,
+         ),
+      );
+      const cited = RETRIEVAL_LEAVES.filter(
+         (leaf) =>
+            [...sections].some((section) => leaf.key.startsWith(section)) &&
+            settings.isSet(leaf.key as SettingKey),
+      );
+      if (cited.length === 0) throw error;
+      const given = cited.map((leaf) => {
+         const from = describeSource(settings.source(leaf.key as SettingKey));
+         return ignored.has(leaf.key)
+            ? `${leaf.key} from ${from}, which a google or vertex provider does not read`
+            : `${leaf.key} from ${from}`;
+      });
+      // The variables and flags among them that the block reads: they stay
+      // set when the file is moved aside.
+      const outside = cited
+         .filter((leaf) => !ignored.has(leaf.key))
+         .map((leaf) => settings.source(leaf.key as SettingKey))
+         .filter((source) => source.kind === "env" || source.kind === "flag")
+         .map(describeSource);
+      throw new RetrievalSettingsError(
+         `${error.message} Given: ${given.join("; ")}.`,
+         outside,
+      );
+   }
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/**
+ * The object at `pathInBlock` under `block`; with `create`, made where it is
+ * missing. Undefined where something other than an object is in the way.
+ */
+function nodeAt(
+   block: Record<string, unknown>,
+   pathInBlock: readonly string[],
+   create = false,
+): Record<string, unknown> | undefined {
+   let node = block;
+   for (const part of pathInBlock) {
+      const next = node[part];
+      if (next === undefined || next === null) {
+         if (!create) return undefined;
+         node[part] = {};
+         node = node[part] as Record<string, unknown>;
+         continue;
+      }
+      if (!isPlainObject(next)) return undefined;
+      node = next;
+   }
+   return node;
+}
 
 /**
  * The validated `retrieval` block of publisher.config.json, or undefined when
@@ -1553,11 +1712,34 @@ export const getProcessedPublisherConfig = (
       });
    }
 
+   warnOnCaseVariantEnvironments(validEnvironments.map((env) => env.name));
+
    return {
       ...(rawConfig.theme ? { theme: rawConfig.theme } : {}),
       environments: validEnvironments,
    };
 };
+
+/**
+ * Warn for each configured environment whose name differs only in case from
+ * an earlier one. Both still load: on a case-sensitive file system they are
+ * two directories and load today, and refusing would break that deployment.
+ * On a case-insensitive one they resolve to one directory; the API refuses
+ * creating such a pair.
+ */
+function warnOnCaseVariantEnvironments(names: string[]): void {
+   const seen: string[] = [];
+   for (const name of names) {
+      const variant = caseVariantOf(name, seen);
+      if (variant !== undefined) {
+         logger.warn(
+            `Environment "${name}" in ${PUBLISHER_CONFIG_NAME} differs only in letter case from environment "${variant}". On a case-insensitive file system both resolve to one directory, and "${name}"'s DuckDB connections that share a name with "${variant}"'s fail with DuckDBFileScopeConflictError; rename one of them.`,
+            { code: "ENVIRONMENT_NAME_CASE_VARIANT" },
+         );
+      }
+      seen.push(name);
+   }
+}
 
 /**
  * The instance-wide default theme, which ServerStatus carries so the app shell

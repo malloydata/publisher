@@ -9,6 +9,10 @@ import {
 import {
    assertDuckDBResourceConfig,
    getDefaultQueryRowLimit,
+   getDuckDBBulkDeallocationFlushThreshold,
+   getDuckDBDestinationCacheValidation,
+   getDuckDBDestinationMemoryLimit,
+   getDuckDBDestinationThreads,
    getDuckDBMemoryLimit,
    getDuckDBThreads,
    getDuckDBTempDirectory,
@@ -25,13 +29,8 @@ import {
    getMcpCorsOrigins,
    getMemoryGovernorConfig,
    getModelPageMode,
-   getPartitionedWriteFlushThreshold,
-   getMaterializeEnabled,
-   getV1ServedCopyMode,
-   getPersistAddressIncludesDestination,
-   getPersistCollisionEnforce,
-   getPersistStorageMode,
    getPostgresPoolMax,
+   getSnowflakeApplicationName,
    getPublisherConfig,
    getQueryMetadataMode,
    getQueryTimeoutMs,
@@ -45,7 +44,6 @@ import {
    isMcpIncludeHiddenFilesAndSources,
    isPackageInlineFieldsEnabled,
    isPublisherConfigFrozen,
-   isVersioningEnabled,
    schemaEmbeddingEnabled,
 } from "../config";
 import { parseFrameAncestors } from "../frame_ancestors";
@@ -54,9 +52,15 @@ import {
    getPackageLoadSchemaCacheBytes,
    getPackageLoadWorkerCount,
 } from "../package_load/package_load_pool";
-import type { RetrievalLlmConfig } from "../retrieval/config";
+import {
+   getDimensionValueSettings,
+   loadedRetrievalConfig,
+   setRetrievalConfig,
+   type RetrievalLlmConfig,
+} from "../retrieval/config";
 import { callerHeaderName } from "../service/access_record";
 import { catalogAdminConfig } from "../service/catalog_admin";
+import { sessionsPerDestination } from "../service/destination_sessions";
 import { formatReadinessLine } from "../service/environment_store";
 import { allowUnverifiedHostKey } from "../service/proxy";
 import { settings } from "../settings";
@@ -80,7 +84,6 @@ export const PROBES: Record<string, (context: SettingsContext) => unknown> = {
    rateLimit: () => settings.get("rateLimit"),
    frameAncestors: () => parseFrameAncestors(settings.get("frameAncestors")),
    callerHeader: () => callerHeaderName(),
-   packageVersioning: () => isVersioningEnabled(),
    versionPromotion: () => getVersionPromotionMode(),
    packageInlineFields: () => isPackageInlineFieldsEnabled(),
    modelPage: () => getModelPageMode(),
@@ -100,6 +103,14 @@ export const PROBES: Record<string, (context: SettingsContext) => unknown> = {
       getUnresolvedPublisherConfigPath(serverRoot) === null,
    initializeStorage: () => settings.get("initializeStorage"),
    watchEnvironments: () => settings.get("watchEnvironments"),
+   check: () => settings.get("check"),
+   checkFailOnWarnings: () => settings.get("checkFailOnWarnings"),
+
+   "logs.enabled": () => settings.get("logs.enabled"),
+   "logs.retentionDays": () => settings.get("logs.retentionDays"),
+   "logs.package.enabled": () => settings.get("logs.package.enabled"),
+   "logs.toolArguments.enabled": () =>
+      settings.get("logs.toolArguments.enabled"),
 
    "mcp.port": () => readiness().mcpPort,
    "mcp.host": () => settings.get("mcp.host"),
@@ -112,6 +123,17 @@ export const PROBES: Record<string, (context: SettingsContext) => unknown> = {
 
    "admin.port": () => settings.get("admin.port") ?? null,
    "admin.host": () => settings.get("admin.host"),
+   "admin.allowedHosts": () => settings.get("admin.allowedHosts"),
+   "admin.requestTimeoutMs": () => settings.get("admin.requestTimeoutMs"),
+   "admin.loadSlots": () => catalogAdminConfig()?.loadSlots ?? null,
+   "admin.memoryLimit": () => {
+      assertDuckDBResourceConfig();
+      return settings.get("admin.memoryLimit");
+   },
+   "admin.maxTempDirectorySize": () => {
+      assertDuckDBResourceConfig();
+      return settings.get("admin.maxTempDirectorySize");
+   },
    "admin.catalogDatabase": () => catalogAdminConfig()?.catalogDatabase ?? null,
    "admin.storage.provider": adminStorage,
    "admin.storage.keyId": adminStorage,
@@ -126,6 +148,7 @@ export const PROBES: Record<string, (context: SettingsContext) => unknown> = {
    "query.maxConcurrent": () => getMaxConcurrentQueries(),
    "query.metadataEnabled": () => getQueryMetadataMode(),
    "postgres.poolMax": () => getPostgresPoolMax(),
+   "snowflake.applicationName": () => getSnowflakeApplicationName(),
    "memory.maxBytes": () => getMemoryGovernorConfig()?.maxMemoryBytes ?? null,
    "memory.highWaterFraction": () =>
       getMemoryGovernorConfig()?.highWaterFraction,
@@ -146,13 +169,22 @@ export const PROBES: Record<string, (context: SettingsContext) => unknown> = {
       assertDuckDBResourceConfig();
       return getDuckDBThreads();
    },
+   "duckdb.sessionsPerDestination": () => sessionsPerDestination(),
+   "duckdb.destinationMemoryLimit": () => {
+      assertDuckDBResourceConfig();
+      return getDuckDBDestinationMemoryLimit();
+   },
+   "duckdb.destinationThreads": () => getDuckDBDestinationThreads(),
+   "duckdb.destinationCacheValidation": () =>
+      getDuckDBDestinationCacheValidation(),
+   "duckdb.bulkDeallocationFlushThreshold": () => {
+      assertDuckDBResourceConfig();
+      return getDuckDBBulkDeallocationFlushThreshold();
+   },
+   "store.onUnusable": () => settings.get("store.onUnusable"),
    "duckdb.tempDirectory": () => {
       assertDuckDBResourceConfig();
       return getDuckDBTempDirectory();
-   },
-   "duckdb.partitionedWriteFlushThreshold": () => {
-      assertDuckDBResourceConfig();
-      return getPartitionedWriteFlushThreshold();
    },
    "ducklake.rowGroupSizeBytes": () => {
       assertDuckDBResourceConfig();
@@ -162,19 +194,14 @@ export const PROBES: Record<string, (context: SettingsContext) => unknown> = {
       assertDuckDBResourceConfig();
       return getDuckLakeTargetFileSizeBytes();
    },
-   "persist.storageMode": () => getPersistStorageMode(),
-   "persist.addressIncludesDestination": () =>
-      getPersistAddressIncludesDestination(),
-   "persist.collisionEnforcementEnabled": () => getPersistCollisionEnforce(),
-   "materialize.enabled": () => getMaterializeEnabled(),
-   "materialize.gatedSources": () => settings.get("materialize.gatedSources"),
-   "materialize.v1ServedCopy": getV1ServedCopyMode,
+   "duckdb.storageReadStats": () => settings.get("duckdb.storageReadStats"),
+   "duckdb.streamStallTimeoutMs": () =>
+      settings.get("duckdb.streamStallTimeoutMs"),
+   "materialize.simulate": () => settings.get("materialize.simulate"),
    "materialization.schedulerEnabled": () =>
       getMaterializationSchedulerConfig() !== null,
    "materialization.schedulerIntervalMs": () =>
       getMaterializationSchedulerConfig()?.tickIntervalMs,
-   "materialization.schedulerMaxFiresPerTick": () =>
-      getMaterializationSchedulerConfig()?.maxFiresPerTick,
 
    "allow.proxyConnections": () => settings.get("allow.proxyConnections"),
    "allow.duckdbSetupSql": () => isDuckdbSetupSqlAllowed(),
@@ -191,12 +218,13 @@ export const PROBES: Record<string, (context: SettingsContext) => unknown> = {
       readBypassAuthorize({
          headers: { [BYPASS_AUTHORIZE_HEADER]: "s3cret" },
       }) === true,
+   "authorize.bypassSecretPrevious": () =>
+      readBypassAuthorize({
+         headers: { [BYPASS_AUTHORIZE_HEADER]: "old" },
+      }) === true,
    "logging.level": () => settings.get("logging.level"),
    "logging.responseBodiesEnabled": () =>
       settings.get("logging.responseBodiesEnabled"),
-   "workloadLog.store": () => settings.get("workloadLog.store"),
-   "workloadLog.retentionDays": () => settings.get("workloadLog.retentionDays"),
-   "workloadLog.maxRows": () => settings.get("workloadLog.maxRows"),
    "shutdown.drainDurationSeconds": () =>
       settings.get("shutdown.drainDurationSeconds"),
    "shutdown.gracefulCloseTimeoutSeconds": () =>
@@ -215,7 +243,54 @@ export const PROBES: Record<string, (context: SettingsContext) => unknown> = {
    "retrieval.llm.apiKey": () =>
       getLlmSettings({ provider: "openai", model: "gpt" } as RetrievalLlmConfig)
          ?.apiKey ?? null,
+   // The block's other leaves, from the block startup assembles and
+   // validates. It throws on a block that does not validate, so a row fails.
+   "retrieval.llm.provider": (context) => llm(context)?.provider ?? null,
+   "retrieval.llm.model": (context) => llm(context)?.model ?? null,
+   "retrieval.llm.baseUrl": (context) => llm(context)?.baseUrl ?? null,
+   "retrieval.llm.projectId": (context) => llm(context)?.projectId ?? null,
+   "retrieval.llm.location": (context) => llm(context)?.location ?? null,
+   "retrieval.llm.timeoutMs": (context) => llm(context)?.timeoutMs ?? null,
+   "retrieval.llm.concurrency": (context) => llm(context)?.concurrency ?? null,
+   "retrieval.llm.maxCallsPerSync": (context) =>
+      llm(context)?.maxCallsPerSync ?? null,
+   "retrieval.llm.maxCallsPerRequest": (context) =>
+      llm(context)?.maxCallsPerRequest ?? null,
+   "retrieval.embedding.provider": (context) =>
+      getRetrievalConfig(context.serverRoot)?.embedding?.provider ?? null,
+   "retrieval.embedding.projectId": (context) =>
+      getRetrievalConfig(context.serverRoot)?.embedding?.projectId ?? null,
+   "retrieval.embedding.location": (context) =>
+      getRetrievalConfig(context.serverRoot)?.embedding?.location ?? null,
+   "retrieval.embedding.credentialFile": (context) =>
+      getRetrievalConfig(context.serverRoot)?.embedding?.credentialFile ?? null,
+   "retrieval.llm.credentialFile": (context) =>
+      llm(context)?.credentialFile ?? null,
+   "retrieval.embedding.queryPrefix": (context) =>
+      getRetrievalConfig(context.serverRoot)?.embedding?.queryPrefix ?? "",
+   "retrieval.embedding.documentPrefix": (context) =>
+      getRetrievalConfig(context.serverRoot)?.embedding?.documentPrefix ?? "",
+   "retrieval.dimensionValues.enabled": (context) =>
+      inForce(context, () => getDimensionValueSettings().enabled),
+   "retrieval.dimensionValues.givens": (context) =>
+      inForce(context, () => getDimensionValueSettings().givens),
 };
+
+/** The `retrieval.llm` block startup assembles and validates. */
+function llm({ serverRoot }: SettingsContext) {
+   return getRetrievalConfig(serverRoot)?.llm;
+}
+
+/** `read`, with the `retrieval` block startup assembles installed, as main_server.ts installs it. */
+function inForce<T>({ serverRoot }: SettingsContext, read: () => T): T {
+   const saved = loadedRetrievalConfig();
+   setRetrievalConfig(getRetrievalConfig(serverRoot));
+   try {
+      return read();
+   } finally {
+      setRetrievalConfig(saved);
+   }
+}
 
 /** The ports the readiness line reports, which repeat main_server.ts's reads. */
 function readiness(): { port: number; mcpPort: number } {

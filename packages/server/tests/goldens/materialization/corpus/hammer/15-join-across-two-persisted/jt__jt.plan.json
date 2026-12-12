@@ -1,7 +1,27 @@
 {
-  "droppedPersistSources": [],
   "internal": {
-    "annotationFindings": [],
+    "annotationFindings": [
+      {
+        "code": "deprecated-persist-keys",
+        "key": "name",
+        "message": "#@ persist source \"orders\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written. This will fail the load in a future release",
+        "model": "jt.malloy",
+        "outcome": "deprecated",
+        "rewrite": "write `#(materialize) name=\"jt_orders_t\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "route": "@",
+        "subject": "orders"
+      },
+      {
+        "code": "deprecated-persist-keys",
+        "key": "name",
+        "message": "#@ persist source \"regions\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written. This will fail the load in a future release",
+        "model": "jt.malloy",
+        "outcome": "deprecated",
+        "rewrite": "write `#(materialize) name=\"jt_regions_t\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "route": "@",
+        "subject": "regions"
+      }
+    ],
     "builds": [
       {
         "connectionName": "orders_pg",
@@ -17,7 +37,10 @@
         ]
       }
     ],
-    "droppedPersistSources": [],
+    "kinds": {
+      "orders@<hammer>/jt/jt.malloy": "persist",
+      "regions@<hammer>/jt/jt.malloy": "persist"
+    },
     "materializePlans": {},
     "rollupPlans": {},
     "sourceGateOutcomes": {
@@ -36,7 +59,6 @@
     }
   },
   "rollupsKeepingGates": [],
-  "rollupsOverStoredBase": [],
   "wirePlan": {
     "graphs": [
       {
@@ -63,8 +85,7 @@
     "sources": {
       "orders@<hammer>/jt/jt.malloy": {
         "annotationFields": {
-          "name": "jt_orders",
-          "storage": "lake"
+          "name": "jt_orders_t"
         },
         "columns": [
           {
@@ -88,6 +109,12 @@
         "origin": "persist",
         "preaggregate": null,
         "queryMetadata": null,
+        "reads": [
+          {
+            "connectionName": "orders_pg",
+            "table": "public.jt_orders"
+          }
+        ],
         "refresh": null,
         "sourceEntityId": "564149a103dc700271633fbe82a9b0b1762021a99d6dfda750206ff461bd12e8",
         "sourceID": "orders@<hammer>/jt/jt.malloy",
@@ -95,8 +122,7 @@
       },
       "regions@<hammer>/jt/jt.malloy": {
         "annotationFields": {
-          "name": "jt_regions",
-          "storage": "lake"
+          "name": "jt_regions_t"
         },
         "columns": [
           {
@@ -116,6 +142,12 @@
         "origin": "persist",
         "preaggregate": null,
         "queryMetadata": null,
+        "reads": [
+          {
+            "connectionName": "orders_pg",
+            "table": "public.jt_regions"
+          }
+        ],
         "refresh": null,
         "sourceEntityId": "9c2f05a717fe2161bbb147f590d625da5de3a7bc7a8b4c0d4e5cffa38b83982f",
         "sourceID": "regions@<hammer>/jt/jt.malloy",

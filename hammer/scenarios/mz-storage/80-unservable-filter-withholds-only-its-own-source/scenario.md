@@ -8,26 +8,28 @@ Copyright (c) Credible Data Inc.
 SPDX-License-Identifier: MIT
 -->
 
-# A filter the shape cannot reproduce costs its own source the tier, not the model's
+# A filter the served copy cannot keep costs its own source the tier, not the model's
 
-A source's `where:` is always carried onto the serve shape, and a source whose
-`where:` cannot be reproduced there must serve live rather than serve unfiltered.
-The shape is ONE generated model covering every binding in it, so the blunt
-version of that rule sends the whole model live over one bad filter.
+A source's `where:` is always kept in the served copy, and a source whose `where:`
+cannot compile there must serve live rather than serve unfiltered. The served copy
+is ONE compiled model per author model, covering every source re-rooted in it, so
+the blunt version of that rule sends the whole model live over one bad filter.
 
-`north_orders` filters through a join to `regions`, which is not materialized —
-the join is not emitted, so its filter cannot resolve and its binding cannot
-compile. `big_orders`, in the same model, has a filter that reproduces fine. Only
+`north_orders` filters through a join to `regions`, which is not materialized and
+is read live from `orders_pg`, beside `north_orders`'s stored table. Its `where:`
+compares `regions.region_name`, a string, and a stored table does not keep its
+source's collation, so the served copy cannot show the filter selects the rows it
+selects live (`served_copy_row_scope_comparison`). A `where:` is not a definition
+that can be left out alone, so `north_orders` answers live. `big_orders`, in
+the same model, has a filter that reads only its stored columns. Only
 `north_orders` loses the tier.
 
-And `big_orders` keeps its tier at full strength, not at the floor: its own view
-still serves from storage. Withholding a sibling re-enters the ladder with the
-survivors rather than freezing them at the shape that failed, so a source that
-did nothing wrong does not lose its joins and views to a neighbour's filter.
+And `big_orders` keeps its tier whole: its own view still serves from its table.
+Leaving a definition out costs only that definition and what reads it, so a
+source that did nothing wrong does not lose its joins and views to a neighbour's
+filter.
 
 ## Publisher
-
-- PERSIST_STORAGE_MODE: on
 
 ## Data orders_pg.ufw_regions
 
@@ -52,7 +54,7 @@ did nothing wrong does not lose its joins and views to a neighbour's filter.
 
 source: regions is orders_pg.table('public.ufw_regions')
 
-#@ persist name="ufw_big" storage=lake
+#@ persist name="ufw_big"
 source: big_orders is orders_pg.sql('SELECT order_id, amount, region_id FROM public.ufw_orders') extend {
   where: amount >= 100
 
@@ -63,7 +65,7 @@ source: big_orders is orders_pg.sql('SELECT order_id, amount, region_id FROM pub
   }
 }
 
-#@ persist name="ufw_north" storage=lake
+#@ persist name="ufw_north"
 source: north_orders is orders_pg.sql('SELECT order_id, amount, region_id FROM public.ufw_orders') extend {
   join_one: regions on region_id = regions.region_id
   where: regions.region_name = 'North'
@@ -72,7 +74,7 @@ source: north_orders is orders_pg.sql('SELECT order_id, amount, region_id FROM p
 
 ## Publish
 
-expect binding: big_orders -> lake
+expect binding: big_orders -> orders_pg
 
 ## Query big total
 
@@ -90,7 +92,7 @@ Expect:
 
 ## Query north total
 
-Correct, and served live — the filter reaches a join the shape cannot carry.
+Correct, and served live — the filter compares a string through the join.
 
 ```malloy
 run: north_orders -> { aggregate: total is amount.sum() }
@@ -145,8 +147,8 @@ Expect:
 ## Query big by region (again)
 
 Still the stale `100` / `200` ⇒ `big_orders` kept its VIEW, not just its rows.
-Freezing the survivors at the floor that failed would have dropped the view from
-the shape and sent this query live, where it would read `1100` for `r1`.
+Leaving the view out along with its sibling would have sent this query live,
+where it would read `1100` for `r1`.
 
 ```malloy
 run: big_orders -> by_region

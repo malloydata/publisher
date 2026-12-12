@@ -1,7 +1,27 @@
 {
-  "droppedPersistSources": [],
   "internal": {
-    "annotationFindings": [],
+    "annotationFindings": [
+      {
+        "code": "deprecated-persist-keys",
+        "key": "name",
+        "message": "#@ persist source \"daily\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written. This will fail the load in a future release",
+        "model": "xwr.malloy",
+        "outcome": "deprecated",
+        "rewrite": "write `#(materialize) name=\"xwr_daily\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "route": "@",
+        "subject": "daily"
+      },
+      {
+        "code": "deprecated-persist-keys",
+        "key": "name",
+        "message": "#@ persist source \"monthly\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written. This will fail the load in a future release",
+        "model": "xwr.malloy",
+        "outcome": "deprecated",
+        "rewrite": "write `#(materialize) name=\"xwr_monthly\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "route": "@",
+        "subject": "monthly"
+      }
+    ],
     "builds": [
       {
         "connectionName": "orders_pg",
@@ -17,7 +37,10 @@
         ]
       }
     ],
-    "droppedPersistSources": [],
+    "kinds": {
+      "daily@<hammer>/xwr/xwr.malloy": "persist",
+      "monthly@<hammer>/xwr/xwr.malloy": "persist"
+    },
     "materializePlans": {},
     "rollupPlans": {},
     "sourceGateOutcomes": {
@@ -36,7 +59,6 @@
     }
   },
   "rollupsKeepingGates": [],
-  "rollupsOverStoredBase": [],
   "wirePlan": {
     "graphs": [
       {
@@ -63,8 +85,7 @@
     "sources": {
       "daily@<hammer>/xwr/xwr.malloy": {
         "annotationFields": {
-          "name": "xwr_daily",
-          "storage": "lake"
+          "name": "xwr_daily"
         },
         "columns": [
           {
@@ -84,6 +105,12 @@
         "origin": "persist",
         "preaggregate": null,
         "queryMetadata": null,
+        "reads": [
+          {
+            "connectionName": "orders_pg",
+            "table": "public.xwr_orders"
+          }
+        ],
         "refresh": null,
         "sourceEntityId": "e817bcb8836ad7b5260b6688de97cee4a20dfef0d95184cfe88f139bf7b87660",
         "sourceID": "daily@<hammer>/xwr/xwr.malloy",
@@ -91,8 +118,7 @@
       },
       "monthly@<hammer>/xwr/xwr.malloy": {
         "annotationFields": {
-          "name": "xwr_monthly",
-          "storage": "lake"
+          "name": "xwr_monthly"
         },
         "columns": [
           {
@@ -108,6 +134,12 @@
         "origin": "persist",
         "preaggregate": null,
         "queryMetadata": null,
+        "reads": [
+          {
+            "connectionName": "orders_pg",
+            "table": "public.xwr_orders"
+          }
+        ],
         "refresh": null,
         "sourceEntityId": "19dcbac0cc53075f77122e67318fb52df0e92c9284c3c65323aff959e818d9f4",
         "sourceID": "monthly@<hammer>/xwr/xwr.malloy",

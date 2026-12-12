@@ -8,8 +8,13 @@ import {
    type DuckDBValue,
 } from "@duckdb/node-api";
 import * as path from "path";
+import { errorCodeOf } from "../../error_code";
+import { StoreUnrecoverableError } from "../../errors";
 import { logger } from "../../logger";
+import { markStoreUnrecoverable } from "../../liveness";
+import { DUCKDB_FATAL_ERROR, fatalErrorType } from "../../service/duckdb_fatal";
 import {
+   getDuckDBBulkDeallocationFlushThreshold,
    getDuckDBMemoryLimit,
    getDuckDBTempDirectory,
    getDuckDBThreads,
@@ -17,10 +22,16 @@ import {
 
 /**
  * The `memory_limit` / `temp_directory` / `threads` instance options, when
- * configured; each one unset leaves DuckDB's default.
+ * configured, each one unset leaving DuckDB's default; and the allocator's
+ * flush threshold, which the session funnel sets on every other session and
+ * this store, opened outside it and held open for the server's lifetime, takes
+ * here (see docs/performance.md).
  */
 function duckDBInstanceResourceOptions(): Record<string, string> {
-   const options: Record<string, string> = {};
+   const options: Record<string, string> = {
+      allocator_bulk_deallocation_flush_threshold:
+         getDuckDBBulkDeallocationFlushThreshold(),
+   };
    const threads = getDuckDBThreads();
    if (threads !== undefined) {
       options["threads"] = threads;
@@ -76,32 +87,77 @@ export interface TransactionQueries {
  * It wraps `@duckdb/node-api` (the same DuckDB engine Malloy pulls in), so the
  * repo carries a single DuckDB engine rather than a second, redundant driver.
  */
+/**
+ * The handle closed, but the file may not hold every commit: the log
+ * (`.wal`) beside it still does, and the next open replays it. Shutdown
+ * reports it as `store_close_failed` with this class as the cause.
+ */
+export class StoreCloseIncompleteError extends Error {
+   constructor(reason: string, cause?: unknown) {
+      super(`publisher.db closed without a checkpoint: ${reason}`, { cause });
+      this.name = "StoreCloseIncompleteError";
+   }
+}
+
 export class DuckDBConnection {
    private instance: DuckDBInstance | null = null;
    private connection: NeoConnection | null = null;
    private dbPath: string;
    private mutex: Mutex = new Mutex();
+   /** The type of a fatal error the current instance hit, until it is replaced. */
+   private invalidatedBy: "INTERNAL" | "FATAL" | null = null;
+   /** A replacement failed to open; the next call retries once. */
+   private reopenPending = false;
+   /** The instance's native state is unknown, so no statement runs until a restart. */
+   private unrecoverable = false;
 
    constructor(dbPath?: string) {
       this.dbPath = dbPath || path.join(process.cwd(), "publisher.db");
    }
 
+   /** The file this connection opens (`:memory:` for an in-memory database). */
+   get path(): string {
+      return this.dbPath;
+   }
+
    async initialize(): Promise<void> {
       try {
-         // This long-lived instance sizes its memory from the container like
-         // every other DuckDB, and the embedding index runs real compute on it,
-         // so it shares the same resource budget. Malloy's session funnel never
-         // sees this class, so instance config is the only hook.
-         this.instance = await DuckDBInstance.create(
-            this.dbPath,
-            duckDBInstanceResourceOptions(),
-         );
-         this.connection = await this.instance.connect();
-         await this.connection.run("SELECT 42 as answer");
+         await this.open();
       } catch (err) {
          const message = err instanceof Error ? err.message : String(err);
          logger.error("Failed to create DuckDB database:", err);
          throw new Error(`Failed to initialize DuckDB: ${message}`);
+      }
+   }
+
+   private async open(): Promise<void> {
+      // This long-lived instance sizes its memory from the container like
+      // every other DuckDB, and the embedding index runs real compute on it,
+      // so it shares the same resource budget. Malloy's session funnel never
+      // sees this class, so instance config is the only hook.
+      const instance = await DuckDBInstance.create(
+         this.dbPath,
+         duckDBInstanceResourceOptions(),
+      );
+      let connection: NeoConnection | undefined;
+      try {
+         connection = await instance.connect();
+         await connection.run("SELECT 42 as answer");
+         this.instance = instance;
+         this.connection = connection;
+      } catch (err) {
+         // A half-opened connection or instance would keep the file locked against the retry.
+         try {
+            try {
+               connection?.closeSync();
+            } finally {
+               instance.closeSync();
+            }
+         } catch {
+            // A failed close leaves native state unknown: reopening the file could open it twice.
+            this.markStoreUnrecoverable();
+         }
+         throw err;
       }
    }
 
@@ -112,24 +168,63 @@ export class DuckDBConnection {
     * refused as not initialized rather than run on a closed handle.
     */
    async close(): Promise<void> {
-      return this.mutex.runExclusive(() => {
+      return this.mutex.runExclusive(async () => {
+         // Why the file may not hold every commit once the handle is gone: a
+         // checkpoint that failed, or a handle no checkpoint could run on.
+         // Reported after the native cleanup, which runs either way.
+         let incomplete: StoreCloseIncompleteError | undefined;
          try {
             if (this.connection) {
+               // The native close is synchronous and checkpoints the file,
+               // blocking the thread, so a caller's timer could not bound it.
+               // The checkpoint runs here as a statement, which waits off the
+               // thread; the native close then has nothing left to apply. A
+               // handle a fatal error left runs no statement, and a checkpoint
+               // that fails leaves the work to the native close, as before.
+               if (this.dbPath !== ":memory:") {
+                  if (this.invalidatedBy === null && !this.unrecoverable) {
+                     await this.connection
+                        .run("CHECKPOINT")
+                        .catch((error: unknown) => {
+                           incomplete = new StoreCloseIncompleteError(
+                              "the checkpoint failed",
+                              error,
+                           );
+                        });
+                  } else {
+                     incomplete = new StoreCloseIncompleteError(
+                        "a fatal error left a handle no checkpoint can run on",
+                     );
+                  }
+               }
                this.connection.closeSync();
                this.connection = null;
+            } else if (
+               this.dbPath !== ":memory:" &&
+               (this.reopenPending || this.unrecoverable)
+            ) {
+               // Retired after a fatal error and never reopened: whatever the
+               // log holds was never checkpointed into the file.
+               incomplete = new StoreCloseIncompleteError(
+                  "a fatal error retired the store and it was never reopened",
+               );
             }
             if (this.instance) {
                this.instance.closeSync();
                this.instance = null;
             }
-            // Debug, not stdout: the schema reconcile opens and closes a
-            // scratch in-memory database on every boot, and an unconditional
-            // "closed" line during startup reads as the real store going away.
-            logger.debug("DuckDB connection closed");
+            this.reopenPending = false;
+            // Not for an in-memory database: the migration runner builds and
+            // closes a scratch one on every boot to check the store's schema,
+            // and a "closed" line there reads as the real store going away.
+            if (this.dbPath !== ":memory:") {
+               logger.debug("DuckDB connection closed", { path: this.dbPath });
+            }
          } catch (err) {
             const message = err instanceof Error ? err.message : String(err);
             throw new Error(`Failed to close DuckDB connection: ${message}`);
          }
+         if (incomplete) throw incomplete;
       });
    }
 
@@ -150,17 +245,25 @@ export class DuckDBConnection {
    }
 
    async run(query: string, params?: unknown[]): Promise<void> {
-      this.requireConnection();
-      return this.mutex.runExclusive(() =>
-         this.runUnlocked(this.requireConnection(), query, params),
-      );
+      return this.mutex.runExclusive(async () => {
+         const connection = await this.liveConnection();
+         try {
+            await this.runUnlocked(connection, query, params);
+         } finally {
+            await this.replaceIfInvalidated();
+         }
+      });
    }
 
    async all<T>(query: string, params?: unknown[]): Promise<T[]> {
-      this.requireConnection();
-      return this.mutex.runExclusive(() =>
-         this.allUnlocked<T>(this.requireConnection(), query, params),
-      );
+      return this.mutex.runExclusive(async () => {
+         const connection = await this.liveConnection();
+         try {
+            return await this.allUnlocked<T>(connection, query, params);
+         } finally {
+            await this.replaceIfInvalidated();
+         }
+      });
    }
 
    async get<T>(query: string, params?: unknown[]): Promise<T | null> {
@@ -183,10 +286,8 @@ export class DuckDBConnection {
    async transaction<T>(
       fn: (tx: TransactionQueries) => Promise<T>,
    ): Promise<T> {
-      this.requireConnection();
       return this.mutex.runExclusive(async () => {
-         // Again under the mutex: a close may have run while this waited.
-         const connection = this.requireConnection();
+         const connection = await this.liveConnection();
          const tx: TransactionQueries = {
             run: (query, params) => this.runUnlocked(connection, query, params),
             all: <R>(query: string, params?: unknown[]) =>
@@ -200,32 +301,100 @@ export class DuckDBConnection {
                return rows.length > 0 ? rows[0] : null;
             },
          };
-         await this.runUnlocked(connection, "BEGIN TRANSACTION");
          try {
-            const result = await fn(tx);
-            await this.runUnlocked(connection, "COMMIT");
-            return result;
-         } catch (err) {
-            // Also after a failed COMMIT, so the connection is never left
-            // inside an open transaction. DuckDB has usually rolled that one
-            // back already, and the ROLLBACK then fails harmlessly.
+            await this.runUnlocked(connection, "BEGIN TRANSACTION");
             try {
-               await this.runUnlocked(connection, "ROLLBACK");
-            } catch (rollbackErr) {
-               logger.debug("DuckDB ROLLBACK after a failed transaction", {
-                  error: rollbackErr,
-               });
+               const result = await fn(tx);
+               await this.runUnlocked(connection, "COMMIT");
+               return result;
+            } catch (err) {
+               // Also after a failed COMMIT, so the connection is never left
+               // inside an open transaction. DuckDB has usually rolled that one
+               // back already, and the ROLLBACK then fails harmlessly.
+               try {
+                  await this.runUnlocked(connection, "ROLLBACK");
+               } catch (rollbackErr) {
+                  logger.debug("DuckDB ROLLBACK after a failed transaction", {
+                     error: rollbackErr,
+                  });
+               }
+               throw err;
             }
-            throw err;
+         } finally {
+            await this.replaceIfInvalidated();
          }
       });
    }
 
-   private requireConnection(): NeoConnection {
+   private markStoreUnrecoverable(): void {
+      this.unrecoverable = true;
+      markStoreUnrecoverable();
+   }
+
+   /** The open connection; call under the mutex, so a queued call sees a replacement. */
+   private async liveConnection(): Promise<NeoConnection> {
+      if (this.unrecoverable) throw new StoreUnrecoverableError();
+      if (!this.connection && this.reopenPending) {
+         this.reopenPending = false;
+         try {
+            await this.open();
+         } catch {
+            // Two failed opens in a row: restarting the pod is the recovery.
+            this.markStoreUnrecoverable();
+            throw new StoreUnrecoverableError();
+         }
+      }
       if (!this.connection) {
          throw new Error("Database not initialized");
       }
       return this.connection;
+   }
+
+   /** After a fatal error, drop the dead instance and open a fresh one; call under the mutex. */
+   private async replaceIfInvalidated(): Promise<void> {
+      const type = this.invalidatedBy;
+      if (!type) return;
+      this.invalidatedBy = null;
+      logger.error("The publisher.db DuckDB instance was invalidated", {
+         code: "duckdb_store_invalidated",
+         fatalType: type,
+      });
+      // Closing a dead file instance does not checkpoint, so only committed data survives.
+      try {
+         this.connection?.closeSync();
+         this.instance?.closeSync();
+      } catch {
+         // A failed close leaves native state unknown: reopening the file could open it twice, so only a restart recovers.
+         this.markStoreUnrecoverable();
+         return;
+      }
+      this.connection = null;
+      this.instance = null;
+      try {
+         await this.open();
+      } catch (err) {
+         // A cleanup that failed inside open() already marked the store unrecoverable, which liveConnection() checks before this.
+         this.reopenPending = true;
+         logger.error("The publisher.db DuckDB instance did not reopen", {
+            code: "duckdb_store_reopen_failed",
+            errorCode: errorCodeOf(err),
+         });
+      }
+   }
+
+   /** The error a failed statement throws; a fatal native error also marks the instance for replacement. */
+   private statementFailure(err: unknown, query: string): Error {
+      const message = err instanceof Error ? err.message : String(err);
+      const fatal =
+         err instanceof Error && DUCKDB_FATAL_ERROR.test(err.message)
+            ? err
+            : undefined;
+      // `??=`: a transaction's ROLLBACK after the failing statement raises its own FATAL.
+      if (fatal) this.invalidatedBy ??= fatalErrorType(fatal);
+      return new Error(
+         `Query execution failed: ${message}\nQuery: ${query}`,
+         fatal ? { cause: fatal } : undefined,
+      );
    }
 
    private async runUnlocked(
@@ -236,8 +405,7 @@ export class DuckDBConnection {
       try {
          await connection.run(query, params as DuckDBValue[]);
       } catch (err) {
-         const message = err instanceof Error ? err.message : String(err);
-         throw new Error(`Query execution failed: ${message}\nQuery: ${query}`);
+         throw this.statementFailure(err, query);
       }
    }
 
@@ -253,8 +421,7 @@ export class DuckDBConnection {
          );
          return reader.getRowObjectsJS() as T[];
       } catch (err) {
-         const message = err instanceof Error ? err.message : String(err);
-         throw new Error(`Query execution failed: ${message}\nQuery: ${query}`);
+         throw this.statementFailure(err, query);
       }
    }
 }

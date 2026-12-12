@@ -11,12 +11,25 @@
 
 import bodyParser from "body-parser";
 import express from "express";
-import { registerHealthEndpoints } from "../health";
+import {
+   type LoadProblem,
+   registerHealthEndpoints,
+   type UnrecoverableProblem,
+} from "../health";
+import { frameAncestorsMiddleware } from "../frame_ancestors";
+import {
+   hostOriginGuard,
+   isIpLiteralHost,
+   isLoopbackHost,
+   normalizeAllowedHost,
+} from "../host_origin_guard";
 import { httpMetricsMiddleware } from "../instrumentation";
-import { loggerMiddleware } from "../logger";
+import { logger, loggerMiddleware } from "../logger";
 import type { WatchModeController } from "../controller/watch-mode.controller";
 import { type CatalogAdmin, CatalogAdminError } from "../service/catalog_admin";
 import { BadRequestError } from "../errors";
+import { parseLimitParam } from "../query_param_utils";
+import { redactSecrets, redactSecretsDeep } from "../redaction";
 import {
    apiRoute,
    logRefusal,
@@ -25,6 +38,24 @@ import {
 } from "./json_route";
 
 export const ADMIN_API_PREFIX = "/api/v0";
+
+/** An admin refusal answers its own status with `{code, message, reason}`, logged once. */
+function sendAdminRefusal(
+   req: express.Request,
+   res: express.Response,
+   error: CatalogAdminError,
+): void {
+   logRefusal(req, error)(error.status);
+   if (error.headers) res.set(error.headers);
+   res.status(error.status).json({
+      code: error.status,
+      message: redactSecrets(error.message, "operator"),
+      reason: error.reason,
+      ...(error.detail
+         ? { detail: redactSecretsDeep(error.detail, "operator") }
+         : {}),
+   });
+}
 
 /**
  * A JSON route: the handler's value is the body with `status`; an admin refusal
@@ -53,17 +84,39 @@ function adminRoute(
          if (!res.headersSent) res.status(status).json(result);
       } catch (error) {
          if (error instanceof CatalogAdminError) {
-            logRefusal(req, error)(error.status);
-            res.status(error.status).json({
-               code: error.status,
-               message: error.message,
-               reason: error.reason,
-            });
+            sendAdminRefusal(req, res, error);
             return;
          }
          sendRouteError(res, error as Error, logRefusal(req, error as Error));
       }
    };
+}
+
+/** A list's page size: `limit`, an integer from 1 to 1000, default 100. */
+function listLimit(req: express.Request): number {
+   const raw = req.query.limit;
+   const parsed = parseLimitParam(raw);
+   if (!parsed.ok || (parsed.value ?? 100) > 1000) {
+      throw new CatalogAdminError(
+         400,
+         "INVALID_REQUEST",
+         `'limit' must be an integer from 1 to 1000, in base-10 digits; got ${JSON.stringify(raw)}.`,
+      );
+   }
+   return parsed.value ?? 100;
+}
+
+/** A list's `after`: one cursor, or none. */
+function listAfter(req: express.Request): string | undefined {
+   const raw = req.query.after;
+   if (raw !== undefined && typeof raw !== "string") {
+      throw new CatalogAdminError(
+         400,
+         "INVALID_REQUEST",
+         "'after' must be given once, as the `nextCursor` of the page before.",
+      );
+   }
+   return raw;
 }
 
 export function registerAdminRoutes(
@@ -72,7 +125,8 @@ export function registerAdminRoutes(
    catalogs: CatalogAdmin | null,
 ): void {
    const catalog = `${apiPrefix}/catalogs/:catalogName`;
-   const table = `${catalog}/schemas/:schemaName/tables/:tableName`;
+   const schema = `${catalog}/schemas/:schemaName`;
+   const table = `${schema}/tables/:tableName`;
 
    app.get(
       `${apiPrefix}/catalogs`,
@@ -94,8 +148,31 @@ export function registerAdminRoutes(
          c.updateCatalog(req.params.catalogName, req.body ?? {}),
       ),
    );
+   app.put(
+      schema,
+      adminRoute(catalogs, async (c, req, res) => {
+         const { schema: result, created } = await c.createSchema(
+            req.params.catalogName,
+            req.params.schemaName,
+            req.body,
+            req.get("If-None-Match") === "*",
+         );
+         res.status(created ? 201 : 200).json(result);
+      }),
+   );
+   app.delete(
+      schema,
+      adminRoute(catalogs, async (c, req, res) => {
+         await c.deleteSchema(req.params.catalogName, req.params.schemaName);
+         res.status(204).send();
+      }),
+   );
    app.get(
-      `${catalog}/schemas/:schemaName/tables`,
+      `${catalog}/tables`,
+      adminRoute(catalogs, (c, req) => c.listTables(req.params.catalogName)),
+   );
+   app.get(
+      `${schema}/tables`,
       adminRoute(catalogs, (c, req) =>
          c.listTables(req.params.catalogName, req.params.schemaName),
       ),
@@ -119,8 +196,67 @@ export function registerAdminRoutes(
             req.params.tableName,
             req.body ?? {},
             req.get("If-None-Match") === "*",
+            req.get("Idempotency-Key"),
          );
          res.status(created ? 201 : 200).json(result);
+      }),
+   );
+   app.post(
+      `${table}/loads`,
+      adminRoute(catalogs, async (c, req, res) => {
+         const { load, created } = await c.loadTable(
+            req.params.catalogName,
+            req.params.schemaName,
+            req.params.tableName,
+            req.body,
+            req.get("Idempotency-Key"),
+         );
+         // Relative, so a gateway that rewrites the path keeps it; a trailing slash moves the base it resolves against.
+         if (created) {
+            res.location(`${req.path.endsWith("/") ? "" : "loads/"}${load.id}`);
+         }
+         res.status(created ? 201 : 200).json(load);
+      }),
+   );
+   app.get(
+      `${table}/loads`,
+      adminRoute(catalogs, (c, req) =>
+         c.listLoads(
+            req.params.catalogName,
+            req.params.schemaName,
+            req.params.tableName,
+            listLimit(req),
+            listAfter(req),
+         ),
+      ),
+   );
+   app.get(
+      `${table}/loads/:loadId`,
+      adminRoute(catalogs, (c, req) =>
+         c.getLoad(
+            req.params.catalogName,
+            req.params.schemaName,
+            req.params.tableName,
+            req.params.loadId,
+         ),
+      ),
+   );
+   app.post(
+      `${table}/compactions`,
+      adminRoute(catalogs, (c, req) => {
+         if (Object.keys(req.query).length > 0) {
+            throw new CatalogAdminError(
+               400,
+               "INVALID_REQUEST",
+               "The request takes no query parameters.",
+            );
+         }
+         return c.compactTable(
+            req.params.catalogName,
+            req.params.schemaName,
+            req.params.tableName,
+            req.body,
+         );
       }),
    );
    app.delete(
@@ -136,18 +272,9 @@ export function registerAdminRoutes(
    );
    app.get(
       `${catalog}/snapshots`,
-      adminRoute(catalogs, async (c, req) => {
-         const raw = req.query.limit;
-         const limit = raw === undefined ? 100 : Number(raw);
-         if (!Number.isInteger(limit) || limit < 1 || limit > 1000) {
-            throw new CatalogAdminError(
-               400,
-               "INVALID_REQUEST",
-               "'limit' must be an integer from 1 to 1000.",
-            );
-         }
-         return c.listSnapshots(req.params.catalogName, limit);
-      }),
+      adminRoute(catalogs, (c, req) =>
+         c.listSnapshots(req.params.catalogName, listLimit(req)),
+      ),
    );
    app.delete(
       `${catalog}/snapshots`,
@@ -201,22 +328,81 @@ export function registerWatchModeRoutes(
    );
 }
 
+const ALLOWED_HOSTS_SETTING = "admin.allowedHosts";
+
+const PROBE_PATH = /^\/(health|metrics)(\/|$)/i;
+
+/** The allowed hosts, normalized: a bad entry fails startup here, before anything opens, and a listener off loopback with none listed warns once. */
+export function resolveAdminAllowedHosts(
+   bindHost: string,
+   allowedHosts: readonly string[],
+): readonly string[] {
+   const hosts = allowedHosts.map((entry) =>
+      normalizeAllowedHost(entry, ALLOWED_HOSTS_SETTING),
+   );
+   if (!isLoopbackHost(bindHost) && hosts.length === 0) {
+      logger.warn(
+         `The admin API binds ${bindHost} but admin.allowedHosts is empty, so it answers only loopback Host names. Set PUBLISHER_ADMIN_ALLOWED_HOSTS to the names its clients reach it by.`,
+      );
+   }
+   return hosts;
+}
+
 /**
  * The admin app; `catalogs` is null when no catalog database is configured, and
  * `watchMode` is null with serving off, which loads no environments to watch.
  * `metrics` serves `/metrics` when the admin listener is the process's only
  * one; in-process, the main API already serves the same registry.
+ * `loadProblems` is what strict readiness fails on, and `unrecoverable` what
+ * strict liveness fails on; the standalone admin server loads no packages and
+ * passes neither. `allowedHosts` are the Host names beyond loopback it
+ * answers, as {@link resolveAdminAllowedHosts} returns them.
  */
 export function createAdminApp(
    catalogs: CatalogAdmin | null,
    watchMode: WatchModeController | null,
-   metrics?: express.RequestHandler,
+   {
+      metrics,
+      loadProblems,
+      unrecoverable,
+      allowedHosts = [],
+   }: {
+      metrics?: express.RequestHandler;
+      loadProblems?: () => readonly LoadProblem[];
+      unrecoverable?: () => readonly UnrecoverableProblem[];
+      allowedHosts?: readonly string[];
+   } = {},
 ): express.Express {
    const adminApp = express();
-   registerHealthEndpoints(adminApp);
+   adminApp.use(frameAncestorsMiddleware("'none'"));
+   const guard = hostOriginGuard(allowedHosts, (req, res, reason, message) =>
+      sendAdminRefusal(
+         req,
+         res,
+         new CatalogAdminError(
+            403,
+            reason,
+            reason === "HOST_NOT_ALLOWED"
+               ? `${message} Name it in ${ALLOWED_HOSTS_SETTING} (PUBLISHER_ADMIN_ALLOWED_HOSTS).`
+               : message,
+         ),
+      ),
+   );
+   // A probe or scrape by pod IP answers without browser headers; any other Host gets the full checks, since a rebinding page over plain http sends no Origin or Sec-Fetch-* on a same-origin GET.
+   // Not mounted on the paths: a mounted `req.path` is relative, and a refusal logs it. Matched as Express routes: any case, whole segments.
+   adminApp.use((req, res, next) =>
+      PROBE_PATH.test(req.path) &&
+      (req.headers.origin !== undefined ||
+         req.headers["sec-fetch-site"] !== undefined ||
+         !isIpLiteralHost(req.headers.host))
+         ? guard(req, res, next)
+         : next(),
+   );
+   registerHealthEndpoints(adminApp, { loadProblems, unrecoverable });
    if (metrics) adminApp.get("/metrics", metrics);
    adminApp.use(loggerMiddleware);
    adminApp.use(httpMetricsMiddleware);
+   adminApp.use(guard);
    adminApp.use(bodyParser.json({ limit: "1mb" }));
    registerAdminRoutes(adminApp, ADMIN_API_PREFIX, catalogs);
    if (watchMode)

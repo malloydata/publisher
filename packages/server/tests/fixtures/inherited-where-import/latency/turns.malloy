@@ -1,0 +1,32 @@
+##! experimental.access_modifiers
+
+// Two rows pass this where:, one does not. A query that skipped it would count 3.
+source: turn_requests is duckdb.sql("""
+   select * from (values
+      ('r1', 'agent', '/a', 'POST'),
+      ('r2', 'agent', '/a', 'POST'),
+      ('r3', '_heartbeat', '/a', 'POST')
+   ) as t(request_id, service, endpoint, method)
+""") extend {
+   where: service != '_heartbeat' and endpoint = '/a' and method = 'POST'
+   primary_key: request_id
+}
+
+source: turn_facts is duckdb.sql("""
+   select * from (values
+      ('r1', 's1', 'agent'),
+      ('r2', 's2', 'agent'),
+      ('r3', 's3', 'agent')
+   ) as t(request_id, session_id, service)
+""") extend {
+   where: service = 'agent'
+   primary_key: request_id
+   join_one: request is turn_requests with request_id
+}
+
+source: agent_turns is turn_facts -> {
+   where: request.request_id is not null
+   group_by: request_id, session_id
+} extend {
+   primary_key: request_id
+}

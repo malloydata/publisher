@@ -1,0 +1,174 @@
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+// The plan's upgrade fixtures (publisher-v1.md, "Schema evolution"): the
+// publisher.db a released server wrote, populated through its own API
+// (tests/fixtures/stores/build), upgraded by another process, and read back.
+
+import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import * as fs from "fs";
+import * as os from "os";
+import * as path from "path";
+import { DuckDBConnection } from "../../../src/storage/duckdb/DuckDBConnection";
+import { MIGRATIONS } from "../../../src/storage/migrations/index";
+import { readLedger } from "../../../src/storage/migrations/runner";
+
+const FIXTURES = path.resolve(import.meta.dir, "../../fixtures/stores");
+const CHILD = path.join(import.meta.dir, "migrate_child.ts");
+
+/** 0.10.7: before native versions. 0.17.1: versioning on by default. 0.18.10: the last release before the ledger. */
+const RELEASES = ["0.10.7", "0.17.1", "0.18.10"];
+
+let dir: string;
+beforeEach(() => {
+   dir = fs.mkdtempSync(path.join(os.tmpdir(), "store-upgrade-"));
+});
+afterEach(() => {
+   fs.rmSync(dir, { recursive: true, force: true });
+});
+
+function unpack(release: string, name: string): string {
+   const out = path.join(dir, name);
+   fs.writeFileSync(
+      out,
+      Bun.gunzipSync(
+         fs.readFileSync(path.join(FIXTURES, `publisher-${release}.db.gz`)),
+      ),
+   );
+   return out;
+}
+
+type Rows = Map<string, Record<string, unknown>[]>;
+
+async function readAll(dbPath: string): Promise<Rows> {
+   const db = new DuckDBConnection(dbPath);
+   await db.initialize();
+   try {
+      const rows: Rows = new Map();
+      const tables = await db.all<{ table_name: string }>(
+         `SELECT table_name FROM duckdb_tables()
+          WHERE schema_name = 'main' AND database_name = current_database()
+          ORDER BY table_name`,
+      );
+      for (const { table_name } of tables) {
+         rows.set(
+            table_name,
+            await db.all(`SELECT * FROM "${table_name}" ORDER BY ALL`),
+         );
+      }
+      return rows;
+   } finally {
+      await db.close();
+   }
+}
+
+/** Run the child on `dbPath`; resolves with its stdout once it exits. */
+async function child(dbPath: string, mode = ""): Promise<string> {
+   const proc = Bun.spawn(["bun", CHILD, dbPath, mode], {
+      stdout: "pipe",
+      stderr: "pipe",
+   });
+   const [out, err, code] = await Promise.all([
+      new Response(proc.stdout).text(),
+      new Response(proc.stderr).text(),
+      proc.exited,
+   ]);
+   if (code !== 0) throw new Error(`child exited ${code}: ${err}`);
+   return out;
+}
+
+function migratedLine(out: string): { applied: string[]; newer: string[] } {
+   const line = out.split("\n").find((l) => l.startsWith("MIGRATED "));
+   if (!line) throw new Error(`no MIGRATED line in: ${out}`);
+   return JSON.parse(line.slice("MIGRATED ".length));
+}
+
+/** Tables a migration drops on purpose: the workload log store 0.13.0–0.18.7 kept (0018). */
+const DROPPED = new Set(["workload_log"]);
+
+describe("upgrading a store a released server wrote", () => {
+   for (const release of RELEASES) {
+      it(`${release}: another process migrates it in place, every row is kept, and a third process applies nothing`, async () => {
+         const before = await readAll(unpack(release, "before.db"));
+         const store = unpack(release, "publisher.db");
+         // Reached: the fixture holds what its release served.
+         expect(before.get("environments")).toHaveLength(2);
+         expect(before.get("materializations")).toHaveLength(1);
+
+         const first = migratedLine(await child(store));
+         expect(first.applied).toHaveLength(MIGRATIONS.length);
+
+         const after = await readAll(store);
+         for (const [table, rows] of before) {
+            if (DROPPED.has(table)) {
+               expect([table, after.has(table)]).toEqual([table, false]);
+               continue;
+            }
+            const now = after.get(table) ?? [];
+            expect([table, now.length]).toEqual([table, rows.length]);
+            rows.forEach((row, i) => {
+               for (const [column, value] of Object.entries(row)) {
+                  expect([table, column, now[i][column]]).toEqual([
+                     table,
+                     column,
+                     value,
+                  ]);
+               }
+            });
+         }
+
+         const second = migratedLine(await child(store));
+         expect(second.applied).toEqual([]);
+      });
+   }
+
+   it("a SIGKILL inside a migration leaves the store at the migration before it, and the next boot finishes", async () => {
+      const store = unpack("0.10.7", "publisher.db");
+      const before = await readAll(store);
+      const proc = Bun.spawn(["bun", CHILD, store, "hold-at-16"], {
+         stdout: "pipe",
+         stderr: "pipe",
+      });
+      const reader = proc.stdout.getReader();
+      let seen = "";
+      while (!seen.includes("HELD 16")) {
+         const { value, done } = await reader.read();
+         // Reached, or failed: a child that exits before the hold never got there.
+         if (done) throw new Error(`the child never reached the hold: ${seen}`);
+         seen += new TextDecoder().decode(value);
+      }
+      proc.kill("SIGKILL");
+      await proc.exited;
+
+      const db = new DuckDBConnection(store);
+      await db.initialize();
+      try {
+         expect((await readLedger(db)).map((r) => r.version)).toEqual(
+            MIGRATIONS.slice(0, 15).map((m) => m.id),
+         );
+         // 0016's column was added inside the killed transaction, and is gone.
+         const columns = await db.all<{ column_name: string }>(
+            "SELECT column_name FROM duckdb_columns() WHERE table_name = 'versions'",
+         );
+         expect(columns.map((c) => c.column_name)).not.toContain("host_owned");
+      } finally {
+         await db.close();
+      }
+
+      const resumed = migratedLine(await child(store));
+      expect(resumed.applied).toEqual(
+         MIGRATIONS.slice(15).map(
+            (m) => `${String(m.id).padStart(4, "0")}_${m.name}`,
+         ),
+      );
+      const after = await readAll(store);
+      // Every column the release had keeps its value; later migrations only add.
+      for (const table of ["environments", "packages", "connections"]) {
+         const rows = before.get(table) ?? [];
+         expect(after.get(table)).toHaveLength(rows.length);
+         rows.forEach((row, i) =>
+            expect(after.get(table)![i]).toMatchObject(row),
+         );
+      }
+   });
+});

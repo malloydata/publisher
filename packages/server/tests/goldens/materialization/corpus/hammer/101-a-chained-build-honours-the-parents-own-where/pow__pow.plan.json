@@ -1,7 +1,37 @@
 {
-  "droppedPersistSources": [],
   "internal": {
-    "annotationFindings": [],
+    "annotationFindings": [
+      {
+        "code": "deprecated-persist-keys",
+        "key": "name",
+        "message": "#@ persist source \"daily\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written. This will fail the load in a future release",
+        "model": "pow.malloy",
+        "outcome": "deprecated",
+        "rewrite": "write `#(materialize) name=\"pow_daily\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "route": "@",
+        "subject": "daily"
+      },
+      {
+        "code": "deprecated-persist-keys",
+        "key": "name",
+        "message": "#@ persist source \"rollup\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written. This will fail the load in a future release",
+        "model": "pow.malloy",
+        "outcome": "deprecated",
+        "rewrite": "write `#(materialize) name=\"pow_rollup\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "route": "@",
+        "subject": "rollup"
+      },
+      {
+        "code": "deprecated-persist-keys",
+        "key": "name",
+        "message": "#@ persist source \"rollup_wide\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written. This will fail the load in a future release",
+        "model": "pow.malloy",
+        "outcome": "deprecated",
+        "rewrite": "write `#(materialize) name=\"pow_rollup_wide\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "route": "@",
+        "subject": "rollup_wide"
+      }
+    ],
     "builds": [
       {
         "connectionName": "orders_pg",
@@ -21,7 +51,11 @@
         ]
       }
     ],
-    "droppedPersistSources": [],
+    "kinds": {
+      "daily@<hammer>/pow/pow.malloy": "persist",
+      "rollup@<hammer>/pow/pow.malloy": "persist",
+      "rollup_wide@<hammer>/pow/pow.malloy": "persist"
+    },
     "materializePlans": {},
     "rollupPlans": {},
     "sourceGateOutcomes": {
@@ -45,7 +79,6 @@
     }
   },
   "rollupsKeepingGates": [],
-  "rollupsOverStoredBase": [],
   "wirePlan": {
     "graphs": [
       {
@@ -78,8 +111,7 @@
     "sources": {
       "daily@<hammer>/pow/pow.malloy": {
         "annotationFields": {
-          "name": "pow_daily",
-          "storage": "lake"
+          "name": "pow_daily"
         },
         "columns": [
           {
@@ -99,6 +131,12 @@
         "origin": "persist",
         "preaggregate": null,
         "queryMetadata": null,
+        "reads": [
+          {
+            "connectionName": "orders_pg",
+            "table": "public.pow_orders"
+          }
+        ],
         "refresh": null,
         "sourceEntityId": "da948460b5d6502931ca9f86fd869d810bbdf141b4a9533d3255071595e54840",
         "sourceID": "daily@<hammer>/pow/pow.malloy",
@@ -106,8 +144,7 @@
       },
       "rollup@<hammer>/pow/pow.malloy": {
         "annotationFields": {
-          "name": "pow_rollup",
-          "storage": "lake"
+          "name": "pow_rollup"
         },
         "columns": [
           {
@@ -123,6 +160,12 @@
         "origin": "persist",
         "preaggregate": null,
         "queryMetadata": null,
+        "reads": [
+          {
+            "connectionName": "orders_pg",
+            "table": "public.pow_orders"
+          }
+        ],
         "refresh": null,
         "sourceEntityId": "ac73059f2d2e96c361028db929c2655c05cee2fb50faac3574446180a1367142",
         "sourceID": "rollup@<hammer>/pow/pow.malloy",
@@ -130,8 +173,7 @@
       },
       "rollup_wide@<hammer>/pow/pow.malloy": {
         "annotationFields": {
-          "name": "pow_rollup_wide",
-          "storage": "lake"
+          "name": "pow_rollup_wide"
         },
         "columns": [
           {
@@ -147,6 +189,12 @@
         "origin": "persist",
         "preaggregate": null,
         "queryMetadata": null,
+        "reads": [
+          {
+            "connectionName": "orders_pg",
+            "table": "public.pow_orders"
+          }
+        ],
         "refresh": null,
         "sourceEntityId": "e4a9b36d870cf7eae94fb53d317300f830933e333b93f795ba93fd34c8096ae4",
         "sourceID": "rollup_wide@<hammer>/pow/pow.malloy",

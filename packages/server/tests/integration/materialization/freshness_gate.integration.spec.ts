@@ -3,8 +3,14 @@
 
 /// <reference types="bun-types" />
 
+import { contractFor } from "../../../src/test_helpers/contract_fixture";
+import {
+   type RecordedColumn,
+   runNativeSchema,
+} from "../../../src/test_helpers/host_manifest";
 import {
    afterAll,
+   afterEach,
    beforeAll,
    describe,
    expect,
@@ -15,7 +21,11 @@ import * as fsp from "fs/promises";
 import os from "os";
 import path from "path";
 import { fileURLToPath } from "url";
-import { RestE2EEnv, startRestE2E } from "../../harness/rest_e2e";
+import {
+   deleteLeftoverEnvironment,
+   RestE2EEnv,
+   startRestE2E,
+} from "../../harness/rest_e2e";
 import { pollFor, TERMINAL_STATUSES, waitUntilOk } from "./polling";
 
 const __filename = fileURLToPath(import.meta.url);
@@ -35,6 +45,7 @@ const API = `/api/v0/environments/${PROJECT_NAME}/packages/${PACKAGE_NAME}`;
  *  - fresh (or un-gated)      → routes to the materialized table
  *  - stale + fallback live    → serves live SQL (entry dropped)
  *  - stale + fallback stale_ok→ serves the stale table
+ *  - fallback fail (retired)  → the manifest is refused (422 MANIFEST_UNAVAILABLE)
  *  - a fresh entry that crosses its window → serves live on the NEXT query,
  *    with no rebind (proves per-query re-evaluation, not bind-time filtering)
  *
@@ -55,6 +66,7 @@ describe("Per-query freshness gate (E2E)", () => {
    let baseUrl: string;
    let tmpDir: string;
    let sourceEntityId: string;
+   let builtTypes: RecordedColumn[] = [];
 
    beforeAll(async () => {
       env = await startRestE2E();
@@ -62,6 +74,7 @@ describe("Per-query freshness gate (E2E)", () => {
       tmpDir = await fsp.mkdtemp(path.join(os.tmpdir(), "freshness-gate-"));
 
       const fixtureDir = path.resolve(__dirname, "../../fixtures/persist-test");
+      await deleteLeftoverEnvironment(baseUrl, PROJECT_NAME);
       const createRes = await fetch(`${baseUrl}/api/v0/environments`, {
          method: "POST",
          headers: { "Content-Type": "application/json" },
@@ -101,6 +114,12 @@ describe("Per-query freshness gate (E2E)", () => {
       return `${baseUrl}${API}${p}`;
    }
 
+   // A test that fails before its own revertToLive() must not leave its
+   // manifest bound for the next one (a bound package refuses a local run).
+   afterEach(async () => {
+      if (baseUrl) await revertToLive();
+   });
+
    const ROUTING_QUERY = "run: order_summary -> { aggregate: c is count() }";
 
    /** The SQL the served query actually compiled to (routing evidence). */
@@ -116,12 +135,12 @@ describe("Per-query freshness gate (E2E)", () => {
    }
 
    async function orderSummarySourceEntityId(): Promise<string> {
-      const res = await fetch(url(""));
+      const res = await fetch(url("/build-plan"));
       expect(res.status).toBe(200);
-      const pkg = (await res.json()) as {
-         buildPlan?: { sources?: Record<string, { sourceEntityId?: string }> };
+      const plan = (await res.json()) as {
+         sources?: Record<string, { sourceEntityId?: string }>;
       };
-      const sources = pkg.buildPlan?.sources ?? {};
+      const sources = plan.sources ?? {};
       const id = Object.values(sources)[0]?.sourceEntityId;
       expect(typeof id).toBe("string");
       return id as string;
@@ -153,6 +172,9 @@ describe("Per-query freshness gate (E2E)", () => {
       const { id } = (await createRes.json()) as { id: string };
       const built = await pollUntilTerminal(id);
       expect(built.status).toBe("MANIFEST_FILE_READY");
+      // What the build reported of its table, for each manifest a test binds,
+      // as a host copies it (host_manifest.ts).
+      builtTypes = runNativeSchema(built);
       await fetch(url("?reload=true"));
       await fetch(url(`/materializations/${id}`), { method: "DELETE" });
    }
@@ -161,6 +183,7 @@ describe("Per-query freshness gate (E2E)", () => {
    async function writeFreshnessManifest(opts: {
       dataAsOf: string;
       freshnessWindowSeconds: number;
+      /** `fail` is retired; written only to prove it is refused. */
       freshnessFallback: "live" | "stale_ok" | "fail";
    }): Promise<string> {
       const file = path.join(
@@ -178,6 +201,8 @@ describe("Per-query freshness gate (E2E)", () => {
                   sourceName: "order_summary",
                   physicalTableName: "order_summary",
                   connectionName: "duckdb",
+                  nativeSchema: builtTypes,
+                  contract: contractFor(builtTypes),
                   dataAsOf: opts.dataAsOf,
                   freshnessWindowSeconds: opts.freshnessWindowSeconds,
                   freshnessFallback: opts.freshnessFallback,
@@ -199,7 +224,10 @@ describe("Per-query freshness gate (E2E)", () => {
          }),
       });
       expect(patchRes.status).toBe(200);
-      const patched = (await patchRes.json()) as Record<string, unknown>;
+      const patched = (await (await fetch(url("/status"))).json()) as Record<
+         string,
+         unknown
+      >;
       // The bind is recorded regardless of per-query freshness — freshness is
       // evaluated per query, not at bind.
       expect(patched.manifestBindingStatus).toBe("bound");
@@ -266,6 +294,37 @@ describe("Per-query freshness gate (E2E)", () => {
          const served = await executedSql();
          expect(served).not.toContain("data/orders.csv");
          expect(served).toContain("order_summary");
+
+         await revertToLive();
+      },
+      { timeout: 120_000 },
+   );
+
+   it(
+      "refuses a manifest whose entry carries the retired fallback fail, binding nothing of it",
+      async () => {
+         const manifestFile = await writeFreshnessManifest({
+            dataAsOf: new Date(Date.now() - 7200_000).toISOString(),
+            freshnessWindowSeconds: 3600,
+            freshnessFallback: "fail",
+         });
+         const patchRes = await fetch(url(""), {
+            method: "PATCH",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+               name: PACKAGE_NAME,
+               manifestLocation: manifestFile,
+            }),
+         });
+         expect(patchRes.status).toBe(422);
+         const body = (await patchRes.json()) as {
+            reason?: string;
+            message?: string;
+         };
+         expect(body.reason).toBe("MANIFEST_UNAVAILABLE");
+         expect(body.message).toContain('freshnessFallback is "fail"');
+         // Nothing of it was applied: the query still answers live.
+         expect(await executedSql()).toContain("data/orders.csv");
 
          await revertToLive();
       },

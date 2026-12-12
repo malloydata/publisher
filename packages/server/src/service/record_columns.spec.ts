@@ -86,10 +86,10 @@ describe("a DuckDB schema with STRUCT columns", () => {
    };
    beforeAll(async () => {
       await malloy.runSQL(
-         "create table orders as select 1 as order_id, {'city': 'Denver', 'address': {'zip': '80202'}} as delivery, [{'sku': 'a', 'qty': 2}] as lines, ['gift'] as tags",
+         "create or replace table orders as select 1 as order_id, {'city': 'Denver', 'address': {'zip': '80202'}} as delivery, [{'sku': 'a', 'qty': 2}] as lines, ['gift'] as tags",
       );
       await malloy.runSQL(
-         "create table shipments as select 1 as shipment_id, 'Denver' as warehouse_town",
+         "create or replace table shipments as select 1 as shipment_id, 'Denver' as warehouse_town",
       );
    });
    afterAll(() => malloy.close());
@@ -353,7 +353,11 @@ describe("a DuckDB schema with STRUCT columns", () => {
          expect((await list()).membersUnread).toBe(true);
          expect(calls).toBe(1);
          await Bun.sleep(250);
-         // Now too old to trust: this listing reads the table itself.
+         // Now too old to trust: this listing reads the table itself. That
+         // read is real, and a cold DuckDB read can take longer than the
+         // short deadline the hung-read steps above need (it did on a loaded
+         // Windows runner), so give it room: only its age is under test.
+         schemaReadLimits.deadlineMs = 10_000;
          const table = await list();
          expect(calls).toBe(2);
          expect(table.membersUnread).toBeUndefined();
@@ -391,8 +395,14 @@ describe("a DuckDB schema with STRUCT columns", () => {
    });
 
    it("ranks the table by a member's name, which matched nothing before", async () => {
+      // Only this block's tables: ":memory:" is one database per process, so
+      // another spec run earlier in the same `bun test` can have left its own
+      // tables in it.
       const tables = (
-         await listTablesForSchema(conn, "memory.main", malloy)
+         await listTablesForSchema(conn, "memory.main", malloy, [
+            "orders",
+            "shipments",
+         ])
       ).map((t) => ({
          connectionName: "duckdb",
          schemaName: "memory.main",

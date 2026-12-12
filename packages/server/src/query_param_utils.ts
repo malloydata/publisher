@@ -14,15 +14,40 @@ export function normalizeQueryArray(value: unknown): string[] | undefined {
    return [String(value)];
 }
 
+/** Outcome of {@link parseIntegerParam} and {@link parseLimitParam}: a number (or none asked), or a refusal. */
+export type IntegerParam =
+   | { ok: true; value: number | undefined }
+   | { ok: false };
+
 /**
- * Parse an Express query param as a non-negative integer, or `undefined` when
- * it is absent or not a finite integer. Degrades a garbage value (`?limit=abc`)
- * to "unset" rather than passing `NaN` down into a SQL `LIMIT`/`OFFSET` bind.
+ * Parse a whole-number query param: base-10 digits only, so `0` or more.
+ * Absent is `{ ok: true, value: undefined }`. Anything else (an empty value,
+ * `abc`, `-1`, `1.5`, `0x10`, `1e2`, ` 5`, a repeated param) is
+ * `{ ok: false }` for the caller to answer 400, as for a boolean. Refused
+ * rather than read as unset: `?offset=abc` read as unset answers the first
+ * page, as if it were what was asked for.
  */
-export function parseNonNegativeIntParam(value: unknown): number | undefined {
-   if (value === undefined || value === null) return undefined;
-   const parsed = parseInt(String(value), 10);
-   return Number.isInteger(parsed) && parsed >= 0 ? parsed : undefined;
+export function parseIntegerParam(value: unknown): IntegerParam {
+   if (value === undefined || value === null) {
+      return { ok: true, value: undefined };
+   }
+   if (typeof value !== "string" || !/^\d+$/.test(value)) return { ok: false };
+   const parsed = Number(value);
+   return Number.isSafeInteger(parsed)
+      ? { ok: true, value: parsed }
+      : { ok: false };
+}
+
+/**
+ * Parse a list's `limit` query param: a {@link parseIntegerParam} of at
+ * least 1, as the API spec declares it. `0` is refused too: `?limit=0` read
+ * as unset answers every row, the unbounded read a limit exists to prevent.
+ */
+export function parseLimitParam(value: unknown): IntegerParam {
+   const parsed = parseIntegerParam(value);
+   return parsed.ok && parsed.value !== undefined && parsed.value < 1
+      ? { ok: false }
+      : parsed;
 }
 
 /** Outcome of {@link parseBooleanParam}: a usable boolean, or a refusal. */
@@ -34,8 +59,8 @@ export type BooleanParam = { ok: true; value: boolean } | { ok: false };
  * param included, is `{ ok: false }` for the caller to answer 400.
  *
  * Refused rather than read as `false`: `?reload=1` read as false answers 200
- * without recompiling, and `?dropTables=1` read as false deletes the record
- * but keeps the tables, both silently. Coercing `1`/`yes` would bring the
+ * without recompiling, and `?dryRun=1` read as false publishes for real, both
+ * silently. Coercing `1`/`yes` would bring the
  * guessing back.
  */
 export function parseBooleanParam(value: unknown): BooleanParam {
@@ -43,6 +68,31 @@ export function parseBooleanParam(value: unknown): BooleanParam {
    if (value === "true") return { ok: true, value: true };
    if (value === "false") return { ok: true, value: false };
    return { ok: false };
+}
+
+/** The 400 for an integer param {@link parseIntegerParam} refused, naming the route. */
+export function invalidIntegerMessage(
+   name: string,
+   value: unknown,
+   method: string,
+   routePath: string,
+): string {
+   return (
+      `Invalid ${name} value ${JSON.stringify(value)}: expected a whole ` +
+      `number of 0 or more, in base-10 digits. Fix: ${method} ${routePath}?${name}=0.`
+   );
+}
+
+/** The 400 for a `limit` the API spec does not allow, naming the route. */
+export function invalidLimitMessage(
+   value: unknown,
+   method: string,
+   routePath: string,
+): string {
+   return (
+      `Invalid limit value ${JSON.stringify(value)}: expected an integer of ` +
+      `at least 1. Fix: ${method} ${routePath}?limit=100.`
+   );
 }
 
 /**

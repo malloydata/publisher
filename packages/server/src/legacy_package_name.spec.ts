@@ -17,8 +17,8 @@ import {
 import { installSettings } from "./test_helpers/settings_env";
 
 // A combined package name, `<package>___<version>`, from an orchestrator that
-// predates package versions: read as the package at that version when
-// versioning is on, through every route, and left alone when it is off.
+// predates package versions: read as the package at that version, through
+// every route.
 
 const ENV = `${API_PREFIX}/environments/acme`;
 
@@ -79,9 +79,9 @@ describe("recoverVersionFromName", () => {
       });
    });
 
-   it("does nothing with versioning off: the combined name is the package", () => {
+   it("splits a combined name even where PUBLISHER_PACKAGE_VERSIONING=off is still set", () => {
       versioning("off");
-      expect(recoverVersionFromName("sales___1.0.0", "").recovered).toBe(false);
+      expect(recoverVersionFromName("sales___1.0.0", "").recovered).toBe(true);
    });
 });
 
@@ -226,20 +226,6 @@ describe("routes reached with a combined package name", () => {
             { legacyPatch: true, json: true },
          ],
       ]);
-   });
-
-   it("leaves every route alone with versioning off", async () => {
-      versioning("off");
-      const calls: unknown[][] = [];
-      const app = buildRouteApp({
-         packageController: {
-            deletePackage: async (...args: unknown[]) => {
-               calls.push(namedVersions(args));
-            },
-         },
-      });
-      await request(app).delete(`${ENV}/packages/sales___1.0.0`).expect(200);
-      expect(calls).toEqual([["acme", "sales___1.0.0"]]);
    });
 });
 

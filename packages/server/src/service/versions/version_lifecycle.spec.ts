@@ -4,7 +4,6 @@
 import { Mutex } from "async-mutex";
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import * as fs from "fs";
-import * as os from "os";
 import * as path from "path";
 import {
    internalErrorToHttpError,
@@ -13,12 +12,17 @@ import {
    VersionFilesMissingError,
 } from "../../errors";
 import { DuckDBConnection } from "../../storage/duckdb/DuckDBConnection";
-import { createDuckDBRepository } from "../../storage/duckdb/DuckDBRepository";
 import type { ResourceRepository } from "../../storage/DatabaseInterface";
-import { initializeSchema } from "../../storage/duckdb/schema";
 import { VersionHost, VersionService } from "./version_service";
 import { VersionStore } from "./version_store";
 import { writePackageFiles } from "../../test_helpers/temp_package";
+import {
+   openTempStorage,
+   disposeTempStorage,
+} from "../../test_helpers/temp_storage";
+import { restoredSpies } from "../../test_helpers/restored_spies";
+
+const spied = restoredSpies();
 
 // The lifecycle rules: list, get, archive/unarchive, manifest binding and the
 // `latest` pointer, against a real registry and real version folders. The host
@@ -77,19 +81,6 @@ function host(): VersionHost<Loaded> {
       isWatchMounted: async () => false,
       holdingUnversionedReads: (_packageName, fn) => fn(),
       retireUnversioned: () => {},
-      ensurePackageRecord: async (packageName) => {
-         if (await repo.getPackageByName(ENV_ID, packageName)) return false;
-         await repo.createPackage({
-            environmentId: ENV_ID,
-            name: packageName,
-            manifestPath: "",
-         });
-         return true;
-      },
-      removePackageRecord: async (packageName) => {
-         const row = await repo.getPackageByName(ENV_ID, packageName);
-         if (row) await repo.deletePackage(row.id);
-      },
       boundManifestOf: (loaded) => loaded.manifest,
       onVersionLoaded: (_pkg, loaded, isLatest) =>
          log.push(`served ${loaded.versionId}${isLatest ? " latest" : ""}`),
@@ -155,19 +146,10 @@ const latest = async () =>
    (await repo.getPackageByName(ENV_ID, PKG))?.latestVersion ?? null;
 
 beforeEach(async () => {
-   root = fs.realpathSync(
-      fs.mkdtempSync(path.join(os.tmpdir(), "version-lifecycle-")),
-   );
-   envPath = path.join(root, "env");
-   fs.mkdirSync(envPath);
-   db = new DuckDBConnection(":memory:");
-   await db.initialize();
-   await initializeSchema(db);
-   await db.run(
-      "INSERT INTO environments (id, name, path, created_at, updated_at) VALUES (?, 'env', ?, now(), now())",
-      [ENV_ID, envPath],
-   );
-   repo = createDuckDBRepository(db);
+   ({ root, envPath, db, repo } = await openTempStorage("version-lifecycle-", {
+      id: ENV_ID,
+      name: "env",
+   }));
    log = [];
    building = new Set();
    failLoad = new Set();
@@ -179,8 +161,7 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
-   await db.close();
-   fs.rmSync(root, { recursive: true, force: true });
+   await disposeTempStorage({ db, root });
 });
 
 describe("listing and getting versions", () => {
@@ -262,7 +243,7 @@ describe("listing and getting versions", () => {
       const between = new Promise<void>((resolve) => (reached = resolve));
       let armed = true;
       const readFile = fs.promises.readFile.bind(fs.promises);
-      const spy = spyOn(fs.promises, "readFile").mockImplementation((async (
+      spied(fs.promises, "readFile").mockImplementation((async (
          ...args: Parameters<typeof fs.promises.readFile>
       ) => {
          const text = await readFile(...args);
@@ -285,7 +266,6 @@ describe("listing and getting versions", () => {
          );
       } finally {
          release();
-         spy.mockRestore();
       }
    });
 
@@ -293,24 +273,18 @@ describe("listing and getting versions", () => {
       const svc = service();
       const first = await publishDescribed(svc, "1.0.0", "first");
       await publish(svc, "2.0.0");
-      const spy = spyOn(fs.promises, "readFile");
+      const spy = spied(fs.promises, "readFile");
       const reads = () =>
          spy.mock.calls.filter((call) =>
             String(call[0]).includes(path.join(PKG, "1.0.0", "publisher.json")),
          ).length;
-      try {
-         await svc.publishedManifestOf(first);
-         await svc.publishedManifestOf(first);
-         expect(reads()).toBe(1);
-         await svc.setArchiveStatus(PKG, "1.0.0", "archive");
-         await svc.setArchiveStatus(PKG, "1.0.0", "unarchive");
-         expect((await svc.publishedManifestOf(first))?.description).toBe(
-            "first",
-         );
-         expect(reads()).toBe(2);
-      } finally {
-         spy.mockRestore();
-      }
+      await svc.publishedManifestOf(first);
+      await svc.publishedManifestOf(first);
+      expect(reads()).toBe(1);
+      await svc.setArchived(PKG, "1.0.0", true);
+      await svc.setArchived(PKG, "1.0.0", false);
+      expect((await svc.publishedManifestOf(first))?.description).toBe("first");
+      expect(reads()).toBe(2);
    });
 
    it("does not keep a publisher.json read that failed, so the next one tries again", async () => {
@@ -329,7 +303,7 @@ describe("listing and getting versions", () => {
       for (const v of ["1.0.0", "2.0.0-rc.1", "1.10.0", "2.0.0"]) {
          await publish(svc, v);
       }
-      await svc.setArchiveStatus(PKG, "1.0.0", "archive");
+      await svc.setArchived(PKG, "1.0.0", true);
       const listed = await svc.listVersions(PKG);
       expect(listed.latest).toBe("2.0.0");
       expect(listed.versions.map((v) => v.versionId)).toEqual([
@@ -338,7 +312,7 @@ describe("listing and getting versions", () => {
          "1.10.0",
          "1.0.0",
       ]);
-      expect(listed.versions[3].archiveStatus).toBe("archive");
+      expect(listed.versions[3].archived).toBe(true);
       expect((await svc.listVersions("plain")).versions).toEqual([]);
    });
 
@@ -360,8 +334,8 @@ describe("archive and unarchive", () => {
       expect(svc.cache.isLoaded(PKG, "1.0.0")).toBe(true);
       log = [];
 
-      const archived = await svc.setArchiveStatus(PKG, "1.0.0", "archive");
-      expect(archived.archiveStatus).toBe("archive");
+      const archived = await svc.setArchived(PKG, "1.0.0", true);
+      expect(archived.archived).toBe(true);
       expect(svc.cache.isLoaded(PKG, "1.0.0")).toBe(false);
       expect(log).toEqual(["release 1.0.0", "reclaim 1.0.0"]);
       expect(fs.existsSync(path.join(envPath, PKG, "1.0.0"))).toBe(true);
@@ -369,9 +343,9 @@ describe("archive and unarchive", () => {
 
       // The same state again changes nothing.
       log = [];
-      expect(
-         (await svc.setArchiveStatus(PKG, "1.0.0", "archive")).archivedAt,
-      ).toEqual(archived.archivedAt);
+      expect((await svc.setArchived(PKG, "1.0.0", true)).archivedAt).toEqual(
+         archived.archivedAt,
+      );
       expect(log).toEqual([]);
    });
 
@@ -379,9 +353,9 @@ describe("archive and unarchive", () => {
       const svc = service();
       await publish(svc, "1.0.0");
       await publish(svc, "2.0.0");
-      await svc.setArchiveStatus(PKG, "1.0.0", "archive");
-      const back = await svc.setArchiveStatus(PKG, "1.0.0", "unarchive");
-      expect(back.archiveStatus).toBe("unarchive");
+      await svc.setArchived(PKG, "1.0.0", true);
+      const back = await svc.setArchived(PKG, "1.0.0", false);
+      expect(back.archived).toBe(false);
       expect(back.archivedAt).toBeNull();
       expect(svc.cache.isLoaded(PKG, "1.0.0")).toBe(false);
       expect((await svc.getLoaded(PKG, "1.0.0"))!.loaded.versionId).toBe(
@@ -393,31 +367,29 @@ describe("archive and unarchive", () => {
       const svc = service();
       await publish(svc, "1.0.0", "explicit");
       await expectReason(
-         svc.setArchiveStatus(PKG, "1.0.0", "archive"),
+         svc.setArchived(PKG, "1.0.0", true),
          "VERSION_IS_LAST_ACTIVE",
       );
       await publish(svc, "2.0.0");
       await expectReason(
-         svc.setArchiveStatus(PKG, "2.0.0", "archive"),
+         svc.setArchived(PKG, "2.0.0", true),
          "VERSION_IS_LATEST",
       );
       // latest is refused as latest even while it builds.
       building.add("2.0.0");
       await expectReason(
-         svc.setArchiveStatus(PKG, "2.0.0", "archive"),
+         svc.setArchived(PKG, "2.0.0", true),
          "VERSION_IS_LATEST",
       );
       building.add("1.0.0");
       await expectReason(
-         svc.setArchiveStatus(PKG, "1.0.0", "archive"),
+         svc.setArchived(PKG, "1.0.0", true),
          "VERSION_BUILDING",
       );
-      expect((await svc.getVersion(PKG, "1.0.0")).archiveStatus).toBe(
-         "unarchive",
-      );
+      expect((await svc.getVersion(PKG, "1.0.0")).archived).toBe(false);
       expect(svc.cache.isLoaded(PKG, "1.0.0")).toBe(true);
       await expectReason(
-         svc.setArchiveStatus(PKG, "9.0.0", "archive"),
+         svc.setArchived(PKG, "9.0.0", true),
          "VERSION_NOT_FOUND",
       );
    });
@@ -464,10 +436,10 @@ describe("delete", () => {
       const svc = service();
       await publish(svc, "1.0.0");
       await publish(svc, "2.0.0");
-      await svc.setArchiveStatus(PKG, "1.0.0", "archive");
+      await svc.setArchived(PKG, "1.0.0", true);
       expect(fs.existsSync(path.join(envPath, PKG, "1.0.0"))).toBe(true);
       const deleted = await svc.deleteVersion(PKG, "1.0.0");
-      expect(deleted.version.archiveStatus).toBe("archive");
+      expect(deleted.version.archived).toBe(true);
       expect(fs.existsSync(path.join(envPath, PKG, "1.0.0"))).toBe(false);
       expect(
          (await svc.listVersions(PKG)).versions.map((v) => v.versionId),
@@ -502,16 +474,113 @@ describe("delete", () => {
       const svc = service();
       await publish(svc, "1.0.0", "explicit");
       await publish(svc, "2.0.0", "explicit");
-      await svc.setArchiveStatus(PKG, "1.0.0", "archive");
+      await svc.setArchived(PKG, "1.0.0", true);
       log = [];
       await expectReason(
          svc.deleteVersion(PKG, "2.0.0"),
          "VERSION_IS_LAST_ACTIVE",
       );
       expect(log).toEqual([]);
-      expect((await svc.getVersion(PKG, "2.0.0")).archiveStatus).toBe(
-         "unarchive",
+      expect((await svc.getVersion(PKG, "2.0.0")).archived).toBe(false);
+   });
+
+   it("tells the host the purge is owed when the delete's transaction fails after it, and repeats the delete", async () => {
+      const told: Array<boolean | undefined> = [];
+      let purged = 0;
+      // A registry whose version delete fails after the purge ran, inside
+      // the transaction (a later statement or the COMMIT): the purge's rows
+      // roll back with it.
+      const failingAfterPurge = Object.create(repo) as typeof repo;
+      failingAfterPurge.deleteVersion = (envId, pkg, versionId, options) =>
+         repo.deleteVersion(
+            envId,
+            pkg,
+            versionId,
+            options?.within
+               ? {
+                    ...options,
+                    within: async (tx) => {
+                       await options.within!(tx);
+                       throw new Error("commit failed");
+                    },
+                 }
+               : options,
+         );
+      const svc = new VersionService<Loaded>(
+         failingAfterPurge,
+         ENV_ID,
+         new VersionStore(envPath),
+         {
+            ...host(),
+            purgeWithPackageRow: async () => {
+               purged++;
+            },
+            packageRemoved: (_pkg, purgeAttempted) => told.push(purgeAttempted),
+         },
       );
+      await publish(svc, "1.0.0");
+      const deleted = await svc.deleteVersion(PKG, "1.0.0");
+      expect(deleted.packageRemoved).toBe(true);
+      expect(purged).toBe(1);
+      expect(told).toEqual([false]);
+      expect(await repo.getPackageByName(ENV_ID, PKG)).toBeNull();
+   });
+
+   it("keeps the package when a publish of it starts while its last version's delete runs, and leaves its removal to that publish's end", async () => {
+      // A registry whose version delete sees a publish start just before its
+      // transaction: after any check the service makes before calling it.
+      const publishStarting = Object.create(repo) as typeof repo;
+      publishStarting.deleteVersion = (envId, pkg, versionId, options) => {
+         (
+            svc as unknown as { publishesInFlight: Map<string, number> }
+         ).publishesInFlight.set(pkg, 1);
+         return repo.deleteVersion(envId, pkg, versionId, options);
+      };
+      const svc = new VersionService<Loaded>(
+         publishStarting,
+         ENV_ID,
+         new VersionStore(envPath),
+         host(),
+      );
+      await publish(svc, "1.0.0");
+      const deleted = await svc.deleteVersion(PKG, "1.0.0");
+      expect(deleted.packageRemoved).toBe(false);
+      expect(await repo.getPackageByName(ENV_ID, PKG)).not.toBeNull();
+      expect(
+         (
+            svc as unknown as { packagesToRemove: Set<string> }
+         ).packagesToRemove.has(PKG),
+      ).toBe(true);
+   });
+
+   it("keeps a first publish that takes the package lock between a last-version delete's commit and its folder removal", async () => {
+      let armed = false;
+      const base = host();
+      const racing: typeof base = {
+         ...base,
+         withPackageLock: async (pkg, fn) => {
+            if (armed) {
+               // The delete committed and is about to take the lock: a first
+               // publish of the package gets there first.
+               armed = false;
+               await publish(svc, "2.0.0");
+            }
+            return base.withPackageLock(pkg, fn);
+         },
+      };
+      const svc = new VersionService<Loaded>(
+         repo,
+         ENV_ID,
+         new VersionStore(envPath),
+         racing,
+      );
+      await publish(svc, "1.0.0");
+      armed = true;
+      const deleted = await svc.deleteVersion(PKG, "1.0.0");
+      expect(deleted.packageRemoved).toBe(false);
+      const v2 = await svc.getVersion(PKG, "2.0.0");
+      expect(await repo.getPackageByName(ENV_ID, PKG)).not.toBeNull();
+      expect(fs.existsSync(path.join(envPath, PKG, v2.dirName))).toBe(true);
    });
 
    it("deletes the package with its only version", async () => {
@@ -649,7 +718,7 @@ describe("manifest binding", () => {
       const svc = service();
       await publish(svc, "1.0.0");
       await publish(svc, "2.0.0");
-      await svc.setArchiveStatus(PKG, "1.0.0", "archive");
+      await svc.setArchived(PKG, "1.0.0", true);
       await expectReason(
          svc.setManifest(PKG, "1.0.0", "gs://m/late.json"),
          "VERSION_ARCHIVED",
@@ -697,7 +766,7 @@ describe("moving latest", () => {
       const svc = service();
       await publish(svc, "1.0.0");
       await publish(svc, "2.0.0");
-      await svc.setArchiveStatus(PKG, "1.0.0", "archive");
+      await svc.setArchived(PKG, "1.0.0", true);
       await expectReason(svc.setLatest(PKG, "3.0.0"), "VERSION_NOT_FOUND");
       await expectReason(svc.setLatest(PKG, "1.0.0"), "VERSION_ARCHIVED");
       await expectReason(svc.setLatest(PKG, undefined), "VERSION_ID_INVALID");
@@ -812,7 +881,7 @@ describe("lifecycle races and failures", () => {
       const release = holdLoad("1.0.0");
       const move = svc.setLatest(PKG, "1.0.0");
       await tick();
-      await svc.setArchiveStatus(PKG, "1.0.0", "archive");
+      await svc.setArchived(PKG, "1.0.0", true);
       release();
       await expectReason(move, "VERSION_ARCHIVED");
       expect(await latest()).toBe("2.0.0");
@@ -825,12 +894,12 @@ describe("lifecycle races and failures", () => {
       await publish(svc, "3.0.0");
       building.add("1.0.0");
       await expectReason(
-         svc.setArchiveStatus(PKG, "1.0.0", "archive"),
+         svc.setArchived(PKG, "1.0.0", true),
          "VERSION_BUILDING",
       );
       building.add("3.0.0");
       await expectReason(
-         svc.setArchiveStatus(PKG, "3.0.0", "archive"),
+         svc.setArchived(PKG, "3.0.0", true),
          "VERSION_IS_LATEST",
       );
    });
@@ -843,7 +912,7 @@ describe("lifecycle races and failures", () => {
       const before = locks.size;
       for (let i = 0; i < 20; i++) {
          await expectReason(
-            svc.setArchiveStatus(PKG, `9.9.${i}`, "archive"),
+            svc.setArchived(PKG, `9.9.${i}`, true),
             "VERSION_NOT_FOUND",
          );
          await expectReason(
@@ -858,10 +927,10 @@ describe("lifecycle races and failures", () => {
       const svc = service();
       await publish(svc, "1.0.0");
       await publish(svc, "2.0.0");
-      await svc.setArchiveStatus(PKG, "1.0.0", "archive");
+      await svc.setArchived(PKG, "1.0.0", true);
       // Something put it back in the cache behind the registry's back.
       svc.cache.put(PKG, "1.0.0", { versionId: "1.0.0", manifest: null });
-      await svc.setArchiveStatus(PKG, "1.0.0", "archive");
+      await svc.setArchived(PKG, "1.0.0", true);
       expect(svc.cache.isLoaded(PKG, "1.0.0")).toBe(false);
    });
 
@@ -870,15 +939,15 @@ describe("lifecycle races and failures", () => {
       await publish(svc, "1.0.0");
       await publish(svc, "2.0.0");
       throwOnArchive = true;
-      const archived = await svc.setArchiveStatus(PKG, "1.0.0", "archive");
-      expect(archived.archiveStatus).toBe("archive");
+      const archived = await svc.setArchived(PKG, "1.0.0", true);
+      expect(archived.archived).toBe(true);
    });
 
    it("never loads an archived version, whatever a caller checked first", async () => {
       const svc = service();
       await publish(svc, "1.0.0");
       await publish(svc, "2.0.0");
-      await svc.setArchiveStatus(PKG, "1.0.0", "archive");
+      await svc.setArchived(PKG, "1.0.0", true);
       await expectReason(svc.cache.get(PKG, "1.0.0"), "VERSION_ARCHIVED");
    });
 
@@ -956,12 +1025,10 @@ describe("the registry records requests read", () => {
       await svc.setLatest(PKG, "1.0.0");
       expect((await svc.resolve(PKG))!.versionId).toBe("1.0.0");
 
-      await svc.setArchiveStatus(PKG, "2.0.0", "archive");
+      await svc.setArchived(PKG, "2.0.0", true);
       await expectReason(svc.resolve(PKG, "2.0.0"), "VERSION_ARCHIVED");
-      await svc.setArchiveStatus(PKG, "2.0.0", "unarchive");
-      expect((await svc.resolve(PKG, "2.0.0"))!.archiveStatus).toBe(
-         "unarchive",
-      );
+      await svc.setArchived(PKG, "2.0.0", false);
+      expect((await svc.resolve(PKG, "2.0.0"))!.archived).toBe(false);
 
       await svc.setManifest(PKG, "1.0.0", "gs://m/one.json");
       expect((await svc.resolve(PKG, "1.0.0"))!.manifestPath).toBe(
@@ -1045,7 +1112,7 @@ describe("the registry records requests read", () => {
       await publish(svc, "1.0.0");
       await expectReason(svc.setLatest(PKG, "latest"), "VERSION_ID_INVALID");
       await expectReason(
-         svc.setArchiveStatus(PKG, "latest", "archive"),
+         svc.setArchived(PKG, "latest", true),
          "VERSION_ID_INVALID",
       );
       await expectReason(svc.getVersion(PKG, "latest"), "VERSION_ID_INVALID");

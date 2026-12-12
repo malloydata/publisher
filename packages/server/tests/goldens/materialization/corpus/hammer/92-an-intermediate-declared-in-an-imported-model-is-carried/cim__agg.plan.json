@@ -1,23 +1,53 @@
 {
-  "droppedPersistSources": [],
   "internal": {
-    "annotationFindings": [],
+    "annotationFindings": [
+      {
+        "code": "deprecated-persist-keys",
+        "key": "name",
+        "message": "#@ persist source \"rollup\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written. This will fail the load in a future release",
+        "model": "agg.malloy",
+        "outcome": "deprecated",
+        "rewrite": "write `#(materialize) name=\"cim_rollup\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "route": "@",
+        "subject": "rollup"
+      },
+      {
+        "code": "deprecated-persist-keys",
+        "key": "name",
+        "message": "#@ persist source \"daily\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written. This will fail the load in a future release",
+        "model": "base.malloy",
+        "outcome": "deprecated",
+        "rewrite": "write `#(materialize) name=\"cim_daily\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "route": "@",
+        "subject": "daily"
+      }
+    ],
     "builds": [
       {
         "connectionName": "orders_pg",
         "dependsOn": {
-          "daily@<hammer>/cim/base.malloy": [],
           "rollup@<hammer>/cim/agg.malloy": [
             "daily@<hammer>/cim/base.malloy"
           ]
         },
         "order": [
-          "daily@<hammer>/cim/base.malloy",
           "rollup@<hammer>/cim/agg.malloy"
+        ]
+      },
+      {
+        "connectionName": "orders_pg",
+        "dependsOn": {
+          "daily@<hammer>/cim/base.malloy": []
+        },
+        "order": [
+          "daily@<hammer>/cim/base.malloy"
         ]
       }
     ],
-    "droppedPersistSources": [],
+    "kinds": {
+      "daily@<hammer>/cim/base.malloy": "persist",
+      "rollup@<hammer>/cim/agg.malloy": "persist"
+    },
     "materializePlans": {},
     "rollupPlans": {},
     "sourceGateOutcomes": {
@@ -31,12 +61,11 @@
       }
     },
     "sourceModelPaths": {
-      "daily@<hammer>/cim/base.malloy": "agg.malloy",
+      "daily@<hammer>/cim/base.malloy": "base.malloy",
       "rollup@<hammer>/cim/agg.malloy": "agg.malloy"
     }
   },
   "rollupsKeepingGates": [],
-  "rollupsOverStoredBase": [],
   "wirePlan": {
     "graphs": [
       {
@@ -44,14 +73,21 @@
         "nodes": [
           [
             {
-              "dependsOn": [],
-              "sourceID": "daily@<hammer>/cim/base.malloy"
-            },
-            {
               "dependsOn": [
                 "daily@<hammer>/cim/base.malloy"
               ],
               "sourceID": "rollup@<hammer>/cim/agg.malloy"
+            }
+          ]
+        ]
+      },
+      {
+        "connectionName": "orders_pg",
+        "nodes": [
+          [
+            {
+              "dependsOn": [],
+              "sourceID": "daily@<hammer>/cim/base.malloy"
             }
           ]
         ]
@@ -63,8 +99,7 @@
     "sources": {
       "daily@<hammer>/cim/base.malloy": {
         "annotationFields": {
-          "name": "cim_daily",
-          "storage": "lake"
+          "name": "cim_daily"
         },
         "columns": [
           {
@@ -83,11 +118,17 @@
         "connectionName": "orders_pg",
         "dialect": "duckdb",
         "freshness": null,
-        "modelPath": "agg.malloy",
+        "modelPath": "base.malloy",
         "name": "daily",
         "origin": "persist",
         "preaggregate": null,
         "queryMetadata": null,
+        "reads": [
+          {
+            "connectionName": "orders_pg",
+            "table": "public.cim_orders"
+          }
+        ],
         "refresh": null,
         "sourceEntityId": "cf7d087d64620ff1eb2c523463c0b6628858e8050579b6f504efd253c86afeb8",
         "sourceID": "daily@<hammer>/cim/base.malloy",
@@ -95,8 +136,7 @@
       },
       "rollup@<hammer>/cim/agg.malloy": {
         "annotationFields": {
-          "name": "cim_rollup",
-          "storage": "lake"
+          "name": "cim_rollup"
         },
         "columns": [
           {
@@ -112,6 +152,12 @@
         "origin": "persist",
         "preaggregate": null,
         "queryMetadata": null,
+        "reads": [
+          {
+            "connectionName": "orders_pg",
+            "table": "public.cim_orders"
+          }
+        ],
         "refresh": null,
         "sourceEntityId": "a3a214c891e0ab845be62a8fa88a472b7d57a157c972a21b11ac1e7664d7949e",
         "sourceID": "rollup@<hammer>/cim/agg.malloy",

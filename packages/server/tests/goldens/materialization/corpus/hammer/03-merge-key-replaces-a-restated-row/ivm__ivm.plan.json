@@ -1,7 +1,17 @@
 {
-  "droppedPersistSources": [],
   "internal": {
-    "annotationFindings": [],
+    "annotationFindings": [
+      {
+        "code": "deprecated-persist-keys",
+        "key": "name",
+        "message": "#@ persist source \"order_rows\": `name`, `refresh`, `watermark`, `merge_key` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written. This will fail the load in a future release",
+        "model": "ivm.malloy",
+        "outcome": "deprecated",
+        "rewrite": "write `#(materialize) name=\"ivm_rows\" refresh=\"incremental\" watermark=\"batch\" merge_key=\"order_id\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "route": "@",
+        "subject": "order_rows"
+      }
+    ],
     "builds": [
       {
         "connectionName": "orders_pg",
@@ -13,7 +23,9 @@
         ]
       }
     ],
-    "droppedPersistSources": [],
+    "kinds": {
+      "order_rows@<hammer>/ivm/ivm.malloy": "persist"
+    },
     "materializePlans": {},
     "rollupPlans": {},
     "sourceGateOutcomes": {
@@ -27,7 +39,6 @@
     }
   },
   "rollupsKeepingGates": [],
-  "rollupsOverStoredBase": [],
   "wirePlan": {
     "graphs": [
       {
@@ -51,7 +62,6 @@
           "merge_key": "order_id",
           "name": "ivm_rows",
           "refresh": "incremental",
-          "storage": "lake",
           "watermark": "batch"
         },
         "columns": [
@@ -76,6 +86,12 @@
         "origin": "persist",
         "preaggregate": null,
         "queryMetadata": null,
+        "reads": [
+          {
+            "connectionName": "orders_pg",
+            "table": "public.ivm_orders"
+          }
+        ],
         "refresh": "incremental",
         "sourceEntityId": "0590287a429e95b9a7f1c85100e5da24bf537419ecef8ac84d2556d481d83ee3",
         "sourceID": "order_rows@<hammer>/ivm/ivm.malloy",

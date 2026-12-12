@@ -29,8 +29,6 @@ package: p
 const WELL_FORMED = `${FRONT}
 ## Publisher
 
-- PERSIST_STORAGE_MODE: on
-
 ## Query rollup
 
 \`\`\`malloy
@@ -48,168 +46,6 @@ describe("scenario grammar: strict parse", () => {
    it("accepts a well-formed scenario", () => {
       const parsed = parseMarkdownForTest(WELL_FORMED, "t");
       expect(parsed.steps.map((s) => s.kind)).toEqual(["publisher", "query"]);
-   });
-
-   it("parses each ## Destination action", () => {
-      const parsed = parseMarkdownForTest(
-         `${FRONT}
-## Destination tables
-
-Expect:
-
-| name |
-| ---- |
-| a    |
-
-## Destination drop a (schema=analytics)
-
-## Destination cleanup (snapshots=7d, files=0s)
-
-deleted: 1
-
-## Destination files (dest=other)
-
-Expect:
-
-| table |
-| ----- |
-| b     |
-`,
-         "t",
-      );
-      expect(
-         parsed.steps.map((s) =>
-            s.kind === "destination"
-               ? [
-                    s.action,
-                    s.dest,
-                    s.schema,
-                    s.table,
-                    s.snapshotsAgeMs,
-                    s.filesAgeMs,
-                    s.deleted,
-                 ]
-               : s.kind,
-         ),
-      ).toEqual([
-         ["tables", "lake", "main", undefined, undefined, undefined, undefined],
-         ["drop", "lake", "analytics", "a", undefined, undefined, undefined],
-         ["cleanup", "lake", "main", undefined, 7 * 864e5, 0, 1],
-         ["files", "other", "main", undefined, undefined, undefined, undefined],
-      ]);
-   });
-
-   it("parses a refused listing, and a destination's metadata schema", () => {
-      const parsed = parseMarkdownForTest(
-         `${FRONT}
-## Connection fresh (type=ducklake, metadataSchema=tenant_fresh)
-
-## Destination tables (dest=fresh)
-
-status: 404
-`,
-         "t",
-      );
-      expect(parsed.connectionDecls).toEqual([
-         {
-            env: "default",
-            name: "fresh",
-            kind: "ducklake",
-            metadataSchema: "tenant_fresh",
-         },
-      ]);
-      const step = parsed.steps[0]!;
-      expect(step.kind === "destination" && [step.action, step.status]).toEqual(
-         ["tables", 404],
-      );
-   });
-
-   it("parses (within=) on ## Destination tables, and refuses it elsewhere", () => {
-      const parsed = parseMarkdownForTest(
-         `${FRONT}\n## Destination tables (within=5s)\n\nExpect:\n\n| name |\n| ---- |\n| a    |\n`,
-         "t",
-      );
-      const step = parsed.steps[0]!;
-      expect(step.kind === "destination" && step.withinMs).toBe(5000);
-      expect(() =>
-         parseMarkdownForTest(
-            `${FRONT}\n## Destination files (within=5s)\n\nExpect:\n\n| table |\n| ----- |\n| a     |\n`,
-            "t",
-         ),
-      ).toThrow(/applies only to ## Destination tables/);
-      expect(() =>
-         parseMarkdownForTest(
-            `${FRONT}\n## Destination tables (within=5s)\n\nstatus: 404\n`,
-            "t",
-         ),
-      ).toThrow(/not a status/);
-      for (const bad of ["0s", "61s", "5", "500ms"])
-         expect(() =>
-            parseMarkdownForTest(
-               `${FRONT}\n## Destination tables (within=${bad})\n\nExpect:\n\n| name |\n| ---- |\n| a    |\n`,
-               "t",
-            ),
-         ).toThrow(/takes 1s to 60s/);
-   });
-
-   it("rejects status: anywhere it would not be compared", () => {
-      expect(() =>
-         parseMarkdownForTest(
-            `${FRONT}\n## Destination files\n\nstatus: 404\n`,
-            "t",
-         ),
-      ).toThrow(/applies only to ## Destination tables/);
-      expect(() =>
-         parseMarkdownForTest(
-            `${FRONT}\n## Destination tables\n\nstatus: 404\n\nExpect:\n\n| name |\n| ---- |\n| a    |\n`,
-            "t",
-         ),
-      ).toThrow(/not both/);
-   });
-
-   it("parses dataPath=recorded on a ducklake connection, and only there", () => {
-      const parsed = parseMarkdownForTest(
-         `${FRONT}\n## Connection nb (type=ducklake, dataPath=recorded)\n`,
-         "t",
-      );
-      expect(parsed.connectionDecls).toEqual([
-         {
-            env: "default",
-            name: "nb",
-            kind: "ducklake",
-            recordedDataPath: true,
-         },
-      ]);
-      expect(() =>
-         parseMarkdownForTest(
-            `${FRONT}\n## Connection pg2 (type=postgres, dataPath=recorded)\n`,
-            "t",
-         ),
-      ).toThrow(/applies only to type=ducklake/);
-      expect(() =>
-         parseMarkdownForTest(
-            `${FRONT}\n## Connection nb (type=ducklake, dataPath=bucket)\n`,
-            "t",
-         ),
-      ).toThrow(/must be "recorded"/);
-   });
-
-   it("rejects a metadataSchema on anything but a ducklake connection", () => {
-      expect(() =>
-         parseMarkdownForTest(
-            `${FRONT}\n## Connection pg2 (type=postgres, metadataSchema=s)\n`,
-            "t",
-         ),
-      ).toThrow(/applies only to type=ducklake/);
-   });
-
-   it("requires a stated window on ## Destination cleanup", () => {
-      expect(() =>
-         parseMarkdownForTest(
-            `${FRONT}\n## Destination cleanup (files=0s)\n`,
-            "t",
-         ),
-      ).toThrow(/snapshots=<n>/);
    });
 
    it("rejects an unknown section kind", () => {
@@ -259,21 +95,39 @@ status: 404
 
    it("does not mistake a publisher env bullet for a body key", () => {
       const parsed = parseMarkdownForTest(
-         `${FRONT}\n## Publisher\n\n- PERSIST_COLLISION_ENFORCE: true\n`,
+         `${FRONT}\n## Publisher\n\n- PUBLISHER_VERSION_PROMOTION: explicit\n`,
          "t",
       );
       expect(parsed.steps).toHaveLength(1);
+      expect(parsed.steps[0]).toMatchObject({
+         kind: "publisher",
+         extraEnv: { PUBLISHER_VERSION_PROMOTION: "explicit" },
+      });
    });
 
-   it("resolves a bare mode flag on ## Publisher", () => {
-      // `## Publisher (off)` was accepted-but-unread before the strict parse
-      // surfaced it; a scenario relying on the header form alone would have booted
-      // in the wrong mode and asserted against it.
-      const parsed = parseMarkdownForTest(
-         `${FRONT}\n## Publisher (off)\n`,
-         "t",
-      );
-      expect(parsed.steps[0]).toMatchObject({ kind: "publisher", mode: "off" });
+   it("refuses a removed setting on ## Publisher, by either of its names", () => {
+      // The server ignores these, so a scenario naming one would read as
+      // configuring something it does not.
+      for (const name of [
+         "PERSIST_STORAGE_MODE",
+         "PUBLISHER_PERSIST_STORAGE_MODE",
+         "PERSIST_COLLISION_ENFORCE",
+         "PUBLISHER_PERSIST_COLLISION_ENFORCEMENT_ENABLED",
+         "PUBLISHER_MATERIALIZE_GATED_SOURCES",
+      ]) {
+         expect(() =>
+            parseMarkdownForTest(
+               `${FRONT}\n## Publisher\n\n- ${name}: on\n`,
+               "t",
+            ),
+         ).toThrow(`${name} names a removed setting`);
+      }
+   });
+
+   it("refuses a storage mode on the ## Publisher header", () => {
+      expect(() =>
+         parseMarkdownForTest(`${FRONT}\n## Publisher (off)\n`, "t"),
+      ).toThrow();
    });
 });
 
@@ -297,8 +151,9 @@ describe("scenario grammar: every step must verify something", () => {
          "preview",
          "await",
          "delete",
-         "reclaim",
+         "forget",
          "destination",
+         "binding",
       ]) {
          expect(stepMustAssert(kind)).toBe(true);
       }
@@ -454,29 +309,28 @@ run: daily -> { select: total }
 
    it("reads per-entry ## Manifest attributes", () => {
       const parsed = parseMarkdownForTest(
-         `${FRONT}\n## Manifest\n\n- a -> t_a @ lake (unplanned)\n- b -> t_b @ lake (fallback=live)\n- c -> t_c @ lake\n`,
+         `${FRONT}\n## Manifest\n\n- a -> t_a (unplanned)\n- b -> t_b (fallback=live)\n- c -> t_c\n`,
          "t",
       );
       const step = parsed.steps[0] as {
          entries: { src: string; unplanned: boolean; fallback?: string }[];
       };
       expect(step.entries).toEqual([
-         { src: "a", table: "t_a", dest: "lake", unplanned: true },
+         { src: "a", table: "t_a", unplanned: true },
          {
             src: "b",
             table: "t_b",
-            dest: "lake",
             unplanned: false,
             fallback: "live",
          },
-         { src: "c", table: "t_c", dest: "lake", unplanned: false },
+         { src: "c", table: "t_c", unplanned: false },
       ]);
    });
 
    it("rejects a misspelled ## Manifest attribute", () => {
       expect(() =>
          parseMarkdownForTest(
-            `${FRONT}\n## Manifest\n\n- a -> t_a @ lake (unplaned)\n`,
+            `${FRONT}\n## Manifest\n\n- a -> t_a (unplaned)\n`,
             "t",
          ),
       ).toThrow(/unknown attribute "unplaned"/);
@@ -484,26 +338,25 @@ run: daily -> { select: total }
 
    it("reads per-source (failed) on an orchestrated build", () => {
       const parsed = parseMarkdownForTest(
-         `${FRONT}\n## Build (orchestrated)\n\n- a -> t_a @ lake\n- b -> nosuch.t_b @ lake (failed)\n`,
+         `${FRONT}\n## Build (orchestrated)\n\n- a -> t_a\n- b -> nosuch.t_b (failed)\n`,
          "t",
       );
       const step = parsed.steps[0] as {
          sources: {
             src: string;
             name: string;
-            dest: string;
             failed: boolean;
          }[];
       };
       expect(step.sources).toEqual([
-         { src: "a", name: "t_a", dest: "lake", failed: false },
-         { src: "b", name: "nosuch.t_b", dest: "lake", failed: true },
+         { src: "a", name: "t_a", failed: false },
+         { src: "b", name: "nosuch.t_b", failed: true },
       ]);
    });
 
-   it("reads per-source (reused) / (recomputed) on an orchestrated build", () => {
+   it("reads per-source (reused) on an orchestrated build", () => {
       const parsed = parseMarkdownForTest(
-         `${FRONT}\n## Build (orchestrated)\n\n- a -> t_a @ lake (reused)\n- b -> t_b @ lake (recomputed)\n- c -> t_c @ lake\n`,
+         `${FRONT}\n## Build (orchestrated)\n\n- a -> t_a (reused)\n- c -> t_c\n`,
          "t",
       );
       const step = parsed.steps[0] as {
@@ -511,23 +364,18 @@ run: daily -> { select: total }
       };
       expect(step.sources.map((s) => [s.src, s.upstreams])).toEqual([
          ["a", "reused"],
-         ["b", "recomputed"],
          ["c", undefined],
       ]);
    });
 
-   // A source cannot have read its upstream's table AND recomputed it, and a
-   // failed source built nothing to describe. Accepting either pair would keep
-   // one assertion and silently drop the other.
-   it("rejects (reused) with (recomputed), and either with (failed)", () => {
-      for (const attrs of [
-         "reused, recomputed",
-         "failed, reused",
-         "recomputed, failed",
-      ]) {
+   // A failed source built nothing to describe, and `recomputed` is no
+   // longer an upstreamReuse value. Accepting either would silently drop an
+   // assertion.
+   it("rejects (reused) with (failed), and (recomputed)", () => {
+      for (const attrs of ["failed, reused", "recomputed"]) {
          expect(() =>
             parseMarkdownForTest(
-               `${FRONT}\n## Build (orchestrated)\n\n- a -> t_a @ lake (${attrs})\n`,
+               `${FRONT}\n## Build (orchestrated)\n\n- a -> t_a (${attrs})\n`,
                "t",
             ),
          ).toThrow(/## Build \(orchestrated\)/);
@@ -536,16 +384,13 @@ run: daily -> { select: total }
 
    it("reads expect upstreams: on a publish, and rejects a mode it does not know", () => {
       const parsed = parseMarkdownForTest(
-         `${FRONT}\n## Publish\n\nexpect upstreams: rollup -> reused\nexpect upstreams: other -> recomputed\n`,
+         `${FRONT}\n## Publish\n\nexpect upstreams: rollup -> reused\n`,
          "t",
       );
       const step = parsed.steps[0] as {
          upstreams: { source: string; mode: string }[];
       };
-      expect(step.upstreams).toEqual([
-         { source: "rollup", mode: "reused" },
-         { source: "other", mode: "recomputed" },
-      ]);
+      expect(step.upstreams).toEqual([{ source: "rollup", mode: "reused" }]);
       expect(() =>
          parseMarkdownForTest(
             `${FRONT}\n## Publish\n\nexpect upstreams: rollup -> stacked\n`,
@@ -557,7 +402,7 @@ run: daily -> { select: total }
    it("rejects a misspelled orchestrated source attribute", () => {
       expect(() =>
          parseMarkdownForTest(
-            `${FRONT}\n## Build (orchestrated)\n\n- a -> t_a @ lake (faild)\n`,
+            `${FRONT}\n## Build (orchestrated)\n\n- a -> t_a (faild)\n`,
             "t",
          ),
       ).toThrow(/unknown attribute "faild"/);
@@ -569,10 +414,30 @@ run: daily -> { select: total }
    it("rejects (failed) on a refused build", () => {
       expect(() =>
          parseMarkdownForTest(
-            `${FRONT}\n## Build refused (orchestrated)\n\n- a -> t_a @ lake (failed)\n`,
+            `${FRONT}\n## Build refused (orchestrated)\n\n- a -> t_a (failed)\n`,
             "t",
          ),
       ).toThrow(/`\(failed\)` is meaningless on a refused build/);
+   });
+
+   // A run that succeeds records no reason, so `cites:` on it would match
+   // nothing and the step would pass whatever the run said.
+   it("rejects cites: on a build that is not refused", () => {
+      expect(() =>
+         parseMarkdownForTest(
+            `${FRONT}\n## Build (orchestrated)\n\n- a -> t_a\n\ncites: nope\n`,
+            "t",
+         ),
+      ).toThrow(/`cites:` reads a refusal/);
+      const refused = parseMarkdownForTest(
+         `${FRONT}\n## Build refused (orchestrated)\n\n- a -> t_a\n\ncites: nope\n`,
+         "t",
+      );
+      expect(refused.steps[0]).toMatchObject({
+         kind: "orchestratedBuild",
+         refused: true,
+         cites: "nope",
+      });
    });
 
    // The two headers almost share a prefix, and they do opposite things: one
@@ -615,6 +480,45 @@ run: daily -> { select: total }
    });
 });
 
+describe("scenario grammar: manifest binding", () => {
+   it("reads (bad) and (lost) as bind variants, and ## Binding's status", () => {
+      const parsed = parseMarkdownForTest(
+         `${FRONT}\n## Bind (bad)\n\n## Bind p (lost)\n\n## Binding\n\nstatus: bind_failed\n`,
+         "t",
+      );
+      expect(
+         parsed.steps.map((s) => {
+            const b = s as {
+               kind: string;
+               pkg: string;
+               variant?: string;
+               status?: string;
+            };
+            return [b.kind, b.pkg, b.variant ?? b.status];
+         }),
+      ).toEqual([
+         ["bind", "p", "bad"],
+         ["bind", "p", "lost"],
+         ["binding", "p", "bind_failed"],
+      ]);
+   });
+
+   it("refuses two bind variants at once, or a shaping attribute on bad/lost", () => {
+      expect(() =>
+         parseMarkdownForTest(`${FRONT}\n## Bind (bad, lost)\n`, "t"),
+      ).toThrow(/alternatives/);
+      expect(() =>
+         parseMarkdownForTest(`${FRONT}\n## Bind (lost, fallback=live)\n`, "t"),
+      ).toThrow(/never writes/);
+   });
+
+   it("requires a status on ## Binding", () => {
+      expect(() => parseMarkdownForTest(`${FRONT}\n## Binding\n`, "t")).toThrow(
+         /needs `status:/,
+      );
+   });
+});
+
 describe("scenario grammar: package versions", () => {
    it("refuses a package that is both configured and published", () => {
       expect(() =>
@@ -629,7 +533,7 @@ describe("scenario grammar: package versions", () => {
    it("refuses (version=) on an orchestrated build, which could not carry it", () => {
       expect(() =>
          parseMarkdownForTest(
-            `${FRONT}\n## Build (orchestrated, version=1.0.0)\n\n- daily -> daily_t @ lake\n`,
+            `${FRONT}\n## Build (orchestrated, version=1.0.0)\n\n- daily -> daily_t\n`,
             "t",
          ),
       ).toThrow("not supported with (orchestrated)");
@@ -716,6 +620,54 @@ describe("scenario grammar: package versions", () => {
       expect(() =>
          parseMarkdownForTest(`${FRONT}\n## Restart (version=1.0.0)\n`, "t"),
       ).toThrow(/unknown attribute "version"/);
+   });
+
+   it("reads the store steps: Stop, Store, Ledger, Move store, Restart (refused)", () => {
+      const parsed = parseMarkdownForTest(
+         `${FRONT}\n## Stop\n\n## Store rename\n\n` +
+            "```sql\nUPDATE schema_migrations SET name = 'x' WHERE version = 5\n```\n\n" +
+            "## Ledger\n\ncount: 19\n\nExpect:\n\n| version | name | checksum |\n| ------- | ---- | -------- |\n| 5 | x | this release |\n\n" +
+            "## Move store\n\n## Restart (refused)\n\ncites: PUBLISHER_STORE_MIGRATION_CHANGED\n",
+         "t",
+      );
+      expect(parsed.steps.map((s) => s.kind)).toEqual([
+         "stop",
+         "store",
+         "ledger",
+         "move",
+         "restart",
+      ]);
+      const ledger = parsed.steps[2] as { count?: number; expect?: unknown };
+      expect(ledger.count).toBe(19);
+      expect(ledger.expect).toBeDefined();
+      expect(parsed.steps[4]).toMatchObject({
+         refused: true,
+         cites: "PUBLISHER_STORE_MIGRATION_CHANGED",
+      });
+   });
+
+   it("rejects a malformed store step", () => {
+      expect(() =>
+         parseMarkdownForTest(`${FRONT}\n## Restart (refused)\n`, "t"),
+      ).toThrow(/\(refused\) and `cites:` go together/);
+      expect(() =>
+         parseMarkdownForTest(`${FRONT}\n## Restart\n\ncites: X\n`, "t"),
+      ).toThrow(/\(refused\) and `cites:` go together/);
+      expect(() =>
+         parseMarkdownForTest(`${FRONT}\n## Store edit\n`, "t"),
+      ).toThrow(/needs a ```sql block/);
+      expect(() => parseMarkdownForTest(`${FRONT}\n## Ledger\n`, "t")).toThrow(
+         /needs `count: <n>`, an Expect: table, or both/,
+      );
+      expect(() =>
+         parseMarkdownForTest(
+            `${FRONT}\n## Ledger\n\nExpect:\n\n| name |\n| ---- |\n| x |\n`,
+            "t",
+         ),
+      ).toThrow(/needs a "version" column/);
+      expect(() =>
+         parseMarkdownForTest(`${FRONT}\n## Move root\n`, "t"),
+      ).toThrow(/the step is `## Move store`/);
    });
 
    it("requires a version column in ## Versions, and rejects one it cannot compare", () => {

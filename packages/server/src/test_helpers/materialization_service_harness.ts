@@ -4,9 +4,16 @@
 import { afterEach, beforeEach } from "bun:test";
 import * as sinon from "sinon";
 import { ConnectionNotFoundError, DestinationNotFoundError } from "../errors";
-import type { ResourceRepository } from "../storage/DatabaseInterface";
+import type {
+   Materialization,
+   ResourceRepository,
+} from "../storage/DatabaseInterface";
+import type { Environment } from "../service/environment";
 import type { EnvironmentStore } from "../service/environment_store";
-import { MaterializationService } from "../service/materialization/run/materialization_service";
+import {
+   MaterializationService,
+   type RunCollaboratorOverrides,
+} from "../service/materialization/run/materialization_service";
 import { installSettings } from "./settings_env";
 
 /**
@@ -38,7 +45,7 @@ export function withQueryMetadataOn(): void {
    let restore: (() => void) | undefined;
    beforeEach(() => {
       restore = installSettings({
-         env: { PUBLISHER_QUERY_METADATA: "on" },
+         env: { PUBLISHER_QUERY_METADATA_ENABLED: "on" },
       }).restore;
    });
    afterEach(() => {
@@ -52,9 +59,13 @@ export function withQueryMetadataOn(): void {
  * environment resolves and yields a package whose build plan is empty (no
  * persist sources); individual tests override getBuildPlan via `setPackage`
  * to exercise the orchestrated path. getModelPaths()=>[] keeps the background
- * build from touching the Malloy runtime.
+ * build from touching the Malloy runtime. `collaborators` replaces the steps a
+ * run takes (see RunCollaborators); a spec that replaces one after the mocks
+ * exist constructs another service over `environmentStore` with them.
  */
-export function createMocks(): ServiceMocks {
+export function createMocks(
+   collaborators: RunCollaboratorOverrides = {},
+): ServiceMocks {
    const sandbox = sinon.createSandbox();
 
    const repository = {
@@ -64,8 +75,26 @@ export function createMocks(): ServiceMocks {
       getActiveMaterialization: sandbox.stub(),
       createMaterialization: sandbox.stub(),
       updateMaterialization: sandbox.stub(),
+      updateMaterializationFrom: sandbox.stub(),
       deleteMaterialization: sandbox.stub(),
    } as unknown as MockRepo;
+   // The conditional write, as the store makes it, over the status the read
+   // stub answers (null: the run is gone), through the write stub a spec
+   // configures. A read stub that answers nothing, or throws, lets it land.
+   repository.updateMaterializationFrom.callsFake(
+      async (id, updates, fromStatuses) => {
+         const current = await Promise.resolve(
+            repository.getMaterializationById(id),
+         ).catch(() => undefined);
+         if (
+            current === null ||
+            (current && !fromStatuses.includes(current.status))
+         ) {
+            return null;
+         }
+         return repository.updateMaterialization(id, updates);
+      },
+   );
 
    const storageManager = { getRepository: () => repository };
 
@@ -83,9 +112,77 @@ export function createMocks(): ServiceMocks {
    });
    setPackage(environmentStore, { getBuildPlan: () => null });
 
-   const service = new MaterializationService(environmentStore);
+   const service = new MaterializationService(environmentStore, collaborators);
 
    return { sandbox, repository, environmentStore, service };
+}
+
+/**
+ * Another service over `mocks`' faked store, with `collaborators` replacing
+ * the steps a run takes.
+ */
+export function serviceWith(
+   mocks: Pick<ServiceMocks, "environmentStore">,
+   collaborators: RunCollaboratorOverrides,
+): MaterializationService {
+   return new MaterializationService(mocks.environmentStore, collaborators);
+}
+
+/**
+ * A MaterializationService over a real repository and environment, the way the
+ * server wires one, with the store answering every environment name with that
+ * environment. Both are read through thunks, so a spec that reopens either
+ * keeps the one service.
+ */
+export function serviceOverEnvironment(
+   repository: () => ResourceRepository,
+   environment: () => Environment,
+   collaborators: RunCollaboratorOverrides = {},
+): MaterializationService {
+   const store = {
+      storageManager: { getRepository: () => repository() },
+      getEnvironment: async () => environment(),
+      getLoadedEnvironments: () => [environment()],
+   } as unknown as EnvironmentStore;
+   return new MaterializationService(store, collaborators);
+}
+
+/**
+ * Start a standalone run of `packageName` on `service` and wait until it has
+ * settled and released its slot; returns its record as it ended.
+ */
+export async function runToSettled(
+   service: MaterializationService,
+   repository: ResourceRepository,
+   environmentName: string,
+   packageName: string,
+   timeoutMs = 240_000,
+   /** The run's options: `sourceNames`, `forceRefresh` and the like. */
+   options: Parameters<MaterializationService["createMaterialization"]>[2] = {},
+): Promise<Materialization> {
+   const created = await service.createMaterialization(
+      environmentName,
+      packageName,
+      options,
+   );
+   const running = (
+      service as unknown as { runningAbortControllers: Map<string, unknown> }
+   ).runningAbortControllers;
+   const deadline = Date.now() + timeoutMs;
+   for (;;) {
+      const m = await repository.getMaterializationById(created.id);
+      if (
+         m &&
+         ["MANIFEST_FILE_READY", "FAILED", "CANCELLED"].includes(m.status)
+      ) {
+         while (running.has(created.id)) {
+            await new Promise((r) => setTimeout(r, 10));
+         }
+         return (await repository.getMaterializationById(created.id)) ?? m;
+      }
+      if (Date.now() > deadline) throw new Error("run never settled");
+      await new Promise((r) => setTimeout(r, 20));
+   }
 }
 
 /**
@@ -125,6 +222,7 @@ export function buildEnvironmentStub(opts: {
          return destination;
       }),
       getEnvironmentPath: () => opts.environmentPath ?? "/tmp/env",
+      getEnvironmentName: () => "env",
       ...UNVERSIONED_ENVIRONMENT,
    };
 }
@@ -138,7 +236,16 @@ export const UNVERSIONED_ENVIRONMENT = {
    getVersionService: () => null,
    getLoadedVersionIds: () => [],
    peekVersion: () => undefined,
+   isHostOwned: (pkg: {
+      getPackageMetadata(): { manifestLocation?: string | null };
+   }) => Boolean(pkg.getPackageMetadata().manifestLocation),
+   markVersionHostOwned: async () => undefined,
    registerVersionBuild: () => () => undefined,
+   // Nothing configured is refused, and nothing is stale.
+   publishRefusedConfiguredPackage: async () => undefined,
+   getRefusedReloads: () => new Map<string, unknown>(),
+   // Every package a spec names is loaded.
+   hasLoadedPackage: () => true,
 };
 
 /** Point environmentStore.getEnvironment at a package with the given overrides. */
@@ -154,6 +261,12 @@ export function setPackage(
       getMalloyConnection: async () => ({}),
       // No bound manifestLocation by default, so seedFromBoundManifest no-ops.
       getPackageMetadata: () => ({}),
+      getVersionId: () => undefined,
+      getMaterializationConfig: () => null,
+      whenBuildPlanCurrent: async () => undefined,
+      isBuildPlanUnavailable: () => false,
+      // Binds no key check, so there is none to forget.
+      forgetKeyUniqueness: () => undefined,
       ...pkgOverrides,
    };
    (environmentStore.getEnvironment as sinon.SinonStub).resolves({

@@ -27,8 +27,6 @@ caller, and served from the tier.
 
 ## Publisher
 
-- PERSIST_STORAGE_MODE: on
-
 ## Data orders_pg.f1_orders
 
 | order_id:int | order_date:date | region:text | amount:num |
@@ -50,7 +48,7 @@ source: scoped is base extend {
   where: region ~ $REGION
 }
 
-#@ persist name="f1_scoped" storage=lake
+#(materialize) name="f1_scoped"
 source: scoped_rollup is scoped -> {
   group_by: order_date
   aggregate: t is amount.sum()
@@ -70,4 +68,4 @@ Expect:
 
 | source        | tier    | reason                   |
 | ------------- | ------- | ------------------------ |
-| scoped_rollup | storage | given_in_persisted_query |
+| scoped_rollup | database | reads_given |

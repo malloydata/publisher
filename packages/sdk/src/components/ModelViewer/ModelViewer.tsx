@@ -61,6 +61,7 @@ import { MONO_FONT_FAMILY, MONO_FONT_VAR, TEXT_TERTIARY } from "./theme";
 import { describeApiError, LoadErrorAlert, serverMessage } from "./ui";
 import type { QueryRunEvent, RunContext } from "./useRunQuery";
 import { useModelSources } from "./useModelSources";
+import { useServerEntities } from "./packageEntities";
 
 export interface ModelViewerProps {
    /** The model, as `publisher://environments/{env}/packages/{pkg}/models/{path}`
@@ -112,7 +113,9 @@ export interface ModelViewerProps {
    /**
     * A host's fuller record of the model's fields (see {@link FieldEntity}):
     * per-field code where the file's text isn't served, inherited columns, join
-    * targets and declarations. The viewer reads the model file's text without it.
+    * targets and declarations. Without it, the viewer reads the server's own
+    * record (`GET …/entities`), which has the code of a field the model imports
+    * from another file, and falls back to the model file's text.
     */
    entities?: ReadonlyArray<FieldEntity>;
    /** `entities` is still being read: rows hold their code rather than saying there is none. */
@@ -193,9 +196,9 @@ export function ModelViewer({
    headingLevel = "h1",
    headerActions,
    renderSourceStatus,
-   entities,
-   entitiesLoading = false,
-   entitiesError = false,
+   entities: hostEntities,
+   entitiesLoading: hostEntitiesLoading = false,
+   entitiesError: hostEntitiesError = false,
    columnDescriptions,
    joinHref,
    queryMetadata,
@@ -219,7 +222,7 @@ export function ModelViewer({
       modelDoc,
       hasImports,
       isLoading,
-      isError,
+      isLoadingError,
       error,
       refetch,
    } = useModelSources(
@@ -230,6 +233,26 @@ export function ModelViewer({
       true,
       includeHiddenFilesAndSources,
    );
+
+   // A host's entities win; without them, the server's, read under the same
+   // surface rules as the model itself.
+   const hostHasEntities =
+      hostEntities !== undefined || hostEntitiesLoading || hostEntitiesError;
+   const serverEntities = useServerEntities({
+      environmentName,
+      packageName,
+      modelPath,
+      versionId,
+      includeHiddenFilesAndSources,
+      enabled: !hostHasEntities,
+   });
+   const entities = hostHasEntities ? hostEntities : serverEntities.entities;
+   const entitiesLoading = hostHasEntities
+      ? hostEntitiesLoading
+      : serverEntities.loading;
+   const entitiesError = hostHasEntities
+      ? hostEntitiesError
+      : serverEntities.error;
 
    const hostGivens = useMemo(
       () => new Set(hostGivenNames ?? []),
@@ -275,7 +298,7 @@ export function ModelViewer({
    );
    // Withheld until the model has loaded: before then nothing is declared, and
    // a report would tell the host to clear every parameter it wrote.
-   const loaded = !isLoading && !isError;
+   const loaded = !isLoading && !isLoadingError;
    const reportGivens = useCallback(
       (next: Record<string, string>) =>
          onGivensChange?.(next, Array.from(declaredTypes.keys())),
@@ -402,7 +425,7 @@ export function ModelViewer({
       [activeSource, sources, baseName],
    );
 
-   // A host's entities, by declaring source, and what they say about joins.
+   // The entities, by declaring source, and what they say about joins.
    const entitiesBySource = useMemo(
       () => (entities ? groupEntitiesBySource(entities) : NO_ENTITIES),
       [entities],
@@ -504,7 +527,7 @@ export function ModelViewer({
 
    const body = (() => {
       if (isLoading) return <Loading text="Fetching Model..." />;
-      if (isError) {
+      if (isLoadingError) {
          // A refused read is an answer, not a failure: no Retry that asks the
          // same question again. In the server's words where it gave some.
          if (isNotFoundOrForbidden(error)) {

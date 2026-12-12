@@ -36,7 +36,8 @@ The [REST and MCP APIs](api-overview.md) expose this exact hierarchy; the Consol
 ## Navigating
 
 - **Left sidebar** — **Home**, then an **Environments** list. Pick an environment to see its
-  packages; pick a package to see its reports, data apps, and models.
+  packages; pick a package to see its reports, data apps, and models. When the Console is shown
+  inside a frame, the sidebar starts collapsed; its toggle opens it.
 - **Breadcrumbs** across the top track where you are: `environment › package › file`. They are the
   way back up; pages carry no separate "Back to" link.
 - **Sidebar footer** holds the things about the Console rather than the data in it: **Theme** (the
@@ -150,17 +151,27 @@ is a Console convenience.
   that cannot store, or on a pinned version of a package. Below 600px wide the Console hides **Edit**
   and **+ Report**, and an editor opened by URL asks for **Edit anyway** first.
 - **Explore, no code** — open a source in the [Explorer](explorer.md), the visual query builder;
-  every action generates Malloy, and you can view the Malloy and SQL behind any result. The
-  Explorer writes a drilled value into that Malloy unescaped, so a value holding a double quote
-  rewrites its query.
+  every action generates Malloy, and you can view the Malloy and SQL behind any result.
 - **Browse a model** — on a server started with `PUBLISHER_MODEL_PAGE=viewer` (see
   [configuration](configuration.md)), the model page is the model viewer instead, which builds no
   query: open a `.malloy` file to see one source at a time, picked from its "N sources" pill: the
   givens it reads, its views and the model's named queries (each runs when you open it), its
-  measures, calculations, dimensions and joins, each opening to its Malloy. A dimension tagged
+  measures, calculations, dimensions and joins, each opening to its Malloy. An open view or named
+  query switches between its **Result**, its **Malloy** and its **SQL**: the SQL is the one its
+  result ran, with the given values it ran with and the source's access filter applied, so it opens
+  once the view has run. A field another file declares shows the Malloy of that file's declaration,
+  as the package's `GET …/entities` lists it. A dimension tagged
   `#(index)` lists its most common values. Nothing runs until you open a row or a given's picker.
   The source and the given values are in the address (`?source=`, `?REGION=…`), so a link, and Copy
   link, opens on them.
+- **Read a file's Malloy** — every `.malloy` file's page has a **Model** / **Code** switch in the
+  header, and every report page a **View code** button. The Code view (`?view=code`) shows the
+  file's text, read-only and highlighted. Each `import` path links to that file's Code view, and
+  `?source=<name>` scrolls to that source's declaration and marks it. It shows the files and text the
+  package's `index.malloy` hides only for a package you can edit: one with no published
+  versions, in the environment the server watches (`--watch-env`). A package with no versions that
+  is not watched shows only what it publishes. A published version shows only what it publishes, and a hidden file there says
+  it is not on the published surface. The Code view runs nothing.
 - **Read a legacy notebook** — a `.malloynb` in a package renders as a linear report: its markdown,
   and its query cells run inline, including `# dashboard` views (KPI tiles + nested charts). The
   format is deprecated and the bundled examples no longer ship one, but the viewer stays for packages

@@ -7,9 +7,16 @@ import * as os from "os";
 import * as path from "path";
 import sinon from "sinon";
 
-import { PackageNotFoundError, ServiceUnavailableError } from "../errors";
+import {
+   DuckDBInstanceReplacingError,
+   DuckDBInstanceUnrecoverableError,
+   DuckLakeCatalogUnavailableError,
+   ModelCompilationError,
+   PackageNotFoundError,
+   ServiceUnavailableError,
+} from "../errors";
 import { Environment } from "./environment";
-import { Package } from "./package";
+import { Package, packageLoadFailureStatus } from "./package";
 import type { PackageMemoryGovernor } from "./package_memory_governor";
 import { writePackageFiles } from "../test_helpers/temp_package";
 import { parsePackageName } from "./identity";
@@ -101,7 +108,9 @@ describe("Package.status: serving and loading", () => {
       await env.installPackage("pkg", (stagingPath) =>
          copyDir(fixture, stagingPath),
       );
-      const before = (await env.listPackages()).find((p) => p.name === "pkg");
+      const before = (await env.listPackages({ operational: true })).find(
+         (p) => p.name === "pkg",
+      );
       expect(before?.status).toEqual({ serving: true, loading: false });
 
       const compile = holdCompile();
@@ -113,7 +122,9 @@ describe("Package.status: serving and loading", () => {
       // The previous copy is still what answers queries, and the reinstall is
       // compiling under the lock. Both facts are on the listing; the package
       // was not dropped from it.
-      const during = (await env.listPackages()).find((p) => p.name === "pkg");
+      const during = (await env.listPackages({ operational: true })).find(
+         (p) => p.name === "pkg",
+      );
       expect(during).toBeDefined();
       expect(during?.status?.serving).toBe(true);
       expect(during?.status?.loading).toBe(true);
@@ -123,7 +134,9 @@ describe("Package.status: serving and loading", () => {
       compile.release();
       await reinstall;
 
-      const after = (await env.listPackages()).find((p) => p.name === "pkg");
+      const after = (await env.listPackages({ operational: true })).find(
+         (p) => p.name === "pkg",
+      );
       expect(after?.status).toEqual({ serving: true, loading: false });
    });
 
@@ -136,7 +149,9 @@ describe("Package.status: serving and loading", () => {
       const reload = env.getPackage(parsePackageName("pkg"), true);
       await compile.entered;
 
-      const during = (await env.listPackages()).find((p) => p.name === "pkg");
+      const during = (await env.listPackages({ operational: true })).find(
+         (p) => p.name === "pkg",
+      );
       expect(during?.status).toMatchObject({ serving: true, loading: true });
 
       compile.release();
@@ -167,9 +182,9 @@ describe("Package.status: serving and loading", () => {
       );
       // ...while the status listing names it, with the two facts an
       // orchestrator needs to tell its own dispatched load from an absence.
-      const onStatus = (await env.listPackages({ includeLoading: true })).find(
-         (p) => p.name === "pkg",
-      );
+      const onStatus = (
+         await env.listPackages({ includeLoading: true, operational: true })
+      ).find((p) => p.name === "pkg");
       expect(onStatus).toBeDefined();
       expect(onStatus?.status?.serving).toBe(false);
       expect(onStatus?.status?.loading).toBe(true);
@@ -191,8 +206,8 @@ describe("Package.status: serving and loading", () => {
       await install;
 
       for (const listing of [
-         await env.listPackages(),
-         await env.listPackages({ includeLoading: true }),
+         await env.listPackages({ operational: true }),
+         await env.listPackages({ includeLoading: true, operational: true }),
       ]) {
          const pkg = listing.find((p) => p.name === "pkg");
          expect(pkg?.status).toEqual({ serving: true, loading: false });
@@ -218,7 +233,9 @@ describe("Package.status: serving and loading", () => {
       // Refused at the door: no download was started, and the copy that was
       // serving is untouched and still listed as such.
       expect(downloader.called).toBe(false);
-      const still = (await env.listPackages()).find((p) => p.name === "pkg");
+      const still = (await env.listPackages({ operational: true })).find(
+         (p) => p.name === "pkg",
+      );
       expect(still?.status).toEqual({ serving: true, loading: false });
    });
 
@@ -234,7 +251,6 @@ describe("Package.status: serving and loading", () => {
       const reinstall = env.installPackage(
          "pkg",
          (stagingPath) => copyDir(fixture, stagingPath),
-         undefined,
          { update: { name: "pkg", description: "installed together" } },
       );
       await compile.entered;
@@ -272,7 +288,6 @@ describe("Package.status: serving and loading", () => {
       const installed = await env.installPackage(
          "pkg",
          (stagingPath) => copyDir(fixture, stagingPath),
-         undefined,
          { update: { manifestLocation: manifestFile } },
       );
 
@@ -298,7 +313,6 @@ describe("Package.status: serving and loading", () => {
       await env.installPackage(
          "pkg",
          (stagingPath) => copyDir(fixture, stagingPath),
-         undefined,
          {
             update: {
                resource: "/api/v0/environments/testEnv/packages/pkg",
@@ -344,7 +358,6 @@ describe("Package.status: serving and loading", () => {
             await download.promise;
             await copyDir(fixture, stagingPath);
          },
-         undefined,
          { update: { location } },
       );
       expect(env.describePackageStatus("pkg").serving).toBe(false);
@@ -396,7 +409,6 @@ describe("Package.status: serving and loading", () => {
       await env.installPackage(
          "pkg",
          (stagingPath) => copyDir(fixture, stagingPath),
-         undefined,
          {
             update: {
                resource: "/api/v0/environments/testEnv/packages/pkg",
@@ -470,15 +482,19 @@ describe("Package.status: serving and loading", () => {
       const fixture = path.join(rootDir, "fixture");
       await writePackageDir(fixture);
 
-      // A first install whose validation rejects the tree: the swap is rolled
+      // A first install of a tree that fails to load: the swap is rolled
       // back, nothing is resident, and nothing is loading.
+      const broken = path.join(rootDir, "broken");
+      writePackageFiles(
+         broken,
+         { "model.malloy": "source: nope is \n" },
+         { manifest: { name: "pkg", description: "broken" } },
+      );
       await expect(
-         env.installPackage(
-            "pkg",
-            (stagingPath) => copyDir(fixture, stagingPath),
-            () => "rejected by validation",
+         env.installPackage("pkg", (stagingPath) =>
+            copyDir(broken, stagingPath),
          ),
-      ).rejects.toThrow("rejected by validation");
+      ).rejects.toBeInstanceOf(ModelCompilationError);
       expect(env.describePackageStatus("pkg")).toEqual({
          serving: false,
          loading: false,
@@ -492,12 +508,10 @@ describe("Package.status: serving and loading", () => {
          copyDir(fixture, stagingPath),
       );
       await expect(
-         env.installPackage(
-            "pkg",
-            (stagingPath) => copyDir(fixture, stagingPath),
-            () => "rejected by validation",
+         env.installPackage("pkg", (stagingPath) =>
+            copyDir(broken, stagingPath),
          ),
-      ).rejects.toThrow("rejected by validation");
+      ).rejects.toBeInstanceOf(ModelCompilationError);
       expect(env.describePackageStatus("pkg")).toEqual({
          serving: true,
          loading: false,
@@ -520,7 +534,6 @@ describe("Package.status: serving and loading", () => {
             await firstDownload.promise;
             throw new Error("first download failed");
          },
-         undefined,
          { update: { location } },
       );
       const secondDownload = deferred();
@@ -530,7 +543,6 @@ describe("Package.status: serving and loading", () => {
             await secondDownload.promise;
             await copyDir(fixture, stagingPath);
          },
-         undefined,
          { update: { location } },
       );
 
@@ -570,7 +582,6 @@ describe("Package.status: serving and loading", () => {
             await download.promise;
             await copyDir(fixture, stagingPath);
          },
-         undefined,
          { update: { location } },
       );
       expect(env.describePackageStatus("pkg").loading).toBe(true);
@@ -635,7 +646,6 @@ describe("Package.status: serving and loading", () => {
       const installed = await env.installPackage(
          "pkg",
          (stagingPath) => copyDir(fixture, stagingPath),
-         undefined,
          { update: { location } },
       );
       expect(installed.getPackageMetadata().location).toBe(location);
@@ -664,7 +674,6 @@ describe("Package.status: serving and loading", () => {
          const installed = await env.installPackage(
             "pkg",
             (stagingPath) => copyDir(fixture, stagingPath),
-            undefined,
             { update: { location } },
          );
          expect(installed.getPackageMetadata().location).toBe(location);
@@ -690,7 +699,6 @@ describe("Package.status: serving and loading", () => {
       await env.installPackage(
          "pkg",
          (stagingPath) => copyDir(fixture, stagingPath),
-         undefined,
          { update: { location: first } },
       );
 
@@ -722,7 +730,6 @@ describe("Package.status: serving and loading", () => {
       await env.installPackage(
          "pkg",
          (stagingPath) => copyDir(fixture, stagingPath),
-         undefined,
          { update: { location: "gs://bucket/pkg___1.0.0.zip" } },
       );
 
@@ -733,7 +740,6 @@ describe("Package.status: serving and loading", () => {
             await download.promise;
             await copyDir(second, stagingPath);
          },
-         undefined,
          { update: { location: "gs://bucket/pkg___1.0.1.zip" } },
       );
       let patchSettled = false;
@@ -801,5 +807,30 @@ describe("Package.status: serving and loading", () => {
          serving: true,
          loading: false,
       });
+   });
+});
+
+describe("packageLoadFailureStatus", () => {
+   it("labels a DuckDB instance being replaced, and one lost until a restart, apart from a short pool", () => {
+      expect(packageLoadFailureStatus(new DuckDBInstanceReplacingError())).toBe(
+         "connection_replacing",
+      );
+      // A load statement interrupted at a death: the refusal carries the cause.
+      expect(
+         packageLoadFailureStatus(
+            new DuckDBInstanceReplacingError({
+               cause: new Error("INTERRUPT Error: Interrupted!"),
+            }),
+         ),
+      ).toBe("connection_replacing");
+      expect(
+         packageLoadFailureStatus(new DuckLakeCatalogUnavailableError("lake")),
+      ).toBe("connection_replacing");
+      expect(
+         packageLoadFailureStatus(new DuckDBInstanceUnrecoverableError()),
+      ).toBe("connection_unrecoverable");
+      expect(
+         packageLoadFailureStatus(new ServiceUnavailableError("busy")),
+      ).toBe("pool_unavailable");
    });
 });

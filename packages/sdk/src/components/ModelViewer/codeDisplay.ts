@@ -1,6 +1,8 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import { blockNoteCloser, readProseNote } from "../../utils/annotationRoute";
+import { closesBlock } from "../../utils/malloyText";
 import { escapeRegExp } from "./malloyText";
 
 /**
@@ -29,9 +31,22 @@ export function stripDocAnnotations(code: string): string {
    while (first < lines.length) {
       const line = lines[first].trim();
       if (!line.startsWith("#")) break;
-      if (!line.startsWith('#"') && !line.startsWith("#(doc)"))
-         kept.push(lines[first]);
-      first += 1;
+      const route = readProseNote(line)?.route;
+      const doc = route === '"' || route === "doc";
+      // A block note runs to its closer, and every line of it goes with it.
+      // A slice cut from a model file loses the opener's column, so any
+      // indent closes it.
+      let last = first;
+      const closer = blockNoteCloser(line);
+      if (closer) {
+         while (
+            last < lines.length - 1 &&
+            !closesBlock(lines[last], undefined, closer)
+         )
+            last += 1;
+      }
+      if (!doc) kept.push(...lines.slice(first, last + 1));
+      first = last + 1;
    }
    return [...kept, ...lines.slice(first)].join("\n").trim();
 }
@@ -76,6 +91,23 @@ export function stripDefinitionWrapper(name: string, code: string): string {
       .join("\n")
       .trim();
    return out || raw;
+}
+
+/**
+ * A view's tags put back above its stored declaration. The server stores a
+ * field's declaration from its keyword on, without the annotation lines above
+ * it, while the field still carries its tags; so a view written as
+ * `# bar_chart` / `view: by_state is { … }` would show without its chart tag.
+ * Each tag goes on a line of its own, `# <tag>`, in the order the field lists
+ * them. A declaration that already opens with annotation lines is left as it is.
+ */
+export function withTagLines(
+   code: string,
+   tags: ReadonlyArray<string> | undefined,
+): string {
+   if (!tags || tags.length === 0) return code;
+   if (code.replace(/^\s+/, "").startsWith("#")) return code;
+   return [...tags.map((tag) => `# ${tag}`), code].join("\n");
 }
 
 /**

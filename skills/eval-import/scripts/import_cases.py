@@ -39,6 +39,7 @@ EXIT CODES
   2  usage error (argparse), or the set is unreadable
 """
 from __future__ import annotations
+import sys as _sys; _sys.dont_write_bytecode = True  # a host may mount this package read-only
 
 import argparse
 import hashlib
@@ -52,7 +53,9 @@ from typing import Any
 # off the case to return `golden_verified_wrong`) and this one rejected it, so
 # a mature set carrying an adjudicated key failed validation.
 STATUSES = ("verified", "provisional", "invalid", "ambiguous", "verified_wrong")
-SPLITS = ("dev", "holdout")
+# `test` is the split no decision is made on: never diagnosed, never an
+# acceptance rule, only reported. A set does not need one.
+SPLITS = ("dev", "holdout", "test")
 
 
 def sha256_text(text: str) -> str:
@@ -112,6 +115,100 @@ def holds_value(golden: dict[str, Any]) -> bool:
     return golden.get("value") is not None or "path" in golden
 
 
+# The entity kinds each get_context `target_type` can return. One definition,
+# pinned against the server by score_retrieval_test; its keys are the types
+# the server accepts.
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2]
+                       / "eval-answer" / "scripts"))
+from score_retrieval import KINDS_BY_TARGET  # noqa: E402
+import ledger  # noqa: E402
+
+TARGET_TYPES = tuple(KINDS_BY_TARGET)
+
+
+def search_target_findings(case: dict[str, Any], where: str,
+                           qid: Any) -> list[str]:
+    """The shape of an optional `searchTargets` list. Never its ids' existence.
+
+    Whether an id names a real entity is a question about the model, which
+    this script does not read; `check_findable.py` answers it. This catches
+    what would otherwise score silently wrong: a target type the server
+    rejects, a key that is not a `kind:source:name` id, a group written as a
+    bare string, which `score_targets.py` would read one letter at a time, and
+    a key the target's own type can never return. `target_type` is a hard
+    filter on the server, so a `dimension` target keyed to a measure scores a
+    miss on every run however the agent words it.
+    """
+    targets = case.get("searchTargets")
+    if targets is None:
+        return []
+    if not isinstance(targets, list):
+        return [f"{where} {qid}: `searchTargets` is not a list"]
+    out = []
+    for i, t in enumerate(targets, 1):
+        at = f"{where} {qid}: searchTargets[{i}]"
+        if not isinstance(t, dict):
+            out.append(f"{at} is not an object")
+            continue
+        if t.get("target_type") not in TARGET_TYPES:
+            out.append(f"{at}: `target_type` is {t.get('target_type')!r}, "
+                       f"expected one of {TARGET_TYPES}")
+        text = t.get("search_text")
+        if text is not None and not (isinstance(text, str) and text.strip()):
+            out.append(f"{at}: `search_text` must be a non-empty string, or "
+                       f"absent for a target that enumerates its type")
+        values = t.get("example_values")
+        if values is not None and not isinstance(values, list):
+            out.append(f"{at}: `example_values` must be a list")
+        exp = t.get("expectedEntities")
+        if exp is None:
+            continue
+        if not isinstance(exp, dict):
+            out.append(f"{at}: `expectedEntities` is not an object")
+            continue
+        tags = t.get("tags")
+        if tags is not None and not (isinstance(tags, list)
+                                     and all(isinstance(x, str) for x in tags)):
+            out.append(f"{at}: `tags` must be a list of strings")
+        req = [[r] for r in exp.get("required") or []]
+        if exp.get("absent") not in (None, True, False):
+            out.append(f"{at}: `absent` must be true or false")
+        if exp.get("absent") and (req or exp.get("requiredAnyOf")):
+            out.append(f"{at}: `absent` says nothing in the model answers this "
+                       f"target, so it cannot also name a required id. Fix: "
+                       f"drop one, or move a near miss to `closest`")
+        if exp.get("closest") and not exp.get("absent"):
+            out.append(f"{at}: `closest` is the near miss an `absent` target "
+                       f"may return. Fix: set `absent: true`, or use `acceptable`")
+        for g in exp.get("requiredAnyOf") or []:
+            if not isinstance(g, list):
+                out.append(f"{at}: a `requiredAnyOf` group is "
+                           f"{type(g).__name__}, expected a list of ids. Fix: "
+                           f'[["measure:s:a", "measure:s:b"]]')
+                continue
+            req.append(g)
+        bad = False
+        for eid in ([e for g in req for e in g] + list(exp.get("acceptable") or [])
+                    + list(exp.get("closest") or [])):
+            parts = eid.split(":", 2) if isinstance(eid, str) else []
+            if len(parts) < 3 or not all(parts):
+                bad = True
+                out.append(f"{at}: {eid!r} is not a kind:source:name id. Fix: "
+                           f'"measure:order_items:total_sales"')
+        kinds = KINDS_BY_TARGET.get(t.get("target_type"))
+        # An empty set is a target type Publisher answers with nothing, so
+        # there is no kind to check a key against.
+        if bad or not kinds:
+            continue
+        for g in req:
+            if not any(e.split(":", 1)[0] in kinds for e in g):
+                out.append(f"{at}: a `{t['target_type']}` target can never "
+                           f"return {' | '.join(g)}, because `target_type` is "
+                           f"a hard filter. Fix: move it to a target of its "
+                           f"own kind")
+    return out
+
+
 def read_cases(path: pathlib.Path) -> tuple[list[dict[str, Any]], list[str]]:
     """Parsed cases, plus one finding per line that did not parse.
 
@@ -121,6 +218,9 @@ def read_cases(path: pathlib.Path) -> tuple[list[dict[str, Any]], list[str]]:
     """
     cases: list[dict[str, Any]] = []
     findings: list[str] = []
+    # A set's own file keeps its holdout and test keys sealed (ledger.seal_set):
+    # they are read back in, so a sealed case is checked with its key.
+    sealed = ledger.sealed_keys(path.parent) if path.name == "cases.jsonl" else {}
     for n, line in enumerate(path.read_text().splitlines(), start=1):
         if not line.strip():
             continue
@@ -132,7 +232,7 @@ def read_cases(path: pathlib.Path) -> tuple[list[dict[str, Any]], list[str]]:
         if not isinstance(parsed, dict):
             findings.append(f"{path.name}:{n}: not a JSON object")
             continue
-        cases.append(parsed)
+        cases.append(ledger.unseal(parsed, sealed))
     return cases, findings
 
 
@@ -156,6 +256,15 @@ def check_case(case: dict[str, Any], where: str) -> tuple[list[str], list[str]]:
                         "because a split chosen after the first failures is "
                         "not a holdout")
 
+    patterns, family = case.get("patterns"), case.get("family")
+    if patterns is not None and not (isinstance(patterns, list) and patterns
+                                     and all(isinstance(x, str) and x.strip() for x in patterns)):
+        findings.append(f"{where} {qid}: `patterns` must be a non-empty list of "
+                        "pattern names, such as [\"rank\", \"season\"]. Fix: see "
+                        "skill:eval-loop reference/sizing-a-set.md")
+    if family is not None and not (isinstance(family, str) and family.strip()):
+        findings.append(f"{where} {qid}: `family` must be a name, such as "
+                        "\"top-species\": the template the question was written from")
     stamp = case.get("questionSha")
     problem = stamp_problem(stamp) if stamp is not None else None
     if problem:
@@ -166,6 +275,8 @@ def check_case(case: dict[str, Any], where: str) -> tuple[list[str], list[str]]:
             "Either the question was edited after import, which is never "
             "allowed, or the stamp is wrong. Fix: restore the question, or "
             "give the new wording a new qid")
+
+    findings += search_target_findings(case, where, qid)
 
     golden = case.get("golden")
     if golden is None:
@@ -217,10 +328,14 @@ def check_case(case: dict[str, Any], where: str) -> tuple[list[str], list[str]]:
 
     value = golden.get("value")
     if kind == "scalar" and value is not None and not isinstance(value, dict):
+        # One row of one named column is already the shape, minus the list.
+        row = value[0] if isinstance(value, list) and len(value) == 1 else None
+        fix = (json.dumps(row) if isinstance(row, dict) and len(row) == 1
+               else f'{{"<column>": {json.dumps(value)}}}')
         findings.append(
             f"{where} {qid}: `kind: scalar` holds a bare {type(value).__name__}. "
             "It must name the query's column, or the value check cannot pair "
-            f'it with a result. Fix: `"value": {{"answer": {json.dumps(value)}}}`, '
+            f'it with a result. Fix: `"value": {fix}`, '
             "with the column name the canonical query returns")
 
     if golden.get("verifiedBy") == "authored_query" and not golden.get("canonicalQuery"):
@@ -359,7 +474,16 @@ def main() -> int:
                     help="write questionSha where absent; never overwrites an "
                          "existing stamp. Rewrites the cases file as one "
                          "compact JSON object per line")
+    ap.add_argument("--show-values", action="store_true",
+                    help="for a person: print each review item and finding in full. "
+                         "Without it only where each is (file and line) is printed: "
+                         "an item can quote a golden's value or a rubric's figure, and "
+                         "an agent that edits the model reads this output")
     a = ap.parse_args()
+
+    def shown(item: str) -> str:
+        # "cases.jsonl:3: qid ...": keep the place, drop what it says.
+        return item if a.show_values else ": ".join(item.split(": ", 2)[:1]) + ": (details with --show-values)"
 
     cases_path = a.set_dir / a.cases
     if not cases_path.exists():
@@ -385,6 +509,10 @@ def main() -> int:
 
     if a.stamp:
         stamped = stamp_cases(cases_path, cases)
+        if a.cases == "cases.jsonl":
+            # The holdout and test keys go to the sealed folder, from the
+            # first write of the set (a stamp writes a sealed case whole).
+            ledger.seal_set(a.set_dir)
         print(f"stamped {stamped} question(s)"
               + (" (existing stamps left alone)" if stamped < len(cases) else ""))
 
@@ -408,13 +536,13 @@ def main() -> int:
     if review:
         print("\nREVIEW (not failures):")
         for item in review[:20]:
-            print(f"  {item}")
+            print(f"  {shown(item)}")
         if len(review) > 20:
             print(f"  ... and {len(review) - 20} more")
     if findings:
         print("\nFINDINGS:", file=sys.stderr)
         for item in findings:
-            print(f"  {item}", file=sys.stderr)
+            print(f"  {shown(item)}", file=sys.stderr)
         return 1
     return 0
 

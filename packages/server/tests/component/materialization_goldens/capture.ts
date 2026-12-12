@@ -11,27 +11,29 @@
  *    exposing it;
  *  - each planned source's content address, compiler key, address SQL and
  *    build SQL, in build order;
- *  - the internal plans (`MaterializePlan`, the rollup plans) and the plan's
- *    refusals and findings.
+ *  - the internal plans (`MaterializePlan`, the rollup plans), each planned
+ *    source's kind, the stored-table key checks, and the plan's refusals and
+ *    findings.
  */
 
-import { makeDigest, type PersistSource } from "@malloydata/malloy";
 import { spyOn } from "bun:test";
+import { PackageLoadPool } from "../../../src/package_load/package_load_pool";
 import * as fs from "fs";
 import { fileURLToPath } from "url";
-import {
-   buildSQLOf,
-   compilerBuildId,
-   computeSourceEntityId,
-} from "../../../src/service/materialization/plan/addressing";
-import type { CompiledBuildPlan } from "../../../src/service/materialization/plan/build_plan";
+import { type CompiledBuildPlan } from "../../../src/service/materialization/plan/build_plan";
+import { materializePlansOf } from "../../../src/service/materialization/domain/compiled_build_plan";
 import * as modelRuntime from "../../../src/service/model_runtime";
 import type { Normalizer } from "./normalize";
+import {
+   fixedDigest,
+   type SourceAddressing,
+} from "../../../src/test_helpers/corpus_plan";
 
-/** The digest every golden address is computed with, per connection. */
-export function fixedDigest(connectionName: string): string {
-   return `golden-digest:${connectionName}`;
-}
+export {
+   addressesOf,
+   fixedDigest,
+   type SourceAddressing,
+} from "../../../src/test_helpers/corpus_plan";
 
 /**
  * Generated files by URL, each URL's distinct texts in the order first seen.
@@ -95,8 +97,9 @@ function onDisk(url: string): string | undefined {
 /**
  * Record every overlay handed to `createModelRuntime` while `run` runs: the
  * build plan's companions and build copies, and the served copy's and the
- * variants' generated files. Calls run sequentially in these specs, so what
- * `run` triggers is what is recorded.
+ * variants' generated files; and the files of each served-copy pass a load
+ * worker takes instead. Calls run sequentially in these specs, so what `run`
+ * triggers is what is recorded.
  */
 export async function recordingOverlays<T>(
    into: GeneratedFiles,
@@ -109,118 +112,24 @@ export async function recordingOverlays<T>(
          return original(...args);
       },
    );
+   const offered = PackageLoadPool.prototype.compileServedCopy;
+   const offThread = spyOn(
+      PackageLoadPool.prototype,
+      "compileServedCopy",
+   ).mockImplementation(function (
+      this: PackageLoadPool,
+      ...args: Parameters<typeof offered>
+   ) {
+      const taken = offered.apply(this, args);
+      if (taken) into.addAll(args[0].files);
+      return taken;
+   });
    try {
       return await run();
    } finally {
       spy.mockRestore();
+      offThread.mockRestore();
    }
-}
-
-/** One planned source's addressing, as the build would compute it. */
-export interface SourceAddressing {
-   sourceID: string;
-   name: string;
-   connectionName: string;
-   /** The sourceIDs on the tables it reads (the plan's build edges). */
-   reads: string[];
-   /** Why it cannot be keyed, when it cannot (no address, no SQL). */
-   unkeyable?: string;
-   /** The real address and compiler key, mapped to the fixed-digest ones. */
-   realAddress?: string;
-   address?: string;
-   realKey?: string;
-   key?: string;
-   /** The compiler key is not `makeDigest(digest, sql)`: unexpected. */
-   keyIsNotSqlDigest?: true;
-   addressSQL?: string;
-   buildSQL?: string;
-   /** The build SQL with every other planned source built (a chained read). */
-   chainedBuildSQL?: string;
-}
-
-/** Each planned source's addressing, in build order, each source once. */
-export function addressesOf(compiled: CompiledBuildPlan): SourceAddressing[] {
-   const digests = compiled.connectionDigests;
-   const fixed: Record<string, string> = {};
-   const seen = new Set<string>();
-   const ordered: { source: PersistSource; reads: string[] }[] = [];
-   for (const build of compiled.builds) {
-      for (const sourceID of build.order) {
-         const source = compiled.sources[sourceID];
-         if (!source || seen.has(sourceID)) continue;
-         seen.add(sourceID);
-         fixed[source.connectionName] = fixedDigest(source.connectionName);
-         ordered.push({ source, reads: build.dependsOn[sourceID] ?? [] });
-      }
-   }
-   // Keys first, so each source's chained build SQL can read the others.
-   const keys = new Map<string, string>();
-   for (const { source } of ordered) {
-      try {
-         keys.set(
-            source.sourceID,
-            compilerBuildId(
-               source,
-               digests,
-               compiled.targets?.[source.sourceID],
-            ),
-         );
-      } catch {
-         // Unkeyable: reported below.
-      }
-   }
-   return ordered.map(({ source, reads }) => {
-      const base = {
-         sourceID: source.sourceID,
-         name: source.name,
-         connectionName: source.connectionName,
-         reads,
-      };
-      const target = compiled.targets?.[source.sourceID];
-      try {
-         const realAddress = computeSourceEntityId(source, digests, target);
-         const address = computeSourceEntityId(source, fixed, target);
-         const addressSQL = target
-            ? target.sql
-            : buildSQLOf(source, { entries: {} });
-         const realKey = keys.get(source.sourceID);
-         const digest = digests[source.connectionName];
-         const keyIsSqlDigest =
-            realKey !== undefined &&
-            digest !== undefined &&
-            realKey === makeDigest(digest, addressSQL);
-         const buildSQL = buildSQLOf(source, { entries: {} }, target);
-         const others: Record<string, { tableName: string }> = {};
-         for (const other of ordered) {
-            const key = keys.get(other.source.sourceID);
-            if (other.source === source || key === undefined) continue;
-            others[key] = { tableName: `built.${other.source.name}` };
-         }
-         const chainedBuildSQL = buildSQLOf(
-            source,
-            { entries: others },
-            target,
-         );
-         return {
-            ...base,
-            realAddress,
-            address,
-            realKey,
-            key: keyIsSqlDigest
-               ? makeDigest(fixed[source.connectionName], addressSQL)
-               : undefined,
-            ...(keyIsSqlDigest ? {} : { keyIsNotSqlDigest: true as const }),
-            addressSQL,
-            buildSQL,
-            chainedBuildSQL,
-         };
-      } catch (error) {
-         return {
-            ...base,
-            unkeyable: error instanceof Error ? error.message : String(error),
-         };
-      }
-   });
 }
 
 /**
@@ -295,13 +204,22 @@ export function renderBuild(
 
 /** The internal plan state a golden keeps, beside the wire plan. */
 export function internalPlans(compiled: CompiledBuildPlan): unknown {
+   const tables = Object.entries(compiled.tables);
+   const each = <T>(read: (table: (typeof tables)[number][1]) => T) =>
+      Object.fromEntries(
+         tables.flatMap(([sourceID, table]) => {
+            const value = read(table);
+            return value === undefined ? [] : [[sourceID, value]];
+         }),
+      );
    return {
-      materializePlans: compiled.materializePlans ?? {},
-      rollupPlans: compiled.preaggregatePlans ?? {},
-      sourceGateOutcomes: compiled.sourceGateOutcomes ?? {},
-      droppedPersistSources: compiled.droppedPersistSources ?? [],
+      // What each planned table is, as the build and its telemetry read it.
+      kinds: each((table) => table.kind),
+      materializePlans: materializePlansOf(compiled.tables),
+      rollupPlans: each((table) => table.rollup),
+      sourceGateOutcomes: each((table) => table.gate),
       annotationFindings: compiled.annotationFindings ?? [],
-      sourceModelPaths: compiled.sourceModelPaths ?? {},
+      sourceModelPaths: each((table) => table.modelPath),
       builds: compiled.builds,
    };
 }

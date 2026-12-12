@@ -1,0 +1,263 @@
+#!/usr/bin/env python3
+"""Tests for set_audit.py: the split checks, their fixes, and the numbers they rest on."""
+import json
+import pathlib
+import sys
+import tempfile
+import unittest
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import set_audit as A  # noqa: E402
+
+
+def case(qid, split, family, *patterns, state="selected"):
+    return {"qid": qid, "split": split, "family": family, "patterns": list(patterns), "state": state}
+
+
+def two_groups(n_dev=28, n_hold=12):
+    return ([case(f"d{i}", "dev", f"fd{i}", "count") for i in range(n_dev)]
+            + [case(f"h{i}", "holdout", f"fh{i}", "count") for i in range(n_hold)])
+
+
+class Numbers(unittest.TestCase):
+    def test_questions_for_99_at_95(self):
+        # The research's table: none wrong, one, two.
+        self.assertEqual([A.questions_needed(k) for k in (0, 1, 2)], [299, 473, 628])
+
+    def test_lower_bounds_of_this_set(self):
+        self.assertAlmostEqual(A.lower_bound(40, 40), 0.9278, places=4)
+        self.assertAlmostEqual(A.lower_bound(37, 40), 0.8174, places=3)
+        self.assertEqual(A.lower_bound(0, 10), 0.0)
+
+    def test_fisher_matches_known_values(self):
+        self.assertAlmostEqual(A.fisher_exact(3, 1, 1, 3), 0.4857, places=4)
+        self.assertAlmostEqual(A.fisher_exact(1, 9, 11, 3), 0.0028, places=4)
+        self.assertEqual(A.fisher_exact(0, 0, 0, 0), 1.0)
+
+    def test_tiers(self):
+        self.assertEqual([A.tier(n) for n in (40, 99, 100, 299, 300)],
+                         ["regression", "regression", "growing", "growing", "reliability"])
+
+
+class Checks(unittest.TestCase):
+    def test_a_clean_two_group_set(self):
+        r = A.audit(two_groups())
+        self.assertTrue(r["ok"], r["gaps"])
+        self.assertEqual(r["label"], "40 questions: 28 working, 12 holdout. This checks for regressions, and "
+                                     "the holdout shows whether a kept edit carries over to questions the loop "
+                                     "never read; it can't support a reliability claim (that needs about 300).")
+        self.assertEqual(r["checks"]["parity"]["status"], "not_run")
+        self.assertEqual(r["checks"]["traffic"]["status"], "not_run")
+
+    def test_a_retired_question_is_not_measured(self):
+        r = A.audit(two_groups() + [case("x", "test", "fx", "count", state="retired")])
+        self.assertEqual(r["counts"], {"dev": 28, "holdout": 12, "test": 0})
+
+    def test_untagged_cases_are_named(self):
+        r = A.audit([{"qid": "q1", "split": "dev"}, *two_groups(27, 12)])
+        [p, f] = [g for g in r["gaps"] if g["check"] == "tagged"]
+        self.assertIn("1 question(s) have no `patterns`: q1", p["what"])
+        self.assertIn("no `family`", f["what"])
+
+    def test_a_held_out_pattern_needs_two_working_questions(self):
+        cs = two_groups() + [case("h-rank", "holdout", "fr", "rank"), case("d-rank", "dev", "fr2", "rank")]
+        [g] = [g for g in A.audit(cs)["gaps"] if g["check"] == "coverage"]
+        self.assertEqual(g["fix"], "add 1 working question on pattern rank")
+        self.assertEqual(g["pattern"], "rank")
+
+    def test_no_working_question_on_a_pattern_is_listed_per_question(self):
+        r = A.audit(two_groups() + [case("h-rank", "holdout", "fr", "count", "rank")])
+        self.assertEqual(r["no_working_pattern"], {"h-rank": ["rank"]})
+
+    def test_a_held_out_pair_needs_a_working_question_with_both(self):
+        # Each pattern alone has two working questions, so coverage passes;
+        # only the pair is missing.
+        cs = two_groups() + [case("d-r1", "dev", "fr1", "rank"), case("d-r2", "dev", "fr2", "rank"),
+                             case("d-t1", "dev", "ft1", "threshold"), case("d-t2", "dev", "ft2", "threshold"),
+                             case("h-rt", "holdout", "fh", "rank", "threshold")]
+        r = A.audit(cs)
+        self.assertEqual(r["checks"]["coverage"]["status"], "ok")
+        [g] = r["checks"]["pairs"]["gaps"]
+        self.assertEqual(g["fix"], "add a working question on rank + threshold")
+        self.assertEqual(g["what"], "patterns rank + threshold appear together in 1 held-out question(s) (h-rt) "
+                                    "and in no working question")
+        self.assertFalse(r["ok"])
+        self.assertTrue(A.audit(cs + [case("d-rt", "dev", "frt", "rank", "threshold", "count")])["ok"])
+
+    def test_pairs_do_not_run_in_one_group(self):
+        cs = [case(f"d{i}", "dev", f"f{i}", "rank", "threshold") for i in range(2)]
+        self.assertEqual(A.audit(cs)["checks"]["pairs"]["status"], "not_run")
+
+    def test_a_held_out_failure_is_matched_to_working_questions_by_tags(self):
+        cs = [case("d-a", "dev", "fa", "rank", "season"), case("d-b", "dev", "fb", "season"),
+              case("d-c", "dev", "fc", "ratio"), case("h-x", "holdout", "fx", "rank", "season", "out-of-range")]
+        n = A.working_neighbours(cs, "h-x")
+        self.assertEqual(n["working"], [{"qid": "d-a", "shared": ["rank", "season"]},
+                                        {"qid": "d-b", "shared": ["season"]}])
+        self.assertEqual(n["missing_pairs"], [["out-of-range", "rank"], ["out-of-range", "season"]])
+        lines = A.neighbour_lines(n)
+        self.assertEqual(lines[0], "# held-out h-x failed (out-of-range, rank, season): working questions on "
+                                   "the same patterns: d-a (rank + season); d-b (season)")
+        self.assertEqual(lines[1], "#   no working question has out-of-range + rank. Fix: add a working "
+                                   "question on out-of-range + rank")
+
+    def test_read_tags_reads_no_question_key_or_answer(self):
+        d = pathlib.Path(tempfile.mkdtemp())
+        c = case("h-x", "holdout", "fx", "rank")
+        c.update(question="SECRET-Q", golden={"value": "SECRET-KEY", "rubric": "SECRET-RUBRIC"}, answer="SECRET-A")
+        (d / "cases.jsonl").write_text(json.dumps(c) + "\n")
+        self.assertNotIn("SECRET", json.dumps(A.read_tags(d)))
+
+    def test_a_family_in_two_groups(self):
+        cs = two_groups()
+        cs[0]["family"] = cs[-1]["family"] = "same"
+        [g] = [g for g in A.audit(cs)["gaps"] if g["check"] == "families"]
+        self.assertEqual(g["what"], "family same is in working and holdout")
+
+    def test_a_small_set_with_a_test_group_is_told_to_fold_it(self):
+        cs = two_groups(28, 5) + [case(f"t{i}", "test", f"ft{i}", "count") for i in range(7)]
+        [g] = [g for g in A.audit(cs)["gaps"] if g["check"] == "groups"]
+        self.assertIn("fold the test questions into working and holdout", g["fix"])
+
+    def test_a_lopsided_two_group_split(self):
+        [g] = [g for g in A.audit(two_groups(36, 4))["gaps"] if g["check"] == "groups" and "working" in g["what"]]
+        self.assertEqual(g["what"], "working holds 36 of 40 (90%); this tier wants 60% to 80%")
+        self.assertEqual(g["fix"], "move out about 8 working questions, whole families at a time")
+
+    def test_a_large_set_needs_a_test_group(self):
+        cs = two_groups(240, 100)
+        self.assertEqual(A.audit(cs)["tier"], "reliability")
+        self.assertIn("no test group", A.audit(cs)["gaps"][0]["what"])
+
+    def test_a_reliability_split_states_its_claim(self):
+        cs = ([case(f"d{i}", "dev", f"fd{i}", "count") for i in range(180)]
+              + [case(f"h{i}", "holdout", f"fh{i}", "count") for i in range(120)]
+              + [case(f"t{i}", "test", f"ft{i}", "count") for i in range(300)])
+        r = A.audit(cs)
+        self.assertTrue(r["ok"], r["gaps"])
+        self.assertIn("supports a claim of 99.0% at 95% confidence", r["label"])
+
+    def test_parity_uses_first_tries_and_flags_a_split(self):
+        cs = two_groups(20, 10)
+        a = {f"d{i}": {"verdict": "pass", "passed": True} for i in range(20)}
+        a.update({f"h{i}": {"verdict": "fail", "passed": False} for i in range(10)})
+        b = {q: {"verdict": "pass", "passed": True} for q in a}  # a later try never replaces the first
+        r = A.audit(cs, [a, b])
+        [g] = [g for g in r["gaps"] if g["check"] == "parity"]
+        self.assertIn("working passed 20 of 20 and holdout 0 of 10", g["what"])
+        self.assertEqual(r["checks"]["parity"]["detail"]["holdout"]["passed"], 0)
+
+    def test_parity_passes_on_similar_groups(self):
+        cs = two_groups()
+        v = {c["qid"]: {"verdict": "pass", "passed": i % 7 != 0} for i, c in enumerate(cs)}
+        self.assertEqual(A.audit(cs, [v])["checks"]["parity"]["status"], "ok")
+
+    def test_traffic_names_a_missing_pattern_and_a_far_mix(self):
+        traffic = [{"patterns": ["count"], "weight": 1}, {"patterns": ["trend"], "weight": 3}]
+        r = A.audit(two_groups(), traffic=traffic)
+        whats = [g["what"] for g in r["gaps"] if g["check"] == "traffic"]
+        self.assertIn("pattern trend is 75% of traffic and has no question", whats)
+        self.assertTrue(any("total variation distance" in w for w in whats))
+        self.assertEqual(r["checks"]["traffic"]["detail"]["tvd"], 0.75)
+
+
+class OneGroup(unittest.TestCase):
+    """Every question working: the recommended setup under about 100 questions."""
+
+    def one(self, n=40, pattern=lambda i: "count"):
+        return [{"qid": f"q{i}", "split": "dev", "patterns": [pattern(i)], "question": f"How many in season {i}?"}
+                for i in range(n)]
+
+    def test_a_clean_one_group_set(self):
+        r = A.audit(self.one())
+        self.assertTrue(r["ok"], r["gaps"])
+        self.assertEqual(r["label"], "40 questions, one group. This checks for regressions; it can't support a "
+                                     "reliability claim (that needs about 300). Even 40 of 40 right shows only at "
+                                     "least 92.8% at 95% confidence.")
+        self.assertEqual(r["checks"]["parity"], {"status": "not_run", "why": "one group: there is no holdout to "
+                                                 "compare with", "gaps": []})
+        self.assertEqual(r["no_working_pattern"], {})
+
+    def test_every_pattern_needs_two_questions(self):
+        r = A.audit(self.one(pattern=lambda i: "max" if i == 0 else "count"))
+        [g] = r["gaps"]
+        self.assertEqual((g["check"], g["what"], g["fix"]), ("coverage", "pattern max: 1 question",
+                                                             "add 1 question on pattern max"))
+
+    def test_a_family_is_not_needed_in_one_group(self):
+        self.assertEqual([g for g in A.audit(self.one())["gaps"] if g["check"] == "tagged"], [])
+
+    def test_a_large_set_in_one_group_is_told_to_split(self):
+        [g] = A.audit(self.one(120))["gaps"]
+        self.assertIn("split off a holdout", g["fix"])
+
+    def test_duplicate_keys_and_near_identical_questions(self):
+        cs = self.one(4)
+        cs[0]["key_query"] = "run: t -> {  aggregate: n is count() }"
+        cs[1]["key_query"] = "run: t -> { aggregate: n is count() }"
+        cs[2]["question"] = cs[3]["question"] = "Which five species were reported at the most sites in 2023?"
+        cs[3]["question"] = "which five species were reported at the most sites in 2023"
+        whats = [g["what"] for g in A.audit(cs)["gaps"] if g["check"] == "duplicates"]
+        self.assertEqual(whats, ["q0 and q1 have the same key query", "q2 and q3 ask nearly the same question"])
+
+    def test_one_changed_slot_is_a_new_instance_not_a_duplicate(self):
+        cs = self.one(2)
+        cs[0]["question"] = "Which five species were reported on the most checklists in the 2023-24 season?"
+        cs[1]["question"] = "Which five species were reported at the most sites in the 2023-24 season?"
+        self.assertEqual(A.audit(cs)["checks"]["duplicates"]["status"], "ok")
+        # A long question whose only change is the year: still a new instance.
+        long = ("In the FeederWatch data, which five species were reported at the most distinct count sites "
+                "across all of the checklists submitted during the {} season?")
+        cs[0]["question"], cs[1]["question"] = long.format(2022), long.format(2023)
+        self.assertEqual(A.audit(cs)["checks"]["duplicates"]["status"], "ok")
+
+    def test_spaces_inside_a_quoted_value_make_a_different_key_query(self):
+        cs = self.one(2)
+        cs[0]["key_query"] = "run: t -> { where: name = 'A  B'; aggregate: n is count() }"
+        cs[1]["key_query"] = "run: t -> { where: name = 'A B';  aggregate: n is count() }"
+        self.assertEqual(A.audit(cs)["checks"]["duplicates"]["status"], "ok")
+
+    def test_a_pattern_named_twice_counts_once(self):
+        cs = self.one(2, pattern=lambda i: "count")
+        cs[0]["patterns"] = ["count", "rank", "rank"]
+        self.assertEqual(A.pattern_counts(cs)["rank"]["dev"], 1)
+
+
+class Cli(unittest.TestCase):
+    def test_exit_codes_and_no_key_read(self):
+        d = pathlib.Path(tempfile.mkdtemp())
+        rows = two_groups()
+        rows[0]["golden"] = {"value": {"n": 1}}
+        (d / "cases.jsonl").write_text("".join(json.dumps(c) + "\n" for c in rows))
+        self.assertEqual(A.main(["--set", str(d)]), 0)
+        self.assertNotIn("golden", A.read_cases(d)[0])  # the key's value is never read
+        self.assertNotIn("1", str(A.read_cases(d)[0].get("key_query")))
+        rows.append(case("h-x", "holdout", "fx", "rare"))
+        (d / "cases.jsonl").write_text("".join(json.dumps(c) + "\n" for c in rows))
+        self.assertEqual(A.main(["--set", str(d)]), 1)
+        self.assertEqual(A.main(["--set", str(d / "missing")]), 2)
+
+    def test_the_same_key_query_is_found_from_the_case_file(self):
+        d = pathlib.Path(tempfile.mkdtemp())
+        rows = two_groups()
+        for c in rows[:2]:
+            c["golden"] = {"canonicalQuery": "run: t -> { aggregate: n is count() }"}
+        (d / "cases.jsonl").write_text("".join(json.dumps(c) + "\n" for c in rows))
+        whats = [g["what"] for g in A.audit(A.read_cases(d))["gaps"] if g["check"] == "duplicates"]
+        self.assertEqual(whats, ["d0 and d1 have the same key query"])
+
+    def test_a_line_that_is_not_a_case_is_skipped_and_named(self):
+        import contextlib
+        import io
+        d = pathlib.Path(tempfile.mkdtemp())
+        rows = [json.dumps(c) for c in two_groups()]
+        rows[1:1] = ["[]"]
+        (d / "cases.jsonl").write_text("\n".join(rows) + "\n")
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(A.main(["--set", str(d)]), 0)
+            self.assertEqual(len(A.read_tags(d)), 40)
+        self.assertEqual(err.getvalue().count("line 2 is not a case"), 2, err.getvalue())
+
+if __name__ == "__main__":
+    unittest.main()

@@ -12,7 +12,6 @@
  */
 
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
-import { installSettings } from "../../../src/test_helpers/settings_env";
 import {
    buildScenario,
    disposeScenarios,
@@ -38,7 +37,7 @@ const seedSql = [
 
 const model = `source: events is duckdb.table('events')
 
-#(materialize) storage="lake"
+#(materialize)
 source: recent is events extend {
   where: ts >= now - 30 days
   dimension: age_hours is hours(ts to now)
@@ -49,12 +48,12 @@ source: last30 is events extend {
   where: now - 30 days <= ts
 }
 
-#(materialize) storage="lake"
+#(materialize)
 source: last30_m is last30 extend {
   measure: n is count(), total is amount.sum()
 }
 
-#(materialize) storage="lake"
+#(materialize)
 source: older_via is events extend {
   dimension: age_hours is hours(ts to now)
   where: age_hours > 720
@@ -66,12 +65,12 @@ source: recent_via is events extend {
   where: is_recent
 }
 
-#(materialize) storage="lake"
+#(materialize)
 source: recent_via_m is recent_via extend {
   measure: n is count()
 }
 
-#(materialize) storage="lake"
+#(materialize)
 source: older is events extend {
   where: ts < now - 30 days
   measure: n is count()
@@ -79,12 +78,8 @@ source: older is events extend {
 `;
 
 describe("R4: a rolling window served at a pinned clock answers equal to live", () => {
-   let restore: () => void;
    let fixture: R4Fixture;
    beforeAll(async () => {
-      restore = installSettings({
-         env: { PERSIST_STORAGE_MODE: "on", PUBLISHER_MATERIALIZE: "true" },
-      }).restore;
       fixture = await buildScenario({
          files: { "m.malloy": model },
          seedSql,
@@ -93,7 +88,6 @@ describe("R4: a rolling window served at a pinned clock answers equal to live", 
       });
    });
    afterAll(async () => {
-      restore();
       await disposeScenarios();
    });
 
@@ -129,7 +123,7 @@ describe("R4: a rolling window served at a pinned clock answers equal to live", 
             fixture.setClock(at);
             const run = await fixture.run({ name, malloy });
             expect(run.servedVia).toBe("served_copy");
-            expect(run.servedFrom).toBe("storage");
+            expect(run.servedFrom).toBe("database");
             expect(run.live.length).toBeGreaterThan(0);
             expect(rowDifference(run.live, run.served)).toBeUndefined();
          });
@@ -161,7 +155,7 @@ describe("R4: a rolling window served at a pinned clock answers equal to live", 
             malloy:
                "run: recent -> { timezone: 'America/Los_Angeles' aggregate: n, total }",
          });
-         expect(run.servedFrom).not.toBe("storage");
+         expect(run.servedFrom).not.toBe("database");
          expect(rowDifference(run.live, run.served)).toBeUndefined();
       });
    }
@@ -191,7 +185,7 @@ describe("R4: a rolling window served at a pinned clock answers equal to live", 
       it(`does not store ${name}, which answers live`, async () => {
          fixture.setClock(READS[1]);
          const run = await fixture.run({ name, malloy });
-         expect(run.servedFrom).not.toBe("storage");
+         expect(run.servedFrom).not.toBe("database");
          expect(rowDifference(run.live, run.served)).toBeUndefined();
       });
    }
@@ -205,7 +199,7 @@ describe("R4: a rolling window served at a pinned clock answers equal to live", 
          malloy: "run: older -> { aggregate: n }",
       });
       expect(run.servedVia).toBe("served_copy");
-      expect(run.servedFrom).toBe("storage");
+      expect(run.servedFrom).toBe("database");
       expect(rowDifference(run.live, run.served)).toBeUndefined();
    });
 });

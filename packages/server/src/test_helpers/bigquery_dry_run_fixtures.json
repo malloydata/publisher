@@ -1,0 +1,929 @@
+{
+   "recorded": {
+      "on": "2026-11-30",
+      "how": "BigQuery REST v2 jobs.insert with configuration.dryRun=true, location US; no query ran and no table was made. Each response is trimmed to statistics.query (referencedTables, referencedRoutines, schema, statementType) and status; an error response is kept whole.",
+      "sql": "Each entry holds the SQL that was dry-run.",
+      "probes": "Recorded 2026-12-01 the same way (dry runs only, nothing created): canary, the connection canary; customerProbe, collateProbe, structProbe and authorizedProbe, the probe SQL Publisher compiles for the spec models' .sql() sources over bigquery-public-data tables (one select of each string field); customerBuild, the customer source's build SQL; structSource, a source SQL whose STRUCT holds a COLLATE'd member beside a plain one."
+   },
+   "jobs": {
+      "customer": {
+         "sql": "SELECT event_name, device.web_info.browser AS browser, device.web_info.browser_version AS browser_version\nFROM `bigquery-public-data.ga4_obfuscated_sample_ecommerce.events_20210131` WHERE device.web_info.browser != 'privaterelay.appleid.com'\nUNION ALL SELECT event_name, device.web_info.browser, device.web_info.browser_version FROM `bigquery-public-data.ga4_obfuscated_sample_ecommerce.events_20210130`\nUNION ALL SELECT event_name, device.web_info.browser, device.web_info.browser_version FROM `bigquery-public-data.ga4_obfuscated_sample_ecommerce.events_20210129`\nUNION ALL SELECT event_name, device.web_info.browser, device.web_info.browser_version FROM `bigquery-public-data.ga4_obfuscated_sample_ecommerce.events_20210128`",
+         "metadata": {
+            "configuration": {
+               "dryRun": true,
+               "jobType": "QUERY"
+            },
+            "statistics": {
+               "query": {
+                  "referencedTables": [
+                     {
+                        "projectId": "bigquery-public-data",
+                        "datasetId": "ga4_obfuscated_sample_ecommerce",
+                        "tableId": "events_20210131"
+                     },
+                     {
+                        "projectId": "bigquery-public-data",
+                        "datasetId": "ga4_obfuscated_sample_ecommerce",
+                        "tableId": "events_20210130"
+                     },
+                     {
+                        "projectId": "bigquery-public-data",
+                        "datasetId": "ga4_obfuscated_sample_ecommerce",
+                        "tableId": "events_20210128"
+                     },
+                     {
+                        "projectId": "bigquery-public-data",
+                        "datasetId": "ga4_obfuscated_sample_ecommerce",
+                        "tableId": "events_20210129"
+                     }
+                  ],
+                  "schema": {
+                     "fields": [
+                        {
+                           "name": "event_name",
+                           "type": "STRING",
+                           "mode": "NULLABLE"
+                        },
+                        {
+                           "name": "browser",
+                           "type": "STRING",
+                           "mode": "NULLABLE"
+                        },
+                        {
+                           "name": "browser_version",
+                           "type": "STRING",
+                           "mode": "NULLABLE"
+                        }
+                     ]
+                  },
+                  "statementType": "SELECT"
+               }
+            },
+            "status": {
+               "state": "DONE"
+            }
+         }
+      },
+      "fiftyOneTables": {
+         "sql": "SELECT event_name FROM `bigquery-public-data.ga4_obfuscated_sample_ecommerce.events_20201201`\nUNION ALL SELECT event_name FROM `bigquery-public-data.ga4_obfuscated_sample_ecommerce.events_20201202`\nUNION ALL SELECT event_name FROM `bigquery-public-data.ga4_obfuscated_sample_ecommerce.events_20201203`\nUNION ALL SELECT event_name FROM `bigquery-public-data.ga4_obfuscated_sample_ecommerce.events_20201204`\nUNION ALL SELECT event_name FROM `bigquery-public-data.ga4_obfuscated_sample_ecommerce.events_20201205`\nUNION ALL SELECT event_name FROM `bigquery-public-data.ga4_obfuscated_sample_ecommerce.events_20201206`\nUNION ALL SELECT event_name FROM `bigquery-public-data.ga4_obfuscated_sample_ecommerce.events_20201207`\nUNION ALL SELECT event_name FROM `bigquery-public-data.ga4_obfuscated_sample_ecommerce.events_20201208`\nUNION ALL SELECT event_name FROM `bigquery-public-data.ga4_obfuscated_sample_ecommerce.events_20201209`\nUNION ALL SELECT event_name FROM `bigquery-public-data.ga4_obfuscated_sample_ecommerce.events_20201210`\nUNION ALL SELECT event_name FROM `bigquery-public-data.ga4_obfuscated_sample_ecommerce.events_20201211`\nUNION ALL SELECT event_name FROM `bigquery-public-data.ga4_obfuscated_sample_ecommerce.events_20201212`\nUNION ALL SELECT event_name FROM `bigquery-public-data.ga4_obfuscated_sample_ecommerce.events_20201213`\nUNION ALL SELECT event_name FROM `bigquery-public-data.ga4_obfuscated_sample_ecommerce.events_20201214`\nUNION ALL SELECT event_name FROM `bigquery-public-data.ga4_obfuscated_sample_ecommerce.events_20201215`\nUNION ALL SELECT event_name FROM `bigquery-public-data.ga4_obfuscated_sample_ecommerce.events_20201216`\nUNION ALL SELECT event_name FROM `bigquery-public-data.ga4_obfuscated_sample_ecommerce.events_20201217`\nUNION ALL SELECT event_name FROM `bigquery-public-data.ga4_obfuscated_sample_ecommerce.events_20201218`\nUNION ALL SELECT event_name FROM `bigquery-public-data.ga4_obfuscated_sample_ecommerce.events_20201219`\nUNION ALL SELECT event_name FROM `bigquery-public-data.ga4_obfuscated_sample_ecommerce.events_20201220`\nUNION ALL SELECT event_name FROM `bigquery-public-data.ga4_obfuscated_sample_ecommerce.events_20201221`\nUNION ALL SELECT event_name FROM `bigquery-public-data.ga4_obfuscated_sample_ecommerce.events_20201222`\nUNION ALL SELECT event_name FROM `bigquery-public-data.ga4_obfuscated_sample_ecommerce.events_20201223`\nUNION ALL SELECT event_name FROM `bigquery-public-data.ga4_obfuscated_sample_ecommerce.events_20201224`\nUNION ALL SELECT event_name FROM `bigquery-public-data.ga4_obfuscated_sample_ecommerce.events_20201225`\nUNION ALL SELECT event_name FROM `bigquery-public-data.ga4_obfuscated_sample_ecommerce.events_20201226`\nUNION ALL SELECT event_name FROM `bigquery-public-data.ga4_obfuscated_sample_ecommerce.events_20201227`\nUNION ALL SELECT event_name FROM `bigquery-public-data.ga4_obfuscated_sample_ecommerce.events_20201228`\nUNION ALL SELECT event_name FROM `bigquery-public-data.ga4_obfuscated_sample_ecommerce.events_20201229`\nUNION ALL SELECT event_name FROM `bigquery-public-data.ga4_obfuscated_sample_ecommerce.events_20201230`\nUNION ALL SELECT event_name FROM `bigquery-public-data.ga4_obfuscated_sample_ecommerce.events_20201231`\nUNION ALL SELECT event_name FROM `bigquery-public-data.ga4_obfuscated_sample_ecommerce.events_20210101`\nUNION ALL SELECT event_name FROM `bigquery-public-data.ga4_obfuscated_sample_ecommerce.events_20210102`\nUNION ALL SELECT event_name FROM `bigquery-public-data.ga4_obfuscated_sample_ecommerce.events_20210103`\nUNION ALL SELECT event_name FROM `bigquery-public-data.ga4_obfuscated_sample_ecommerce.events_20210104`\nUNION ALL SELECT event_name FROM `bigquery-public-data.ga4_obfuscated_sample_ecommerce.events_20210105`\nUNION ALL SELECT event_name FROM `bigquery-public-data.ga4_obfuscated_sample_ecommerce.events_20210106`\nUNION ALL SELECT event_name FROM `bigquery-public-data.ga4_obfuscated_sample_ecommerce.events_20210107`\nUNION ALL SELECT event_name FROM `bigquery-public-data.ga4_obfuscated_sample_ecommerce.events_20210108`\nUNION ALL SELECT event_name FROM `bigquery-public-data.ga4_obfuscated_sample_ecommerce.events_20210109`\nUNION ALL SELECT event_name FROM `bigquery-public-data.ga4_obfuscated_sample_ecommerce.events_20210110`\nUNION ALL SELECT event_name FROM `bigquery-public-data.ga4_obfuscated_sample_ecommerce.events_20210111`\nUNION ALL SELECT event_name FROM `bigquery-public-data.ga4_obfuscated_sample_ecommerce.events_20210112`\nUNION ALL SELECT event_name FROM `bigquery-public-data.ga4_obfuscated_sample_ecommerce.events_20210113`\nUNION ALL SELECT event_name FROM `bigquery-public-data.ga4_obfuscated_sample_ecommerce.events_20210114`\nUNION ALL SELECT event_name FROM `bigquery-public-data.ga4_obfuscated_sample_ecommerce.events_20210115`\nUNION ALL SELECT event_name FROM `bigquery-public-data.ga4_obfuscated_sample_ecommerce.events_20210116`\nUNION ALL SELECT event_name FROM `bigquery-public-data.ga4_obfuscated_sample_ecommerce.events_20210117`\nUNION ALL SELECT event_name FROM `bigquery-public-data.ga4_obfuscated_sample_ecommerce.events_20210118`\nUNION ALL SELECT event_name FROM `bigquery-public-data.ga4_obfuscated_sample_ecommerce.events_20210119`\nUNION ALL SELECT event_name FROM `bigquery-public-data.ga4_obfuscated_sample_ecommerce.events_20210120`",
+         "metadata": {
+            "configuration": {
+               "dryRun": true,
+               "jobType": "QUERY"
+            },
+            "statistics": {
+               "query": {
+                  "referencedTables": [
+                     {
+                        "projectId": "bigquery-public-data",
+                        "datasetId": "ga4_obfuscated_sample_ecommerce",
+                        "tableId": "events_20201228"
+                     },
+                     {
+                        "projectId": "bigquery-public-data",
+                        "datasetId": "ga4_obfuscated_sample_ecommerce",
+                        "tableId": "events_20210103"
+                     },
+                     {
+                        "projectId": "bigquery-public-data",
+                        "datasetId": "ga4_obfuscated_sample_ecommerce",
+                        "tableId": "events_20201213"
+                     },
+                     {
+                        "projectId": "bigquery-public-data",
+                        "datasetId": "ga4_obfuscated_sample_ecommerce",
+                        "tableId": "events_20210105"
+                     },
+                     {
+                        "projectId": "bigquery-public-data",
+                        "datasetId": "ga4_obfuscated_sample_ecommerce",
+                        "tableId": "events_20210109"
+                     },
+                     {
+                        "projectId": "bigquery-public-data",
+                        "datasetId": "ga4_obfuscated_sample_ecommerce",
+                        "tableId": "events_20201227"
+                     },
+                     {
+                        "projectId": "bigquery-public-data",
+                        "datasetId": "ga4_obfuscated_sample_ecommerce",
+                        "tableId": "events_20210117"
+                     },
+                     {
+                        "projectId": "bigquery-public-data",
+                        "datasetId": "ga4_obfuscated_sample_ecommerce",
+                        "tableId": "events_20201209"
+                     },
+                     {
+                        "projectId": "bigquery-public-data",
+                        "datasetId": "ga4_obfuscated_sample_ecommerce",
+                        "tableId": "events_20201208"
+                     },
+                     {
+                        "projectId": "bigquery-public-data",
+                        "datasetId": "ga4_obfuscated_sample_ecommerce",
+                        "tableId": "events_20201206"
+                     },
+                     {
+                        "projectId": "bigquery-public-data",
+                        "datasetId": "ga4_obfuscated_sample_ecommerce",
+                        "tableId": "events_20210114"
+                     },
+                     {
+                        "projectId": "bigquery-public-data",
+                        "datasetId": "ga4_obfuscated_sample_ecommerce",
+                        "tableId": "events_20201214"
+                     },
+                     {
+                        "projectId": "bigquery-public-data",
+                        "datasetId": "ga4_obfuscated_sample_ecommerce",
+                        "tableId": "events_20210111"
+                     },
+                     {
+                        "projectId": "bigquery-public-data",
+                        "datasetId": "ga4_obfuscated_sample_ecommerce",
+                        "tableId": "events_20210104"
+                     },
+                     {
+                        "projectId": "bigquery-public-data",
+                        "datasetId": "ga4_obfuscated_sample_ecommerce",
+                        "tableId": "events_20201201"
+                     },
+                     {
+                        "projectId": "bigquery-public-data",
+                        "datasetId": "ga4_obfuscated_sample_ecommerce",
+                        "tableId": "events_20210116"
+                     },
+                     {
+                        "projectId": "bigquery-public-data",
+                        "datasetId": "ga4_obfuscated_sample_ecommerce",
+                        "tableId": "events_20201230"
+                     },
+                     {
+                        "projectId": "bigquery-public-data",
+                        "datasetId": "ga4_obfuscated_sample_ecommerce",
+                        "tableId": "events_20210112"
+                     },
+                     {
+                        "projectId": "bigquery-public-data",
+                        "datasetId": "ga4_obfuscated_sample_ecommerce",
+                        "tableId": "events_20201215"
+                     },
+                     {
+                        "projectId": "bigquery-public-data",
+                        "datasetId": "ga4_obfuscated_sample_ecommerce",
+                        "tableId": "events_20210106"
+                     },
+                     {
+                        "projectId": "bigquery-public-data",
+                        "datasetId": "ga4_obfuscated_sample_ecommerce",
+                        "tableId": "events_20201221"
+                     },
+                     {
+                        "projectId": "bigquery-public-data",
+                        "datasetId": "ga4_obfuscated_sample_ecommerce",
+                        "tableId": "events_20210119"
+                     },
+                     {
+                        "projectId": "bigquery-public-data",
+                        "datasetId": "ga4_obfuscated_sample_ecommerce",
+                        "tableId": "events_20210113"
+                     },
+                     {
+                        "projectId": "bigquery-public-data",
+                        "datasetId": "ga4_obfuscated_sample_ecommerce",
+                        "tableId": "events_20201205"
+                     },
+                     {
+                        "projectId": "bigquery-public-data",
+                        "datasetId": "ga4_obfuscated_sample_ecommerce",
+                        "tableId": "events_20201220"
+                     },
+                     {
+                        "projectId": "bigquery-public-data",
+                        "datasetId": "ga4_obfuscated_sample_ecommerce",
+                        "tableId": "events_20210110"
+                     },
+                     {
+                        "projectId": "bigquery-public-data",
+                        "datasetId": "ga4_obfuscated_sample_ecommerce",
+                        "tableId": "events_20201211"
+                     },
+                     {
+                        "projectId": "bigquery-public-data",
+                        "datasetId": "ga4_obfuscated_sample_ecommerce",
+                        "tableId": "events_20210118"
+                     },
+                     {
+                        "projectId": "bigquery-public-data",
+                        "datasetId": "ga4_obfuscated_sample_ecommerce",
+                        "tableId": "events_20201217"
+                     },
+                     {
+                        "projectId": "bigquery-public-data",
+                        "datasetId": "ga4_obfuscated_sample_ecommerce",
+                        "tableId": "events_20201231"
+                     },
+                     {
+                        "projectId": "bigquery-public-data",
+                        "datasetId": "ga4_obfuscated_sample_ecommerce",
+                        "tableId": "events_20201203"
+                     },
+                     {
+                        "projectId": "bigquery-public-data",
+                        "datasetId": "ga4_obfuscated_sample_ecommerce",
+                        "tableId": "events_20201216"
+                     },
+                     {
+                        "projectId": "bigquery-public-data",
+                        "datasetId": "ga4_obfuscated_sample_ecommerce",
+                        "tableId": "events_20201202"
+                     },
+                     {
+                        "projectId": "bigquery-public-data",
+                        "datasetId": "ga4_obfuscated_sample_ecommerce",
+                        "tableId": "events_20210101"
+                     },
+                     {
+                        "projectId": "bigquery-public-data",
+                        "datasetId": "ga4_obfuscated_sample_ecommerce",
+                        "tableId": "events_20201225"
+                     },
+                     {
+                        "projectId": "bigquery-public-data",
+                        "datasetId": "ga4_obfuscated_sample_ecommerce",
+                        "tableId": "events_20210120"
+                     },
+                     {
+                        "projectId": "bigquery-public-data",
+                        "datasetId": "ga4_obfuscated_sample_ecommerce",
+                        "tableId": "events_20201219"
+                     },
+                     {
+                        "projectId": "bigquery-public-data",
+                        "datasetId": "ga4_obfuscated_sample_ecommerce",
+                        "tableId": "events_20201212"
+                     },
+                     {
+                        "projectId": "bigquery-public-data",
+                        "datasetId": "ga4_obfuscated_sample_ecommerce",
+                        "tableId": "events_20201226"
+                     },
+                     {
+                        "projectId": "bigquery-public-data",
+                        "datasetId": "ga4_obfuscated_sample_ecommerce",
+                        "tableId": "events_20210115"
+                     },
+                     {
+                        "projectId": "bigquery-public-data",
+                        "datasetId": "ga4_obfuscated_sample_ecommerce",
+                        "tableId": "events_20201204"
+                     },
+                     {
+                        "projectId": "bigquery-public-data",
+                        "datasetId": "ga4_obfuscated_sample_ecommerce",
+                        "tableId": "events_20201224"
+                     },
+                     {
+                        "projectId": "bigquery-public-data",
+                        "datasetId": "ga4_obfuscated_sample_ecommerce",
+                        "tableId": "events_20201210"
+                     },
+                     {
+                        "projectId": "bigquery-public-data",
+                        "datasetId": "ga4_obfuscated_sample_ecommerce",
+                        "tableId": "events_20201229"
+                     },
+                     {
+                        "projectId": "bigquery-public-data",
+                        "datasetId": "ga4_obfuscated_sample_ecommerce",
+                        "tableId": "events_20210108"
+                     },
+                     {
+                        "projectId": "bigquery-public-data",
+                        "datasetId": "ga4_obfuscated_sample_ecommerce",
+                        "tableId": "events_20201218"
+                     },
+                     {
+                        "projectId": "bigquery-public-data",
+                        "datasetId": "ga4_obfuscated_sample_ecommerce",
+                        "tableId": "events_20210107"
+                     },
+                     {
+                        "projectId": "bigquery-public-data",
+                        "datasetId": "ga4_obfuscated_sample_ecommerce",
+                        "tableId": "events_20201223"
+                     },
+                     {
+                        "projectId": "bigquery-public-data",
+                        "datasetId": "ga4_obfuscated_sample_ecommerce",
+                        "tableId": "events_20201207"
+                     },
+                     {
+                        "projectId": "bigquery-public-data",
+                        "datasetId": "ga4_obfuscated_sample_ecommerce",
+                        "tableId": "events_20201222"
+                     },
+                     {
+                        "projectId": "bigquery-public-data",
+                        "datasetId": "ga4_obfuscated_sample_ecommerce",
+                        "tableId": "events_20210102"
+                     }
+                  ],
+                  "schema": {
+                     "fields": [
+                        {
+                           "name": "event_name",
+                           "type": "STRING",
+                           "mode": "NULLABLE"
+                        }
+                     ]
+                  },
+                  "statementType": "SELECT"
+               }
+            },
+            "status": {
+               "state": "DONE"
+            }
+         }
+      },
+      "routine": {
+         "sql": "SELECT bqutil.fn.median([1.0, 2.0, 3.0]) AS m, word FROM `bigquery-public-data.samples.shakespeare`",
+         "metadata": {
+            "configuration": {
+               "dryRun": true,
+               "jobType": "QUERY"
+            },
+            "statistics": {
+               "query": {
+                  "referencedTables": [
+                     {
+                        "projectId": "bigquery-public-data",
+                        "datasetId": "samples",
+                        "tableId": "shakespeare"
+                     }
+                  ],
+                  "referencedRoutines": [
+                     {
+                        "projectId": "bqutil",
+                        "datasetId": "fn",
+                        "routineId": "median"
+                     }
+                  ],
+                  "schema": {
+                     "fields": [
+                        {
+                           "name": "m",
+                           "type": "FLOAT",
+                           "mode": "NULLABLE"
+                        },
+                        {
+                           "name": "word",
+                           "type": "STRING",
+                           "mode": "NULLABLE"
+                        }
+                     ]
+                  },
+                  "statementType": "SELECT"
+               }
+            },
+            "status": {
+               "state": "DONE"
+            }
+         }
+      },
+      "script": {
+         "sql": "SELECT 1;\nSELECT word FROM `bigquery-public-data.samples.shakespeare`",
+         "metadata": {
+            "configuration": {
+               "dryRun": true,
+               "jobType": "QUERY"
+            },
+            "statistics": {
+               "query": {
+                  "schema": {
+                     "fields": [
+                        {
+                           "name": "word",
+                           "type": "STRING",
+                           "mode": "NULLABLE"
+                        }
+                     ]
+                  },
+                  "statementType": "SCRIPT"
+               }
+            },
+            "status": {
+               "state": "DONE"
+            }
+         }
+      },
+      "twoProjects": {
+         "sql": "-- other-proj.ds.t is only in this comment\nSELECT s.word, 'patents-public-data.patents.x' AS lit FROM `bigquery-public-data.samples.shakespeare` s\nCROSS JOIN (SELECT publication_number FROM `patents-public-data.patents.publications` LIMIT 1) p",
+         "metadata": {
+            "configuration": {
+               "dryRun": true,
+               "jobType": "QUERY"
+            },
+            "statistics": {
+               "query": {
+                  "referencedTables": [
+                     {
+                        "projectId": "patents-public-data",
+                        "datasetId": "patents",
+                        "tableId": "publications"
+                     },
+                     {
+                        "projectId": "bigquery-public-data",
+                        "datasetId": "samples",
+                        "tableId": "shakespeare"
+                     }
+                  ],
+                  "schema": {
+                     "fields": [
+                        {
+                           "name": "word",
+                           "type": "STRING",
+                           "mode": "NULLABLE"
+                        },
+                        {
+                           "name": "lit",
+                           "type": "STRING",
+                           "mode": "NULLABLE"
+                        }
+                     ]
+                  },
+                  "statementType": "SELECT"
+               }
+            },
+            "status": {
+               "state": "DONE"
+            }
+         }
+      },
+      "wildcard": {
+         "sql": "SELECT stn FROM `bigquery-public-data.noaa_gsod.gsod193*`",
+         "metadata": {
+            "configuration": {
+               "dryRun": true,
+               "jobType": "QUERY"
+            },
+            "statistics": {
+               "query": {
+                  "referencedTables": [
+                     {
+                        "projectId": "bigquery-public-data",
+                        "datasetId": "noaa_gsod",
+                        "tableId": "gsod193*"
+                     }
+                  ],
+                  "schema": {
+                     "fields": [
+                        {
+                           "name": "stn",
+                           "type": "STRING",
+                           "mode": "NULLABLE"
+                        }
+                     ]
+                  },
+                  "statementType": "SELECT"
+               }
+            },
+            "status": {
+               "state": "DONE"
+            }
+         }
+      },
+      "notFound": {
+         "sql": "SELECT 1 AS x FROM `bigquery-public-data.samples.no_such_table`",
+         "error": {
+            "code": 404,
+            "message": "Not found: Table bigquery-public-data:samples.no_such_table was not found in location US",
+            "errors": [
+               {
+                  "message": "Not found: Table bigquery-public-data:samples.no_such_table was not found in location US",
+                  "domain": "global",
+                  "reason": "notFound"
+               }
+            ],
+            "status": "NOT_FOUND"
+         }
+      },
+      "view": {
+         "sql": "SELECT * FROM `bigquery-public-data.covid19_open_data.compatibility_view`",
+         "metadata": {
+            "configuration": {
+               "dryRun": true,
+               "jobType": "QUERY"
+            },
+            "statistics": {
+               "query": {
+                  "referencedTables": [
+                     {
+                        "projectId": "bigquery-public-data",
+                        "datasetId": "covid19_open_data",
+                        "tableId": "covid19_open_data"
+                     }
+                  ],
+                  "schema": {
+                     "fields": [
+                        {
+                           "name": "province_state",
+                           "type": "STRING",
+                           "mode": "NULLABLE"
+                        },
+                        {
+                           "name": "country_region",
+                           "type": "STRING",
+                           "mode": "NULLABLE"
+                        },
+                        {
+                           "name": "date",
+                           "type": "DATE",
+                           "mode": "NULLABLE"
+                        },
+                        {
+                           "name": "latitude",
+                           "type": "FLOAT",
+                           "mode": "NULLABLE"
+                        },
+                        {
+                           "name": "longitude",
+                           "type": "FLOAT",
+                           "mode": "NULLABLE"
+                        },
+                        {
+                           "name": "sub_region1_name",
+                           "type": "STRING",
+                           "mode": "NULLABLE"
+                        },
+                        {
+                           "name": "location_geom",
+                           "type": "GEOGRAPHY",
+                           "mode": "NULLABLE"
+                        },
+                        {
+                           "name": "confirmed",
+                           "type": "INTEGER",
+                           "mode": "NULLABLE"
+                        },
+                        {
+                           "name": "deaths",
+                           "type": "INTEGER",
+                           "mode": "NULLABLE"
+                        },
+                        {
+                           "name": "recovered",
+                           "type": "INTEGER",
+                           "mode": "NULLABLE"
+                        },
+                        {
+                           "name": "active",
+                           "type": "INTEGER",
+                           "mode": "NULLABLE"
+                        },
+                        {
+                           "name": "fips",
+                           "type": "STRING",
+                           "mode": "NULLABLE"
+                        },
+                        {
+                           "name": "admin_2",
+                           "type": "STRING",
+                           "mode": "NULLABLE"
+                        },
+                        {
+                           "name": "combined_key",
+                           "type": "STRING",
+                           "mode": "NULLABLE"
+                        }
+                     ]
+                  },
+                  "statementType": "SELECT"
+               }
+            },
+            "status": {
+               "state": "DONE"
+            }
+         }
+      },
+      "authorizedView": {
+         "sql": "SELECT a.symbol, s.word FROM `bigquery-public-data.crypto_ethereum.amended_tokens` a CROSS JOIN `bigquery-public-data.samples.shakespeare` s",
+         "metadata": {
+            "configuration": {
+               "dryRun": true,
+               "jobType": "QUERY"
+            },
+            "statistics": {
+               "query": {
+                  "referencedTables": [
+                     {
+                        "projectId": "bigquery-public-data",
+                        "datasetId": "samples",
+                        "tableId": "shakespeare"
+                     }
+                  ],
+                  "schema": {
+                     "fields": [
+                        {
+                           "name": "symbol",
+                           "type": "STRING",
+                           "mode": "NULLABLE"
+                        },
+                        {
+                           "name": "word",
+                           "type": "STRING",
+                           "mode": "NULLABLE"
+                        }
+                     ]
+                  },
+                  "statementType": "SELECT"
+               }
+            },
+            "status": {
+               "state": "DONE"
+            }
+         }
+      },
+      "canary": {
+         "sql": "SELECT COLLATE('a', 'und:ci') AS c, 'a' AS b",
+         "metadata": {
+            "configuration": {
+               "dryRun": true,
+               "jobType": "QUERY"
+            },
+            "statistics": {
+               "query": {
+                  "schema": {
+                     "fields": [
+                        {
+                           "name": "c",
+                           "type": "STRING",
+                           "mode": "NULLABLE",
+                           "collation": "und:ci"
+                        },
+                        {
+                           "name": "b",
+                           "type": "STRING",
+                           "mode": "NULLABLE"
+                        }
+                     ]
+                  },
+                  "statementType": "SELECT"
+               }
+            },
+            "status": {
+               "state": "DONE"
+            }
+         }
+      },
+      "customerProbe": {
+         "sql": "SELECT \n   (base.`word`) as `probe_value_0`,\n   (base.`corpus`) as `probe_value_1`\nFROM (\n  SELECT word, corpus FROM ((SELECT \n   base.`corpus` as `corpus`,\n   base.`corpus_date` as `corpus_date`,\n   base.`word` as `word`,\n   base.`word_count` as `word_count`\nFROM bigquery-public-data.samples.shakespeare as base\n))\n  UNION ALL SELECT word, corpus FROM ((SELECT \n   base.`corpus` as `corpus`,\n   base.`corpus_date` as `corpus_date`,\n   base.`word` as `word`,\n   base.`word_count` as `word_count`\nFROM bigquery-public-data.samples.shakespeare as base\nWHERE COALESCE(base.`corpus`!='privaterelay.appleid.com',true)\n))\n) as base\nLIMIT 1\n",
+         "metadata": {
+            "configuration": {
+               "dryRun": true,
+               "jobType": "QUERY"
+            },
+            "statistics": {
+               "query": {
+                  "referencedTables": [
+                     {
+                        "projectId": "bigquery-public-data",
+                        "datasetId": "samples",
+                        "tableId": "shakespeare"
+                     }
+                  ],
+                  "schema": {
+                     "fields": [
+                        {
+                           "name": "probe_value_0",
+                           "type": "STRING",
+                           "mode": "NULLABLE"
+                        },
+                        {
+                           "name": "probe_value_1",
+                           "type": "STRING",
+                           "mode": "NULLABLE"
+                        }
+                     ]
+                  },
+                  "statementType": "SELECT"
+               }
+            },
+            "status": {
+               "state": "DONE"
+            }
+         }
+      },
+      "collateProbe": {
+         "sql": "SELECT \n   (base.`word`) as `probe_value_0`,\n   (base.`corpus`) as `probe_value_1`\nFROM (SELECT COLLATE(word, 'und:ci') AS word, corpus FROM `bigquery-public-data.samples.shakespeare`) as base\nLIMIT 1\n",
+         "metadata": {
+            "configuration": {
+               "dryRun": true,
+               "jobType": "QUERY"
+            },
+            "statistics": {
+               "query": {
+                  "referencedTables": [
+                     {
+                        "projectId": "bigquery-public-data",
+                        "datasetId": "samples",
+                        "tableId": "shakespeare"
+                     }
+                  ],
+                  "schema": {
+                     "fields": [
+                        {
+                           "name": "probe_value_0",
+                           "type": "STRING",
+                           "mode": "NULLABLE",
+                           "collation": "und:ci"
+                        },
+                        {
+                           "name": "probe_value_1",
+                           "type": "STRING",
+                           "mode": "NULLABLE"
+                        }
+                     ]
+                  },
+                  "statementType": "SELECT"
+               }
+            },
+            "status": {
+               "state": "DONE"
+            }
+         }
+      },
+      "structProbe": {
+         "sql": "SELECT \n   (base.`rec`.`s`) as `probe_value_0`,\n   (base.`rec`.`p`) as `probe_value_1`,\n   (base.`corpus`) as `probe_value_2`\nFROM (SELECT STRUCT(COLLATE(word, 'und:ci') AS s, corpus AS p) AS rec, corpus FROM `bigquery-public-data.samples.shakespeare`) as base\nLIMIT 1\n",
+         "metadata": {
+            "configuration": {
+               "dryRun": true,
+               "jobType": "QUERY"
+            },
+            "statistics": {
+               "query": {
+                  "referencedTables": [
+                     {
+                        "projectId": "bigquery-public-data",
+                        "datasetId": "samples",
+                        "tableId": "shakespeare"
+                     }
+                  ],
+                  "schema": {
+                     "fields": [
+                        {
+                           "name": "probe_value_0",
+                           "type": "STRING",
+                           "mode": "NULLABLE",
+                           "collation": "und:ci"
+                        },
+                        {
+                           "name": "probe_value_1",
+                           "type": "STRING",
+                           "mode": "NULLABLE"
+                        },
+                        {
+                           "name": "probe_value_2",
+                           "type": "STRING",
+                           "mode": "NULLABLE"
+                        }
+                     ]
+                  },
+                  "statementType": "SELECT"
+               }
+            },
+            "status": {
+               "state": "DONE"
+            }
+         }
+      },
+      "authorizedProbe": {
+         "sql": "SELECT \n   (base.`symbol`) as `probe_value_0`,\n   (base.`word`) as `probe_value_1`\nFROM (SELECT a.symbol, s.word FROM `bigquery-public-data.crypto_ethereum.amended_tokens` a CROSS JOIN `bigquery-public-data.samples.shakespeare` s) as base\nLIMIT 1\n",
+         "metadata": {
+            "configuration": {
+               "dryRun": true,
+               "jobType": "QUERY"
+            },
+            "statistics": {
+               "query": {
+                  "referencedTables": [
+                     {
+                        "projectId": "bigquery-public-data",
+                        "datasetId": "samples",
+                        "tableId": "shakespeare"
+                     }
+                  ],
+                  "schema": {
+                     "fields": [
+                        {
+                           "name": "probe_value_0",
+                           "type": "STRING",
+                           "mode": "NULLABLE"
+                        },
+                        {
+                           "name": "probe_value_1",
+                           "type": "STRING",
+                           "mode": "NULLABLE"
+                        }
+                     ]
+                  },
+                  "statementType": "SELECT"
+               }
+            },
+            "status": {
+               "state": "DONE"
+            }
+         }
+      },
+      "customerBuild": {
+         "sql": "SELECT \n   base.`corpus` as `corpus`,\n   base.`word` as `word`\nFROM (\n  SELECT word, corpus FROM ((SELECT \n   base.`corpus` as `corpus`,\n   base.`corpus_date` as `corpus_date`,\n   base.`word` as `word`,\n   base.`word_count` as `word_count`\nFROM bigquery-public-data.samples.shakespeare as base\n))\n  UNION ALL SELECT word, corpus FROM ((SELECT \n   base.`corpus` as `corpus`,\n   base.`corpus_date` as `corpus_date`,\n   base.`word` as `word`,\n   base.`word_count` as `word_count`\nFROM bigquery-public-data.samples.shakespeare as base\nWHERE COALESCE(base.`corpus`!='privaterelay.appleid.com',true)\n))\n) as base\n",
+         "metadata": {
+            "configuration": {
+               "dryRun": true,
+               "jobType": "QUERY"
+            },
+            "statistics": {
+               "query": {
+                  "referencedTables": [
+                     {
+                        "projectId": "bigquery-public-data",
+                        "datasetId": "samples",
+                        "tableId": "shakespeare"
+                     }
+                  ],
+                  "schema": {
+                     "fields": [
+                        {
+                           "name": "corpus",
+                           "type": "STRING",
+                           "mode": "NULLABLE"
+                        },
+                        {
+                           "name": "word",
+                           "type": "STRING",
+                           "mode": "NULLABLE"
+                        }
+                     ]
+                  },
+                  "statementType": "SELECT"
+               }
+            },
+            "status": {
+               "state": "DONE"
+            }
+         }
+      },
+      "structSource": {
+         "sql": "SELECT STRUCT(COLLATE(word, 'und:ci') AS s, corpus AS p) AS rec, corpus FROM `bigquery-public-data.samples.shakespeare`",
+         "metadata": {
+            "configuration": {
+               "dryRun": true,
+               "jobType": "QUERY"
+            },
+            "statistics": {
+               "query": {
+                  "referencedTables": [
+                     {
+                        "projectId": "bigquery-public-data",
+                        "datasetId": "samples",
+                        "tableId": "shakespeare"
+                     }
+                  ],
+                  "schema": {
+                     "fields": [
+                        {
+                           "name": "rec",
+                           "type": "RECORD",
+                           "mode": "NULLABLE",
+                           "fields": [
+                              {
+                                 "name": "s",
+                                 "type": "STRING",
+                                 "mode": "NULLABLE",
+                                 "collation": "und:ci"
+                              },
+                              {
+                                 "name": "p",
+                                 "type": "STRING",
+                                 "mode": "NULLABLE"
+                              }
+                           ]
+                        },
+                        {
+                           "name": "corpus",
+                           "type": "STRING",
+                           "mode": "NULLABLE"
+                        }
+                     ]
+                  },
+                  "statementType": "SELECT"
+               }
+            },
+            "status": {
+               "state": "DONE"
+            }
+         }
+      }
+   }
+}

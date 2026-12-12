@@ -1,18 +1,20 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-// The path report (materialization v2, D1) for the `storage=` tier, over the
-// R4 harness: real builds into a DuckDB destination, real serve shapes. The
-// harness model has no package, so a table is named by its stored path rather
-// than its plan's content address (query_path.component.spec.ts covers that).
+// The path report (materialization v2, D1) for a v1 `#@ persist` table, over
+// the R4 harness: real builds into the source's own database, real served
+// copy. A table is named by its content address, never its physical path
+// (query_path.component.spec.ts takes the same report through a package).
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { installSettings } from "../../../src/test_helpers/settings_env";
 import { buildScenario, disposeScenarios, type R4Fixture } from "./harness";
+import { startMetricsHarness } from "../../../src/test_helpers/metrics_harness";
+import { resetMaterializationTelemetryForTesting } from "../../../src/materialization_metrics";
 
 let restoreSettings: () => void;
 beforeAll(() => {
    restoreSettings = installSettings({
-      env: { PERSIST_STORAGE_MODE: "on" },
+      env: {},
    }).restore;
 });
 afterAll(async () => {
@@ -20,7 +22,7 @@ afterAll(async () => {
    await disposeScenarios();
 });
 
-describe("the path report over storage=", () => {
+describe("the path report over a v1 #@ persist table", () => {
    let fixture: R4Fixture;
    let daily: string;
    beforeAll(async () => {
@@ -29,7 +31,7 @@ describe("the path report over storage=", () => {
             "m.malloy": `##! experimental.persistence
 source: orders is duckdb.table('orders') extend { primary_key: id }
 
-#@ persist name="daily" storage="lake"
+#@ persist
 source: daily is orders -> {
   group_by: order_date, region
   aggregate: total is amount.sum()
@@ -44,7 +46,7 @@ source: daily is orders -> {
          ],
       });
       // Its content address, never the physical table path.
-      daily = "h0";
+      daily = fixture.tableIds.daily;
    });
 
    it("names the stored table that answered, by its content address", async () => {
@@ -52,57 +54,105 @@ source: daily is orders -> {
       const { path, servedFrom } = await fixture.runAsIs(
          "run: daily -> { group_by: region; aggregate: t is total.sum() }",
       );
-      expect(servedFrom).toBe("storage");
-      expect(path?.servedBy).toEqual({ kind: "materialized", tableId: daily });
-      expect(path?.considered).toEqual([
-         { tableId: daily, kind: "materialized", outcome: "used" },
-      ]);
-      expect(JSON.stringify(path)).not.toContain(fixture.bindings[0].tablePath);
-   });
-
-   it("skips the stored table for a query it cannot compile, with the compiler's reason", async () => {
-      fixture.setBindings(fixture.bindings);
-      const { path, servedFrom } = await fixture.runAsIs(
-         "run: daily extend { join_one: o is orders on o.id = 1 } -> { group_by: o.region; aggregate: t is total.sum() }",
-      );
-      expect(servedFrom).toBeNull();
-      expect(path?.servedBy).toEqual({ kind: "live" });
+      expect(servedFrom).toBe("database");
+      // The served copy answers a v1 `#@ persist` table (the v1 cutover).
+      expect(path?.servedBy).toEqual({
+         kind: "materialized",
+         origin: "persist",
+         tier: "database",
+         tableId: daily,
+         via: "served_copy",
+         measuredOn: "table",
+         tableSql: expect.stringContaining("r4_daily_0"),
+      });
       expect(path?.considered).toEqual([
          {
             tableId: daily,
             kind: "materialized",
-            outcome: "skipped",
-            // The compiler's message stays in the logs: it names the
-            // synthesized serve-shape sources.
-            reason: "MISSING_FIELD",
+            origin: "persist",
+            sourceName: "daily",
+            outcome: "used",
+         },
+      ]);
+      expect(JSON.stringify(path)).not.toContain(fixture.bindings[0].tablePath);
+   });
+
+   it("names the stored table for a query that joins it to a warehouse source on its own connection", async () => {
+      fixture.setBindings(fixture.bindings);
+      const { path, servedFrom } = await fixture.runAsIs(
+         "run: daily extend { join_one: o is orders on o.id = 1 } -> { group_by: o.region; aggregate: t is total.sum() }",
+      );
+      expect(servedFrom).toBe("database");
+      expect(path?.considered).toEqual([
+         {
+            tableId: daily,
+            kind: "materialized",
+            origin: "persist",
+            sourceName: "daily",
+            outcome: "used",
          },
       ]);
    });
 
    it("reports a stored table past its freshness window as STALE", async () => {
-      fixture.setBindings(
-         fixture.bindings.map((b) => ({
-            ...b,
-            freshAsOf: "2020-01-01T00:00:00.000Z",
-            freshnessWindowSeconds: 60,
-            freshnessFallback: "live" as const,
-         })),
-      );
+      const restore = fixture.setFreshness("daily", {
+         dataAsOf: "2020-01-01T00:00:00.000Z",
+         freshnessWindowSeconds: 60,
+         freshnessFallback: "live",
+      });
       const { path } = await fixture.runAsIs(
          "run: daily -> { group_by: region; aggregate: t is total.sum() }",
       );
+      restore();
       expect(path?.servedBy).toEqual({ kind: "live" });
       expect(path?.considered).toEqual([
          {
             tableId: daily,
             kind: "materialized",
+            origin: "persist",
+            sourceName: "daily",
             outcome: "skipped",
             reason: "STALE",
          },
       ]);
    });
 
-   it("reports a chosen table whose read failed as RUN_FAILED, answered live", async () => {
+   it("counts the served copy's decline of a stale table as STALE, as the path report says", async () => {
+      const harness = await startMetricsHarness();
+      resetMaterializationTelemetryForTesting();
+      try {
+         fixture.setBindings(
+            fixture.bindings.map((b) => ({
+               ...b,
+               freshAsOf: "2020-01-01T00:00:00.000Z",
+               freshnessWindowSeconds: 60,
+               freshnessFallback: "live" as const,
+            })),
+         );
+         await fixture.runAsIs(
+            "run: daily -> { group_by: region; aggregate: t is total.sum() }",
+         );
+         expect(
+            await harness.collectCounter("publisher_query_route_total", {
+               leg: "served",
+               outcome: "skipped",
+               reason: "STALE",
+            }),
+         ).toBe(1);
+         expect(
+            await harness.collectCounter("publisher_query_route_total", {
+               leg: "served",
+               outcome: "skipped",
+               reason: "NOT_SERVED",
+            }),
+         ).toBe(0);
+      } finally {
+         resetMaterializationTelemetryForTesting();
+         await harness.shutdown();
+      }
+   });
+
+   it("reports a chosen table whose read failed as READ_FAILED, answered live", async () => {
       const missing = "lake.no_such_table";
       fixture.setBindings(
          fixture.bindings.map((b) => ({
@@ -120,12 +170,59 @@ source: daily is orders -> {
          {
             tableId: daily,
             kind: "materialized",
+            origin: "persist",
+            sourceName: "daily",
             outcome: "skipped",
-            reason: "RUN_FAILED",
+            reason: "READ_FAILED",
          },
       ]);
       // The store's error (here a table path) is never on the wire.
       expect(JSON.stringify(path)).not.toContain("no_such_table");
+   });
+
+   // A binder error naming a catalog the destination does not hold is a
+   // misbinding, not a worker that lost its catalog (connection.ts confirms
+   // that against the instance, and only then answers live whatever the
+   // fallback): it keeps the binding's fallback.
+   it("keeps the fallback for a binder error naming a catalog the destination does not hold", async () => {
+      for (const freshnessFallback of [undefined, "stale_ok" as const]) {
+         fixture.setBindings(
+            fixture.bindings.map((b) => {
+               const { freshnessFallback: _, ...rest } = b;
+               return {
+                  ...rest,
+                  tablePath: "lost_catalog.main.daily",
+                  ...(freshnessFallback ? { freshnessFallback } : {}),
+               };
+            }),
+         );
+         await expect(
+            fixture.runAsIs(
+               "run: daily -> { group_by: region; aggregate: t is total.sum() }",
+            ),
+         ).rejects.toThrow(/Catalog "lost_catalog" does not exist/);
+      }
+   });
+
+   // A table gone since the bind is the drift handler's failed-read
+   // trigger: answered live in that same query, whatever the fallback.
+   it("answers a missing table, not catalog, live, whatever its fallback", async () => {
+      for (const freshnessFallback of [undefined, "stale_ok" as const]) {
+         fixture.setBindings(
+            fixture.bindings.map((b) => {
+               const { freshnessFallback: _, ...rest } = b;
+               return {
+                  ...rest,
+                  tablePath: "lake.no_such_table",
+                  ...(freshnessFallback ? { freshnessFallback } : {}),
+               };
+            }),
+         );
+         const { servedFrom } = await fixture.runAsIs(
+            "run: daily -> { group_by: region; aggregate: t is total.sum() }",
+         );
+         expect(servedFrom).toBe("live_fallback");
+      }
    });
 
    it("reports nothing considered for a source with no table", async () => {

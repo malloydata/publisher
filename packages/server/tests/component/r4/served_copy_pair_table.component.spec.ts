@@ -10,9 +10,11 @@
  * Every accepted shape equals live row for row: parent-level and child-level
  * measures, both together, ratios and measures that read measures, filtered
  * measures, nests, filters on either side, childless parents, fan-out up to 5
- * and past it, a many-to-many join_many, and live's count of a childless
- * parent through a join_many (malloydata/malloy#1762). Every shape the flat
- * table cannot reproduce is answered live, and equals live there too.
+ * and past it, a many-to-many join_many. Since Malloy 0.0.438
+ * (malloydata/malloy#3208) live counts a childless parent through a
+ * join_many as none, which the flat table's null-extended row cannot
+ * reproduce, so every count through the join is answered live. Every shape
+ * the flat table cannot reproduce is answered live, and equals live there too.
  */
 
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
@@ -30,11 +32,21 @@ import {
 import { flatPairQueryRefusal } from "../../../src/service/governance/ir/pair_flat_query";
 import {
    buildScenario,
+   columnsNamed,
    disposeScenarios,
+   expectLiveColumn,
    rowDifference,
    type R4Fixture,
    type Row,
+   expectPairServedVia,
+   itLeavesNoServedCopyProblem,
 } from "./harness";
+
+/**
+ * Views that count through the inlined path in an aggregate of their own,
+ * which the served copy cannot re-declare (see {@link expectPairServedVia}).
+ */
+const PATH_COUNTS = ["by_leg"];
 
 // Flights 1–12 with 0 to 12 segments each: four childless (4, 5, 9, 11), fan-out
 // up to 5 on most, and 12 on flight 7. Segment 99 pairs with no flight.
@@ -114,10 +126,10 @@ source: notes is duckdb.table('notes') extend {
   primary_key: note_id
 }
 
-#(materialize) storage="lake" inline=["segments"]
+#(materialize) inline=["segments"]
 source: ${flightsDeclaration}
 
-#(materialize) storage="lake" inline=["notes"]
+#(materialize) inline=["notes"]
 source: flights_notes is duckdb.table('flights') extend {
   primary_key: id
   join_many: notes on notes.carrier = carrier
@@ -127,13 +139,13 @@ source: flights_notes is duckdb.table('flights') extend {
     note_n is notes.count()
 }
 
-#(materialize) storage="lake" inline=["segments"]
+#(materialize) inline=["segments"]
 source: flights_unkeyed is duckdb.table('flights') extend {
   join_many: segments on segments.flight_id = id
   measure: flight_count is count()
 }
 
-#(materialize) storage="lake"
+#(materialize)
 source: carriers is duckdb.table('notes') extend {
   primary_key: note_id
   join_many: flights on flights.carrier = carrier
@@ -141,12 +153,8 @@ source: carriers is duckdb.table('notes') extend {
 `;
 
 describe("R4: an inlined join_many, served flat from its pair table, answers equal to live", () => {
-   let restore: () => void;
    let fixture: R4Fixture;
    beforeAll(async () => {
-      restore = installSettings({
-         env: { PERSIST_STORAGE_MODE: "on", PUBLISHER_MATERIALIZE: "true" },
-      }).restore;
       fixture = await buildScenario({
          files: { "m.malloy": model },
          seedSql,
@@ -154,7 +162,6 @@ describe("R4: an inlined join_many, served flat from its pair table, answers equ
       });
    });
    afterAll(async () => {
-      restore();
       await disposeScenarios();
    });
 
@@ -193,7 +200,7 @@ describe("R4: an inlined join_many, served flat from its pair table, answers equ
          "run: flights -> { group_by: carrier; aggregate: m is segments.miles.sum(), n is segments.count(), a is segments.miles.avg(), d is count(segments.seg_id) }",
       ],
       [
-         "live's count of a childless parent through a join_many (malloydata/malloy#1762)",
+         "a childless parent's count through a join_many (none; answered live)",
          "run: flights -> { group_by: id; aggregate: seg_n, n is segments.count() }",
       ],
       [
@@ -249,26 +256,29 @@ describe("R4: an inlined join_many, served flat from its pair table, answers equ
    for (const [name, malloy] of served) {
       it(name, async () => {
          const run = await fixture.run({ name, malloy });
-         expect(run.servedVia).toBe("served_copy");
+         expectPairServedVia(run, PATH_COUNTS);
          expect(run.live.length).toBeGreaterThan(0);
          expect(rowDifference(run.live, run.served)).toBeUndefined();
       });
    }
 
-   it("reproduces live's count of a childless parent, not the true count", async () => {
+   it("serves a childless parent's count (none, since malloydata/malloy#3208)", async () => {
       const run = await fixture.run({
          name: "count",
          malloy:
             "run: flights -> { where: id = 4 | 6; group_by: id; aggregate: seg_n }",
       });
+      expectPairServedVia(run, PATH_COUNTS);
+      // Live counts childless flight 4 as no segments; the pair table's row
+      // for it would count one as written, so the served copy counts the
+      // rows whose stored segment key is not null.
       expect(run.servedVia).toBe("served_copy");
-      // Live counts childless flight 4 as one segment; so does the served copy.
       expect(
-         run.served
+         run.live
             .map((r) => [Number(r.id), Number(r.seg_n)])
             .sort((a, b) => a[0] - b[0]),
       ).toEqual([
-         [4, 1],
+         [4, 0],
          [6, 5],
       ]);
       expect(rowDifference(run.live, run.served)).toBeUndefined();
@@ -389,9 +399,7 @@ describe("R4: an inlined join_many, served flat from its pair table, answers equ
       });
    }
 
-   it("leaves no problem on the served copy", async () => {
-      expect(await fixture.servedCopyProblems()).toEqual([]);
-   });
+   itLeavesNoServedCopyProblem(() => fixture);
 
    it("answers a refused inline= (no primary key) live", async () => {
       expect(fixture.bindings.map((b) => b.sourceName).sort()).toEqual([
@@ -527,7 +535,11 @@ source: ${rerootDeclaration(flightsDeclaration, {
 const classified = `##! experimental.access_modifiers
 source: segments is duckdb.table('segments') include {
   #(classification) "none"
-  public: seg_id, flight_id, miles
+  public: seg_id
+  #(classification) "none"
+  public: flight_id
+  #(classification) "none"
+  public: miles
 } extend {
   primary_key: seg_id
   #(classification) "none"
@@ -535,10 +547,14 @@ source: segments is duckdb.table('segments') include {
 }
 
 #(carries) ["none"]
-#(materialize) storage="lake" inline=["segments"]
+#(materialize) inline=["segments"]
 source: flights is duckdb.table('flights') include {
   #(classification) "none"
-  public: id, carrier, distance
+  public: id
+  #(classification) "none"
+  public: carrier
+  #(classification) "none"
+  public: distance
 } extend {
   primary_key: id
   join_many: segments on segments.flight_id = id
@@ -549,10 +565,14 @@ source: flights is duckdb.table('flights') include {
 // The same joined source through an inlined join_one (each flight id names
 // at most one segment), for the other leg of the same check.
 #(carries) ["none"]
-#(materialize) storage="lake" inline=["segments"]
+#(materialize) inline=["segments"]
 source: flights_one is duckdb.table('flights') include {
   #(classification) "none"
-  public: id, carrier, distance
+  public: id
+  #(classification) "none"
+  public: carrier
+  #(classification) "none"
+  public: distance
 } extend {
   primary_key: id
   join_one: segments with id
@@ -562,14 +582,7 @@ source: flights_one is duckdb.table('flights') include {
 `;
 
 describe("R4: a pair table keeps the joined source's classifications", () => {
-   let restore: () => void;
-   beforeAll(() => {
-      restore = installSettings({
-         env: { PERSIST_STORAGE_MODE: "on", PUBLISHER_MATERIALIZE: "true" },
-      }).restore;
-   });
    afterAll(async () => {
-      restore();
       await disposeScenarios();
    });
 
@@ -585,28 +598,14 @@ describe("R4: a pair table keeps the joined source's classifications", () => {
          malloy:
             "run: flights -> { group_by: carrier; aggregate: flight_count, m is segments.miles.sum() }",
       });
-      expect(run.servedVia).toBe("served_copy");
+      expectPairServedVia(run, PATH_COUNTS);
       expect(rowDifference(run.live, run.served)).toBeUndefined();
-      // A classified child field as an output: the record cannot carry its
-      // annotations onto the result, so live answers it, with them.
-      const out = await fixture.run({
-         name: "annotated output",
-         malloy:
-            "run: flights -> { group_by: segments.miles; aggregate: n is segments.count() }",
-         expectLive: true,
-      });
-      expect(out.servedVia).toBeUndefined();
-      expect(rowDifference(out.live, out.served)).toBeUndefined();
-      fixture.setBindings(fixture.bindings);
-      const { path } = await fixture.runAsIs(
-         "run: flights -> { group_by: segments.miles; aggregate: n is segments.count() }",
-      );
-      expect(path?.considered?.map((c) => c.reason)).toContain("MISSING_FIELD");
    });
 
-   // One check declines an annotated joined field returned as a column,
-   // whichever record of stored columns answers the join: the pair table's
-   // (an inlined join_many, one row per pair) and an inlined join_one's.
+   // An annotated joined field returned as a column is served with live's
+   // annotations, whichever record of stored columns answers the join: the
+   // pair table's (an inlined join_many, one row per pair) and an inlined
+   // join_one's. The record's field is given them before any query compiles.
    const legs = [
       [
          "an inlined join_many, one row per pair",
@@ -618,22 +617,21 @@ describe("R4: a pair table keeps the joined source's classifications", () => {
       ],
    ] as const;
    for (const [name, malloy] of legs) {
-      it(`answers an annotated joined field as a column live (MISSING_FIELD): ${name}`, async () => {
+      it(`serves an annotated joined field as a column, with live's annotations: ${name}`, async () => {
          const fixture = await buildScenario({
             files: { "m.malloy": classified },
             seedSql,
             materialize: true,
          });
          expect(await fixture.servedCopyProblems()).toEqual([]);
-         const run = await fixture.run({ name, malloy, expectLive: true });
-         expect(run.servedVia).toBeUndefined();
+         const run = await fixture.run({ name, malloy });
+         expect(run.servedVia).toBe("served_copy");
          expect(run.live.length).toBeGreaterThan(0);
          expect(rowDifference(run.live, run.served)).toBeUndefined();
-         fixture.setBindings(fixture.bindings);
-         const { path } = await fixture.runAsIs(malloy);
-         const reasons = path?.considered?.map((c) => c.reason);
-         expect(reasons).toContain("MISSING_FIELD");
-         expect(reasons).not.toContain("COUNT_SEMANTICS");
+         expectLiveColumn(run, "miles");
+         expect(
+            JSON.stringify(columnsNamed(run.liveSchema, "miles")),
+         ).toContain("#(classification)");
       });
    }
 });
@@ -645,7 +643,9 @@ describe("R4: a pair table keeps the joined source's classifications", () => {
 const inherited = `##! experimental.access_modifiers
 source: seg_base is duckdb.table('segments') include {
   #(classification) "none"
-  public: seg_id, flight_id
+  public: seg_id
+  #(classification) "none"
+  public: flight_id
   #(classification) "sensitive"
   public: miles
 } extend {
@@ -662,10 +662,14 @@ source: segments is seg_base extend {
 }
 
 #(carries) ["none", "sensitive"]
-#(materialize) storage="lake" inline=["segments"]
+#(materialize) inline=["segments"]
 source: flights is duckdb.table('flights') include {
   #(classification) "none"
-  public: id, carrier, distance
+  public: id
+  #(classification) "none"
+  public: carrier
+  #(classification) "none"
+  public: distance
 } extend {
   primary_key: id
   join_many: segments on segments.flight_id = id
@@ -675,10 +679,14 @@ source: flights is duckdb.table('flights') include {
 }
 
 #(carries) ["none", "sensitive"]
-#(materialize) storage="lake" inline=["segments"]
+#(materialize) inline=["segments"]
 source: flights_one is duckdb.table('flights') include {
   #(classification) "none"
-  public: id, carrier, distance
+  public: id
+  #(classification) "none"
+  public: carrier
+  #(classification) "none"
+  public: distance
 } extend {
   primary_key: id
   join_one: segments with id
@@ -688,12 +696,8 @@ source: flights_one is duckdb.table('flights') include {
 `;
 
 describe("R4: an inherited, render-tagged or inferred-class joined field", () => {
-   let restore: () => void;
    let fixture: R4Fixture;
    beforeAll(async () => {
-      restore = installSettings({
-         env: { PERSIST_STORAGE_MODE: "on", PUBLISHER_MATERIALIZE: "true" },
-      }).restore;
       fixture = await buildScenario({
          files: { "m.malloy": inherited },
          seedSql,
@@ -701,33 +705,50 @@ describe("R4: an inherited, render-tagged or inferred-class joined field", () =>
       });
    });
    afterAll(async () => {
-      restore();
       await disposeScenarios();
    });
 
-   it("loads the served copy with no problems", async () => {
-      expect(await fixture.servedCopyProblems()).toEqual([]);
-   });
+   itLeavesNoServedCopyProblem(() => fixture);
 
-   const live = [
+   // Grouped with no count through the path, which the pair table answers
+   // live for its own reason (`expectPairServedVia`).
+   const withNotes = [
       [
          "a doc note inherited from the joined source's base",
-         "run: flights -> { group_by: segments.doubled; aggregate: n is segments.count() }",
+         "run: flights -> { group_by: id, segments.seg_id, segments.doubled }",
+         "doubled",
       ],
       [
          "a render tag (# label)",
-         "run: flights -> { group_by: segments.leg; aggregate: n is segments.count() }",
+         "run: flights -> { group_by: id, segments.leg }",
+         "leg",
       ],
       [
          "the field in a nest",
-         "run: flights -> { group_by: carrier; nest: legs is { group_by: segments.leg; aggregate: n is segments.count(); order_by: leg } }",
+         "run: flights -> { group_by: carrier; nest: legs is { group_by: segments.leg; order_by: leg } }",
+         "leg",
       ],
-      ["a view read by name", "run: flights -> by_leg"],
       [
          "the field in the first stage of two",
-         "run: flights -> { group_by: segments.leg; aggregate: n is segments.count() } -> { group_by: leg; aggregate: t is n.sum() }",
+         "run: flights -> { group_by: id, segments.leg } -> { group_by: leg; aggregate: t is count() }",
+         "leg",
       ],
    ] as const;
+   for (const [name, malloy, column] of withNotes) {
+      it(`serves it with live's annotations on the column: ${name}`, async () => {
+         const run = await fixture.run({ name, malloy });
+         expect(run.servedVia).toBe("served_copy");
+         expect(run.live.length).toBeGreaterThan(0);
+         expect(rowDifference(run.live, run.served)).toBeUndefined();
+         expectLiveColumn(run, column);
+         expect(JSON.stringify(columnsNamed(run.liveSchema, column))).toMatch(
+            /#\(doc\)|# label/,
+         );
+      });
+   }
+
+   // A view compiled into the copy before the notes reached the record.
+   const live = [["a view read by name", "run: flights -> by_leg"]] as const;
    for (const [name, malloy] of live) {
       it(`answers it live (MISSING_FIELD): ${name}`, async () => {
          const run = await fixture.run({ name, malloy, expectLive: true });
@@ -751,7 +772,7 @@ describe("R4: an inherited, render-tagged or inferred-class joined field", () =>
       ]) {
          const malloy = `run: ${source} -> { group_by: segments.tripled; aggregate: n is ${aggregate} }`;
          const run = await fixture.run({ name: source, malloy });
-         expect(run.servedVia).toBe("served_copy");
+         expectPairServedVia(run, PATH_COUNTS);
          expect(rowDifference(run.live, run.served)).toBeUndefined();
       }
    });
@@ -760,9 +781,22 @@ describe("R4: an inherited, render-tagged or inferred-class joined field", () =>
       const run = await fixture.run({
          name: "aggregate and filter",
          malloy:
+            "run: flights -> { where: segments.leg > 2; group_by: carrier; aggregate: m is segments.miles.sum() }",
+      });
+      expectPairServedVia(run, PATH_COUNTS);
+      expect(rowDifference(run.live, run.served)).toBeUndefined();
+   });
+
+   // A stored computed field need not be null on a childless parent's
+   // null-extended row, which live's sum skips: a sum of one written in the
+   // query is answered live.
+   it("answers a sum of a stored computed field written in the query live", async () => {
+      const run = await fixture.run({
+         name: "computed aggregate and filter",
+         malloy:
             "run: flights -> { where: segments.leg > 2; group_by: carrier; aggregate: m is segments.doubled.sum() }",
       });
-      expect(run.servedVia).toBe("served_copy");
+      expect(run.servedVia).toBeUndefined();
       expect(rowDifference(run.live, run.served)).toBeUndefined();
    });
 });
@@ -795,7 +829,7 @@ given: K :: string
 source: segs is duckdb.table('segs') extend { primary_key: seg_id }
 
 #(access_filter) segs.region = $R
-#(materialize) storage="lake" inline=["segs"]
+#(materialize) inline=["segs"]
 source: by_region is duckdb.table('flights') extend {
   primary_key: id
   join_many: segs on segs.flight_id = id
@@ -807,7 +841,7 @@ source: by_region is duckdb.table('flights') extend {
 }
 
 #(access_filter) carrier = $C
-#(materialize) storage="lake" inline=["segs"]
+#(materialize) inline=["segs"]
 source: by_carrier is duckdb.table('flights') extend {
   primary_key: id
   join_many: segs on segs.flight_id = id
@@ -819,12 +853,12 @@ source: by_carrier is duckdb.table('flights') extend {
 }
 
 // A join_many the pair table does not inline, to a source stored in the same
-// destination, so the served copy keeps that join over the pair rows.
-#(materialize) storage="lake"
+// warehouse, so the served copy keeps that join over the pair rows.
+#(materialize)
 source: notes_stored is duckdb.table('notes') extend { primary_key: note_id }
 
 #(access_filter) ns.color = $K
-#(materialize) storage="lake" inline=["segs"]
+#(materialize) inline=["segs"]
 source: by_note is duckdb.table('flights') extend {
   primary_key: id
   join_many: segs on segs.flight_id = id
@@ -839,7 +873,7 @@ source: by_note is duckdb.table('flights') extend {
 // The same joins, gated on the parent: the join_many is there, the gate does
 // not read it.
 #(access_filter) carrier = $C
-#(materialize) storage="lake" inline=["segs"]
+#(materialize) inline=["segs"]
 source: by_carrier_noted is duckdb.table('flights') extend {
   primary_key: id
   join_many: segs on segs.flight_id = id
@@ -852,16 +886,14 @@ source: by_carrier_noted is duckdb.table('flights') extend {
 }
 `;
 
+// A gated table is read with its gate kept; a gate that reads the child, or
+// fans out the pair rows, answers parent measures live.
 describe("R4: a row-level gate on a pair source", () => {
    let restore: () => void;
    let fixture: R4Fixture;
    beforeAll(async () => {
       restore = installSettings({
-         env: {
-            PERSIST_STORAGE_MODE: "on",
-            PUBLISHER_MATERIALIZE: "true",
-            PUBLISHER_MATERIALIZE_GATED_SOURCES: "true",
-         },
+         env: {},
       }).restore;
       fixture = await buildScenario({
          files: { "m.malloy": gatedModel },
@@ -890,7 +922,7 @@ describe("R4: a row-level gate on a pair source", () => {
       expect(rowDifference(run.live, run.served)).toBeUndefined();
    });
 
-   it("serves child measures under a gate that reads the child", async () => {
+   it("answers child measures under a gate that reads the child from the table", async () => {
       const run = await fixture.run({
          name: "child gate, child measures",
          malloy:
@@ -901,7 +933,7 @@ describe("R4: a row-level gate on a pair source", () => {
       expect(rowDifference(run.live, run.served)).toBeUndefined();
    });
 
-   it("serves parent and child measures under a gate on the parent", async () => {
+   it("answers parent and child measures under a gate on the parent from the table", async () => {
       const run = await fixture.run({
          name: "parent gate",
          malloy: mixed("by_carrier"),
@@ -912,9 +944,7 @@ describe("R4: a row-level gate on a pair source", () => {
       expect(rowDifference(run.live, run.served)).toBeUndefined();
    });
 
-   it("leaves no problem on the served copy", async () => {
-      expect(await fixture.servedCopyProblems()).toEqual([]);
-   });
+   itLeavesNoServedCopyProblem(() => fixture);
 
    // A gate through a join_many the pair table does not inline joins every
    // pair row to each of its parent's matching rows: child aggregates over
@@ -938,7 +968,7 @@ describe("R4: a row-level gate on a pair source", () => {
       expect(skipped?.detail).toMatch(/fans out the pair table's rows/);
    });
 
-   it("serves a source beside a join_many it does not inline, under a gate on the parent", async () => {
+   it("answers a source beside a join_many it does not inline, under a gate on the parent, from the table", async () => {
       const run = await fixture.run({
          name: "parent gate beside a join_many",
          malloy: mixed("by_carrier_noted"),
@@ -956,7 +986,7 @@ const unreadable = `source: segments is duckdb.table('segments') extend {
   measure: seg_miles is miles.sum()
 }
 
-#(materialize) storage="lake" inline=["segments"]
+#(materialize) inline=["segments"]
 source: reads_child_measure is duckdb.table('flights') extend {
   primary_key: id
   join_many: segments on segments.flight_id = id
@@ -965,7 +995,7 @@ source: reads_child_measure is duckdb.table('flights') extend {
     via_child is segments.seg_miles
 }
 
-#(materialize) storage="lake" inline=["segments"]
+#(materialize) inline=["segments"]
 source: shared_statement is duckdb.table('flights') extend {
   primary_key: id
   join_many:
@@ -974,7 +1004,7 @@ source: shared_statement is duckdb.table('flights') extend {
   measure: seg_n is segments.count()
 }
 
-#(materialize) storage="lake"
+#(materialize)
 source: plain is duckdb.table('flights') extend {
   primary_key: id
   measure: flight_count is count()
@@ -982,12 +1012,8 @@ source: plain is duckdb.table('flights') extend {
 `;
 
 describe("R4: a pair table the served copy cannot read flat", () => {
-   let restore: () => void;
    let fixture: R4Fixture;
    beforeAll(async () => {
-      restore = installSettings({
-         env: { PERSIST_STORAGE_MODE: "on", PUBLISHER_MATERIALIZE: "true" },
-      }).restore;
       fixture = await buildScenario({
          files: { "m.malloy": unreadable },
          seedSql,
@@ -995,7 +1021,6 @@ describe("R4: a pair table the served copy cannot read flat", () => {
       });
    });
    afterAll(async () => {
-      restore();
       await disposeScenarios();
    });
 
@@ -1028,7 +1053,7 @@ describe("R4: a pair table the served copy cannot read flat", () => {
 
 // A join_many reached through a join_one fans out the pair rows as much as one
 // on the source: a query that filters or groups through it is answered live.
-// Both joins are to sources stored in the same destination, so the served copy
+// Both joins are to sources stored in the same warehouse, so the served copy
 // keeps them over the pair rows.
 const hubSeed = [
    ...gatedSeed.filter((sql) => !/TABLE notes /.test(sql)),
@@ -1041,16 +1066,16 @@ const hubSeed = [
 
 const hubModel = `source: segs is duckdb.table('segs') extend { primary_key: seg_id }
 
-#(materialize) storage="lake"
+#(materialize)
 source: gates_stored is duckdb.table('gates') extend { primary_key: gate_id }
 
-#(materialize) storage="lake"
+#(materialize)
 source: hubs_stored is duckdb.table('hubs') extend {
   primary_key: code
   join_many: gs is gates_stored on gs.code = code
 }
 
-#(materialize) storage="lake" inline=["segs"]
+#(materialize) inline=["segs"]
 source: by_hub is duckdb.table('flights') extend {
   primary_key: id
   join_many: segs on segs.flight_id = id
@@ -1064,12 +1089,8 @@ source: by_hub is duckdb.table('flights') extend {
 `;
 
 describe("R4: a one-hop pair table beside a join_one whose source joins many", () => {
-   let restore: () => void;
    let fixture: R4Fixture;
    beforeAll(async () => {
-      restore = installSettings({
-         env: { PERSIST_STORAGE_MODE: "on", PUBLISHER_MATERIALIZE: "true" },
-      }).restore;
       fixture = await buildScenario({
          files: { "m.malloy": hubModel },
          seedSql: hubSeed,
@@ -1077,13 +1098,10 @@ describe("R4: a one-hop pair table beside a join_one whose source joins many", (
       });
    });
    afterAll(async () => {
-      restore();
       await disposeScenarios();
    });
 
-   it("leaves no problem on the served copy", async () => {
-      expect(await fixture.servedCopyProblems()).toEqual([]);
-   });
+   itLeavesNoServedCopyProblem(() => fixture);
 
    const cases = [
       [
@@ -1121,7 +1139,7 @@ describe("R4: a one-hop pair table beside a join_one whose source joins many", (
          });
          expect(run.live.length).toBeGreaterThan(0);
          expect(rowDifference(run.live, run.served)).toBeUndefined();
-         expect(run.servedVia).toBe(servedHere ? "served_copy" : undefined);
+         expectPairServedVia(run, PATH_COUNTS, servedHere);
       });
    }
 });
@@ -1132,7 +1150,7 @@ describe("R4: a one-hop pair table beside a join_one whose source joins many", (
 // so the source answers live, equal to live.
 const keyedModel = `source: segs is duckdb.table('segs') extend { primary_key: seg_id }
 
-#(materialize) storage="lake" inline=["segs"]
+#(materialize) inline=["segs"]
 source: flights is duckdb.table('flights') extend {
   primary_key: id
   join_many: segs on segs.flight_id = id
@@ -1155,12 +1173,8 @@ const parentKeySeeds = {
 
 for (const [label, flights] of Object.entries(parentKeySeeds)) {
    describe(`R4: a one-hop pair table over ${label} is not built, and answers live`, () => {
-      let restore: () => void;
       let fixture: R4Fixture;
       beforeAll(async () => {
-         restore = installSettings({
-            env: { PERSIST_STORAGE_MODE: "on", PUBLISHER_MATERIALIZE: "true" },
-         }).restore;
          fixture = await buildScenario({
             files: { "m.malloy": keyedModel },
             seedSql: [
@@ -1172,7 +1186,6 @@ for (const [label, flights] of Object.entries(parentKeySeeds)) {
          });
       });
       afterAll(async () => {
-         restore();
          await disposeScenarios();
       });
 
@@ -1209,17 +1222,13 @@ for (const [label, flights] of Object.entries(parentKeySeeds)) {
 // the window drops, and the parent goes missing from parent measures. The
 // row past the cut-off comes first, so DuckDB's unordered row_number flags it.
 describe("R4: a one-hop pair table whose key repeats only past an upper-bound window is not built", () => {
-   let restore: () => void;
    let fixture: R4Fixture;
    beforeAll(async () => {
-      restore = installSettings({
-         env: { PERSIST_STORAGE_MODE: "on", PUBLISHER_MATERIALIZE: "true" },
-      }).restore;
       fixture = await buildScenario({
          files: {
             "m.malloy": `source: segs is duckdb.table('segs') extend { primary_key: seg_id }
 
-#(materialize) storage="lake" inline=["segs"]
+#(materialize) inline=["segs"]
 source: flights is duckdb.table('flights') extend {
   primary_key: id
   where: ts < now - 30 days
@@ -1244,7 +1253,6 @@ source: flights is duckdb.table('flights') extend {
       });
    });
    afterAll(async () => {
-      restore();
       await disposeScenarios();
    });
 

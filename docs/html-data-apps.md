@@ -25,11 +25,11 @@ user's data authority, so it is worth knowing exactly what you are loading.
 > ship a custom UI. (For zero-code exploration, use the [Publisher Console](./console.md); to build
 > against the data programmatically, see the [REST/MCP APIs](./api-overview.md).)
 
-Reach for an HTML data app when you want a self-contained, custom dashboard that ships with the model
-and needs no toolchain. A page can also be *embedded* into another site as an auto-resizing iframe
+Reach for an HTML data app when you want a self-contained page of your own design that ships with the
+model and needs no toolchain. A dashboard with no code is a [report](./reports.md). A page can also be *embedded* into another site as an auto-resizing iframe
 with `Publisher.embed` (see [Embedding](#embedding)).
 
-The bundled `storefront` package ships one, a four-tab Chart.js dashboard in
+The bundled `storefront` package ships one, a four-tab Chart.js data app in
 [`examples/storefront/public/index.html`](../examples/storefront/public/index.html) with its modules
 in [`public/app/`](../examples/storefront/public/app/), backed by `Publisher.query` /
 `Publisher.queryFull` calls against the model's views and filtered by the model's own
@@ -100,7 +100,7 @@ cat > /tmp/publisher-demo/publisher.config.json <<'JSON'
 }
 JSON
 
-SERVER_ROOT=/tmp/publisher-demo \
+PUBLISHER_ROOT=/tmp/publisher-demo \
   bun run packages/server/src/server.ts --watch-env demo
 ```
 
@@ -143,6 +143,20 @@ and adds nothing to the page's markup.
 | `Publisher.embed` | `(selector, options)` | `{ iframe, destroy() }` |
 | `Publisher.context` | property | `{ environment, package }` inferred from the URL |
 | `Publisher.setToken` | `(token \| null)` | `undefined`; the token then applies to all later queries on the page |
+| `Publisher.model` | `(modelPath, opts?)` | `Promise<Model>`: the model's sources, fields and their annotations |
+| `Publisher.packageResource` | `("build-plan" \| "materializations", opts?)` | `Promise<JSON>`: what Publisher builds for the package, and its runs, newest first (`opts.limit` reads only the newest) |
+| `Publisher.colorScheme` | property | `"light"`, `"dark"`, or `null` until the framing page sends one |
+| `Publisher.onColorScheme` | `(fn)` | a function that stops `fn`; `fn` is called with each mode, at once if one is known |
+| `Publisher.colorSchemeApplied` | `(mode)` | `undefined`; tells the framing page the page has drawn `mode` |
+
+`query` and `queryFull` take `opts.meta`, an object the runtime fills with `servedFrom`, `path` (the table that
+served the answer and the ones considered), `executionTimeMs` and `versionId` (the version the query was pinned to,
+or `null`). `model` and `packageResource` read the same pinned version as the page's queries.
+
+A page in a frame hears the reader's light or dark mode as `publisher:color-scheme` (`{ type, mode }`), asks for it
+with `publisher:color-scheme-request`, and answers `publisher:color-scheme-applied` once it has drawn it. The
+Publisher console's viewer sends the mode; the runtime takes it from whatever window framed the page, since it only
+changes how the page looks.
 
 ### Querying
 
@@ -200,9 +214,9 @@ The third argument, `opts`, is optional:
 | `queryName` | string | Run a saved query or view by name. Pair with `sourceName` for a view on a source; alone it runs a model-level query |
 | `environment`, `package` | string | Override the environment or package the query targets, for pages not served under `/environments/<env>/packages/<pkg>/` or `/apps/<env>/<pkg>/` |
 | `givens` | object | A name→value map bound as Malloy [`given:`](./givens.md) runtime parameters for this query. Safe parameterization, not string interpolation |
-| `versionId` | string | Query this published version of the package instead of its `latest` (with [package versioning](./package-versions.md) on). A page opened with `?versionId=` in its URL already queries that version of its own package, when the package has it |
+| `versionId` | string | Query this published version of the package instead of its `latest` (see [package versions](./package-versions.md)). A page opened with `?versionId=` in its URL already queries that version of its own package, when the package has it |
 
-**Versions.** With [package versioning](./package-versions.md) on, a page opened
+**Versions.** A page opened
 at `…/index.html?versionId=1.2.0` pins every query it makes to its own package
 to version 1.2.0, once a read of the package confirms it has that version;
 otherwise the page queries `latest`. A query that sets `opts.package` to
@@ -306,13 +320,21 @@ Options:
 | `src` | string (required) | URL of the page to embed |
 | `token` | string | Appended to `src` as an `embed_token` query parameter for the embedded page to read |
 | `height` | number or string | Fixed height (`number` is treated as pixels). Omit it to auto-size. |
-| `allow` | string | Value for the iframe's `allow` attribute (permissions policy) |
+| `allow` | string | Value for the iframe's `allow` attribute (permissions policy). Defaults to `clipboard-write; fullscreen`; pass `""` for none |
+| `sandbox` | string | Value for the iframe's `sandbox` attribute. It replaces the whole default below, so keep `allow-scripts` (without it the frame is blank) and `allow-same-origin` (without it cookie auth fails). Pass `allow-scripts allow-same-origin allow-forms` to turn off downloads and new tabs. Do not add `allow-popups-to-escape-sandbox` or `allow-top-navigation`: either lets the page, or a tab it opens, redirect the host page |
 
-The iframe is sandboxed with `allow-scripts allow-same-origin allow-forms`. When
-you omit `height`, the embedded page measures its own content and posts its
+By default the iframe is sandboxed with `allow-scripts allow-same-origin allow-forms
+allow-downloads allow-popups`: the embedded page can save a file, open a link in
+a new tab, and through the default `allow` copy text and go full screen. A tab it
+opens keeps the sandbox, so the opened site's own dialogs do nothing; in Firefox
+a tab that escaped it could redirect your page. Served from another origin
+than your page, it cannot navigate your page or open a dialog over it; from the
+same origin the sandbox is no boundary, since the page can reach your document.
+When you omit `height`, the embedded page measures its own content and posts its
 height to the host, which resizes the iframe to match; the host only accepts
 those messages from the iframe it created. You do not write any of that wiring,
-it ships in the runtime. If your embedded page sets `body { min-height: 100vh }`
+it ships in the runtime. `Publisher.embed` does not send the host's light or dark mode, so an embedded page keeps
+its own. If your embedded page sets `body { min-height: 100vh }`
 or similar, the runtime still measures the real content height rather than the
 viewport, so the frame does not grow without bound.
 
@@ -332,11 +354,12 @@ check the browser console first -- it names `frame-ancestors`.
 
 ## Live reload
 
-When the server runs with `--watch-env <env>` (or `PUBLISHER_WATCH=<env>`),
+When the server runs with `--watch-env <env>` (or `PUBLISHER_WATCH_ENVIRONMENTS=<env>`),
 Publisher mounts that environment's local-directory packages in place and watches
-them. Editing a `.malloy` file recompiles the package; editing a file under
-`public/` refreshes any open page. The runtime subscribes to a server-sent-events
-stream and reloads the page when the package changes; this is automatic for any
+them. Editing a `.malloy` file recompiles the package and refreshes every open page;
+editing a file under `public/` refreshes only the open pages that loaded it, so a page
+keeps its filters when some other file in `public/` changes. The runtime subscribes to a
+server-sent-events stream and reloads the page when a change concerns it; this is automatic for any
 page that loads `publisher.js` from inside its package at the in-app URL
 (`/environments/<env>/packages/<pkg>/...`). A page served at `/apps/<env>/<pkg>/...`
 infers the same context but never subscribes: that URL is for embedding on
@@ -344,9 +367,19 @@ someone else's site, where a reload on publish would discard the visitor's state
 
 The stream is `GET /api/v0/environments/<env>/packages/<pkg>/events`. It emits a
 `hello` event on connection, a `mode` event reporting whether watch mode is on, a
-`changed` event on each package change, and a periodic heartbeat. Without `--watch-env`, the stream
+`changed` event on each package change, whose data names the changed file by its path in
+the package (`{"paths":["public/app.js"]}`), and a periodic heartbeat. The `hello` and
+`changed` events carry an SSE event id: the number of changes the package has sent since the
+server started. Without `--watch-env`, the stream
 connects and reports `mode: disabled`, and no reloads fire, which is the expected
 production posture.
+
+A hidden page (a background tab, or a frame inside one) closes its stream and opens a new one when it is shown again, because a browser allows only six connections to one server across all its tabs. When it comes back, it compares the count on the new `hello` with the last one it saw. If the count moved, something was saved while it was hidden, and it reloads. It cannot tell which files changed, so any change in the package reloads it then, even a file in `public/` it never loaded. A server restart starts the count again, so a page open across one reloads once when it reconnects.
+
+The runtime works out which package files a page loaded from the browser's list of the requests
+the page made. Chrome keeps only 250 entries in that list by default, so after many queries, a
+package file the page fetched later may not reload the page when it changes; its `<script>` and
+`<link>` files always do. The list also leaves out what a frame inside the page loaded.
 
 One consequence for headless verification: because the runtime holds that stream open, a served
 page never reaches network idle, so a Playwright or Puppeteer check that waits for `networkidle`

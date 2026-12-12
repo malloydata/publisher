@@ -7,6 +7,7 @@
 // it is pinned against the real compiler rather than hand-built stubs — a
 // Malloy change to either shape must fail here, not leak an ineligible source
 // (a frozen tenant-filtered table) into the tier.
+import type { AnnotationFields } from "../domain/types";
 import { DuckDBConnection } from "@malloydata/db-duckdb";
 import type { PersistSource } from "@malloydata/malloy";
 import {
@@ -14,18 +15,21 @@ import {
    InMemoryURLReader,
    Runtime,
 } from "@malloydata/malloy";
-import { beforeAll, describe, expect, it } from "bun:test";
+import { beforeAll, describe, expect, it, spyOn } from "bun:test";
+import * as gatePolicy from "../domain/gate_policy";
+import { gateKindsName } from "../domain/gate_refusal";
 import { MaterializationEligibilityError } from "../../../errors";
-import { deriveAnnotationFields, plannedSources } from "./build_plan";
+import { deriveAnnotationFields } from "./persist_source_fields";
+import { plannedSources } from "./addressing";
 import {
-   assertColocatedPersistNotAuthorizeGated,
-   assertMaterializationEligible,
+   assertDatabasePersistNotAuthorizeGated,
+   assertNoUnboundParameter,
    assertTierEligible,
    gateEnforcedAtRead,
    READ_ONLY_DIALECTS,
 } from "./materialization_eligibility";
 import { installSettings } from "../../../test_helpers/settings_env";
-import type { PersistSourceGateOutcome } from "./persist_source_fields";
+import type { PersistSourceGateOutcome } from "../domain/table_plans";
 import { fakeSource } from "../../../test_helpers/materialization_test_fixtures";
 import {
    admitGivenPositions,
@@ -63,7 +67,19 @@ async function persistSources(
    return byName;
 }
 
-describe("assertMaterializationEligible", () => {
+/**
+ * The checks a source's own database build runs: an unbound parameter, then
+ * the tier's gate (the authorize gate, givens, current time).
+ */
+function assertOwnBuildEligible(
+   source: PersistSource,
+   annotationFields: AnnotationFields,
+): void {
+   assertNoUnboundParameter(source);
+   assertTierEligible(source, undefined, annotationFields);
+}
+
+describe("a source's own database build", () => {
    it("accepts a plain persist source (no params, no givens)", async () => {
       const sources = await persistSources(`##! experimental.persistence
 source: base is duckdb.sql("SELECT 1 AS amount, 'US' AS region")
@@ -71,7 +87,7 @@ source: base is duckdb.sql("SELECT 1 AS amount, 'US' AS region")
 source: mz_plain is base -> { aggregate: c is count() }`);
       expect(sources.mz_plain).toBeDefined();
       expect(() =>
-         assertMaterializationEligible(
+         assertOwnBuildEligible(
             sources.mz_plain,
             deriveAnnotationFields(sources.mz_plain),
          ),
@@ -86,7 +102,7 @@ source: base is duckdb.sql("SELECT 1 AS amount, 'US' AS region")
 source: mz_bound(threshold::number is 5) is base -> { aggregate: c is count() }`);
       expect(sources.mz_bound).toBeDefined();
       expect(() =>
-         assertMaterializationEligible(
+         assertOwnBuildEligible(
             sources.mz_bound,
             deriveAnnotationFields(sources.mz_bound),
          ),
@@ -101,13 +117,13 @@ source: base is duckdb.sql("SELECT 1 AS amount, 'US' AS region")
 source: mz_free(threshold::number) is base -> { aggregate: c is count() }`);
       expect(sources.mz_free).toBeDefined();
       expect(() =>
-         assertMaterializationEligible(
+         assertOwnBuildEligible(
             sources.mz_free,
             deriveAnnotationFields(sources.mz_free),
          ),
       ).toThrow(MaterializationEligibilityError);
       expect(() =>
-         assertMaterializationEligible(
+         assertOwnBuildEligible(
             sources.mz_free,
             deriveAnnotationFields(sources.mz_free),
          ),
@@ -126,13 +142,13 @@ source: base is duckdb.sql("SELECT 1 AS amount, 'acme' AS tenant")
 source: mz_given is base -> { where: tenant = $tenant; aggregate: c is count() }`);
       expect(sources.mz_given).toBeDefined();
       expect(() =>
-         assertMaterializationEligible(
+         assertOwnBuildEligible(
             sources.mz_given,
             deriveAnnotationFields(sources.mz_given),
          ),
       ).toThrow(MaterializationEligibilityError);
       expect(() =>
-         assertMaterializationEligible(
+         assertOwnBuildEligible(
             sources.mz_given,
             deriveAnnotationFields(sources.mz_given),
          ),
@@ -149,29 +165,17 @@ source: mz_given is base -> { where: tenant = $tenant; aggregate: c is count() }
 ##! experimental.givens
 given: tenant :: string is 'acme'
 source: base is duckdb.sql("SELECT 1 AS amount, 'acme' AS tenant")
-#@ persist name="mz_given_outside" storage=lake
+#@ persist name="mz_given_outside"
 source: mz_given_outside is base -> { select: * } extend { where: tenant = $tenant }`);
       expect(sources.mz_given_outside).toBeDefined();
-      const plan = assertMaterializationEligible(
+      assertOwnBuildEligible(
          sources.mz_given_outside,
          deriveAnnotationFields(sources.mz_given_outside),
       );
-      expect(plan.terms).toEqual([
+      const admitted = admitGivenPositions(sources.mz_given_outside);
+      expect(admitted.ok && admitted.terms).toEqual([
          { code: "tenant = $tenant", givens: ["tenant"], columns: ["tenant"] },
       ]);
-      expect(plan.partitionColumns).toEqual([]);
-   });
-
-   it("resolves partition= into the plan the build lays the table out with", async () => {
-      const sources = await persistSources(`##! experimental.persistence
-source: base is duckdb.sql("SELECT 1 AS amount, 'US' AS region")
-#@ persist name="mz_part" storage=lake partition="region"
-source: mz_part is base -> { select: * }`);
-      const plan = assertMaterializationEligible(
-         sources.mz_part,
-         deriveAnnotationFields(sources.mz_part),
-      );
-      expect(plan.partitionColumns).toEqual(["region"]);
    });
 
    it("refuses a source protected by its own #(authorize) gate", async () => {
@@ -184,13 +188,13 @@ source: base is duckdb.sql("SELECT 1 AS amount, 'US' AS region")
 source: mz_authz is base -> { aggregate: c is count() }`);
       expect(sources.mz_authz).toBeDefined();
       expect(() =>
-         assertMaterializationEligible(
+         assertOwnBuildEligible(
             sources.mz_authz,
             deriveAnnotationFields(sources.mz_authz),
          ),
       ).toThrow(MaterializationEligibilityError);
       expect(() =>
-         assertMaterializationEligible(
+         assertOwnBuildEligible(
             sources.mz_authz,
             deriveAnnotationFields(sources.mz_authz),
          ),
@@ -201,10 +205,8 @@ source: mz_authz is base -> { aggregate: c is count() }`);
       // Deliberately references NO given (`org_id = 999`, a fixed predicate —
       // `source_line_gate_no_given_reference` at load time, still a valid
       // gate) rather than a `given:`-keyed comparison:
-      // `assertMaterializationEligible` classifies givens BEFORE
-      // `referencesAuthorize`, so a given-keyed gate here could refuse on the
-      // given check first and never reach the authorize path this test
-      // exists to exercise.
+      // a given-keyed gate here could refuse on the given check first and
+      // never reach the authorize path this test exists to exercise.
       const sources = await persistSources(`##! experimental.persistence
 #(access_filter) org_id = 999
 source: base is duckdb.sql("SELECT 1 AS org_id") extend {}
@@ -212,23 +214,23 @@ source: base is duckdb.sql("SELECT 1 AS org_id") extend {}
 source: mz_dim_authz is base -> { aggregate: c is count() }`);
       expect(sources.mz_dim_authz).toBeDefined();
       expect(() =>
-         assertMaterializationEligible(
+         assertOwnBuildEligible(
             sources.mz_dim_authz,
             deriveAnnotationFields(sources.mz_dim_authz),
          ),
       ).toThrow(MaterializationEligibilityError);
       expect(() =>
-         assertMaterializationEligible(
+         assertOwnBuildEligible(
             sources.mz_dim_authz,
             deriveAnnotationFields(sources.mz_dim_authz),
          ),
-      ).toThrow(/authorize/i);
+      ).toThrow(/an #\(access_filter\) gate/);
    });
 
    it("refuses a source gated by the `true` admit-all sentinel, same as any other gate", async () => {
       // Pins current behavior deliberately: `hasAnyAuthorizeNote` /
       // `isAuthorizeAnnotation` see any gate, `true` included, so a
-      // `true`-gated source stays out of the storage companion. Treating it
+      // `true`-gated source is not built. Treating it
       // as ungated is a later, separate decision, not a side effect.
       const sources = await persistSources(`##! experimental.persistence
 #(authorize) true
@@ -237,13 +239,13 @@ source: base is duckdb.sql("SELECT 1 AS org_id") extend {}
 source: mz_admit_all is base -> { aggregate: c is count() }`);
       expect(sources.mz_admit_all).toBeDefined();
       expect(() =>
-         assertMaterializationEligible(
+         assertOwnBuildEligible(
             sources.mz_admit_all,
             deriveAnnotationFields(sources.mz_admit_all),
          ),
       ).toThrow(MaterializationEligibilityError);
       expect(() =>
-         assertMaterializationEligible(
+         assertOwnBuildEligible(
             sources.mz_admit_all,
             deriveAnnotationFields(sources.mz_admit_all),
          ),
@@ -266,13 +268,13 @@ source: base is duckdb.sql("SELECT 1 AS amount, 'US' AS region")
 source: mz_source_authz is base -> { aggregate: c is count() }`);
       expect(sources.mz_source_authz).toBeDefined();
       expect(() =>
-         assertMaterializationEligible(
+         assertOwnBuildEligible(
             sources.mz_source_authz,
             deriveAnnotationFields(sources.mz_source_authz),
          ),
       ).toThrow(MaterializationEligibilityError);
       expect(() =>
-         assertMaterializationEligible(
+         assertOwnBuildEligible(
             sources.mz_source_authz,
             deriveAnnotationFields(sources.mz_source_authz),
          ),
@@ -294,7 +296,7 @@ source: mz_authz_joined is joiner extend {
 } -> { aggregate: c is count() }`);
       expect(sources.mz_authz_joined).toBeDefined();
       expect(() =>
-         assertMaterializationEligible(
+         assertOwnBuildEligible(
             sources.mz_authz_joined,
             deriveAnnotationFields(sources.mz_authz_joined),
          ),
@@ -318,13 +320,13 @@ $role = 'analyst'
 source: mz_block_authz is base -> { aggregate: c is count() }`);
       expect(sources.mz_block_authz).toBeDefined();
       expect(() =>
-         assertMaterializationEligible(
+         assertOwnBuildEligible(
             sources.mz_block_authz,
             deriveAnnotationFields(sources.mz_block_authz),
          ),
       ).toThrow(MaterializationEligibilityError);
       expect(() =>
-         assertMaterializationEligible(
+         assertOwnBuildEligible(
             sources.mz_block_authz,
             deriveAnnotationFields(sources.mz_block_authz),
          ),
@@ -356,7 +358,7 @@ source: mz_authz_annotated_join is joiner extend {
 } -> { aggregate: c is count() }`);
       expect(sources.mz_authz_annotated_join).toBeDefined();
       expect(() =>
-         assertMaterializationEligible(
+         assertOwnBuildEligible(
             sources.mz_authz_annotated_join,
             deriveAnnotationFields(sources.mz_authz_annotated_join),
          ),
@@ -366,7 +368,7 @@ source: mz_authz_annotated_join is joiner extend {
    it("refuses a pre-aggregation ROLLUP whose base is #(authorize)-gated", async () => {
       // The shape `synthesizePreaggregationModel` emits: the author's gated source
       // imported under an alias, rolled up as a `#@ persist`. This refusal is what
-      // keeps `#@ preaggregate` + a row-level gate safe — a rollup groups ACROSS
+      // keeps `#(rollup)` + a row-level gate safe — a rollup groups ACROSS
       // the gated column, so a frozen one could not be row-filtered afterwards at
       // all. The serve path does not rely on it (see `preaggregation_seams.spec.ts`
       // and the routing pre-check in `model.ts`), but nothing else refuses it.
@@ -383,16 +385,16 @@ source: orders__preagg__category is orders -> {
 }`);
       expect(sources.orders__preagg__category).toBeDefined();
       expect(() =>
-         assertColocatedPersistNotAuthorizeGated(
+         assertDatabasePersistNotAuthorizeGated(
             sources.orders__preagg__category,
          ),
-      ).toThrow(/authorize/i);
+      ).toThrow(/an #\(access_filter\) gate/);
       expect(() =>
-         assertMaterializationEligible(
+         assertOwnBuildEligible(
             sources.orders__preagg__category,
             deriveAnnotationFields(sources.orders__preagg__category),
          ),
-      ).toThrow(/authorize/i);
+      ).toThrow(/an #\(access_filter\) gate/);
    });
 
    it("refuses a pre-aggregation ROLLUP whose base is a no-given, fixed-predicate #(authorize)-gated source", async () => {
@@ -414,19 +416,19 @@ source: orders__preagg__dim_category is orders -> {
 }`);
       expect(sources.orders__preagg__dim_category).toBeDefined();
       expect(() =>
-         assertColocatedPersistNotAuthorizeGated(
+         assertDatabasePersistNotAuthorizeGated(
             sources.orders__preagg__dim_category,
          ),
-      ).toThrow(/authorize/i);
+      ).toThrow(/an #\(access_filter\) gate/);
       expect(() =>
-         assertMaterializationEligible(
+         assertOwnBuildEligible(
             sources.orders__preagg__dim_category,
             deriveAnnotationFields(sources.orders__preagg__dim_category),
          ),
-      ).toThrow(/authorize/i);
+      ).toThrow(/an #\(access_filter\) gate/);
    });
 
-   it("tells a rollup's author to remove #@ preaggregate, not #@ persist they never wrote", async () => {
+   it("wording (#(preaggregate) refusal): tells a rollup's author to remove #(rollup), not #@ persist they never wrote", async () => {
       // A rollup's name is synthesized and appears nowhere in the author's model,
       // so the default message ("Source 'orders__preagg__category__<hash>' …
       // Drop '#@ persist' from this source") sends them looking for a line that
@@ -445,27 +447,26 @@ source: orders__preagg__category is orders -> {
 }`);
       let message = "";
       try {
-         assertColocatedPersistNotAuthorizeGated(
+         assertDatabasePersistNotAuthorizeGated(
             sources.orders__preagg__category,
             sources.orders__preagg__category.name,
-            "preaggregate",
+            "rollup",
          );
       } catch (err) {
          message = (err as Error).message;
       }
-      expect(message).toContain("#@ preaggregate");
-      expect(message).not.toContain("Drop '#@ persist'");
+      expect(message).toContain("`#(rollup)`");
+      expect(message).not.toContain("#@ persist");
       // The reason a rollup is a sharper case than an ordinary persist.
       expect(message).toMatch(/groups ACROSS the gated column/);
    });
 
    it("scopes a merge off the source's own terms, not off the classification", async () => {
-      // The two gates refuse different sets: the colocated one deliberately
-      // admits the positional cases (a given in a declared `dimension:`, a
-      // join's `on:`, a given-scoped join) that the storage gate refuses. A
-      // merge scope taken from the classification is therefore EMPTY for a
-      // source one gate admitted while the classifier refused it for an
-      // unrelated position — and an empty scope is indistinguishable from "this
+      // The database gate deliberately admits the positional cases (a given
+      // in a declared `dimension:`, a join's `on:`, a given-scoped join) that
+      // the classifier refuses. A merge scope taken from the classification is
+      // therefore EMPTY for a source the gate admitted while the classifier
+      // refused it for an unrelated position — and an empty scope is indistinguishable from "this
       // source is not caller-scoped", so the merge would go out unscoped.
       const sources =
          await persistSources(`##! experimental { persistence givens }
@@ -484,7 +485,7 @@ source: mixed is raw -> { select: * } extend {
       ).toEqual(["org_id"]);
    });
 
-   it("refuses a merge_key whose scope cannot be fully resolved, on BOTH gates", async () => {
+   it("refuses a merge_key whose scope cannot be fully resolved, by the build and the database gate alike", async () => {
       // One term resolves to a column of the source, one does not: `vis.user_id`
       // is a joined field and names no column of the stored table. Scoping by the
       // half that resolves would give a match narrower than the bare key and
@@ -497,7 +498,7 @@ given:
 source: raw is duckdb.sql("SELECT 1 as org_id, 1 as list_id, 2 as amount")
 source: vis is duckdb.sql("SELECT 1 as list_id, 7 as user_id")
 
-#@ persist name="t" storage=lake refresh="incremental" watermark="amount" merge_key="org_id"
+#@ persist name="t" refresh="incremental" watermark="amount" merge_key="org_id"
 source: mixed is raw -> { select: * } extend {
   join_one: v is vis on v.list_id = list_id
   where: org_id = $ORG_ID
@@ -507,20 +508,19 @@ source: mixed is raw -> { select: * } extend {
          merge_key: "org_id",
          refresh: "incremental",
          watermark: "amount",
-         storage: "lake",
       };
-      // Storage gate.
-      let storageReason = "";
+      // The source's own build.
+      let buildReason = "";
       try {
-         assertMaterializationEligible(sources.mixed, fields);
+         assertOwnBuildEligible(sources.mixed, fields);
       } catch (err) {
-         storageReason = (err as MaterializationEligibilityError).reason ?? "";
+         buildReason = (err as MaterializationEligibilityError).reason ?? "";
       }
-      // Colocated gate, which does not refuse the positional cases and so is the
-      // one that would otherwise let this through.
-      let colocatedReason = "";
+      // The database gate alone, which does not refuse the positional cases
+      // and so is the one that would otherwise let this through.
+      let databaseReason = "";
       try {
-         assertColocatedPersistNotAuthorizeGated(
+         assertDatabasePersistNotAuthorizeGated(
             sources.mixed,
             "mixed",
             "persist",
@@ -528,20 +528,17 @@ source: mixed is raw -> { select: * } extend {
             fields,
          );
       } catch (err) {
-         colocatedReason =
-            (err as MaterializationEligibilityError).reason ?? "";
+         databaseReason = (err as MaterializationEligibilityError).reason ?? "";
       }
-      expect([storageReason, colocatedReason]).toEqual([
+      expect([buildReason, databaseReason]).toEqual([
          "merge_key_scope_unresolved",
          "merge_key_scope_unresolved",
       ]);
    });
 
-   it("refuses a rollup over a caller-scoped source on its own named grounds", async () => {
-      // The outcome does not change — such a rollup already refused, as a
-      // `given_in_persisted_query`. Two things do. The reason names the rollup
-      // case, so it survives a change to the one it used to ride on; and the
-      // advice is followable. The old message told the author to move the given
+   it("refuses a rollup over a caller-scoped source with followable advice", async () => {
+      // Under the one reason every mechanism gives a build that reads a given,
+      // with a rollup's own advice. The old message told the author to move the given
       // into the source's extend block, where for a rollup it ALREADY is: it is
       // the rollup READING the source that applies that `where:` and bakes the
       // value.
@@ -558,15 +555,16 @@ source: scoped__preagg__category is scoped -> {
 }`);
       let err: MaterializationEligibilityError | undefined;
       try {
-         assertColocatedPersistNotAuthorizeGated(
+         assertDatabasePersistNotAuthorizeGated(
             sources.scoped__preagg__category,
             sources.scoped__preagg__category.name,
-            "preaggregate",
+            "rollup",
          );
       } catch (caught) {
          err = caught as MaterializationEligibilityError;
       }
-      expect(err?.reason).toBe("preaggregate_over_dynamic_source");
+      // The one reason every mechanism gives a build that reads a given.
+      expect(err?.reason).toBe("reads_given");
       // Not the advice that leads nowhere.
       expect(err?.message).not.toContain("extend block");
       expect(err?.message).toContain("no read-time re-application");
@@ -607,7 +605,7 @@ source: mz_joined_unread is joiner extend {
          `g_0."tenant"='acme'`,
       );
       expect(() =>
-         assertMaterializationEligible(
+         assertOwnBuildEligible(
             sources.mz_joined_read,
             deriveAnnotationFields(sources.mz_joined_read),
          ),
@@ -616,11 +614,12 @@ source: mz_joined_unread is joiner extend {
       // Unread: the join is pruned, so nothing given-derived reaches the
       // artifact and there is nothing to strip or re-apply.
       expect(await sources.mz_joined_unread.getSQL()).not.toContain("JOIN");
-      const plan = assertMaterializationEligible(
+      assertOwnBuildEligible(
          sources.mz_joined_unread,
          deriveAnnotationFields(sources.mz_joined_unread),
       );
-      expect(plan.terms).toEqual([]);
+      const admitted = admitGivenPositions(sources.mz_joined_unread);
+      expect(admitted.ok && admitted.terms).toEqual([]);
    });
 });
 
@@ -644,24 +643,25 @@ source: by_category is orders -> {
       throw new Error("expected a refusal");
    };
 
-   it("runs the colocated gate for a colocated source, naming the annotation the plan says the author wrote", async () => {
+   it("wording (materialize-not-built \"database '#@ persist'\"): runs the database gate for a database source, naming no annotation the author may not have written", async () => {
       const source = (await persistSources(gatedModel)).by_category;
-      const asPersist = refusal(() => assertTierEligible(source, false, {}));
+      const asPersist = refusal(() => assertTierEligible(source, {}));
       expect(asPersist).toBeInstanceOf(MaterializationEligibilityError);
-      expect(asPersist.message).toContain("#@ persist");
+      // Neutral between #@ persist and #(materialize): it may be either.
+      expect(asPersist.message).toContain("(database):");
+      expect(asPersist.message).toContain("stop materializing it");
+      expect(asPersist.message).not.toContain("#@ persist");
       const asRollup = refusal(() =>
-         assertTierEligible(source, false, {
-            preaggregatePlans: { [source.sourceID]: {} },
+         assertTierEligible(source, {
+            tables: {
+               [source.sourceID]: { kind: "rollup", rollup: {} as never },
+            },
          }),
       );
-      expect(asRollup.message).toContain("#@ preaggregate");
+      expect(asRollup.message).toContain("`#(rollup)`");
    });
 
    describe("a gate enforced at read (R3)", () => {
-      const R3_ON = {
-         PUBLISHER_MATERIALIZE: "true",
-         PUBLISHER_MATERIALIZE_GATED_SOURCES: "true",
-      };
       const withEnv = <T>(env: Record<string, string>, run: () => T): T => {
          const { restore } = installSettings({ env });
          try {
@@ -678,117 +678,152 @@ source: by_category is orders -> {
          },
          materialized = true,
       ) => ({
-         materializePlans: materialized ? { [sourceID]: {} } : {},
-         sourceGateOutcomes: { [sourceID]: outcome },
+         tables: {
+            [sourceID]: materialized
+               ? {
+                    kind: "materialize" as const,
+                    materialize: {} as never,
+                    gate: outcome,
+                 }
+               : { kind: "persist" as const, gate: outcome },
+         },
       });
 
-      it("admits a #(materialize) source's own row-level gate to the storage tier only with the switch on", async () => {
-         const source = (await persistSources(gatedModel)).by_category;
-         withEnv(R3_ON, () =>
-            assertTierEligible(source, true, inputs(source.sourceID)),
-         );
-         for (const env of [
-            {
-               PUBLISHER_MATERIALIZE: "true",
-               PUBLISHER_MATERIALIZE_GATED_SOURCES: "false",
-            },
-            {
-               PUBLISHER_MATERIALIZE: "false",
-               PUBLISHER_MATERIALIZE_GATED_SOURCES: "true",
-            },
-         ]) {
-            const refused = withEnv(env, () =>
-               refusal(() =>
-                  assertTierEligible(source, true, inputs(source.sourceID)),
-               ),
-            );
-            expect(refused.reason).toBe("authorize");
-         }
-      });
-
-      it("keeps refusing what the served copy cannot enforce: a #@ persist source, an unproven or joined gate", async () => {
+      it("keeps refusing what the served copy cannot enforce: an unproven or joined gate", async () => {
          const source = (await persistSources(gatedModel)).by_category;
          const id = source.sourceID;
          for (const plan of [
-            // `#@ persist storage=`: the v1 serve shape may read its table.
-            inputs(id, undefined, false),
             inputs(id, { classification: "rejected", attributed: true }),
             // A gate reached only through a join is not the entry point's.
             inputs(id, { classification: "row_level", attributed: false }),
-            { materializePlans: { [id]: {} } },
+            {
+               tables: {
+                  [id]: {
+                     kind: "materialize" as const,
+                     materialize: {} as never,
+                  },
+               },
+            },
          ]) {
-            expect(withEnv(R3_ON, () => gateEnforcedAtRead(id, plan))).toBe(
-               false,
+            expect(withEnv({}, () => gateEnforcedAtRead(id, plan))).toBe(false);
+            const refused = withEnv({}, () =>
+               refusal(() => assertTierEligible(source, plan)),
             );
-            const refused = withEnv(R3_ON, () =>
-               refusal(() => assertTierEligible(source, true, plan)),
-            );
-            expect(refused.reason).toBe("authorize");
+            expect(refused.reason).toBe("access_filter");
          }
       });
 
-      it("lifts only the gate refusal: every other storage check still runs", async () => {
-         const source = (
-            await persistSources(`##! experimental { persistence givens }
-given: GROUPS :: number[]
-given: REGION :: string
-#(access_filter) org_id in $GROUPS
-source: orders is duckdb.sql("SELECT 10 AS amount, 'A' AS category, 1 AS org_id")
+      it("admits a database #(materialize) source's own row-level gate (G3), and nothing more", async () => {
+         const source = (await persistSources(gatedModel)).by_category;
+         const id = source.sourceID;
+         const G3_ONLY = {};
+         expect(
+            withEnv(G3_ONLY, () => gateEnforcedAtRead(id, inputs(id))),
+         ).toBe(true);
+         withEnv(G3_ONLY, () => assertTierEligible(source, inputs(id)));
+         // G3's other conditions hold as for v1: an inherited, unproven or
+         // joined gate, and a #@ persist source asked as database (the
+         // database tier check's).
+         for (const plan of [
+            inputs(id, {
+               classification: "row_level",
+               attributed: true,
+               inheritedRowFilter: true,
+            }),
+            inputs(id, { classification: "rejected", attributed: true }),
+            inputs(id, { classification: "row_level", attributed: false }),
+            inputs(id, undefined, false),
+         ]) {
+            expect(withEnv(G3_ONLY, () => gateEnforcedAtRead(id, plan))).toBe(
+               false,
+            );
+         }
+      });
 
-#@ persist storage="lake"
-source: mine is orders -> { select: * } extend { dimension: r is $REGION }`)
-         ).mine;
-         const refused = withEnv(R3_ON, () =>
-            refusal(() =>
-               assertTierEligible(source, true, inputs(source.sourceID)),
+      it("builds the same gated source database as a #@ persist, whose own gate the served copy keeps (G3)", async () => {
+         const source = (await persistSources(gatedModel)).by_category;
+         const id = source.sourceID;
+         withEnv({}, () =>
+            assertTierEligible(source, inputs(id, undefined, false)),
+         );
+      });
+
+      it("never admits a row filter the source inherits: the served copy cannot graft it", async () => {
+         const source = (await persistSources(gatedModel)).by_category;
+         const id = source.sourceID;
+         const plan = inputs(id, {
+            classification: "row_level",
+            attributed: true,
+            inheritedRowFilter: true,
+         });
+         // Asked by the build, the serve bind and the host-instructed build.
+         expect(withEnv({}, () => gateEnforcedAtRead(id, plan))).toBe(false);
+         const refused = withEnv({}, () =>
+            refusal(() => assertTierEligible(source, plan)),
+         );
+         expect(refused.reason).toBe("access_filter");
+         expect(refused.message).toContain(
+            "reads an #(access_filter) row-level gate from a source it derives from",
+         );
+      });
+
+      it("refuses a database persisted view's build over a gated source", async () => {
+         const author = (await persistSources(gatedModel)).by_category;
+         // The same compiled source, as a persisted view's companion build.
+         const viewID =
+            "by_category__v__view@file:///elig/m.malloy.persist-view.malloy";
+         const view = new Proxy(author, {
+            get: (target, key) =>
+               key === "sourceID" ? viewID : Reflect.get(target, key, target),
+         });
+         const plan = inputs(view.sourceID, undefined, false);
+         const off = withEnv({}, () =>
+            refusal(() => assertTierEligible(view, plan)),
+         );
+         expect(off.reason).toBe("access_filter");
+         expect(off.message).toContain("is not read past a gate");
+         // A v1 source of the same shape is the database tier check's, as
+         // before: admitted.
+         withEnv({}, () =>
+            assertTierEligible(
+               author,
+               inputs(author.sourceID, undefined, false),
             ),
          );
-         expect(refused.reason).not.toBe("authorize");
       });
-   });
-
-   it("runs the storage gate for a storage source", async () => {
-      const source = (await persistSources(gatedModel)).by_category;
-      const viaTier = refusal(() =>
-         assertTierEligible(source, true, undefined),
-      );
-      const direct = refusal(() =>
-         assertMaterializationEligible(source, deriveAnnotationFields(source)),
-      );
-      expect(viaTier.message).toBe(direct.message);
    });
 });
 
-describe("assertColocatedPersistNotAuthorizeGated", () => {
-   it("refuses a colocated persist source protected by its own #(authorize) gate", async () => {
+describe("assertDatabasePersistNotAuthorizeGated", () => {
+   it("refuses a database persist source protected by its own #(authorize) gate", async () => {
       const sources = await persistSources(`##! experimental.persistence
 ##! experimental.givens
 given: role :: string
 source: base is duckdb.sql("SELECT 1 AS amount, 'US' AS region")
 #(authorize) $role = 'analyst'
-#@ persist name="mz_colocated_authz"
-source: mz_colocated_authz is base -> { aggregate: c is count() }`);
-      expect(sources.mz_colocated_authz).toBeDefined();
+#@ persist name="mz_database_authz"
+source: mz_database_authz is base -> { aggregate: c is count() }`);
+      expect(sources.mz_database_authz).toBeDefined();
       expect(() =>
-         assertColocatedPersistNotAuthorizeGated(sources.mz_colocated_authz),
+         assertDatabasePersistNotAuthorizeGated(sources.mz_database_authz),
       ).toThrow(MaterializationEligibilityError);
       expect(() =>
-         assertColocatedPersistNotAuthorizeGated(sources.mz_colocated_authz),
+         assertDatabasePersistNotAuthorizeGated(sources.mz_database_authz),
       ).toThrow(/authorize/i);
    });
 
-   it("accepts an ungated colocated persist source", async () => {
+   it("accepts an ungated database persist source", async () => {
       const sources = await persistSources(`##! experimental.persistence
 source: base is duckdb.sql("SELECT 1 AS amount, 'US' AS region")
-#@ persist name="mz_colocated_plain"
-source: mz_colocated_plain is base -> { aggregate: c is count() }`);
-      expect(sources.mz_colocated_plain).toBeDefined();
+#@ persist name="mz_database_plain"
+source: mz_database_plain is base -> { aggregate: c is count() }`);
+      expect(sources.mz_database_plain).toBeDefined();
       expect(() =>
-         assertColocatedPersistNotAuthorizeGated(sources.mz_colocated_plain),
+         assertDatabasePersistNotAuthorizeGated(sources.mz_database_plain),
       ).not.toThrow();
    });
 
-   it("accepts a colocated persist source that references a given but carries no gate, and so does the storage gate", async () => {
+   it("accepts a database persist source that references a given but carries no gate, and its own build admits it", async () => {
       // The given sits in the source's extend block, so it is absent from the
       // build and applied over the artifact at read with each caller's value.
       // Previously written with the given INSIDE the persisted query, which is
@@ -799,32 +834,27 @@ source: mz_colocated_plain is base -> { aggregate: c is count() }`);
 ##! experimental.givens
 given: tenant :: string is 'acme'
 source: base is duckdb.sql("SELECT 1 AS amount, 'acme' AS tenant")
-#@ persist name="mz_colocated_given"
-source: mz_colocated_given is base -> { select: * } extend { where: tenant = $tenant }`);
-      expect(sources.mz_colocated_given).toBeDefined();
+#@ persist name="mz_database_given"
+source: mz_database_given is base -> { select: * } extend { where: tenant = $tenant }`);
+      expect(sources.mz_database_given).toBeDefined();
       expect(() =>
-         assertColocatedPersistNotAuthorizeGated(sources.mz_colocated_given),
+         assertDatabasePersistNotAuthorizeGated(sources.mz_database_given),
       ).not.toThrow();
 
-      // The two gates AGREE on this shape, and the agreement is the point. This
-      // assertion used to be the contrast — the storage gate refused a given
-      // wherever it sat, and that difference was what "the colocated check is
-      // narrower" meant. The storage gate now asks the same question both do:
-      // does the BUILD substitute a value? Here it does not, so both admit it,
-      // and the storage side additionally reports the term it will re-apply at
-      // read. What still separates the tiers is what they do with that term,
-      // not whether they tolerate it.
-      const plan = assertMaterializationEligible(
-         sources.mz_colocated_given,
-         deriveAnnotationFields(sources.mz_colocated_given),
+      // The build substitutes no value, so the source's own build admits it,
+      // and the term is reported for the read to apply again.
+      assertOwnBuildEligible(
+         sources.mz_database_given,
+         deriveAnnotationFields(sources.mz_database_given),
       );
-      expect(plan.terms).toEqual([
+      const admitted = admitGivenPositions(sources.mz_database_given);
+      expect(admitted.ok && admitted.terms).toEqual([
          { code: "tenant = $tenant", givens: ["tenant"], columns: ["tenant"] },
       ]);
    });
 
    describe("row-level relaxation (gateOutcome)", () => {
-      it("admits a gated colocated source given a proven row_level + attributed outcome", async () => {
+      it("admits a gated database source given a proven row_level + attributed outcome", async () => {
          const sources = await persistSources(`##! experimental.persistence
 ##! experimental.givens
 given: role :: string
@@ -834,7 +864,7 @@ source: base is duckdb.sql("SELECT 1 AS amount, 'US' AS region")
 source: mz_relaxed is base -> { aggregate: c is count() }`);
          expect(sources.mz_relaxed).toBeDefined();
          expect(() =>
-            assertColocatedPersistNotAuthorizeGated(
+            assertDatabasePersistNotAuthorizeGated(
                sources.mz_relaxed,
                sources.mz_relaxed.name,
                "persist",
@@ -852,7 +882,7 @@ source: base is duckdb.sql("SELECT 1 AS amount, 'US' AS region")
 #@ persist name="mz_unattributed"
 source: mz_unattributed is base -> { aggregate: c is count() }`);
          expect(() =>
-            assertColocatedPersistNotAuthorizeGated(
+            assertDatabasePersistNotAuthorizeGated(
                sources.mz_unattributed,
                sources.mz_unattributed.name,
                "persist",
@@ -870,7 +900,7 @@ source: base is duckdb.sql("SELECT 1 AS amount, 'US' AS region")
 #@ persist name="mz_rejected_outcome"
 source: mz_rejected_outcome is base -> { aggregate: c is count() }`);
          expect(() =>
-            assertColocatedPersistNotAuthorizeGated(
+            assertDatabasePersistNotAuthorizeGated(
                sources.mz_rejected_outcome,
                sources.mz_rejected_outcome.name,
                "persist",
@@ -882,7 +912,7 @@ source: mz_rejected_outcome is base -> { aggregate: c is count() }`);
       it("keeps refusing a pre-aggregation rollup UNCONDITIONALLY, even with a row_level + attributed outcome", async () => {
          // A rollup groups across the gated column by construction, so there is
          // no row left to filter afterward — the relaxation must never reach
-         // `origin === "preaggregate"` no matter what the outcome says.
+         // `origin === "rollup"` no matter what the outcome says.
          const sources =
             await persistSources(`##! experimental { persistence composite_sources givens }
 given: GROUPS :: number[]
@@ -894,19 +924,109 @@ source: orders__preagg__category is orders -> {
   group_by: category
   aggregate: total__partial is amount.sum()
 }`);
-         expect(() =>
-            assertColocatedPersistNotAuthorizeGated(
+         const refused = gateRefusalOf(() =>
+            assertDatabasePersistNotAuthorizeGated(
                sources.orders__preagg__category,
                sources.orders__preagg__category.name,
-               "preaggregate",
+               "rollup",
                { classification: "row_level", attributed: true },
             ),
-         ).toThrow(/authorize/i);
+         );
+         expect(refused.reason).toBe("access_filter");
+         expect(refused.message).toContain(
+            "the source it rolls up is protected by an #(access_filter) gate",
+         );
+         // The rollup is named once, by its own name, and its remedy names
+         // the current annotation.
+         expect(refused.message).not.toContain("source 'orders__preagg");
+         expect(refused.message).toContain("`#(rollup)` annotation");
+         expect(refused.message).not.toContain("#@ preaggregate");
+      });
+   });
+
+   describe("names the gate kind its reason carries", () => {
+      const GATED_STATIONS = `##! experimental.persistence
+##! experimental.givens
+given: region :: string
+#(access_filter) region = $region
+source: gated_stations is duckdb.sql("SELECT 1 AS station_id, 'US' AS region") extend {
+  primary_key: station_id
+}
+source: trips is duckdb.sql("SELECT 1 AS trip_id, 1 AS station_id")
+`;
+
+      it("words a joined source's #(access_filter) gate as an #(access_filter) gate, never an #(authorize) one", async () => {
+         const sources = await persistSources(`${GATED_STATIONS}
+#@ persist name="via_join"
+source: via_join is trips extend {
+  join_one: s is gated_stations with station_id
+} -> { group_by: s.region; aggregate: c is count() }`);
+         const refused = gateRefusalOf(() =>
+            assertDatabasePersistNotAuthorizeGated(sources.via_join),
+         );
+         expect(refused.reason).toBe("access_filter");
+         expect(refused.message).toContain(
+            "it is protected by an #(access_filter) gate (its own, a joined source's",
+         );
+         expect(refused.message).not.toContain("#(authorize)");
+      });
+
+      it("words an #(authorize) lock as an #(authorize) gate, never an #(access_filter) one", async () => {
+         const sources = await persistSources(`##! experimental.persistence
+##! experimental.givens
+given: role :: string
+source: base is duckdb.sql("SELECT 1 AS amount")
+#(authorize) $role = 'analyst'
+#@ persist name="locked"
+source: locked is base -> { aggregate: c is count() }`);
+         const refused = gateRefusalOf(() =>
+            assertDatabasePersistNotAuthorizeGated(sources.locked),
+         );
+         expect(refused.reason).toBe("authorize");
+         expect(refused.message).toContain(
+            "it is protected by an #(authorize) gate",
+         );
+         expect(refused.message).not.toContain("#(access_filter)");
+      });
+
+      it("names both kinds when both are there, so fixing one does not refuse on the other", async () => {
+         const sources = await persistSources(`${GATED_STATIONS}
+given: role :: string
+#(authorize) $role = 'analyst'
+#@ persist name="both"
+source: both is trips extend {
+  join_one: s is gated_stations with station_id
+} -> { group_by: s.region; aggregate: c is count() }`);
+         const refused = gateRefusalOf(() =>
+            assertDatabasePersistNotAuthorizeGated(sources.both),
+         );
+         expect(refused.reason).toBe("access_filter");
+         expect(refused.message).toContain(
+            "it is protected by an #(access_filter) and an #(authorize) gate (its own, a joined source's",
+         );
+         expect(gateKindsName(["authorize", "access_filter"])).toBe(
+            "#(access_filter) and an #(authorize)",
+         );
+         expect(gateKindsName(["access_filter"], true)).toBe(
+            "`#(access_filter)`",
+         );
+         expect(gateKindsName([])).toBe("#(authorize)");
       });
    });
 });
 
-describe("a given inside the persisted query (colocated)", () => {
+/** The gate refusal `run` throws. */
+function gateRefusalOf(run: () => void): MaterializationEligibilityError {
+   try {
+      run();
+   } catch (err) {
+      expect(err).toBeInstanceOf(MaterializationEligibilityError);
+      return err as MaterializationEligibilityError;
+   }
+   throw new Error("expected a refusal");
+}
+
+describe("a given inside the persisted query (database)", () => {
    const MODEL = `##! experimental { persistence givens }
 given: ORG_ID :: number is 1
 source: raw is duckdb.sql("SELECT 1 AS org_id, 7 AS user_id")
@@ -926,20 +1046,20 @@ source: clean is raw -> { select: * }`;
       const sources = await persistSources(MODEL);
       expect(sources.inside).toBeDefined();
       expect(() =>
-         assertColocatedPersistNotAuthorizeGated(sources.inside),
+         assertDatabasePersistNotAuthorizeGated(sources.inside),
       ).toThrow(MaterializationEligibilityError);
       expect(() =>
-         assertColocatedPersistNotAuthorizeGated(sources.inside),
+         assertDatabasePersistNotAuthorizeGated(sources.inside),
       ).toThrow(/persisted query references a given/i);
       // The message has to name the remedy, since the safe shape is one move of
       // placement away from the refused one — and name it as the RULE rather
       // than one spelling of it, because a given applied at read is equally
       // correct written as a dimension, a measure or a join.
       expect(() =>
-         assertColocatedPersistNotAuthorizeGated(sources.inside),
+         assertDatabasePersistNotAuthorizeGated(sources.inside),
       ).toThrow(/out of the persisted query/i);
       expect(() =>
-         assertColocatedPersistNotAuthorizeGated(sources.inside),
+         assertDatabasePersistNotAuthorizeGated(sources.inside),
       ).toThrow(/dimension, measure or join/i);
    });
 
@@ -950,7 +1070,7 @@ source: clean is raw -> { select: * }`;
       const sources = await persistSources(MODEL);
       expect(sources.outside).toBeDefined();
       expect(() =>
-         assertColocatedPersistNotAuthorizeGated(sources.outside),
+         assertDatabasePersistNotAuthorizeGated(sources.outside),
       ).not.toThrow();
    });
 
@@ -983,7 +1103,7 @@ source: via_extend_only is raw extend {
       for (const name of ["via_dimension", "via_measure", "via_extend_only"]) {
          expect(sources[name]).toBeDefined();
          expect(() =>
-            assertColocatedPersistNotAuthorizeGated(sources[name]),
+            assertDatabasePersistNotAuthorizeGated(sources[name]),
          ).not.toThrow();
       }
    });
@@ -1011,7 +1131,7 @@ source: given_in_group_by is raw -> {
       for (const name of ["used_in_query", "given_in_group_by"]) {
          expect(sources[name]).toBeDefined();
          expect(() =>
-            assertColocatedPersistNotAuthorizeGated(sources[name]),
+            assertDatabasePersistNotAuthorizeGated(sources[name]),
          ).toThrow(MaterializationEligibilityError);
       }
    });
@@ -1053,7 +1173,7 @@ source: unused_measure is offers_measure -> {
       ]) {
          expect(sources[name]).toBeDefined();
          expect(() =>
-            assertColocatedPersistNotAuthorizeGated(sources[name]),
+            assertDatabasePersistNotAuthorizeGated(sources[name]),
          ).not.toThrow();
       }
    });
@@ -1093,7 +1213,7 @@ source: reads_measure is offers_measure -> {
       for (const name of ["reads_join", "reads_dimension", "reads_measure"]) {
          expect(sources[name]).toBeDefined();
          expect(() =>
-            assertColocatedPersistNotAuthorizeGated(sources[name]),
+            assertDatabasePersistNotAuthorizeGated(sources[name]),
          ).toThrow(MaterializationEligibilityError);
       }
    });
@@ -1119,23 +1239,68 @@ source: reads_measure is offers_measure -> {
             },
          },
       } as unknown as PersistSource;
-      expect(() => assertColocatedPersistNotAuthorizeGated(noMarker)).toThrow(
+      expect(() => assertDatabasePersistNotAuthorizeGated(noMarker)).toThrow(
          MaterializationEligibilityError,
       );
 
-      // And the same shape with the given only where it is applied at read stays
-      // admitted, so the fallback is not a blanket refusal.
-      const readTimeOnly = {
-         name: "read_time_only",
-         _sourceDef: {
-            query: { pipeline: [{}] },
-            filterList: [{ node: "filterCondition", e: { node: "given" } }],
-            fields: [{ name: "d", e: { node: "given" } }],
+      // And the same shape with the given only where it is applied at read
+      // (a term the source's own statement writes) stays admitted, so the
+      // fallback is not a blanket refusal.
+      const url = "file:///m.malloy";
+      const at = (line: number) => ({
+         url,
+         range: {
+            start: { line, character: 0 },
+            end: { line, character: 5 },
          },
-      } as unknown as PersistSource;
+      });
+      const readTimeOnly = (located: boolean) =>
+         ({
+            name: "read_time_only",
+            _sourceDef: {
+               ...(located
+                  ? {
+                       location: {
+                          url,
+                          range: {
+                             start: { line: 0, character: 0 },
+                             end: { line: 5, character: 0 },
+                          },
+                       },
+                    }
+                  : {}),
+               query: { pipeline: [{}] },
+               filterList: [
+                  {
+                     node: "filterCondition",
+                     e: { node: "given" },
+                     ...(located
+                        ? {
+                             refSummary: {
+                                givenUsage: [{ id: "G", at: at(2) }],
+                             },
+                          }
+                        : {}),
+                  },
+               ],
+               fields: [{ name: "d", e: { node: "given" } }],
+            },
+         }) as unknown as PersistSource;
       expect(() =>
-         assertColocatedPersistNotAuthorizeGated(readTimeOnly),
+         assertDatabasePersistNotAuthorizeGated(readTimeOnly(true)),
       ).not.toThrow();
+      // A read-time term that cannot be placed in the source's own statement
+      // fails closed: it may be inherited, which the read would not re-apply.
+      let refusal: unknown;
+      try {
+         assertDatabasePersistNotAuthorizeGated(readTimeOnly(false));
+      } catch (error) {
+         refusal = error;
+      }
+      expect(refusal).toBeInstanceOf(MaterializationEligibilityError);
+      expect((refusal as { reason?: string }).reason).toBe(
+         "inherited_where_with_given",
+      );
    });
 
    it("refuses when the compiled definition cannot be read at all", () => {
@@ -1143,7 +1308,7 @@ source: reads_measure is offers_measure -> {
          name: "unreadable",
          _sourceDef: null,
       } as unknown as PersistSource;
-      expect(() => assertColocatedPersistNotAuthorizeGated(unreadable)).toThrow(
+      expect(() => assertDatabasePersistNotAuthorizeGated(unreadable)).toThrow(
          MaterializationEligibilityError,
       );
    });
@@ -1169,10 +1334,10 @@ source: arg_given is pp(x is $ORG_ID) -> { select: * }
 #@ persist name="arg_constant"
 source: arg_constant is pp(x is 1) -> { select: * }`);
       expect(() =>
-         assertColocatedPersistNotAuthorizeGated(sources.arg_given),
+         assertDatabasePersistNotAuthorizeGated(sources.arg_given),
       ).toThrow(MaterializationEligibilityError);
       expect(() =>
-         assertColocatedPersistNotAuthorizeGated(sources.arg_constant),
+         assertDatabasePersistNotAuthorizeGated(sources.arg_constant),
       ).not.toThrow();
    });
 
@@ -1200,36 +1365,36 @@ source: withjoin is raw extend { join_one: j is J(x is $ORG_ID) on org_id = j.or
 source: join_arg_read is withjoin -> { group_by: n is j.nm }`);
       expect(sources.join_arg_read).toBeDefined();
       expect(() =>
-         assertColocatedPersistNotAuthorizeGated(sources.join_arg_read),
+         assertDatabasePersistNotAuthorizeGated(sources.join_arg_read),
       ).toThrow(MaterializationEligibilityError);
    });
 
    it("admits a persisted query that references no given", async () => {
       const sources = await persistSources(MODEL);
       expect(() =>
-         assertColocatedPersistNotAuthorizeGated(sources.clean),
+         assertDatabasePersistNotAuthorizeGated(sources.clean),
       ).not.toThrow();
    });
 
    it("names a rollup by the annotation its author wrote", async () => {
       const sources = await persistSources(MODEL);
       expect(() =>
-         assertColocatedPersistNotAuthorizeGated(
+         assertDatabasePersistNotAuthorizeGated(
             sources.inside,
             "orders__preagg__category",
-            "preaggregate",
+            "rollup",
          ),
       ).toThrow(/Pre-aggregation rollup/i);
    });
 });
 
-describe("read-only dialect (colocated persist)", () => {
-   // The SQL Server connector creates no tables, so a colocated build has
+describe("read-only dialect (database persist)", () => {
+   // The SQL Server connector creates no tables, so a database build has
    // nowhere in the source warehouse to write. Refused at load, naming the
    // connection and the dialect, so the author reads it from the package's
    // warnings rather than from a build's first DDL. A faked source, because
    // the gate reads only the dialect name; no SQL Server is needed.
-   it("refuses a colocated #@ persist on a sqlserver source, naming connection and dialect", () => {
+   it("refuses a database #@ persist on a sqlserver source, naming connection and dialect", () => {
       const source = fakeSource({
          name: "orders",
          sourceEntityId: "orders@x",
@@ -1238,13 +1403,13 @@ describe("read-only dialect (colocated persist)", () => {
       });
       let caught: unknown;
       try {
-         assertColocatedPersistNotAuthorizeGated(source);
+         assertDatabasePersistNotAuthorizeGated(source);
       } catch (err) {
          caught = err;
       }
       expect(caught).toBeInstanceOf(MaterializationEligibilityError);
       expect((caught as MaterializationEligibilityError).reason).toBe(
-         "read_only_dialect",
+         "connection_cannot_hold_table",
       );
       expect((caught as Error).message).toContain("'mssql'");
       expect((caught as Error).message).toContain("'sqlserver'");
@@ -1258,36 +1423,10 @@ describe("read-only dialect (colocated persist)", () => {
          dialectName: "sqlserver",
       });
       expect(() =>
-         assertColocatedPersistNotAuthorizeGated(
-            source,
-            source.name,
-            "preaggregate",
-         ),
+         assertDatabasePersistNotAuthorizeGated(source, source.name, "rollup"),
       ).toThrow(
          /Pre-aggregation rollup 'orders__preagg' cannot be materialized/,
       );
-   });
-
-   it("leaves a rollup that declares a storage destination to the storage gate", () => {
-      // The rollup branch runs this gate before the storage one for every
-      // rollup, so a `storage=` rollup over a SQL Server base must not be
-      // refused here as colocated: the storage build names the source types
-      // it can read, and this gate's doc says storage is not its question.
-      const source = fakeSource({
-         name: "orders__preagg",
-         sourceEntityId: "orders__preagg@x",
-         dialectName: "sqlserver",
-         annotationFields: { storage: "lake" },
-      });
-      expect(() =>
-         assertColocatedPersistNotAuthorizeGated(
-            source,
-            source.name,
-            "preaggregate",
-            undefined,
-            { storage: "lake" },
-         ),
-      ).not.toThrow();
    });
 
    it("agrees with canPersist in both directions, over every connection type", async () => {
@@ -1337,7 +1476,87 @@ describe("read-only dialect (colocated persist)", () => {
          dialectName: "postgres",
       });
       expect(() =>
-         assertColocatedPersistNotAuthorizeGated(source),
+         assertDatabasePersistNotAuthorizeGated(source),
       ).not.toThrow();
+   });
+});
+
+describe("gateEnforcedAtRead's tier", () => {
+   // The policy's materialize row does not read the tier, so a wrong tier
+   // would pass every table test; this pins what the predicate asks.
+   it("asks the gate policy for a #(materialize) table as database", () => {
+      const spy = spyOn(gatePolicy, "tableKeepsGates");
+      try {
+         const id = "s@m.malloy";
+         const gate = { classification: "row_level", attributed: true };
+         for (const [persist, tier] of [
+            [{}, "database"],
+            [undefined, "database"],
+         ] as const) {
+            spy.mockClear();
+            gateEnforcedAtRead(id, {
+               tables: {
+                  [id]: { kind: "materialize", materialize: { persist }, gate },
+               },
+            } as never);
+            expect(spy).toHaveBeenCalledTimes(1);
+            expect(spy.mock.calls[0][0]).toMatchObject({
+               kind: "materialize",
+               tier,
+            });
+         }
+      } finally {
+         spy.mockRestore();
+      }
+   });
+});
+
+describe("a source on a managed connection", () => {
+   // A managed catalog's tables are built inside the catalog by SQL Malloy
+   // generates alone, so a source carrying author SQL is refused there.
+   const model = `##! experimental.persistence
+source: base is duckdb.sql("SELECT 1 AS amount, 'US' AS region")
+#@ persist name="stored"
+source: stored is base -> { group_by: region; aggregate: c is count() }`;
+   const refusalOf = (run: () => void): MaterializationEligibilityError => {
+      try {
+         run();
+      } catch (err) {
+         return err as MaterializationEligibilityError;
+      }
+      throw new Error("expected a refusal");
+   };
+
+   it("refuses a source over author SQL on a managed connection only", async () => {
+      const source = (await persistSources(model)).stored;
+      const err = refusalOf(() =>
+         assertTierEligible(source, { managedConnections: ["duckdb"] }),
+      );
+      expect(err.reason).toBe("managed_author_sql");
+      expect(err.message).toContain("is a managed database");
+      expect(() =>
+         assertTierEligible(source, { managedConnections: ["other"] }),
+      ).not.toThrow();
+   });
+
+   it("names a joined .sql() source, not every possible cause, on a managed connection", async () => {
+      const duckdb = await connections.lookupConnection("duckdb");
+      await duckdb.runSQL(
+         "CREATE TABLE IF NOT EXISTS lab AS SELECT 'A' AS category",
+      );
+      const source = (
+         await persistSources(`##! experimental.persistence
+source: status_names is duckdb.sql("SELECT 'A' AS category, 'Alpha' AS label")
+#@ persist name="j"
+source: stored is duckdb.table('lab') extend {
+   join_one: sn is status_names on category = sn.category
+} -> { group_by: category, sn.label }`)
+      ).stored;
+      const err = refusalOf(() =>
+         assertTierEligible(source, { managedConnections: ["duckdb"] }),
+      );
+      expect(err.message).toContain(
+         "Source 'stored' cannot be materialized: its join 'sn' reads source 'status_names', which is an .sql() source, and its connection 'duckdb' is a managed database",
+      );
    });
 });

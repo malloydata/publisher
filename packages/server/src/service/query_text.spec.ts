@@ -4,22 +4,185 @@
 import { describe, expect, it } from "bun:test";
 import { derivationTerminals } from "./caller_joins";
 import {
+   extractRunQueryCall,
    extractRunViewCall,
    buildDerivationBaseMap,
    buildIsEdgeMap,
    buildJoinBaseMap,
    buildSourceAliasMap,
    collectIdentifierNames,
+   namesOnlyAsPathHeads,
    definitionTextAt,
    extractRunTargetSourceName,
    extractRunTargetSourceNames,
+   lastRunStatementText,
    locateProblemsInCallerText,
-   scanIdentifiers,
+   malloyPaths,
    stripMalloyCommentsAndLiterals,
    UNREADABLE_BASE,
 } from "./query_text";
 
 describe("service/query_text", () => {
+   describe("lastRunStatementText", () => {
+      it("reads the last top-level run: up to the next statement", () => {
+         const cell = [
+            'import "../models/orders.malloy"',
+            "source: mine is orders extend { where: id > 2 }",
+            "# bar_chart",
+            "run: orders -> { join_one: h is hidden on h.id = id; aggregate: n is count() }",
+            "type: Foo is { a :: string }",
+         ].join("\n");
+         expect(lastRunStatementText(cell)).toBe(
+            "# bar_chart\nrun: orders -> { join_one: h is hidden on h.id = id; aggregate: n is count() }",
+         );
+      });
+
+      it("keeps a block annotation's chart config above the run:", () => {
+         const cell = "#| bar_chart {\n  size: lg\n|#\nrun: s -> v";
+         expect(lastRunStatementText(cell)).toBe(cell);
+      });
+
+      it("reads a run: under a markdown block annotation with an open bracket in it", () => {
+         const cell = "#|(markdown)\nRevenue (USD, by region\n|#\nrun: s -> v";
+         expect(lastRunStatementText(cell)).toBe(cell);
+      });
+
+      it("reads no run: inside a block annotation after the statement", () => {
+         expect(
+            lastRunStatementText(
+               "run: a -> v\n#|(markdown)\nthen run: b -> v\n|#",
+            ),
+         ).toBe("run: a -> v");
+      });
+
+      it("reads a multi-line triple-quoted filter string as one string", () => {
+         const cell = [
+            "run: s -> {",
+            "  where: label ~ f'''",
+            "    \\} source: x",
+            "  '''",
+            "  aggregate: n",
+            "}",
+         ].join("\n");
+         expect(lastRunStatementText(cell)).toBe(cell);
+      });
+
+      it("reads a name that starts with a keyword and goes on past ASCII as a name", () => {
+         expect(lastRunStatementText("run: importé -> by_region")).toBe(
+            "run: importé -> by_region",
+         );
+      });
+
+      it("keeps a comment among the tags, and stops at the notebook's own ## tags", () => {
+         expect(
+            lastRunStatementText(
+               '## title="T"\n# bar_chart\n-- why\n# size=lg\nrun: s -> v',
+            ),
+         ).toBe("# bar_chart\n-- why\n# size=lg\nrun: s -> v");
+         expect(lastRunStatementText("# a\n##| x\n|##\n# b\nrun: s -> v")).toBe(
+            "# b\nrun: s -> v",
+         );
+      });
+
+      it("leaves a tag on an earlier statement with that statement", () => {
+         expect(
+            lastRunStatementText("# bar_chart\nsource: x is s\nrun: x -> v"),
+         ).toBe("run: x -> v");
+      });
+
+      it("keeps the closing backtick of a quoted name at the end", () => {
+         expect(lastRunStatementText("run: s -> `by region`")).toBe(
+            "run: s -> `by region`",
+         );
+      });
+
+      it("reads every cell shape the SDK's own reader used to read", () => {
+         const cases: [string, string | undefined][] = [
+            [
+               "##! experimental.givens\nimport \"a.malloy\"\ngiven: R :: string is 'x'\nsource: s is t extend {}\nrun: s -> {\n  aggregate: n is count()\n}",
+               "run: s -> {\n  aggregate: n is count()\n}",
+            ],
+            [
+               '## title="T"\n# bar_chart\n# label="By month"\nrun: s -> v',
+               '# bar_chart\n# label="By month"\nrun: s -> v',
+            ],
+            ["run: a -> v\nrun: b -> v", "run: b -> v"],
+            ["# bar_chart\n\nrun: s -> v", "# bar_chart\n\nrun: s -> v"],
+            [
+               "# bar_chart\n// by month\nrun: s -> v",
+               "# bar_chart\n// by month\nrun: s -> v",
+            ],
+            [
+               "source: s is t extend {}\n\n# bar_chart\n\nrun: s -> v",
+               "# bar_chart\n\nrun: s -> v",
+            ],
+            ['## title="T"\n\nrun: s -> v', "run: s -> v"],
+            [
+               "run: orders -> by_region\nsource: later is orders extend {}",
+               "run: orders -> by_region",
+            ],
+            [
+               "run: s -> {\n  group_by: a\n}\n# doc\nquery: q is s -> v",
+               "run: s -> {\n  group_by: a\n}",
+            ],
+            ["run: s -> v; source: t is s extend {}", "run: s -> v"],
+            [
+               "run: orders -> by_region\ntype: Foo is { a :: string }",
+               "run: orders -> by_region",
+            ],
+            [
+               "source: s is orders extend {}; run: s -> { aggregate: n is count() }",
+               "run: s -> { aggregate: n is count() }",
+            ],
+            ["run: a -> v\n/*\nrun: b -> v\n*/", "run: a -> v"],
+            ["run: a -> v\n// run: b -> v\n-- run: c -> v", "run: a -> v"],
+            [
+               "run: a -> { where: note = 'run: b'; select: * }",
+               "run: a -> { where: note = 'run: b'; select: * }",
+            ],
+            ["/* run: a -> v */ source: s is t extend {}", undefined],
+            ['import "a.malloy"', undefined],
+            [
+               "source: s is t extend { view: run_me is { group_by: x } }",
+               undefined,
+            ],
+            ["", undefined],
+            [
+               'run: a -> { where: note = """run: b -> v"""; select: * }',
+               'run: a -> { where: note = """run: b -> v"""; select: * }',
+            ],
+            [
+               "run: `my source` -> { aggregate: n is count() }",
+               "run: `my source` -> { aggregate: n is count() }",
+            ],
+            [
+               "# bar_chart\n# size=large\nrun: s -> v\n",
+               "# bar_chart\n# size=large\nrun: s -> v",
+            ],
+         ];
+         for (const [cell, query] of cases) {
+            expect(lastRunStatementText(cell)).toBe(query);
+         }
+      });
+
+      it("takes the last of two runs, and stops at a top-level ;", () => {
+         expect(
+            lastRunStatementText(
+               "run: a -> x\nrun: b -> { limit: 1 }; query: q is a -> x",
+            ),
+         ).toBe("run: b -> { limit: 1 }");
+      });
+
+      it("ignores a run: in a comment or a string, and a cell with none", () => {
+         expect(
+            lastRunStatementText("// run: hidden -> x\nsource: s is orders"),
+         ).toBe(undefined);
+         expect(
+            lastRunStatementText("run: orders -> { where: note = 'run: x' }"),
+         ).toBe("run: orders -> { where: note = 'run: x' }");
+      });
+   });
+
    describe("extractRunTargetSourceName", () => {
       it("returns undefined for empty/absent text", () => {
          expect(extractRunTargetSourceName(undefined)).toBeUndefined();
@@ -793,18 +956,54 @@ describe("service/query_text", () => {
    });
 
    describe("collectIdentifierNames", () => {
-      it("unions raw and stripped text, so a name the stripper blanks is still collected", () => {
-         const text = "run: open -> { where: s = 'locked' }";
-         expect(collectIdentifierNames(text).has("locked")).toBe(true);
-         expect(
-            scanIdentifiers(stripMalloyCommentsAndLiterals(text)).has("locked"),
-         ).toBe(false);
+      it("reads names from code only, not from a comment or a string literal", () => {
+         const names = collectIdentifierNames(
+            `run: open -> { where: s = 'n1' and t = "n2" } // n3\n-- n4\n/* n5 */`,
+         );
+         expect(names.has("open")).toBe(true);
+         for (const n of ["n1", "n2", "n3", "n4", "n5"])
+            expect(names.has(n)).toBe(false);
+      });
+
+      it("still collects a name inside %{ } in a SQL block", () => {
+         const names = collectIdentifierNames(
+            'source: s is duckdb.sql("""select * from %{ locked -> { select: x } } where note = \'hidden\'""")',
+         );
+         expect(names.has("locked")).toBe(true);
+         expect(names.has("x")).toBe(true);
+         expect(names.has("note")).toBe(false);
       });
 
       it("decodes an escaped backtick name", () => {
          expect(collectIdentifierNames("run: `\\locked`").has("locked")).toBe(
             true,
          );
+      });
+   });
+
+   describe("namesOnlyAsPathHeads", () => {
+      const heads = (text: string) => [...namesOnlyAsPathHeads(text)].sort();
+
+      it("returns a name used only to start a path", () => {
+         expect(heads("run: obs -> { group_by: sp.name, sp.`kind` }")).toEqual([
+            "sp",
+         ]);
+         expect(heads("run: obs -> { select: sp.* }")).toEqual(["sp"]);
+      });
+
+      it("leaves out a name used anywhere else in code", () => {
+         // Bare in code.
+         expect(
+            heads("run: obs -> { group_by: sp.name; where: sp is not null }"),
+         ).toEqual([]);
+         // A comment or a string is not code.
+         expect(
+            heads("run: obs -> { group_by: sp.name; where: x = 'sp' } // sp"),
+         ).toEqual(["sp"]);
+         // After a dot: the path starts at another join.
+         expect(heads("run: obs -> { group_by: a.sp.name }")).toEqual(["a"]);
+         // Bare as the run target.
+         expect(heads("run: sp -> { group_by: sp.name }")).toEqual([]);
       });
    });
 
@@ -931,7 +1130,7 @@ function timedMs(run: () => void): number {
 
 describe("extractRunViewCall", () => {
    it("reads an exact call of a view", () => {
-      expect(extractRunViewCall("run: ops -> by_carrier")).toEqual({
+      expect(extractRunViewCall("run: ops -> by_carrier")).toMatchObject({
          source: "ops",
          view: "by_carrier",
          refined: false,
@@ -944,7 +1143,7 @@ describe("extractRunViewCall", () => {
          extractRunViewCall(
             "run: ops -> by_carrier -> { select: * } -> top_one",
          ),
-      ).toEqual({
+      ).toMatchObject({
          source: "ops",
          view: "by_carrier",
          refined: false,
@@ -957,7 +1156,7 @@ describe("extractRunViewCall", () => {
          extractRunViewCall(
             "run: ops -> by_carrier + { limit: 3 } -> { select: * }",
          ),
-      ).toEqual({
+      ).toMatchObject({
          source: "ops",
          view: "by_carrier",
          refined: true,
@@ -995,6 +1194,92 @@ describe("extractRunViewCall", () => {
       ]) {
          expect(extractRunViewCall(text)).toBeUndefined();
       }
+   });
+});
+
+describe("extractRunQueryCall", () => {
+   it("reads an exact call of a named query, as queryName sends it too", () => {
+      expect(extractRunQueryCall("run: top_carriers")).toMatchObject({
+         query: "top_carriers",
+         refined: false,
+         laterStages: 0,
+      });
+      // REST and MCP `queryName` send a backticked name on a line of its own.
+      expect(extractRunQueryCall("\nrun: `top carriers`")).toMatchObject({
+         query: "top carriers",
+         refined: false,
+         laterStages: 0,
+      });
+   });
+
+   it("reads a query that goes on past the named query", () => {
+      expect(
+         extractRunQueryCall(
+            "run: q -> { select: * } -> { aggregate: n is count() }",
+         ),
+      ).toMatchObject({ query: "q", refined: false, laterStages: 2 });
+   });
+
+   it("reads a refinement, which the leg declines", () => {
+      expect(extractRunQueryCall("run: q + { limit: 3 }")).toMatchObject({
+         query: "q",
+         refined: true,
+         laterStages: 0,
+      });
+      expect(
+         extractRunQueryCall("run: q + { where: a = 1 } -> { select: * }"),
+      ).toMatchObject({ query: "q", refined: true, laterStages: 1 });
+   });
+
+   it("reads the last run statement, past other statements, comments and strings", () => {
+      expect(
+         extractRunQueryCall(
+            "// run: x\nquery: q2 is q -> { select: * }\nrun: q2 -> { where: s = 'run: q' }",
+         ),
+      ).toMatchObject({ query: "q2", refined: false, laterStages: 1 });
+      expect(extractRunQueryCall("run: a\nrun: b")).toMatchObject({
+         query: "b",
+      });
+   });
+
+   it("reads nothing from a shape it does not follow", () => {
+      for (const text of [
+         "run: (q)",
+         "run: q + other",
+         "run: q extend { dimension: x is 1 }",
+         "run: q -> { select: * } + { limit: 1 }",
+         "source: s is q",
+         "",
+      ]) {
+         expect(extractRunQueryCall(text)).toBeUndefined();
+      }
+   });
+
+   it("lists the names the text spells outside the call's head", () => {
+      const names = (text: string) => [
+         ...(extractRunQueryCall(text)?.otherNames ?? []),
+      ];
+      expect(names("run: q")).toEqual(["run"]);
+      expect(names("\nrun: `q`")).toEqual(["run"]);
+      expect(
+         names(
+            "source: `my src` is fl -> { select: a }\nrun: q -> { select: b }",
+         ),
+      ).toEqual(["source", "my src", "is", "fl", "select", "a", "run", "b"]);
+      // Strings and comments name nothing.
+      expect(names("run: q -> { where: s = 'fl' } // fl")).toEqual([
+         "run",
+         "where",
+         "s",
+      ]);
+      expect([
+         ...(extractRunViewCall(
+            "run: vs -> v -> { extend: { join_many: f is vs on t = f.t } }",
+         )?.otherNames ?? []),
+      ]).toContain("vs");
+      expect([
+         ...(extractRunViewCall("run: vs -> v")?.otherNames ?? []),
+      ]).toEqual(["run"]);
    });
 });
 
@@ -1036,5 +1321,29 @@ describe("definitionTextAt", () => {
          definitionTextAt("rename: v2 is v", range(0, 8, 0, 15), "v2"),
       ).toBe("v2 is v");
       expect(definitionTextAt("x is", range(0, 0, 0, 4), "x")).toBeUndefined();
+   });
+});
+
+describe("malloyPaths", () => {
+   it("reads each field reference whole, a dotted one as its path", () => {
+      expect(
+         malloyPaths(
+            "carriers.region in $REGIONS and org = 'a.b' and `my join`.x > 1 // c.d",
+         ),
+      ).toEqual([
+         ["carriers", "region"],
+         ["in"],
+         ["and"],
+         ["org"],
+         ["and"],
+         ["my join", "x"],
+      ]);
+   });
+
+   it("leaves a given out, and keeps a method call on its field", () => {
+      expect(malloyPaths("$REGIONS.x or amount.sum() > 0")).toEqual([
+         ["or"],
+         ["amount", "sum"],
+      ]);
    });
 });

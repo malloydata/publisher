@@ -1,0 +1,89 @@
+{
+  "internal": {
+    "annotationFindings": [
+      {
+        "code": "deprecated-persist-keys",
+        "key": "name",
+        "message": "#@ persist source \"raw\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written. This will fail the load in a future release",
+        "model": "sc.malloy",
+        "outcome": "deprecated",
+        "rewrite": "write `#(materialize) name=\"sc_raw\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "route": "@",
+        "subject": "raw"
+      }
+    ],
+    "builds": [
+      {
+        "connectionName": "orders_pg",
+        "dependsOn": {
+          "raw@<hammer>/sc/sc.malloy": []
+        },
+        "order": [
+          "raw@<hammer>/sc/sc.malloy"
+        ]
+      }
+    ],
+    "kinds": {
+      "raw@<hammer>/sc/sc.malloy": "persist"
+    },
+    "materializePlans": {},
+    "rollupPlans": {},
+    "sourceGateOutcomes": {
+      "raw@<hammer>/sc/sc.malloy": {
+        "attributed": true,
+        "classification": "row_level"
+      }
+    },
+    "sourceModelPaths": {
+      "raw@<hammer>/sc/sc.malloy": "sc.malloy"
+    }
+  },
+  "rollupsKeepingGates": [],
+  "wirePlan": {
+    "graphs": [
+      {
+        "connectionName": "orders_pg",
+        "nodes": [
+          [
+            {
+              "dependsOn": [],
+              "sourceID": "raw@<hammer>/sc/sc.malloy"
+            }
+          ]
+        ]
+      }
+    ],
+    "omittedFiles": [],
+    "omittedSources": [],
+    "refusedSources": {},
+    "sources": {
+      "raw@<hammer>/sc/sc.malloy": {
+        "annotationFields": {
+          "name": "sc_raw"
+        },
+        "columns": [
+          {
+            "name": "order_date",
+            "type": "date"
+          },
+          {
+            "name": "amount",
+            "type": "number"
+          }
+        ],
+        "connectionName": "orders_pg",
+        "dialect": "duckdb",
+        "freshness": null,
+        "modelPath": "sc.malloy",
+        "name": "raw",
+        "origin": "persist",
+        "preaggregate": null,
+        "queryMetadata": null,
+        "refresh": null,
+        "sourceEntityId": "cd0a260337a2b968dead4b34503d642b77c6be6882ea97807ca5db4a6bb3cee4",
+        "sourceID": "raw@<hammer>/sc/sc.malloy",
+        "sql": "sha256:a4e7fd4c958e57a8"
+      }
+    }
+  }
+}

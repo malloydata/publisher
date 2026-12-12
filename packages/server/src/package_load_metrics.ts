@@ -36,16 +36,22 @@ const SCHEMA_FETCH_COUNT_BUCKETS = [0, 1, 2, 5, 10, 25, 50, 100, 250, 500];
 
 /**
  * Terminal status of a package load, matching `malloy_package_load_duration`'s
- * `status` label. The phase histograms never see `pool_unavailable`, which
- * fails before the worker returns timings. `policy_rejected` is split from
- * `error` because it is the author's problem (a gate refused what compiled
- * models declared, or publisher.json is unusable), not the server's.
+ * `status` label. The phase histograms never see `pool_unavailable` or
+ * `database_busy`, which fail before the worker returns timings.
+ * `policy_rejected` is split from `error` because it is the author's problem
+ * (a gate refused what compiled models declared, or publisher.json is
+ * unusable), not the server's; `database_busy` because it is neither: the
+ * package's database had no room for a schema read, and a later load may pass.
  */
 export type PackageLoadStatus =
    | "success"
    | "compilation_error"
    | "policy_rejected"
    | "pool_unavailable"
+   | "database_busy"
+   // A DuckDB instance a fatal error invalidated: being replaced (a retry passes), or lost until a restart.
+   | "connection_replacing"
+   | "connection_unrecoverable"
    | "error";
 
 /** Phase timings a single package load reports (subset of the total). */
@@ -118,11 +124,12 @@ export type PackageLoadPhase =
    | "lint"
    | "build_plan"
    | "entities"
+   | "index_upstreams"
    | "total";
 
 const phaseDuration = lazyHistogram(
    "publisher_package_load_phase_duration_ms",
-   "Per-load wall-clock time of each stage of a successful package load, main-thread stages included. Label: phase (worker, hydrate, render_validation, discovery, lint, build_plan, entities, total).",
+   "Per-load wall-clock time of each stage of a successful package load, main-thread stages included. Label: phase (worker, hydrate, render_validation, discovery, lint, build_plan, entities, index_upstreams, total). index_upstreams is the build plan's `indexes`: recording each #(index) fingerprint's build IDs, wherever the entities were planned, plus mapping them onto the plan.",
    { buckets: LOAD_DURATION_BUCKETS_MS },
 );
 
@@ -141,7 +148,7 @@ export function recordPackageLoadPhaseDurations(
 
 const entitiesFindings = lazyCounter(
    "publisher_package_entities_findings_total",
-   "Annotations a package load warned about and left out of its entities because an index cannot honor them, one per declaration. Label: reason (multiple_required_filters, parameterized_source, not_a_dimension, schedule_not_allowed_on_dimension, sharing_not_allowed_on_dimension, required_filter_missing_dimension, required_filter_non_public_dimension).",
+   "Annotations a package load warned about and left out of its entities because an index cannot honor them, one per declaration. Label: reason (multiple_required_filters, parameterized_source, required_filter_missing_dimension, required_filter_non_public_dimension).",
 );
 
 /** Count a load's annotations an index cannot honor, one per reason code. */
@@ -164,6 +171,16 @@ const entitiesDegraded = lazyCounter(
 
 export function recordEntitiesDegraded(kind: EntitiesDegradation): void {
    entitiesDegraded().add(1, { kind });
+}
+
+const indexUpstreamsUnknown = lazyCounter(
+   "publisher_index_upstreams_unknown_total",
+   "#(index) dimensions a load lists in its build plan's `indexes` with `readsSourceEntityIds: null` (re-embed after every run), one per dimension. Label: reason (threw, digest_missing, build_id, composite, unmatched, unresolved_root, unresolved_source, depth_limit, not_planned).",
+);
+
+/** Count a load's indexed dimensions whose upstreams are not known, one per reason. */
+export function recordIndexUpstreamsUnknown(reasons: readonly string[]): void {
+   for (const reason of reasons) indexUpstreamsUnknown().add(1, { reason });
 }
 
 /** Test-only: drop cached instruments so a fresh `MeterProvider` captures emissions. */
@@ -202,12 +219,12 @@ export function recordPackageDryRun(
 const operationDuration = {
    reload: lazyHistogram(
       "publisher_package_reload_duration_ms",
-      "One in-place package reload: recompiling a package from the files on disk. Label: outcome ('success'|'failure'; a failed reload leaves the previous model serving).",
+      "One in-place package reload: recompiling a package from the files on disk. Label: outcome ('success'|'failed'; a failed reload leaves the previous model serving).",
       { buckets: LOAD_DURATION_BUCKETS_MS },
    ),
    install: lazyHistogram(
       "publisher_package_install_duration_ms",
-      "One package install: download, load and swap, for an unversioned publish or the reinstall a reload does for a package with a location. Label: outcome ('success'|'failure').",
+      "One package install: download, load and swap, for the reinstall a reload does for a package an earlier release installed from a location. Label: outcome ('success'|'failed').",
       { buckets: LOAD_DURATION_BUCKETS_MS },
    ),
 };
@@ -218,7 +235,7 @@ export async function measurePackageOperation<T>(
    run: () => Promise<T>,
 ): Promise<T> {
    const started = performance.now();
-   let outcome: "success" | "failure" = "failure";
+   let outcome: "success" | "failed" = "failed";
    try {
       const result = await run();
       outcome = "success";

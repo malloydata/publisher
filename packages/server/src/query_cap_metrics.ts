@@ -16,14 +16,9 @@ import {
 } from "./telemetry";
 
 import { getMaxQueryRows, getMaxResponseBytes } from "./config";
+import type { QueryCapType } from "./errors";
 
-/**
- * `unserializable` is distinct from `bytes`: the response could not become
- * JSON at all, which may happen under a raised cap (the engine's own string
- * limit can be lower), so alerts must not conflate the two.
- */
-export type QueryCapType = "rows" | "bytes" | "unserializable";
-export type QueryCapSource = "connection_sql" | "model_query" | "notebook_cell";
+export type QueryCapSource = "connection_sql" | "model_query";
 
 /** A cap gauge read per scrape, so an env-var change shows immediately; a parse failure reports -1. */
 function observeCap(
@@ -47,19 +42,19 @@ function observeCap(
 const capExceededCounter = lazyInstrument(() => {
    observeCap(
       "publisher_max_query_rows",
-      "Current effective PUBLISHER_MAX_QUERY_ROWS cap (0 = disabled, -1 = misconfigured)",
+      "Current effective PUBLISHER_QUERY_MAX_ROWS cap (0 = disabled, -1 = misconfigured)",
       getMaxQueryRows,
    );
    observeCap(
       "publisher_max_response_bytes",
-      "Current effective PUBLISHER_MAX_RESPONSE_BYTES cap (0 = disabled, -1 = misconfigured)",
+      "Current effective PUBLISHER_QUERY_MAX_RESPONSE_BYTES cap (0 = disabled, -1 = misconfigured)",
       getMaxResponseBytes,
       "By",
    );
    return suppressibleCounter(
       publisherMeter().createCounter("publisher_query_cap_exceeded_total", {
          description:
-            "413s for an oversized response. cap_type: rows|bytes exceeded that cap; unserializable could not be turned into JSON at all, so no cap need have been exceeded. source: connection_sql|model_query|notebook_cell.",
+            "413s for an oversized response. cap_type: rows|bytes exceeded that cap; unserializable could not be turned into JSON at all, so no cap need have been exceeded. source: connection_sql|model_query.",
       }),
    );
 });

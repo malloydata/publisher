@@ -41,7 +41,7 @@ query: for_org is filtered -> { where: org_id = $ORG; aggregate: c }
 const SUGGESTED = `##! experimental.givens
 #(secure)
 given: GROUPS :: number[]
-# control=select suggest { source=filtered dimension=brand }
+# control="select" suggest { source="filtered" dimension="brand" }
 given: BRAND :: string
 
 #(access_filter) org_id in $GROUPS
@@ -129,7 +129,7 @@ function withoutProbeIds(message: string | undefined): string | undefined {
 
 /** What a load serves, as both paths can report it. */
 async function servedShape(model: Model): Promise<Record<string, unknown>> {
-   const cells = model.isNotebook()
+   const cells = model.getPath().endsWith(".malloynb")
       ? (await model.getNotebook()).notebookCells?.map((cell) => ({
            type: cell.type,
            newSources: cell.newSources?.map(sourceName),

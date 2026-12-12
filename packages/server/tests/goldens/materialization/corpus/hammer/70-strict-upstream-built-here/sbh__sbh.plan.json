@@ -1,7 +1,27 @@
 {
-  "droppedPersistSources": [],
   "internal": {
-    "annotationFindings": [],
+    "annotationFindings": [
+      {
+        "code": "deprecated-persist-keys",
+        "key": "name",
+        "message": "#@ persist source \"daily\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written. This will fail the load in a future release",
+        "model": "sbh.malloy",
+        "outcome": "deprecated",
+        "rewrite": "write `#(materialize) name=\"sbh_daily\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "route": "@",
+        "subject": "daily"
+      },
+      {
+        "code": "deprecated-persist-keys",
+        "key": "name",
+        "message": "#@ persist source \"rollup\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written. This will fail the load in a future release",
+        "model": "sbh.malloy",
+        "outcome": "deprecated",
+        "rewrite": "write `#(materialize) name=\"sbh_rollup\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "route": "@",
+        "subject": "rollup"
+      }
+    ],
     "builds": [
       {
         "connectionName": "orders_pg",
@@ -17,7 +37,10 @@
         ]
       }
     ],
-    "droppedPersistSources": [],
+    "kinds": {
+      "daily@<hammer>/sbh/sbh.malloy": "persist",
+      "rollup@<hammer>/sbh/sbh.malloy": "persist"
+    },
     "materializePlans": {},
     "rollupPlans": {},
     "sourceGateOutcomes": {
@@ -36,7 +59,6 @@
     }
   },
   "rollupsKeepingGates": [],
-  "rollupsOverStoredBase": [],
   "wirePlan": {
     "graphs": [
       {
@@ -63,8 +85,7 @@
     "sources": {
       "daily@<hammer>/sbh/sbh.malloy": {
         "annotationFields": {
-          "name": "sbh_daily",
-          "storage": "lake"
+          "name": "sbh_daily"
         },
         "columns": [
           {
@@ -84,6 +105,12 @@
         "origin": "persist",
         "preaggregate": null,
         "queryMetadata": null,
+        "reads": [
+          {
+            "connectionName": "orders_pg",
+            "table": "public.sbh_orders"
+          }
+        ],
         "refresh": null,
         "sourceEntityId": "7c769a2988ad1793356217858a2327168a9e194d6910cc598174fc4ce0273b93",
         "sourceID": "daily@<hammer>/sbh/sbh.malloy",
@@ -91,8 +118,7 @@
       },
       "rollup@<hammer>/sbh/sbh.malloy": {
         "annotationFields": {
-          "name": "sbh_rollup",
-          "storage": "lake"
+          "name": "sbh_rollup"
         },
         "columns": [
           {
@@ -108,6 +134,12 @@
         "origin": "persist",
         "preaggregate": null,
         "queryMetadata": null,
+        "reads": [
+          {
+            "connectionName": "orders_pg",
+            "table": "public.sbh_orders"
+          }
+        ],
         "refresh": null,
         "sourceEntityId": "c632e21d38920afa8a6eca2dfc9c690dd369087a28e1c7d670f80bb4b1a33148",
         "sourceID": "rollup@<hammer>/sbh/sbh.malloy",
