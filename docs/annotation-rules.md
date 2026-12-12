@@ -138,18 +138,20 @@ which spelling the Console's given control renders today.
 | What | Casing | Examples | Where |
 |---|---|---|---|
 | A code an author or agent reads: a package warning's `code`, a load line's `[code]`, an `ExtractFinding.code`, a check problem's `code` | kebab-case | `persist-unknown-key`, `extract-origin-unreachable`, `annotation-old-key-form` | `codesOfLines` in `annotation_reader.ts` reads a load line's trailing `[code]` as `[a-z][a-z0-9-]*`, so a code spelled any other way is not carried into `loadErrors[].codes`; `extract_findings.ts` states the same for extract findings |
-| An HTTP error `reason`, a path-report reason, and every v1 enum | SCREAMING_SNAKE | `EXTRACT_AWAITING_BUILD`, `PACKAGE_IS_VERSIONED`, `MANIFEST_UNAVAILABLE`, `READ_FAILED`, `STALE` (`SkipReason`), v1's `EXTRACT_READER_STORED` | `errors.ts`; `SkipReason` in `api-doc.yaml`; enums in `api-doc.v1.yaml` |
-| A v0 refusal reason, a state, an enum value an author writes, a log code | lower_snake | `free_parameter`, `extract_reader_stored` (`RefusedSource.reason`), `awaiting_build`, `bound`, `stale_ok`, `live_fallback`, `ducklake_catalog_unavailable` | `RefusedSource` in `api-doc.yaml` |
+| An HTTP error `reason`, a path-report reason, and every v1 `reason` | SCREAMING_SNAKE | `EXTRACT_AWAITING_BUILD`, `PACKAGE_IS_VERSIONED`, `MANIFEST_UNAVAILABLE`, `READ_FAILED`, `STALE` (`SkipReason`), v1's `EXTRACT_READER_STORED` | `errors.ts`; `SkipReason` in `api-doc.yaml`; reasons in `api-doc.v1.yaml` |
+| A v0 refusal reason, a state, an enum value an author writes, a log code, a v1 enum value other than a `reason`, and, as an exception to the kebab-case row, a `SourceFailure.code` | lower_snake | `free_parameter`, `extract_reader_stored` (`RefusedSource.reason`), `awaiting_build`, `bound`, `stale_ok`, `live_fallback`, `ducklake_catalog_unavailable`, `table_owned_elsewhere` (`SourceFailure.code`) | `RefusedSource` and `SourceFailure` in `api-doc.yaml`; the enum rule in [publisher-v1.md](publisher-v1.md) (decision A31) |
 
 A reason has one spelling per API: v0 spells a refusal reason lower_snake and v1 spells the same
 reason SCREAMING_SNAKE (`extract_reader_stored` / `EXTRACT_READER_STORED`, as
-[extracts.md](extracts.md#findings) lists them side by side). Codes shipped in snake_case as a
-`SourceFailure.code` keep their spelling. A new family of codes is kebab-case.
+[extracts.md](extracts.md#findings) lists them side by side). v1's other enum values are
+lowercase snake_case, with the exceptions [publisher-v1.md](publisher-v1.md) names.
 
-**A value added to an existing enum follows that enum's case.** One enum never mixes two casings,
-so a new value takes the spelling its enum's older values share, even where the table above would
-choose another: `SourceFailure.code`, whose older values are all snake_case, takes `tests_failed`,
-not `tests-failed`. Kebab-case is the rule for a code that starts a new family, not for a value
+**A value added to an existing enum follows that enum's case.** An existing enum is one field's set
+of values, such as `SourceFailure.code`; a new family is a new field or a new value set. One enum
+never mixes two casings, so a new value takes the spelling its enum's older values share, even
+where the table above would choose another. `SourceFailure.code`'s values shipped in snake_case
+and keep that spelling, so a new value such as `tests_failed` is snake_case too (not
+`tests-failed`). Kebab-case is the rule for a code that starts a new family, not for a value
 joining an existing one.
 
 ## 3. Keys and values
