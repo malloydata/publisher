@@ -19,8 +19,8 @@ Each row cites the pull request that made the change. The release notes on the
 
 Every change below has merged to `main` and ships in 0.25.0. This guide is filled in as changes
 merge, so a section with no rows is not yet a statement that nothing changed there: until the
-release, the [GitHub Release](https://github.com/malloydata/publisher/releases) notes are the full
-list.
+release, the [Next release](https://github.com/malloydata/publisher/issues/2227) issue's notes are
+the full list.
 
 ## 1. Package authors (models)
 
