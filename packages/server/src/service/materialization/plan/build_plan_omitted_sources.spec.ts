@@ -222,53 +222,22 @@ source: by_category is orders -> { group_by: category }
       );
       expect(planned).toHaveLength(1);
       const bad = await plan(text, env, "unreadable");
-      // The #@ persist companion is an overlay of the same author file, so
-      // it cannot be written either: its source is omitted under its own code.
+      // `#@ persist` on by_category is `#(materialize)`'s synonym, which
+      // plans it from the author's compile: only the rollups are omitted.
+      expect(
+         Object.values(wirePlan(bad.parts)?.sources ?? {}).map((s) => s.name),
+      ).toContain("by_category");
       expect(
          wirePlan(bad.parts)?.omittedSources?.map((o) => ({
             ...o,
             sourceID: o.sourceID.replace(bad.dir, "<pkg>"),
          })),
-      ).toEqual([
-         {
-            sourceID: "by_category@file://<pkg>/m.malloy",
-            reason: "persist_companion_failed",
-         },
-         ...planned.map((sourceID) => ({
+      ).toEqual(
+         planned.map((sourceID) => ({
             sourceID,
             reason: "rollup_companion_blanking_failed",
          })),
-      ]);
-   });
-
-   it("a #@ persist companion that fails reports the file's #@ persist sources as persist_companion_failed", async () => {
-      const text = `source: base is duckdb.sql("select 1 as a, 'x' as b")
-#@ persist
-source: p is base extend { measure: n is count() } -> { group_by: a, b; aggregate: n }
-`;
-      const env = {};
-      const good = await plan(text, env, false);
-      const planned = Object.keys(sourcesIn(good.parts)).map((id) =>
-         id.replace(good.dir, "<pkg>"),
       );
-      expect(planned).toHaveLength(1);
-
-      // The companion's text unreadable, or the companion not compiling.
-      for (const fails of [true, "overlay"] as const) {
-         const bad = await plan(text, env, fails);
-         expect(Object.keys(sourcesIn(bad.parts))).toEqual([]);
-         expect(
-            wirePlan(bad.parts)?.omittedSources?.map((o) => ({
-               ...o,
-               sourceID: o.sourceID.replace(bad.dir, "<pkg>"),
-            })),
-         ).toEqual(
-            planned.map((sourceID) => ({
-               sourceID,
-               reason: "persist_companion_failed",
-            })),
-         );
-      }
    });
 
    it("a #(materialize) companion that fails reports its sources as materialize_companion_failed", async () => {
@@ -358,7 +327,7 @@ source: q is base -> { group_by: a }
       });
    }
 
-   it("a source another #@ line of which parses is planned, not omitted", async () => {
+   it("a source another #@ line of which does not parse is refused with the load, not omitted", async () => {
       const { parts } = await plan(
          `##! experimental.persistence
 source: base is duckdb.sql("select 1 as a")
@@ -370,10 +339,15 @@ source: p is base -> { group_by: a }
          false,
       );
       const wire = wirePlan(parts);
-      expect(Object.values(wire?.sources ?? {}).map((s) => s.name)).toEqual([
-         "p",
-      ]);
-      expect(wire?.omittedSources).toEqual([]);
+      // Its `#@` route is read whole, as `#(materialize)` reads it, so the
+      // line that does not parse leaves no declaration to plan.
+      expect(Object.values(wire?.sources ?? {})).toEqual([]);
+      expect(wire?.omittedSources ?? []).toEqual([]);
+      expect(
+         parts.annotationFindings
+            .filter((f) => f.code === "persist-unparseable")
+            .map((f) => f.outcome),
+      ).toEqual(["malformed"]);
    });
 });
 
@@ -455,7 +429,7 @@ describe("BuildPlan.omittedSources: projection failures", () => {
             omittedSources: [
                { sourceID: "z@f", reason: "rollup_companion_failed" },
                // Another model's walk planned it: not omitted.
-               { sourceID: "ok2", reason: "persist_companion_failed" },
+               { sourceID: "ok2", reason: "persisted_view_companion_failed" },
                { sourceID: "a@f", reason: "materialize_companion_failed" },
                { sourceID: "z@f", reason: "projection_failed" },
             ],
@@ -516,13 +490,6 @@ describe("BuildPlan.omittedSources: every companion kind under every failure", (
    /** One model per companion kind, as the cases above write them. */
    const KINDS = {
       rollup: { text: V1_ROLLUP, env: {} },
-      persist: {
-         text: `source: base is duckdb.sql("select 1 as a, 'x' as b")
-#@ persist
-source: p is base extend { measure: n is count() } -> { group_by: a, b; aggregate: n }
-`,
-         env: {},
-      },
       materialize: {
          text: `#(materialize) name="plain_t"
 source: plain is duckdb.sql("select 1 as a") extend {
@@ -561,18 +528,6 @@ source: plain is duckdb.sql("select 1 as a") extend {
       "rollup unreadable": {
          planned: ["orders__rollup__category__4bc36c1b"],
          omitted: [],
-      },
-      "persist true": {
-         planned: [],
-         omitted: ["p@file://<pkg>/m.malloy persist_companion_failed"],
-      },
-      "persist overlay": {
-         planned: [],
-         omitted: ["p@file://<pkg>/m.malloy persist_companion_failed"],
-      },
-      "persist unreadable": {
-         planned: [],
-         omitted: ["p@file://<pkg>/m.malloy persist_companion_failed"],
       },
       "materialize true": {
          planned: [],

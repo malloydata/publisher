@@ -113,8 +113,10 @@ describe("refusal findings, byte for byte", () => {
       '#@ persist on query "per_caller" is not built, so the query is answered live: its result reads a given, so it differs per caller and a table holds one caller\'s result. To store its result, persist a source over it instead (`#@ persist` on `source: per_caller_result is per_caller`) and query that source.';
    const ROLLUP_GIVEN =
       '#(rollup) rollup of source "baked" at (category) is not built, so its measures are served live: its rows read a given, and a table holds one value\'s rows.';
+   // `#@ persist` on a source is read as `#(materialize)`: its refusal is
+   // that route's, word for word.
    const PERSIST_INCREMENTAL =
-      '#@ persist source "no_delta" is not built, so it is answered live: it declares refresh="incremental" but computes "prev" with calculate:. A window function is not supported on an incremental source yet: a delta recomputes only rows inside its range, so a frame that reaches outside that range assigns already-materialized rows values that later data changes, below the range start where no delta ever rewrites them. Frames strictly BACKWARD along the watermark ordering are stable and will become legal; every other frame will not. Use refresh="full", or move the window computation into the query that reads this source (plain non-additive aggregates like count_distinct are fine: a delta recomputes whole output rows from full input and never merges partial aggregates).';
+      '#(materialize) on source "no_delta" is not built, so the source is served live: it declares refresh="incremental" but computes "prev" with calculate:. A window function is not supported on an incremental source yet: a delta recomputes only rows inside its range, so a frame that reaches outside that range assigns already-materialized rows values that later data changes, below the range start where no delta ever rewrites them. Frames strictly BACKWARD along the watermark ordering are stable and will become legal; every other frame will not. Use refresh="full", or move the window computation into the query that reads this source (plain non-additive aggregates like count_distinct are fine: a delta recomputes whole output rows from full input and never merges partial aggregates).';
 
    it("warns once per refusal, in this order, with these exact words", () => {
       expect(normalized(pkg.getPackageMetadata().warnings)).toEqual([
@@ -123,7 +125,7 @@ describe("refusal findings, byte for byte", () => {
             model: "m.malloy",
             subject: "no_delta",
             message:
-               '#@ persist source "no_delta": `refresh`, `watermark` on `#@ persist` is deprecated: Publisher\'s keys are written on `#(materialize)`. The source still builds and serves as written. This will fail the load in a future release; write `#(materialize) refresh="incremental" watermark="id"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild',
+               '#@ persist source "no_delta": `refresh`, `watermark` on `#@ persist` is deprecated: Publisher\'s keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. This will fail the load in a future release; write `#(materialize) refresh="incremental" watermark="id"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild',
             code: "deprecated-persist-keys",
             severity: "warn",
          },
@@ -163,7 +165,7 @@ describe("refusal findings, byte for byte", () => {
             model: "m.malloy",
             subject: "no_delta",
             message: PERSIST_INCREMENTAL,
-            code: "persist-not-built",
+            code: "materialize-not-built",
             reason: "incremental_unsupported",
             severity: "warn",
          },
@@ -222,7 +224,7 @@ describe("refusal findings, byte for byte", () => {
             "m.malloy",
             "incremental_unsupported",
             PERSIST_INCREMENTAL,
-            "persist",
+            "materialize",
          ),
       });
    });

@@ -19,7 +19,6 @@ ORDER BY 2 desc NULLS LAST
 
 -- ==== <hammer>/ddp/.shared/base.malloy
 ##! experimental.persistence
-##! experimental.persistence
 
 source: orders is orders_pg.table('public.ddp_orders')
 
@@ -29,5 +28,9 @@ source: by_region is orders -> {
   aggregate: total is amount.sum()
 }
 
+-- ==== <hammer>/ddp/.shared/base.malloy.materialize.malloy
+##! experimental.persistence
+import { by_region__mat__base is by_region } from 'base.malloy'
+
 #@ persist name="ddp_by_region"
-source: by_region__persist is by_region
+source: by_region__mat is by_region__mat__base

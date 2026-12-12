@@ -133,12 +133,14 @@ import type { ScopeLane } from "./scope_facts";
 import { compileStarted } from "./compile_timing";
 import {
    bigIntegerOptionsOf,
+   asWrittenBinding,
    bigIntegerReadsOf,
    columnRefOf,
    leftOutDetail,
    leftOutPhrase,
    leftOutPhraseOf,
    liveTypesAsNative,
+   queryOutputNames,
    materializedColumnsOf,
    noCastPhrase,
    persistColumnsOf,
@@ -1170,7 +1172,7 @@ export class ServedCopyServe {
     * declares (directly or through an import), else undefined.
     */
    private rerootFor(
-      binding: Binding,
+      boundAs: Binding,
       map: SourceMap,
       problems: ServedCopyProblem[],
       reservedNames: readonly string[],
@@ -1184,19 +1186,20 @@ export class ServedCopyServe {
    ): AuthorReroot | undefined {
       // `#(materialize)`: the binding is the generated build source's; its
       // plan names the author's source, by sourceID.
-      const plan = binding.sourceIDs
+      const plan = boundAs.sourceIDs
          ?.map((id) => this.materializePlans[id])
          .find((p) => p !== undefined);
       const authorIDs = plan
          ? [plan.sourceID]
-         : (binding.sourceIDs ??
-           [map.sourceIDOf(binding.sourceName)].filter(
+         : (boundAs.sourceIDs ??
+           [map.sourceIDOf(boundAs.sourceName)].filter(
               (id): id is string => id !== undefined,
            ));
       const { node, declared } = this.authorNode(authorIDs, map);
       // Another model's source: not this served copy's to re-root.
       if (!node) return undefined;
-      const sourceName = plan?.sourceName ?? binding.sourceName;
+      const sourceName = plan?.sourceName ?? boundAs.sourceName;
+      const { asWritten, binding } = asWrittenBinding(boundAs, plan, node.def);
       const def = node.def as {
          fields?: unknown[];
          location?: { url?: string; range?: ServedCopyRange };
@@ -1239,11 +1242,11 @@ export class ServedCopyServe {
          fieldsByName,
          timeframeOf,
          problems,
-         storesOutputNames: !plan,
+         storesOutputNames: asWritten,
          columnRef: columnRefOf(plan, fieldsByName),
          leftOutWhy,
       };
-      if (plan) {
+      if (plan && !asWritten) {
          const stored = materializedColumnsOf(subject, plan);
          if (!stored) return undefined;
          ({ columns, columnsLeftOut, inlinedJoins, joinedLeftOut } = stored);
@@ -1331,7 +1334,7 @@ export class ServedCopyServe {
             : {}),
          columns,
          reservedNames,
-         ...(plan ? planDimensionsOf(plan, columnsLeftOut) : {}),
+         ...(plan && !asWritten ? planDimensionsOf(plan, columnsLeftOut) : {}),
          ...(zoned.restated.length > 0
             ? { restatedTruncations: zoned.restated }
             : {}),
@@ -1350,7 +1353,7 @@ export class ServedCopyServe {
          // An `except:` naming a column the table does not store has nothing
          // to exclude on any re-root, v1 or `#(materialize)`.
          dropsUnstoredExcepts: true as const,
-         ...(!plan
+         ...(asWritten
             ? {
                  keepsIncludes: true as const,
                  outputNames: queryOutputNames(def.fields),
@@ -2872,23 +2875,6 @@ function nestedDeclarationOf(
  * name it has before its `extend` renames it (`name`, beside `as`). A
  * dimension the `extend` computes (`e`) is none.
  */
-function queryOutputNames(fields: readonly unknown[] | undefined): string[] {
-   return (fields ?? []).flatMap((f) => {
-      const { name, e, join, type } = (f ?? {}) as {
-         name?: unknown;
-         e?: unknown;
-         join?: unknown;
-         type?: unknown;
-      };
-      return typeof name === "string" &&
-         e === undefined &&
-         join === undefined &&
-         type !== "turtle"
-         ? [name]
-         : [];
-   });
-}
-
 /** Whether a stale binding stores a source on `chain` (the queried source's). */
 export function staleOnChain(
    stale: readonly Binding[],

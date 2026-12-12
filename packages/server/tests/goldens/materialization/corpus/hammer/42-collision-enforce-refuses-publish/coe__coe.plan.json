@@ -4,147 +4,59 @@
       {
         "code": "deprecated-persist-keys",
         "key": "name",
-        "message": "#@ persist source \"alpha\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written. This will fail the load in a future release",
+        "message": "#@ persist source \"alpha\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. This will fail the load in a future release",
         "model": "coe.malloy",
         "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"coe_dup\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "rewrite": "write `#(materialize) name=\"coe_dup\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
         "route": "@",
         "subject": "alpha"
       },
       {
         "code": "deprecated-persist-keys",
         "key": "name",
-        "message": "#@ persist source \"beta\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written. This will fail the load in a future release",
+        "message": "#@ persist source \"beta\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. This will fail the load in a future release",
         "model": "coe.malloy",
         "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"coe_dup\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "rewrite": "write `#(materialize) name=\"coe_dup\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
         "route": "@",
+        "subject": "beta"
+      },
+      {
+        "code": "materialization-table-collision",
+        "message": "#(materialize) on source \"alpha\" is invalid: its name= `coe_dup` is a table on connection \"orders_pg\", which \"beta\" (coe.malloy) also writes, so each build would overwrite the other and one source would read the other's rows; give each source a distinct name=.",
+        "model": "coe.malloy",
+        "outcome": "malformed",
+        "refused": {
+          "name": "alpha",
+          "reason": "table_name_collision",
+          "sourceID": "alpha@<hammer>/coe/coe.malloy",
+          "tier": "database"
+        },
+        "route": "materialize",
+        "subject": "alpha"
+      },
+      {
+        "code": "materialization-table-collision",
+        "message": "#(materialize) on source \"beta\" is invalid: its name= `coe_dup` is a table on connection \"orders_pg\", which \"alpha\" (coe.malloy) also writes, so each build would overwrite the other and one source would read the other's rows; give each source a distinct name=.",
+        "model": "coe.malloy",
+        "outcome": "malformed",
+        "refused": {
+          "name": "beta",
+          "reason": "table_name_collision",
+          "sourceID": "beta@<hammer>/coe/coe.malloy",
+          "tier": "database"
+        },
+        "route": "materialize",
         "subject": "beta"
       }
     ],
-    "builds": [
-      {
-        "connectionName": "orders_pg",
-        "dependsOn": {
-          "alpha@<hammer>/coe/coe.malloy": [],
-          "beta@<hammer>/coe/coe.malloy": []
-        },
-        "order": [
-          "alpha@<hammer>/coe/coe.malloy",
-          "beta@<hammer>/coe/coe.malloy"
-        ]
-      }
-    ],
-    "kinds": {
-      "alpha@<hammer>/coe/coe.malloy": "persist",
-      "beta@<hammer>/coe/coe.malloy": "persist"
-    },
+    "builds": [],
+    "kinds": {},
     "materializePlans": {},
     "rollupPlans": {},
-    "sourceGateOutcomes": {
-      "alpha@<hammer>/coe/coe.malloy": {
-        "attributed": true,
-        "classification": "row_level"
-      },
-      "beta@<hammer>/coe/coe.malloy": {
-        "attributed": true,
-        "classification": "row_level"
-      }
-    },
-    "sourceModelPaths": {
-      "alpha@<hammer>/coe/coe.malloy": "coe.malloy",
-      "beta@<hammer>/coe/coe.malloy": "coe.malloy"
-    }
+    "sourceGateOutcomes": {},
+    "sourceModelPaths": {}
   },
   "rollupsKeepingGates": [],
-  "wirePlan": {
-    "graphs": [
-      {
-        "connectionName": "orders_pg",
-        "nodes": [
-          [
-            {
-              "dependsOn": [],
-              "sourceID": "alpha@<hammer>/coe/coe.malloy"
-            },
-            {
-              "dependsOn": [],
-              "sourceID": "beta@<hammer>/coe/coe.malloy"
-            }
-          ]
-        ]
-      }
-    ],
-    "omittedFiles": [],
-    "omittedSources": [],
-    "refusedSources": {},
-    "sources": {
-      "alpha@<hammer>/coe/coe.malloy": {
-        "annotationFields": {
-          "name": "coe_dup"
-        },
-        "columns": [
-          {
-            "name": "order_date",
-            "type": "date"
-          },
-          {
-            "name": "n",
-            "type": "number"
-          }
-        ],
-        "connectionName": "orders_pg",
-        "dialect": "duckdb",
-        "freshness": null,
-        "modelPath": "coe.malloy",
-        "name": "alpha",
-        "origin": "persist",
-        "preaggregate": null,
-        "queryMetadata": null,
-        "reads": [
-          {
-            "connectionName": "orders_pg",
-            "table": "public.coe_orders"
-          }
-        ],
-        "refresh": null,
-        "sourceEntityId": "fc620d71b142acae673f709f11c58c4435e62b6bec1deef8c57d21d48491ed74",
-        "sourceID": "alpha@<hammer>/coe/coe.malloy",
-        "sql": "sha256:f61165748f83591f"
-      },
-      "beta@<hammer>/coe/coe.malloy": {
-        "annotationFields": {
-          "name": "coe_dup"
-        },
-        "columns": [
-          {
-            "name": "region",
-            "type": "string"
-          },
-          {
-            "name": "total",
-            "type": "number"
-          }
-        ],
-        "connectionName": "orders_pg",
-        "dialect": "duckdb",
-        "freshness": null,
-        "modelPath": "coe.malloy",
-        "name": "beta",
-        "origin": "persist",
-        "preaggregate": null,
-        "queryMetadata": null,
-        "reads": [
-          {
-            "connectionName": "orders_pg",
-            "table": "public.coe_orders"
-          }
-        ],
-        "refresh": null,
-        "sourceEntityId": "811aae00abcb99687d8bd1f64915a40f2a92349ebde02f851d48ba81058ede84",
-        "sourceID": "beta@<hammer>/coe/coe.malloy",
-        "sql": "sha256:135bd3824356099f"
-      }
-    }
-  }
+  "wirePlan": null
 }

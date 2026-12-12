@@ -2,6 +2,19 @@
 -- Addresses are computed with a fixed connection digest (golden-digest:<connection>),
 -- so they move exactly when the SQL or the folded layout moves.
 
+-- ==== source orders
+-- sourceID: orders@<hammer>/pa/pa.malloy
+-- connection: orders_pg
+-- sourceEntityId: 92d61a9306e44a690f5cf72f43d6fc00acf3c3f2d0c9298a70d7cdd211b05067
+-- compiler key: 92d61a9306e44a690f5cf72f43d6fc00acf3c3f2d0c9298a70d7cdd211b05067 (the sourceEntityId)
+-- build SQL:
+SELECT 
+   base."order_id" as "order_id",
+   base."category" as "category",
+   base."region" as "region",
+   base."amount" as "amount"
+FROM public.pa_orders as base
+
 -- ==== source orders__rollup__category__389984bb
 -- sourceID: orders__rollup__category__389984bb@<hammer>/pa/pa.malloy.preaggregate.malloy
 -- connection: orders_pg
@@ -46,22 +59,9 @@ FROM __stage0 as base
 GROUP BY 1
 ORDER BY 2 desc NULLS LAST
 
--- ==== source orders
--- sourceID: orders@<hammer>/pa/pa.malloy
--- connection: orders_pg
--- sourceEntityId: 92d61a9306e44a690f5cf72f43d6fc00acf3c3f2d0c9298a70d7cdd211b05067
--- compiler key: 92d61a9306e44a690f5cf72f43d6fc00acf3c3f2d0c9298a70d7cdd211b05067 (the sourceEntityId)
--- build SQL:
-SELECT 
-   base."order_id" as "order_id",
-   base."category" as "category",
-   base."region" as "region",
-   base."amount" as "amount"
-FROM public.pa_orders as base
-
 -- generated files
 
--- ==== <hammer>/pa/pa.malloy (text 1 of 2)
+-- ==== <hammer>/pa/pa.malloy
 ##! experimental { persistence composite_sources }
 
 source: pa_orders is orders_pg.table('public.pa_orders')
@@ -78,30 +78,45 @@ source: orders is pa_orders -> {
     total is amount.sum()
 }
 
--- ==== <hammer>/pa/pa.malloy (text 2 of 2)
+-- ==== <hammer>/pa/pa.malloy.materialize.malloy
 ##! experimental.persistence
-##! experimental { persistence composite_sources }
-
-source: pa_orders is orders_pg.table('public.pa_orders')
-
-                                         
-source: orders is pa_orders -> {
-  select: order_id, category, region, amount
-} extend {
-  measure:
-    #(rollup) grain=["region"] name="rollups.by_region"
-    regional is amount.sum()
-  measure:
-    #(rollup) grain=["category"]
-    total is amount.sum()
-}
+import { orders__mat__base is orders } from 'pa.malloy'
 
 #@ persist name="analytics.pa_orders_tbl"
-source: orders__persist is orders
+source: orders__mat is orders__mat__base
 
--- ==== <hammer>/pa/pa.malloy.preaggregate.malloy
+-- ==== <hammer>/pa/pa.malloy.orders.rollup-stored-base.malloy
+##! experimental { persistence composite_sources }
+
+import { orders__mat } from 'pa.malloy.materialize.malloy'
+source: pa_orders is orders_pg.table('public.pa_orders')
+
+                                         
+source: orders is orders__mat
+
+-- ==== <hammer>/pa/pa.malloy.preaggregate.malloy (text 1 of 2)
 ##! experimental.persistence
 import { orders__rollup_base is orders } from "pa.malloy"
+
+#@ persist name="analytics.orders__rollup__category__389984bb"
+source: orders__rollup__category__389984bb is orders__rollup_base -> {
+  group_by:
+    category
+  aggregate:
+    total__partial is amount.sum()
+}
+
+#@ persist name="rollups.orders__rollup__region__85a0fa84"
+source: orders__rollup__region__85a0fa84 is orders__rollup_base -> {
+  group_by:
+    region
+  aggregate:
+    regional__partial is amount.sum()
+}
+
+-- ==== <hammer>/pa/pa.malloy.preaggregate.malloy (text 2 of 2)
+##! experimental.persistence
+import { orders__rollup_base is orders } from "pa.malloy.orders.rollup-stored-base.malloy"
 
 #@ persist name="analytics.orders__rollup__category__389984bb"
 source: orders__rollup__category__389984bb is orders__rollup_base -> {

@@ -742,8 +742,9 @@ source: orders is orders_raw
                .map((f) => f.subject)
                .sort();
          // A defaulted name takes the package's suffix, which an author's
-         // name= never carries: a v1 table at name="orders" and a
-         // #(materialize) source called orders are two tables.
+         // name= never carries: a table at name="orders" (here through the
+         // `#@ persist` synonym) and a #(materialize) source called orders
+         // are two tables.
          const apart = await compiled(`##! experimental.persistence
 ${BASE}
 #@ persist name="orders"
@@ -753,9 +754,11 @@ source: placed is orders_raw -> { select: * }
 source: orders is orders_raw extend { dimension: big is amount > 10 }
 `);
          expect(notBuilt(apart)).toEqual([]);
-         expect(generatedPlans(apart).map((p) => p.sourceName)).toEqual([
-            "orders",
-         ]);
+         expect(
+            generatedPlans(apart)
+               .map((p) => p.sourceName)
+               .sort(),
+         ).toEqual(["orders", "placed"]);
          // Without name=, Orders and orders take readable names hashed over
          // their own names, so even a destination that folds case holds two
          // tables.

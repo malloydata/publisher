@@ -22,7 +22,8 @@ export interface ErrorDetails {
    /**
     * The fields the same error's REST body carries beside `reason`, under
     * their v0 names (`refusalReason`, `unbuiltReason`, `extract`,
-    * `extractFindings`, `problems`). Absent when it carries none.
+    * `extractFindings`, `problems`, `capType`, `cause`). Absent when it
+    * carries none.
     */
    details?: ErrorDetailFields;
 }
