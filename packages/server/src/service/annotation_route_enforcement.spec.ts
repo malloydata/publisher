@@ -126,9 +126,11 @@ describe("##(filters), deprecated", () => {
       expect(PUBLISHER_ROUTES.filters?.enforcement).toBe("warn");
       expect(deprecatedRouteCode("filters")).toBe("deprecated-filters");
       expect(deprecatedRouteCodes()).toEqual([
+         "dbt-retired",
          "deprecated-agent-hidden",
          "deprecated-filter",
          "deprecated-filters",
+         "ingest-retired",
          "preaggregate-retired",
          "text-retired",
       ]);
@@ -377,5 +379,56 @@ describe("a #(filter) the query path does not read", () => {
          ["filter-invalid", "warn"],
       ]);
       expect(out[0]?.rewrite).toContain("given:");
+   });
+});
+
+describe("#(dbt) and #(ingest), retired for #(pipeline)", () => {
+   const cases = [
+      ["dbt", "dbt"],
+      ["ingest", "dlt"],
+   ] as const;
+
+   it.each(cases)(
+      "fails a note on #(%s) wherever it is written, with the #(pipeline) %s= rewrite",
+      async (route, tool) => {
+         expect(PUBLISHER_ROUTES[route]?.reserved).toBeUndefined();
+         expect(deprecatedRouteCode(route)).toBe(`${route}-retired`);
+         const rewrite = `write \`#(pipeline) ${tool}=…\`: dbt and dlt share the reserved \`#(pipeline)\` route, each by its own key, and nothing reads it yet`;
+         const out = await findings(`##(${route}) on the model
+#(${route}) unique_id="model.shop.orders"
+${RAW} extend {
+  #(${route}) on a field
+  dimension: c is a
+  view: v is {
+    #(${route}) in a stage
+    group_by: a
+  }
+}
+`);
+         expect(out).toHaveLength(4);
+         for (const finding of out) {
+            expect(finding).toMatchObject({
+               code: `${route}-retired`,
+               severity: "error",
+               rewrite,
+            });
+            expect(finding.message).toMatch(
+               new RegExp(`\`##?\\(${route}\\)\` is retired$`),
+            );
+         }
+      },
+   );
+
+   it("loads a note on the reserved #(pipeline), unchecked", async () => {
+      expect(PUBLISHER_ROUTES.pipeline?.reserved).toBe(true);
+      expect(
+         await findings(`##(pipeline) anything ="
+#(pipeline) dbt="model.shop.orders"
+${RAW} extend {
+  #(pipeline) dlt="shop.orders"
+  dimension: c is a
+}
+`),
+      ).toEqual([]);
    });
 });

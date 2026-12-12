@@ -56,6 +56,7 @@ import {
    isSourceDef,
 } from "@malloydata/malloy";
 import {
+   deprecatedRouteCode,
    editDistance,
    foldRouteName,
    governanceRouteOf,
@@ -545,9 +546,23 @@ export function annotationNearMisses(
       if (intended !== "malformed" && intended.bare) {
          const level = note.text.trimStart().startsWith("##") ? "##" : "#";
          const spelled = `${level}(${intended.route})`;
+         // A retired route with no route to spell in its place (`# dbt …`,
+         // retired for `#(pipeline) dbt=…`): its own code and rewrite.
+         const spec = PUBLISHER_ROUTES[intended.route];
+         if (spec?.deprecation === "fail" && spec.replacedBy !== undefined) {
+            findings.push({
+               route: intended.route,
+               outcome: "malformed",
+               code: deprecatedRouteCode(intended.route),
+               message: `\`${written}\` uses the retired route word \`${intended.route}\``,
+               rewrite: `${spec.replacedBy}; or rename your tag`,
+               ...where,
+            });
+            continue;
+         }
          // A reserved route is read by nothing yet: the message says so, and
          // offers renaming the tag beside the route.
-         if (PUBLISHER_ROUTES[intended.route]?.reserved) {
+         if (spec?.reserved) {
             findings.push({
                route: intended.route,
                outcome: "malformed",

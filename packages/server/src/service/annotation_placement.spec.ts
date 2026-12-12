@@ -476,7 +476,7 @@ describe("the reserved routes", () => {
    const scan = (text: string) => annotationNearMisses([{ text }]);
 
    it("are owned, read by nothing, and checked for nothing", async () => {
-      for (const route of ["test", "dbt", "ingest", "contract"]) {
+      for (const route of ["test", "pipeline", "contract"]) {
          expect(PUBLISHER_ROUTES[route]?.reserved).toBe(true);
          expect(
             scan(`#(${route}) anything at all ="`).map((f) => f.code),
@@ -501,8 +501,8 @@ source: s is raw extend {
    it("are what a near miss of one is pointed at, as a warning", () => {
       for (const [text, meant] of [
          ["#(tests) x", "#(test)"],
-         ["#(dbtt) x", "#(dbt)"],
-         ["#(ingests) x", "#(ingest)"],
+         ["#(pipline) x", "#(pipeline)"],
+         ["#(pipelines) x", "#(pipeline)"],
          ["#(contracts) x", "#(contract)"],
       ]) {
          const [finding] = scan(text);
@@ -515,7 +515,7 @@ source: s is raw extend {
    });
 
    it("glued, stay the malformed prefix they were, a warning", () => {
-      for (const route of ["test", "dbt", "ingest", "contract"]) {
+      for (const route of ["test", "pipeline", "contract"]) {
          expect(scan(`#(${route})x`).map((f) => [f.code, f.outcome])).toEqual([
             [ANNOTATION_MALFORMED_ROUTE_CODE, "unservable"],
          ]);

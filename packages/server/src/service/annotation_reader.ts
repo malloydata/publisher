@@ -1103,6 +1103,21 @@ const RESERVED: RouteSpec = {
    reserved: true,
 };
 
+/**
+ * A reserved route retired for `#(pipeline)`, whose note now names its tool
+ * by key: `#(dbt) …` becomes `#(pipeline) dbt=…`. Not an alias: the rewrite
+ * is not a rename, and `#(pipeline)` attaches nowhere yet.
+ */
+function retiredForPipeline(tool: string): RouteSpec {
+   return {
+      payload: "tag",
+      attachesTo: [],
+      grammar: `Retired: write \`#(pipeline) ${tool}=…\`.`,
+      replacedBy: `write \`#(pipeline) ${tool}=…\`: dbt and dlt share the reserved \`#(pipeline)\` route, each by its own key, and nothing reads it yet`,
+      deprecation: "fail",
+   };
+}
+
 /** A gate's payload. */
 const GATE_GRAMMAR =
    "An unquoted Malloy expression over the source's fields and declared givens (`$NAME`).";
@@ -1344,9 +1359,14 @@ export const PUBLISHER_ROUTES: Readonly<Record<string, RouteSpec>> = {
       enforcement: "warn",
    },
    test: RESERVED,
-   dbt: RESERVED,
-   ingest: RESERVED,
+   // dbt and dlt share one route, each tool by its own key (`dbt=`, `dlt=`).
+   pipeline: RESERVED,
    contract: RESERVED,
+   // The routes `#(pipeline)` replaced while all three were reserved. Read
+   // by nothing, so every note on one fails the load as `<route>-retired`,
+   // wherever it is written, with the `#(pipeline)` line to write.
+   dbt: retiredForPipeline("dbt"),
+   ingest: retiredForPipeline("dlt"),
    "!": {
       payload: "tag",
       attachesTo: EVERY_PLACEMENT,
