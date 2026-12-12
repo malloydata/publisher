@@ -145,7 +145,7 @@ is no rebind.
 | **N0** | a breaking fix (`!`): the admin listener checks `Host` and `Origin` (B.5); its migration note is the line below this table |
 | **N1** | a Publisher fix: an admin write into a table a build marked as its own answers 409 `TABLE_OWNED_ELSEWHERE` (B.5) |
 
-Both are merged ([#2459](https://github.com/malloydata/publisher/pull/2459)) for the next release. A host that calls
+Both are merged ([#2459](https://github.com/malloydata/publisher/pull/2459)) for the next minor release. A host that calls
 the admin listener by a name other than loopback lists that name in `admin.allowedHosts` before it takes that release.
 
 **The skill stays as it ships until M1,** the cursor bug (B.2) included. The first build of an address with no
@@ -463,7 +463,7 @@ them, so a v0 client that rejects an unknown enum value meets one only from a pa
   elsewhere, or a table the host names (D16).
 
 **The manifest entry** is an extract's ([manifest entries](extracts.md#manifest-entries)), plus:
-- an imported generation 1 adds `importedFrom {address, snapshot}` (D16);
+- an imported generation 1 (D16) or a broken chain's copy adds `importedFrom {address, snapshot}`;
 - a prefix commit adds `failureCode` and `definitionRevision`; `failures` names only sources that built nothing.
 
 **The commit's snapshot tag** holds the address, the generation, the boundary (the end of the last range committed
@@ -598,8 +598,8 @@ goes in `secrets.url`, read first. An operator's source that reports no account 
 | Child, mid-run | staging passes `sync.stagingMaxBytes` (`STAGING_FULL`) | `ingest-staging-full`. It parks like `ingest-stream-too-large`, its fixed message saying to raise `sync.stagingMaxBytes`, only when nothing committed and the stream alone overflowed: its first object passes the bound, or no other stream was in flight. Otherwise it backs off |
 | Host, at commit | the child reports another `sourceAccount` than the chain's tag | `ingest-source-account-changed`, refused before it commits, and the ingest parks; a reseed accepts the new account |
 | Host, before commit | a staged range breaks the type, has a NULL key, or names a path outside staging | `ingest-type-mismatch`, `extract-merge-key-null` or `ingest-path-outside-staging`; the checked prefix commits; never a reseed |
-| Host, a full generation from the source | it would drop past the allowance, or is empty over rows | `ingest-row-drop-guard`, refused before it commits, parked; the serving generation keeps serving until a run with `maxDroppedRows` covers the drop |
-| Host, at commit or on a broken chain | another build committed; a head mismatch, a missing base snapshot or an unconfirmed commit | as an extract's: `extract-build-conflict`, or the next build is N+1, a full generation from the chain's copy ([building a generation](extracts.md#building-a-generation), [incremental extracts](extracts.md#incremental-extracts)) |
+| Host, a full generation from the source | it would drop past the allowance, or is empty over rows | `ingest-row-drop-guard`, refused before it commits, parked; a run whose `maxDroppedRows` covers the drop commits it |
+| Host, at commit or on a broken chain | another build committed; a head mismatch, a missing base snapshot or an unconfirmed commit | `extract-build-conflict`, as an extract's; or, in any run, N+1 copies the chain's newest tagged snapshot, pulling nothing, and lifts no park ([building a generation](extracts.md#building-a-generation), [incremental extracts](extracts.md#incremental-extracts)) |
 | A cancel | the run is cancelled | the host closes the child's stdin and kills it if it has not exited within 10 s; the build checks its own cancel before committing, so a cancelled run commits nothing |
 | Host restart, a lost build runner | a run was live | nothing past its last commit; the next build takes the next number |
 
