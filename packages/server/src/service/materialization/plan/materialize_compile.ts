@@ -68,7 +68,10 @@ import {
    type MaterializeRefusal,
 } from "./materialize_plan";
 import { type MaterializePlan } from "../domain/table_plans";
-import { UPSTREAM_TABLE_UNUSABLE_REASON } from "./downstream_upstreams";
+import {
+   UPSTREAM_TABLE_UNUSABLE_REASON,
+   optsOutOwn,
+} from "./downstream_upstreams";
 import type { TermUse } from "../domain/read_time_terms";
 import {
    companionFailure,
@@ -84,7 +87,7 @@ import {
    persistBlankedText,
 } from "../text/persist_blanking";
 import { stepsOutside } from "../../../path_safety";
-import { SourceMap } from "../text/source_map";
+import { SourceMap, reachableSourceIDs } from "../text/source_map";
 import { overlayKey } from "../../overlay_key";
 import { leftOutWindowTerms } from "./rolling_window";
 import { storedColumnsOfOutput } from "../stored_column_types";
@@ -2111,6 +2114,50 @@ export async function otherFileBases(
          files: generated.files,
          planned,
       });
+   }
+   return out;
+}
+
+/**
+ * What each source declared in one of `files` reaches in its own file's
+ * compile, by sourceID: the step a downstream's compile cannot see past
+ * (`m`'s compile of `o2`, from `f2`, names `o1` from `f1` but not the
+ * `orders` from `a` that `o1` extends). Following it from file to file
+ * finds a stored base at any depth. A source that opts out with its own
+ * `#@ -persist` reaches nothing: what is beyond it is read from the
+ * warehouse. Files that did not compile are left out.
+ */
+export async function crossFileReach(
+   companions: CrossFileCompanions | undefined,
+   files: Iterable<string>,
+): Promise<Map<string, string[]>> {
+   const out = new Map<string, string[]>();
+   for (const file of files) {
+      const companion = await companions?.get(file)?.catch(() => undefined);
+      if (!companion || !("modelDef" in companion)) continue;
+      const def = (companion as CrossFileCompanion).modelDef as {
+         contents?: Record<string, unknown>;
+      };
+      const map = SourceMap.of(def);
+      const own = overlayKey(pathToFileURL(file).href);
+      const contents = (def.contents ?? {}) as Record<string, unknown>;
+      for (const entry of Object.values(contents)) {
+         const { sourceID, location } = entry as {
+            sourceID?: unknown;
+            location?: { url?: unknown };
+         };
+         if (typeof sourceID !== "string" || out.has(sourceID)) continue;
+         if (typeof location?.url !== "string") continue;
+         if (overlayKey(location.url) !== own) continue;
+         out.set(
+            sourceID,
+            optsOutOwn(map, sourceID)
+               ? []
+               : [...reachableSourceIDs([entry], def)].filter(
+                    (id) => id !== sourceID,
+                 ),
+         );
+      }
    }
    return out;
 }

@@ -140,6 +140,7 @@ import {
    rollupCompanionURLOf,
 } from "../text/read_text";
 import {
+   crossFileReach,
    otherFileBases,
    reportCompanionFailure,
    tryCompileMaterializeCompanion,
@@ -2414,15 +2415,13 @@ async function withOtherFileBases(
       plans: materialized?.plans ?? [],
       files: materialized?.files ?? new Map(),
       others,
+      crossFileReach: await crossFileReach(args.crossFileCompanions, files),
    };
 }
 
-/** How many imports deep {@link withImportedFiles} follows a file. */
-const IMPORT_WALK_DEPTH = 8;
-
 /**
- * `files` with every package file they import, transitively (bounded,
- * cycle-safe): a stored base reached only through another file's import
+ * `files` with every package file they import, transitively (each file
+ * once, so an import cycle ends): a stored base reached only through another file's import
  * (`m` imports `b`, whose source extends `a`'s) is declared in a file this
  * model's compile cannot attribute, so that file's own companion decides
  * what it plans, as for a file the model imports itself.
@@ -2433,7 +2432,7 @@ async function withImportedFiles(
 ): Promise<void> {
    const reader = GeneratedFiles.over(args.getRuntime);
    let frontier = [...files];
-   for (let depth = 0; depth < IMPORT_WALK_DEPTH && frontier.length; depth++) {
+   while (frontier.length > 0) {
       const next: string[] = [];
       for (const file of frontier) {
          const text = await reader.readIfAny(pathToFileURL(file));

@@ -51,6 +51,12 @@ export interface MaterializedBases {
    files: ReadonlyMap<string, string>;
    /** Each other model file's companion, by the file's absolute path. */
    others?: ReadonlyMap<string, OtherFileBases>;
+   /**
+    * What each source declared in another file reaches in that file's own
+    * compile, by sourceID (`crossFileReach`): how a stored base several
+    * files away is found.
+    */
+   crossFileReach?: ReadonlyMap<string, readonly string[]>;
 }
 
 /** Another model file's `#(materialize)` companion, as a downstream here reads it. */
@@ -473,9 +479,13 @@ export function storedMaterializeUpstreams(
    // further file's import (`m` imports `b`, whose source extends `a`'s):
    // this compile holds no declaration of it to build over, so the
    // downstream cannot be built from its table, and never recomputes it.
-   const unseen = [...reachableSourceIDs([root], modelDef)].filter(
-      (id) => !reached.has(id) && !blocked.has(id) && planned.has(id),
-   );
+   const unseen = [
+      ...transitiveReach(
+         reachableSourceIDs([root], modelDef),
+         materialized?.crossFileReach,
+         blocked,
+      ),
+   ].filter((id) => !reached.has(id) && !blocked.has(id) && planned.has(id));
    if (unseen.length > 0) {
       return {
          unusable:
@@ -534,6 +544,29 @@ export function storedMaterializeUpstreams(
       };
    }
    return bases;
+}
+
+/**
+ * `ids` and everything they reach from file to file through `reach`
+ * (unbounded, cycle-safe), not past a source in `blocked`.
+ */
+function transitiveReach(
+   ids: Iterable<string>,
+   reach: ReadonlyMap<string, readonly string[]> | undefined,
+   blocked: ReadonlySet<string>,
+): Set<string> {
+   const out = new Set(ids);
+   const queue = [...out];
+   while (queue.length > 0) {
+      const id = queue.pop()!;
+      if (blocked.has(id)) continue;
+      for (const next of reach?.get(id) ?? []) {
+         if (out.has(next)) continue;
+         out.add(next);
+         queue.push(next);
+      }
+   }
+   return out;
 }
 
 /** A definition's own query time zone, if it sets one. */

@@ -11,7 +11,8 @@
  *  - over a `#(materialize)` `orders`, the view is refused
  *    (`upstream_table_unusable`) and answered live, never recomputing it.
  *
- * The walk across files is bounded and cycle-safe.
+ * At any number of files between: a `#(materialize)` base is refused however
+ * far away it is. The walk is cycle-safe.
  */
 
 import { describe, expect, it } from "bun:test";
@@ -101,6 +102,48 @@ source: ord3 is ord2 extend { dimension: c3 is cat }
          }),
       ).toEqual({ planned: true, over: ["orders"], refused: [] });
    });
+});
+
+/** `orders` in `a`, then `n` files each extending the one before, then `m`. */
+function chain(n: number, spelling: string): Record<string, string> {
+   const files: Record<string, string> = { "a.malloy": A(spelling) };
+   let prev = "a";
+   let prevSource = "orders";
+   for (let i = 1; i <= n; i++) {
+      files[`f${i}.malloy`] = `##! experimental { persistence }
+import { ${prevSource} } from "${prev}.malloy"
+source: o${i} is ${prevSource} extend { dimension: c${i} is cat }
+`;
+      prev = `f${i}`;
+      prevSource = `o${i}`;
+   }
+   files["m.malloy"] = VIEW(
+      `import { ${prevSource} } from "${prev}.malloy"`,
+      prevSource,
+   );
+   return files;
+}
+
+describe("a persisted view over a stored base several files away", () => {
+   for (const n of [2, 9]) {
+      it(`refuses a view over a #(materialize) base ${n} files away`, async () => {
+         expect(await outcome(chain(n, "#(materialize)"))).toEqual({
+            planned: false,
+            over: null,
+            refused: ["upstream_table_unusable"],
+         });
+      });
+   }
+
+   for (const n of [2]) {
+      it(`builds over a #@ persist base's table ${n} files away`, async () => {
+         expect(await outcome(chain(n, "#@ persist"))).toEqual({
+            planned: true,
+            over: ["orders"],
+            refused: [],
+         });
+      });
+   }
 });
 
 describe("the pass-through copies between a model and a #@ persist base's file", () => {
