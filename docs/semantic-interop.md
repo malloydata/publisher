@@ -129,8 +129,9 @@ definition), and writing them down is the contract the upstream layer already im
 **Two layouts existed, and [decision 9](#12-decided-and-open) makes them one.**
 
 - The [dbt roadmap](dbt-roadmap.md#the-importer) has `dbt import` write `bindings/` (one source per
-  selected dbt node, carrying `#(dbt) unique_id`; P4 adds a declared shape per binding file) and
-  `generated/` (the semantics), with `publisher.json` keys `dbt.bindings` and `dbt.generated`.
+  selected dbt node, carrying `#(pipeline) dbt="<unique_id>"`; P4 adds a declared shape per binding
+  file) and `generated/` (the semantics), with `publisher.json` keys `dbt.bindings` and
+  `dbt.generated`.
 - The style proposed in review on #2447 puts every type a package reads on one connection in
   `contracts/<connection>.malloy`, types only, with no connection and no table, and has the model's
   own source read `conn.table('t')::T` as the injection point. Facts about upstream data (keys,
@@ -174,10 +175,12 @@ What `bindings/` held is two things inputs already names: an **interface** (the 
   that type. How a shared type is kept current when either import changes is open
   ([open item 1](#12-decided-and-open)).
 - **The provider tag.** Only a front end whose upstream also produces the relation has a provider:
-  dbt, with `#(dbt) unique_id` on the injection-point source, never on the type
-  ([inputs §3](inputs.md#providers)). A Snowflake semantic view, a Databricks metric view or an
-  Ossie document describes tables something else built, so their sources are plain relations with
-  no tag, resolved by the environment binding or the runtime default.
+  dbt, with `#(pipeline) dbt="<unique_id>"` on the injection-point source, never on the type
+  (`#(pipeline)` is the one annotation dbt and dlt share, one key per tool, replacing the reserved
+  `#(dbt)` and `#(ingest)`) ([inputs §3](inputs.md#providers)). A Snowflake semantic view, a
+  Databricks metric view or an Ossie document describes tables something else built, so their
+  sources are plain relations with no tag, resolved by the environment binding or the runtime
+  default.
 - **What becomes of the dbt keys.** `dbt.bindings` goes, and `dbt.generated` keeps its default
   (`generated`, with `generated/dbt/` beneath it). Both are unreleased, so this is a change on
   paper.
@@ -202,7 +205,7 @@ type: OrdersT is {
 import "../../contracts/shop.malloy"
 
 #(doc) One row per order, from the jaffle-shop orders mart
-#(dbt) unique_id="model.jaffle_shop.orders"
+#(pipeline) dbt="model.jaffle_shop.orders"
 source: orders is shop.table('main.orders')::OrdersT extend {
   primary_key: order_id
   measure: order_total_sum is order_total.sum()
@@ -258,24 +261,24 @@ a check or a review rule until inputs' publish rule exists.
 
 ## 4. Binding, freshness and drift
 
-**Binding.** An imported source's handle resolves by [inputs' order](inputs.md#the-resolution-order),
-and an importer changes nothing in it: a test fixture in a test run, then the package's own provider
-(`#(dbt)` for a dbt import), then an environment binding, then the runtime default (the handle read
-as a table path). So a test can bind any imported source to fixture rows, and a dev environment can
-bind a handle that no package provider supplies to a sample, with the generated files unchanged.
-That is a property of the `{connection, handle}` pair in one package, which is what inputs
-resolves, not of the import: a Snowflake, Databricks or Ossie import that reads the same table on
-the same connection, in the same package, as a dbt import in the `conn.table()` form reads that
-package's `#(dbt)`-supplied handle, the table path. Once the dbt source moves to the virtual form,
-its handle is the `unique_id`, and the table-path handle is free again, unless another package
-provider (an ingest, an extract) supplies it. The same table read through another connection name,
-or from another package (a package resolves only through its own providers; cross-package references
-are on ice), is a different pair.
-A handle a package provider supplies cannot also be bound by the environment
-([inputs §3](inputs.md#the-resolution-order)): an environment-binding write that collides with an
-existing provider fails its check and is never applied, and a package published after such a
-binding fails its strict load with `load-virtual-source-bound-twice`. Such a handle's dev data
-comes from its provider instead: for dbt, the target the provider resolves for that environment
+**Binding.** An imported source's handle resolves by [inputs'
+order](inputs.md#the-resolution-order), and an importer changes nothing in it: a test fixture in a
+test run, then the package's own provider (`#(pipeline) dbt=` for a dbt import), then an environment
+binding, then the runtime default (the handle read as a table path). So a test can bind any imported
+source to fixture rows, and a dev environment can bind a handle that no package provider supplies to
+a sample, with the generated files unchanged. That is a property of the `{connection, handle}` pair
+in one package, which is what inputs resolves, not of the import: a Snowflake, Databricks or Ossie
+import that reads the same table on the same connection, in the same package, as a dbt import in the
+`conn.table()` form reads that package's `#(pipeline) dbt=`-supplied handle, the table path. Once
+the dbt source moves to the virtual form, its handle is the `unique_id`, and the table-path handle
+is free again, unless another package provider (an ingest, an extract) supplies it. The same table
+read through another connection name, or from another package (a package resolves only through its
+own providers; cross-package references are on ice), is a different pair. A handle a package
+provider supplies cannot also be bound by the environment ([inputs
+§3](inputs.md#the-resolution-order)): an environment-binding write that collides with an existing
+provider fails its check and is never applied, and a package published after such a binding fails
+its strict load with `load-virtual-source-bound-twice`. Such a handle's dev data comes from its
+provider instead: for dbt, the target the provider resolves for that environment
 ([S10](dbt-roadmap.md#code-moves-forward-data-stays-put)).
 
 **Freshness: a dbt run is the package-provider case.** Publisher can run Apache dbt-core itself, in

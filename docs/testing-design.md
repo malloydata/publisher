@@ -372,7 +372,7 @@ type: OrdersT is {
 ##! experimental.virtual_source
 import "../../contracts/shop.malloy"
 
-#(dbt) unique_id="model.jaffle_shop.orders"
+#(pipeline) dbt="model.jaffle_shop.orders"
 source: orders is shop.table('main.orders')::OrdersT extend {
   primary_key: order_id
   measure: revenue is order_total.sum()
