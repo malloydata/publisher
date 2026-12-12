@@ -854,19 +854,22 @@ test('every page leads with its result, and the rest is summary cards or folds u
   const body = (page) => { const b = app.slice(app.indexOf(`function ${page}(`)); return b.slice(0, b.indexOf('\n}\n')) }
   const b = body('candidatePage')
   const first = b.indexOf('blocks(')
-  assert.ok(b.slice(first, first + 40).includes('candidateLeadBlock'), 'candidatePage leads with candidateLeadBlock')
+  // Its search check first (hidden for a change that had none), then its lead: the answer check.
+  assert.ok(b.slice(first, first + 70).includes('blocks(candidateSearchBlock(id), candidateLeadBlock(id))'), 'candidatePage leads with its search check, then candidateLeadBlock')
   assert.ok(b.indexOf('detail(') > first, 'candidatePage folds the rest under More detail')
   // The Overview: answers right, then query time, each first to latest with its chart: the same block the Quality and
   // Latency pages lead with, so the two never disagree. No before-and-after bars, no More detail.
   const o = body('overview')
-  assert.ok(o.includes("blocks(historyBlock('quality', { overview: true }), historyBlock('latency', { overview: true })"), 'the Overview is the two first-to-latest sections')
+  assert.ok(o.includes("blocks(historyBlock('quality', { overview: true }), searchHistoryBlock({ overview: true }), historyBlock('latency', { overview: true })"), 'the Overview is the two first-to-latest sections, with what search found beside answers right')
   assert.ok(!o.includes('detail(') && !app.includes('function baChart'), 'the Overview has no bars and no More detail')
   // Quality and Latency: the same first-to-latest block, with its list of improve runs, then a card per detail page.
   // One run's before and after lives on that run's page and in the list, never as the page's own before and after.
   for (const [page, kind, cards] of [['qualityPage', 'quality', 'qualityCards'], ['latencyPage', 'latency', 'latencyCards']]) {
     const b = body(page)
     const first = b.indexOf('blocks(')
-    assert.ok(b.slice(first).startsWith(`blocks(historyBlock('${kind}'))`), `${page} leads with its first-to-latest block alone`)
+    // Quality has what search found beside it: the search check's own first-to-latest.
+    const lead = kind === 'quality' ? `blocks(historyBlock('quality'), searchHistoryBlock())` : `blocks(historyBlock('${kind}'))`
+    assert.ok(b.slice(first).startsWith(lead), `${page} leads with its first-to-latest block`)
     assert.ok(b.includes(`summaryCards(${cards}())`), `${page} shows its detail as cards`)
     assert.ok(!b.includes('detail('), `${page} has no endless More detail scroll`)
   }
@@ -1144,7 +1147,13 @@ test('How it works tells the story first, and every step of both loops opens a p
     assert.ok(s.say && s.more, 'a step has its words')
     assert.ok(pages.has(s.page[0]), `${s.say} opens ${s.page[0]}, which is no page`)
   }
-  assert.equal(QUALITY_LOOP.length, 7)
+  assert.equal(QUALITY_LOOP.length, 8)
+  // The quality loop's free check sits where the latency loop's does: after the change, before the full check.
+  const at = QUALITY_LOOP.findIndex((x) => x.say === 'Check search first, for free')
+  assert.equal(QUALITY_LOOP[at - 1].say, 'Try a change to the model')
+  assert.equal(QUALITY_LOOP[at + 1].say, 'Ask again')
+  assert.equal(QUALITY_LOOP[at].page[0], 'quality-search')
+  assert.match(QUALITY_LOOP[at].more, /answer run/)
   assert.equal(LATENCY_LOOP.length, 5)
 })
 // The rings never move by themselves: a ring shows the step under the pointer, and falls back to the picked one.
@@ -1629,4 +1638,44 @@ test('the app says a measurement the way R does, and names what is neither right
   // A measurement of one try keeps the whole line, in whole answers already.
   const one = { answers: 12, tries: 1, right_avg: 8, decided_avg: 10, near_avg: 2, unsure_avg: 0, near_total: 2, unsure_total: 0, is_latest: true }
   assert.equal(qualityScoreLine([one]), 'At the latest measurement: 8 of 10 decided (80%); neither: 2 near match, 0 unsure.')
+})
+
+// ---- The search check ----
+test('the search check is said from rules.json and the stored rows, and a record without one says so once', async () => {
+  const { NO_SEARCH_CHECK, LOOPS_LINE, searchStatusLabel, searchStatusWords, searchFound, searchBarLine, searchCountLine, avoidedLine, searchStateWords, searchCard, WAITING_LABEL } = await import('./words.js')
+  const rules = JSON.parse(readFileSync(new URL('./rules.json', import.meta.url), 'utf8'))
+  assert.equal(NO_SEARCH_CHECK, 'No search check was recorded for this run.')
+  assert.match(LOOPS_LINE, /quick, free check and a full check, and the quick one comes first/)
+  assert.deepEqual(['ready', 'shaky', 'miss', 'undecided'].map(searchStatusLabel), ['found', 'shaky', 'missed', 'not judged'])
+  assert.equal(searchStatusWords('miss'), rules.search.statuses.miss.words)
+  assert.deepEqual(['ready', 'shaky', 'miss', 'undecided'].map(searchFound), [true, true, false, false])
+  // The bar's numbers are rules.json's, never retyped.
+  assert.ok(searchBarLine().includes(`${rules.search.bar.gain_points} points`))
+  assert.ok(searchBarLine().includes(`${rules.search.bar.gain_items} more questions`))
+  const base = { working_found: 9, working_items: 12, ready: 9, shaky: 0, miss: 2, undecided: 1 }
+  assert.equal(searchCountLine(base), 'Search found 9 of 12 working questions. Over every question: 9 found, 0 shaky, 2 missed, 1 not judged.')
+  assert.equal(searchCountLine({}), null)
+  assert.equal(avoidedLine(3), '3 changes were dropped at the search check, so 3 answer checks were not paid for.')
+  assert.equal(avoidedLine(1), '1 change was dropped at the search check, so 1 answer check was not paid for.')
+  assert.equal(avoidedLine(0), 'No change was dropped at the search check.')
+  assert.equal(avoidedLine(null), null)
+  assert.match(searchStateWords({ state: 'dropped', reason_words: 'search did not get better for the questions it was aimed at' }),
+    /^Dropped at the search check, for free: search did not get better for the questions it was aimed at\. No answer run was paid for it\.$/)
+  const waiting = searchStateWords({ state: 'waiting' })
+  assert.match(waiting, /Waiting for its answer check/)
+  assert.match(waiting, /not kept for good until the answer check keeps it/)
+  assert.match(WAITING_LABEL, /waiting for its answer check/)
+  assert.deepEqual(searchCard(null, null), { numbers: [], say: NO_SEARCH_CHECK })
+  assert.deepEqual(searchCard(base, 3).numbers, [['Found', '9 of 12'], ['Answer checks saved', '3']])
+  for (const text of [searchCountLine(base), avoidedLine(3), waiting, searchBarLine()]) assert.doesNotMatch(text, /undefined|NaN|—/)
+})
+test('a change kept at search says whether it reached the bar, from the stored rows', async () => {
+  const { searchBarState, runLead } = await import('./words.js')
+  const row = { working_found: 10, working_items: 10, loop_base_found: 7, loop_base_items: 10, loop_lost: 0, bar_reached: true }
+  assert.equal(searchBarState(row), 'Search now finds 10 of 10 working questions, against 7 of 10 at the base, with none lost. That reaches the bar, so the answer check is next.')
+  assert.match(searchBarState({ ...row, working_found: 8, bar_reached: false }), /has not reached the bar yet\. An answer check is paid for once/)
+  assert.match(searchBarState({ ...row, loop_lost: 1, bar_reached: false }), /with 1 question lost\./)
+  assert.match(searchBarState({ ...row, state: 'answer_checked' }), /That reached the bar, so the answer check came next\.$/)
+  assert.equal(searchBarState({}), null)
+  assert.match(runLead([{ candidate_id: 'c1', title: 'Change 2', status: 'waiting', kind: 'quality' }]), /kept none\. Change 2 passed the search check and waits for its answer check\.$/)
 })
