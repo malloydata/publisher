@@ -606,7 +606,11 @@ refinements, relayed, to confirm with Kyle:
   only in `failed[]`, with the failed relation, even when another relation it reads succeeded.
 - **A dbt child run holds what reads its relations.** Before the child writes, Publisher waits
   for every stored-table build already in progress that reads a relation the run selected to
-  finish, so no build reads a relation while dbt writes it. While the run is in progress, such a
+  finish, so no build reads a relation while dbt writes it. While the run is in progress, a build
+  of such a stored table that starts any other way (on demand through `…/materializations`, on a
+  schedule, or in another package that reads the relation as a plain table) waits too, until the
+  run's batch arrives or its hold clears; in-place writes are claimed for the environment, not
+  only for the writing package. While the run is in progress, such a
   stored table is not rebuilt by any event, another producer's included, until that run's batch
   arrives ([S7](dbt-roadmap.md#the-open-source-primitives)). An event held this way is kept, and
   replayed when the hold clears, so a change to another input is not lost when the dbt relation

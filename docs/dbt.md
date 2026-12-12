@@ -53,12 +53,19 @@ This reverses the roadmap's earlier ground rule that Publisher never runs dbt
   and renders no Jinja. The serving Publisher carries no Python tool and has no egress to package
   hosts, so it cannot run `dbt deps` itself. A `package-lock.yml` holds no content hashes: its
   `sha1_hash` hashes the packages configuration, and each entry records a version, or a commit SHA
-  for a git package. So what publish can check, offline, is limited:
+  for a git package. A project with no `packages.yml`, or one that lists no packages, needs
+  neither a lock nor `dbt_packages/`, and publish checks only that no package is listed. Otherwise
+  what publish can check, offline, is limited:
   - the lock is current for `packages.yml`: Publisher recomputes `sha1_hash` with the algorithm of
     the dbt version the image pins;
   - every lock entry has its `dbt_packages/<name>` directory;
   - a hub package's `dbt_project.yml` version equals the locked version;
   - a git package's commit SHA cannot be checked from the vendored tree, and is not.
+
+  Two limits of these checks are open (Decision 8): a `packages.yml` that sets a version or URL
+  with `env_var()` hashes to a value the unrendered file cannot reproduce, and a hub package's
+  `dbt_project.yml` version is a field dbt treats as cosmetic, which can differ from the hub tag
+  `dbt deps` installed.
 
   A failed check refuses the publish (code name pending: Kyle). For integrity, Publisher hashes the
   committed `dbt_packages/` tree at publish and stores the hash with the version, and a run
@@ -284,7 +291,10 @@ How a generation's schema is named, and when an unbound generation is reclaimed,
   follow-up test step, including through a test over several nodes that dbt reports while still
   building a descendant of one of them, every descendant of it that the run built is failed too:
   out of `changed[]`, into `failed[]`. A stored table never rebuilds from a relation built over a
-  failed input.
+  failed input. The same holds across runs: a relation whose hold is unresolved
+  ([inputs §6](inputs.md#6-drift-and-recovery)) passes its hold to every dbt node a later run
+  builds from it, so a stored table never rebuilds from data derived from a gap. How the hold
+  reaches those descendants is part of Decision 6.
 - **Whose contract decides a node's outcome** (decided). A contract is stored per version
   ([inputs §2](inputs.md#2-contracts)), and several versions of a package can serve one in-place
   relation. The version whose run it is decides the node's outcome, and the batch's, by its own
@@ -456,7 +466,10 @@ stale a dependent's answer may be.
   no run of the old owner is in flight (relayed, to confirm with Kyle): Publisher, or the host for
   a runner, waits until the old owner's admitted child has exited, or been cancelled and exited,
   and a late result from that child is recorded under the ownership it started with. Changing the
-  ownership record is not proof that the old writer has stopped.
+  ownership record is not proof that the old writer has stopped, and neither is the child's exit:
+  warehouse work it already submitted can keep running. The successor starts only after that work
+  has stopped or the old writer is fenced off the relations; how that is established is open
+  (Decision 9).
 
 ## 11. Open decisions
 
@@ -495,7 +508,8 @@ build.
 dbt left partly written (a microbatch's `partial success`, or batches that failed) keeps its
 readers' stored tables held until it is shown complete ([inputs §6](inputs.md#6-drift-and-recovery)).
 Who runs the recovery (`dbt retry`, or a backfill of the failed time range with
-`--event-time-start` and `--event-time-end`), and how completeness is recorded, is open.
+`--event-time-start` and `--event-time-end`), how completeness is recorded, and how the hold
+reaches the dbt nodes later runs build from the relation before it is complete, is open.
 
 **Decision 7 (open, for the maintainers): writes from dbt hooks.** `dbt build` also runs the
 project's hooks (`on-run-start`, `on-run-end`, and a model's `pre-hook` and `post-hook`). A hook can
@@ -505,6 +519,21 @@ neither in the ownership check's resolved names ([§10](#10-ownership)) nor in t
 the change. Options: (a) refuse a project with run-level hooks under the child engine; (b) the
 `dbt` block declares the relations hooks write, which the ownership check claims and the batch
 names; (c) accept the gap and document it. Until decided, hook writes are outside both.
+
+**Decision 8 (open, for Kyle): two limits of the offline deps check.** (1) A `packages.yml` that
+uses `env_var()` hashes, in dbt, over the rendered packages, which publish cannot render. Options:
+refuse Jinja in `packages.yml` under the child engine; skip the lock-currency check for such a
+file, with a warning, and rely on the tree hash; or render it in a build runner. (2) The decided
+hub-version check compares the locked version with a hub package's `dbt_project.yml` version,
+which dbt treats as cosmetic and which can differ from the hub tag installed (dbt-core issue
+6643), so a correctly installed package can fail it. Options: keep it as decided; make it a
+warning; or drop it and rely on the tree hash.
+
+**Decision 9 (open, for the maintainers): fencing a former owner's warehouse work.** Before a
+successor runs ([§10](#10-ownership)), the old owner's submitted warehouse work must have stopped,
+or the old writer be fenced. Options include cancelling the old child's warehouse queries and
+confirming they ended, revoking the old writer's write grant on the relations, or waiting out a
+bound on the old run's warehouse statements.
 
 ## 12. The names
 

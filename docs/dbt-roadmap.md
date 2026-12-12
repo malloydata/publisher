@@ -639,7 +639,8 @@ decimal precision in a `type:` itself; then the type carries it, with one mappin
 (numeric scale, collation, unconstrained numerics) that should be shared with the rules for
 [stored column types](materialization.md#stored-column-types-follow-the-model-not-the-warehouse).
 
-A sync stream is planned, not built: `#(pipeline) dlt=` is a reserved route today. Its connector (a dlt
+A sync stream is planned, not built: `#(pipeline) dlt=` is proposed, and `#(pipeline)` is not yet a
+reserved route (today's reserved routes include `ingest` and `dbt`, which it replaces). Its connector (a dlt
 source file, its settings and a write-only secret) lives on the `sync` connection, like any
 connection's. The tag sits on the `virtual()` source it provides, not on a type: several pipelines
 may ingest the same shape, and the tag is what injects this pipeline's data into this source. It
