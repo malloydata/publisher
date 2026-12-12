@@ -98,13 +98,17 @@ Storage holds two kinds of rows:
     `scripts/message_rows.py`): one row per block (what it wrote, reasoned,
     called and got back), a long block in pieces of 32,000 characters to
     join in order. Nothing is cut off.
-  - Per diagnosed issue: its kind (`code`, one of eval-diagnose's codes, or
-    `OTHER`) and `issue_key`, which names the same gap in every run: a hash
-    of its target, its cause (code and component) and what it is about (the
-    field, term or source), so two gaps of one code about different fields
-    get two keys.
-  - Per keep-rule round: its decision, gains and losses, each question's
-    tallies, and `--explain` (2,000) (`decision`, `decision_question`).
+  - Per diagnosed issue (the run's `findings.jsonl`): its cause (`code`, one
+    of eval-diagnose's codes, or `OTHER`), what it is about (`subject`: the
+    field, term or source), its `kind` (quality or performance), its latest
+    `status`, and `issue_key`, which names the same gap in every run: a hash
+    of its target, its cause (code and component) and its subject, so two
+    gaps of one code about different fields get two keys.
+  - Per keep-rule round: its `result` (kept, dropped or undecided) and
+    `reason` (the first rule that failed, or why it is undecided), every rule
+    that failed, gains and losses, each question's tallies, and `--explain`
+    (2,000) (`decision`, `decision_question`). A candidate's outcome events
+    say the same three words with the reason (`candidate_event`).
   - Per candidate: `R candidate`'s `--title` (200) and `--what` (2,000).
     Write `--what` for the person who reviews the pull request: what the
     edit is and why, with no golden value in it.

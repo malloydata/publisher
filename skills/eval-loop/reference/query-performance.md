@@ -194,7 +194,8 @@ never from the settings.
 
 `simulate`'s default objective, `targets`, picks the cheapest option that
 meets every domain's targets. An option that misses one is not feasible, and
-its `why_not` names the domain and the tile, report or query. When no option
+its `why_not` (stored as `infeasible_because`) names the domain and the tile,
+report or query. When no option
 meets them, `closest` is the one that misses by least. Each option's result
 per domain is in the simulation's `domains.csv`, which `R options` stores as
 `domain_result` (reference/latency-data.md). `domains.py` holds the rules.
