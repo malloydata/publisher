@@ -56,11 +56,12 @@ Nothing that loads on 0.24.x fails the load on 0.25.0.
 
 | Configured | 0.24.x | 0.25.0 | What to do | PR |
 | --- | --- | --- | --- | --- |
-| Callers reach the admin port by a name other than loopback (a Kubernetes service name, `host.docker.internal`) | Answered | Refused, `403 HOST_NOT_ALLOWED`; startup warns when `PUBLISHER_ADMIN_HOST` is off loopback and `admin.allowedHosts` is empty | Set `admin.allowedHosts` (`PUBLISHER_ADMIN_ALLOWED_HOSTS`, `--admin-allowed-hosts`, comma-separated) to every name your callers use. A proxy that rewrites `Host` owns the host check; there is no setting to allow it, or a browser behind a TLS-terminating proxy ([ducklake.md](ducklake.md#managing-ducklake-catalogs-the-admin-api)) | #2459 |
+| Callers reach the admin port by a name other than loopback (a Kubernetes service name, `host.docker.internal`) | Answered | Refused, `403 HOST_NOT_ALLOWED`; startup warns when `PUBLISHER_ADMIN_HOST` is off loopback and `admin.allowedHosts` is empty | Set `admin.allowedHosts` (`PUBLISHER_ADMIN_ALLOWED_HOSTS`, `--admin-allowed-hosts`, comma-separated) to every `Host` the listener receives. Behind a proxy that rewrites `Host`, list the rewritten name; the proxy owns the check on the name clients send. No setting allows a browser behind a TLS-terminating proxy, whose `https` origin never matches the listener's `http` one ([ducklake.md](ducklake.md#managing-ducklake-catalogs-the-admin-api)) | #2459 |
 
 ## 4. Check before you upgrade
 
-1. **Find every name your callers use to reach the admin port** (`PUBLISHER_ADMIN_PORT`) other than
-   `localhost` or a loopback address, and list them in `admin.allowedHosts`
+1. **Find every `Host` the admin port** (`PUBLISHER_ADMIN_PORT`) **receives** other than `localhost`
+   or a loopback address (behind a proxy that rewrites it, the rewritten name), and list them in
+   `admin.allowedHosts`
    ([section 3](#the-admin-listener)).
 2. **Update clients** for the values in [section 2](#2-api-clients-and-hosts).
