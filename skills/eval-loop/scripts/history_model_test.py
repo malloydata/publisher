@@ -458,8 +458,10 @@ class IncompleteRecord(unittest.TestCase):
         d = pathlib.Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, d)
         import pull_set
-        for t in ("case", "golden"):
-            write(d, t, [{"qid": q, "revision": 1, "question": f"question {q}"} for q in ("q1", "q2")])
+        # Only `case` has a question column. record_test.py refuses an unknown
+        # column for the whole process, so a stray one failed here when both ran.
+        write(d, "case", [{"qid": q, "revision": 1, "question": f"question {q}"} for q in ("q1", "q2")])
+        write(d, "golden", [{"qid": q, "revision": 1} for q in ("q1", "q2")])
         sha = {(t, r["qid"]): r["content_sha"]
                for t, rs in pull_set.from_csv([d], tables={"case": None, "golden": None}).items() for r in rs}
         write(d, "set_member", [{"set_sha": "s", "qid": q, "split": "dev", "case_sha": sha["case", q],
