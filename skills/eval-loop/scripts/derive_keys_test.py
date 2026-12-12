@@ -22,15 +22,16 @@ class ToCase(unittest.TestCase):
         self.assertEqual(case["golden"]["status"], "provisional")
         self.assertEqual(case["weight"], 2)
 
-    def test_number_is_read_as_scalar(self):
+    def test_a_kind_that_is_not_scalar_or_rows_is_not_a_key(self):
         g = {"kind": "number", "value": {"n": 8}, "canonicalQuery": "run: t -> {}"}
         case, outcome = derive_keys.to_case(C, {"golden": g}, "logs")
-        self.assertEqual((outcome, case["golden"]["kind"]), ("key", "scalar"))
+        self.assertEqual(outcome, "failed")
+        self.assertNotIn("golden", case)
 
     def test_a_bare_scalar_value_is_not_a_key(self):
         # verify_goldens cannot check a value that names no column, so it
         # would stay provisional forever and score nothing.
-        g = {"kind": "number", "value": 113, "canonicalQuery": "run: t -> {}"}
+        g = {"kind": "scalar", "value": 113, "canonicalQuery": "run: t -> {}"}
         case, outcome = derive_keys.to_case(C, {"golden": g}, "logs")
         self.assertEqual(outcome, "failed")
         self.assertNotIn("golden", case)

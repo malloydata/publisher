@@ -155,8 +155,9 @@ def to_case(c: dict[str, Any], got: dict[str, Any] | None, source: str,
         return case, "failed"
     if isinstance(got.get("golden"), dict):
         g = dict(got["golden"])
-        if g.get("kind") == "number":  # an older prompt's word for scalar
-            g["kind"] = "scalar"
+        if g.get("kind") not in ("scalar", "rows"):
+            case["sourceNote"] = f"The key deriver gave kind {g.get('kind')!r}, not scalar or rows"
+            return case, "failed"
         if g.get("kind") == "scalar" and not isinstance(g.get("value"), dict):
             # A bare number names no column, so no re-run can check it.
             case["sourceNote"] = "The key deriver gave a scalar with no column name"

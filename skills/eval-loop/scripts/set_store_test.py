@@ -309,23 +309,16 @@ class Rules(unittest.TestCase):
                                            {"target": "t", "qid": "a", "revision": 1, "v": "local"}])
                          [("t", "a")]["v"], "local")
 
-    def test_a_set_stored_with_a_per_target_history_package_reads_the_shared_one(self):
-        """Its truth model moved from <target>-opt's truth/ to the shared
-        package's truth/<target>/."""
+    def test_set_json_is_written_as_stored(self):
+        # No reading of an older per-target history package: a set stored
+        # that way is converted once, not read around.
         import record  # it imports check_contamination's HISTORY_PACKAGE
         self.assertEqual(set_store.HISTORY_PACKAGE, record.HISTORY_PACKAGE)
-        old = {"name": "n", "truthPackage": "t-opt", "truthModel": "truth/truth.malloy"}
-        self.assertEqual(set_store.moved_truth("t", old),
-                         {"name": "n", "truthPackage": "optimization", "truthModel": "truth/t/truth.malloy"})
-        self.assertEqual(set_store.moved_truth("t", {"truthPackage": "t-opt"})["truthModel"], "truth/t/truth.malloy")
-        for kept in ({"truthPackage": "other", "truthModel": "truth/x.malloy"}, {"name": "n"},
-                     {"truthPackage": "optimization", "truthModel": "truth/t/truth.malloy"}):
-            self.assertEqual(set_store.moved_truth("t", kept), kept)
-        meta = [{"target": "t", "revision": 1, "set_json": json.dumps(old)}]
+        sj = {"name": "n", "truthPackage": "optimization", "truthModel": "truth/t/truth.malloy"}
+        meta = [{"target": "t", "revision": 1, "set_json": json.dumps(sj)}]
         with tempfile.TemporaryDirectory() as d:
             set_store.write_set("t", {"set_meta": meta, "case": [], "golden": [], "review": []}, pathlib.Path(d))
-            self.assertEqual(json.loads((pathlib.Path(d) / "set.json").read_text())["truthModel"],
-                             "truth/t/truth.malloy")
+            self.assertEqual(json.loads((pathlib.Path(d) / "set.json").read_text()), sj)
 
 
 class DanglingHashesTest(unittest.TestCase):
