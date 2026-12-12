@@ -116,9 +116,11 @@ import {
 } from "./sessions/duckdb_attach";
 import { sessionBroker } from "./sessions/instance";
 import {
+   beginReadOnlyCatalogRead,
    brokeredPgPool,
    declarePostgresConnection,
    errorBreaksSession,
+   LANE_SETTINGS,
    type BrokeredPgPool,
    postgresDatabaseKey,
    reapplyLaneSettings,
@@ -1500,9 +1502,23 @@ export class EnvironmentPooledPostgresConnection extends PooledPostgresConnectio
       // A statement that cancelled or lost the session (a statement timeout
       // included) has it destroyed on end, not reset and lent again.
       let broke: unknown;
+      let inTransaction = false;
       const own: Record<PropertyKey, unknown> = {
          connect: async () => {
             held = await pool.connect("metadata", "schema");
+            // A session lent no lane settings (behind a pooler): its schema
+            // read runs read-only, with the catalog timeouts, in a
+            // transaction of its own, rolled back on end.
+            if (
+               (held as unknown as Record<symbol, unknown>)[LANE_SETTINGS] ===
+               undefined
+            ) {
+               await beginReadOnlyCatalogRead(
+                  held,
+                  this.sessionOptions.statementTimeoutMs,
+               );
+               inTransaction = true;
+            }
          },
          query: async (...args: unknown[]) => {
             if (held === undefined) {
@@ -1518,6 +1534,12 @@ export class EnvironmentPooledPostgresConnection extends PooledPostgresConnectio
             }
          },
          end: async () => {
+            if (inTransaction && held) {
+               inTransaction = false;
+               await held.query("ROLLBACK").catch((error: unknown) => {
+                  broke = broke ?? error;
+               });
+            }
             held?.release(broke);
             held = undefined;
             broke = undefined;

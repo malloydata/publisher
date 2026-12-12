@@ -381,6 +381,33 @@ describe.skipIf(!url)("a brokered Postgres statement", () => {
       }
    });
 
+   it("runs a .sql() schema read read-only, with the catalog timeouts, behind a transaction-mode pooler", async () => {
+      class Exposed extends EnvironmentPooledPostgresConnection {
+         schemaReadClient() {
+            return this.getClient();
+         }
+      }
+      const connection = new Exposed({
+         name: "pg_pooler_schema",
+         connectionString: url!,
+         sessions: { pooler: "transaction" },
+      });
+      try {
+         const client = await connection.schemaReadClient();
+         await client.connect();
+         try {
+            const { rows } = await client.query(
+               "SELECT current_setting('transaction_read_only') AS ro, current_setting('statement_timeout') AS st",
+            );
+            expect(rows).toEqual([{ ro: "on", st: "30s" }]);
+         } finally {
+            await client.end();
+         }
+      } finally {
+         await connection.close();
+      }
+   });
+
    it("runs no per-session setup behind a transaction-mode pooler, and says so once", async () => {
       const warnings = spyOn(logger, "warn");
       const connection = new EnvironmentPooledPostgresConnection({

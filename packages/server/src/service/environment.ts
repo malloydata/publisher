@@ -875,13 +875,25 @@ export class Environment {
             }
 
             // Everything that can refuse runs before anything is assigned, and the lock keeps a connection add from checking against the pair this replaces.
-            refuseListedDestinationSchema(
-               nextMalloyConfig?.apiConnections ?? this.apiConnections,
-               nextDestinations ?? this.destinations,
-            );
-            if (payload.readme !== undefined) {
-               await this.writeEnvironmentReadme(payload.readme);
-               this.metadata.readme = payload.readme;
+            // A candidate that is not adopted leaves the session broker with
+            // its connections (registered at build).
+            try {
+               refuseListedDestinationSchema(
+                  nextMalloyConfig?.apiConnections ?? this.apiConnections,
+                  nextDestinations ?? this.destinations,
+               );
+               if (payload.readme !== undefined) {
+                  await this.writeEnvironmentReadme(payload.readme);
+                  this.metadata.readme = payload.readme;
+               }
+            } catch (error) {
+               await nextMalloyConfig
+                  ?.releaseConnections()
+                  .catch(() => undefined);
+               await nextConnectionsOnly
+                  ?.releaseConnections()
+                  .catch(() => undefined);
+               throw error;
             }
             if (nextDestinations) {
                this.applyStorageDestinations(nextDestinations);

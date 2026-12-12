@@ -507,20 +507,9 @@ export class BrokeredPgPool {
          // read-only transaction of its own, which a pooler keeps on one
          // backend, and rolls it back.
          if (lane === "metadata" && lease.session.laneSettings === undefined) {
-            await client.query("BEGIN READ ONLY");
-            // The catalog read's timeouts too, for this transaction only: a
-            // pooler keeps SET LOCAL on the one backend that runs it.
-            const timeout = lowerTimeout(
-               laneStatementTimeoutMs("metadata"),
+            await beginReadOnlyCatalogRead(
+               client,
                this.connectionStatementTimeoutMs,
-            );
-            await client.query(
-               [
-                  ...(timeout > 0
-                     ? [`SET LOCAL statement_timeout = ${timeout}`]
-                     : []),
-                  `SET LOCAL lock_timeout = ${METADATA_LOCK_TIMEOUT_MS}`,
-               ].join("; "),
             );
             try {
                return (await client.query(
@@ -715,4 +704,28 @@ export function declarePostgresConnection(args: {
       driver: DECLARED,
    });
    return () => member.close();
+}
+
+/**
+ * Open a catalog read's own read-only transaction on a session that was
+ * lent no lane settings (behind a transaction-mode pooler, a connection
+ * test's), with the catalog lane's timeouts set for it alone: a pooler
+ * keeps a transaction, and SET LOCAL with it, on one backend. The caller
+ * rolls it back.
+ */
+export async function beginReadOnlyCatalogRead(
+   client: { query(sql: string): Promise<unknown> },
+   connectionStatementTimeoutMs: number | undefined,
+): Promise<void> {
+   await client.query("BEGIN READ ONLY");
+   const timeout = lowerTimeout(
+      laneStatementTimeoutMs("metadata"),
+      connectionStatementTimeoutMs,
+   );
+   await client.query(
+      [
+         ...(timeout > 0 ? [`SET LOCAL statement_timeout = ${timeout}`] : []),
+         `SET LOCAL lock_timeout = ${METADATA_LOCK_TIMEOUT_MS}`,
+      ].join("; "),
+   );
 }
