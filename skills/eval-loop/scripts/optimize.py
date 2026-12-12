@@ -290,7 +290,7 @@ def candidates(run: Run, why_gate: list[str]) -> None:
     a = run.a
     tried = calls = 0
     held: list[dict] = []
-    ended = ""  # the conductor's reason to end the search phase with findings untried
+    ended = ""  # the conductor's reason to end the search phase with findings open
     origin_tree = record.snapshot_tree(run.ns)
     while tried < a.max_candidates and calls < a.max_candidates + 2 * loop_rules.SEARCH["max_candidates"]:
         st = run.st()
@@ -527,7 +527,8 @@ PROMPTS = {
         '{{"action": "edit", "targets": [...], "title": "...", "what": "..."}}, or '
         '{{"action": "stop", "why": "..."}} when nothing is worth trying. The request names the run\'s phase. '
         'In the search phase, edit only for a search finding search can test (`R show`\'s phase line names them); '
-        'mark an edit it cannot test with "search": false and "why_no_search": "...", and it is held for the '
+        'one whose edit was dropped stays open, so try it again in other words; mark an edit it cannot test '
+        'with "search": false and "why_no_search": "...", and it is held for the '
         'answer phase; "stop" there ends the search phase. In the answer phase, the edits that need an answer '
         'run: the request\'s `held` edits first.'),
     ("conductor", "explain"): (

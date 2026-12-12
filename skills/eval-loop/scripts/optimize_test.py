@@ -175,20 +175,16 @@ class OptimizeBase(record_test.Base):
         return rc
 
 
-class SearchFirstOptimizeTest(OptimizeBase):
-    """Unattended, in the run's three phases: the base's search check after
-    diagnose; edits search can test first, an edit dropped by search undone
-    with no answer run; the answer check of the kept ones once search
-    improved by the bar, then diagnose again; then the edits that need an
-    answer run, the one the conductor marked as not testable by search
-    among them."""
+class SearchOptimizeBase(OptimizeBase):
+    """An unattended run with a search check: the conductor's edits come from `edits`."""
     TOTAL, REGION, CITY = "measure:s:total", "dimension:s:region", "dimension:s:city"
+    NEED = {"q1": [REGION], "q2": [REGION, CITY]}
 
     def setUp(self):
         super().setUp()
         from boxes import pin, values
         import run_baseline
-        need = {"q1": [self.REGION], "q2": [self.REGION, self.CITY]}
+        need = self.NEED
         (self.set / "cases.jsonl").write_text("".join(json.dumps({
             "qid": q, "question": f"question {q}?", "split": "dev", "golden": GOLD,
             "expectedEntities": {"required": need.get(q, [self.TOTAL])}}) + "\n" for q in QIDS))
@@ -209,7 +205,7 @@ class SearchFirstOptimizeTest(OptimizeBase):
             content_hash=self.fake.serving, environment="e", package=TARGET, model_path="",
             mcp_url="http://m/mcp", publisher="http://p", search_mode="lexical", gate="")
         pin.fields = lambda server: (None, None)
-        found = {"baseline": [self.TOTAL], "bad": []}
+        found = {"baseline": [self.TOTAL], "bad": [], "region": [self.TOTAL, self.REGION]}
         run_baseline.mcp_call = lambda url, tool, args, timeout=None: record_test.search_response(
             found.get(self.fake.serving, [self.TOTAL, self.REGION, self.CITY]), args)
         # (model served, targets, extra reply fields), one per conductor call that edits. The bad edit tries the
@@ -239,6 +235,15 @@ class SearchFirstOptimizeTest(OptimizeBase):
         pathlib.Path(words[words.index("--response") + 1]).write_text(json.dumps(resp))
         return 0
 
+
+class SearchFirstOptimizeTest(SearchOptimizeBase):
+    """Unattended, in the run's three phases: the base's search check after
+    diagnose; edits search can test first, an edit dropped by search undone
+    with no answer run; the answer check of the kept ones once search
+    improved by the bar, then diagnose again; then the edits that need an
+    answer run, the one the conductor marked as not testable by search
+    among them."""
+
     def test_search_edits_first_then_one_answer_check_then_the_edits_that_need_an_answer_run(self):
         self.assertEqual(self.optimize(), optimize.EXIT_DONE, self.err)
         st = self.state()
@@ -264,6 +269,37 @@ class SearchFirstOptimizeTest(OptimizeBase):
         self.assertNotIn("search", c3)
         self.assertIsNone(st["search"])
         self.assertEqual(st["search_n"], 1)
+
+
+class SearchRetryOptimizeTest(SearchOptimizeBase):
+    """Unattended, the search phase runs past the bar while a finding is open,
+    a dropped finding is tried again with no reason, and a question in no
+    answer finding is a target of a search candidate."""
+    NEED = {"q1": [SearchOptimizeBase.REGION], "q2": [SearchOptimizeBase.REGION], "q3": [SearchOptimizeBase.CITY]}
+
+    def setUp(self):
+        super().setUp()
+        self.fake.base_verdicts = {"q2": "no_match"}
+        self.fake.edit_verdicts = {}
+        # The region's edit reaches the bar (7 -> 9 of 10); the city's (q3, in no answer finding) is tried twice.
+        self.edits = [("bad", ["q1"], {}), ("region", ["q1", "q2"], {}), ("bad", ["q3"], {}), ("candidate", ["q3"], {})]
+
+    def test_the_search_phase_runs_on_past_the_bar_and_tries_a_finding_again(self):
+        self.assertEqual(self.optimize(), optimize.EXIT_DONE, self.err)
+        st = self.state()
+        wf = st["workflow"]
+        calls = [r for r in self.agent_calls if r.get("task") == "candidate"]
+        # The third call came after the bar was reached, still in the search phase.
+        self.assertEqual([r["phase"] for r in calls], ["search"] * 4 + ["answer"])
+        self.assertEqual([len(r["show"]["phase"]["open"]) for r in calls[:4]], [2, 2, 1, 1])
+        self.assertIn("gain reached", calls[2]["show"]["search"])
+        self.assertEqual([st["candidates"][n]["search"]["result"] for n in "1234"],
+                         ["dropped", "kept", "dropped", "kept"])
+        # No candidate went past a gate: no --why, no --target-ok.
+        self.assertEqual({r["gates"] for r in self.rows("opt_candidate__")}, {""})
+        self.assertEqual(st["candidates"]["4"]["targets"], ["q3"])
+        self.assertNotIn("candidate not opened", self.err)
+        self.assertEqual(st["confirmed"], [f"{wf}_c2", f"{wf}_c4"])
 
 
 class OptimizeTest(OptimizeBase):

@@ -7,7 +7,8 @@ or a conductor in an agent session running `R candidate`):
 
   not_working     every target is a working question
   not_actionable  every target is in an open finding owned by the model or a
-                  package skill
+                  package skill, or, for a search candidate, in an open search
+                  finding search can test
   leaked_golden      the edit states no question's key
   repeated_edit   the edit is not one already dropped
   golden_read        the candidate's author read no sealed golden
@@ -217,8 +218,8 @@ def refusal(check: str, said: str, fix: str, *, passable: bool, qid: str | None 
 
 def check_candidate(*, targets: list[str], splits: dict[str, Any], findings: list[dict[str, Any]] | None,
                     diff: str | None, leaks_of: Callable[[str], list[dict[str, Any]]] | None = None,
-                    rejected: list[dict[str, Any]] = (), golden_read: Callable[[], list[dict[str, Any]]] | None = None
-                    ) -> list[dict[str, Any]]:
+                    rejected: list[dict[str, Any]] = (), golden_read: Callable[[], list[dict[str, Any]]] | None = None,
+                    search_findings: Iterable[dict[str, Any]] = ()) -> list[dict[str, Any]]:
     """Every check a quality candidate fails, in CHECKS order. Empty when it
     passes them all.
 
@@ -230,7 +231,10 @@ def check_candidate(*, targets: list[str], splits: dict[str, Any], findings: lis
     from the base, as it stands; `leaks_of(diff)` the leaks in it
     (`leaks`). `rejected` are earlier attempts (attempts.read's rows, and any
     other rejected edit with its `patchSha`). `golden_read()` returns the strong
-    reads of a sealed golden by the candidate's author."""
+    reads of a sealed golden by the candidate's author. `search_findings`
+    are the open search findings (`cause`, `qids`) of a candidate the free
+    search check will check: a question in one whose cause search can test
+    (diagnose_rules.search_testable) is a target too."""
     out = []
     outside = not_working(targets, splits)
     for t in outside:
@@ -238,6 +242,7 @@ def check_candidate(*, targets: list[str], splits: dict[str, Any], findings: lis
                            "name only working (dev) questions in --targets", passable=False, qid=t))
     if findings is not None:
         owned = {q for f in findings if f.get("owner") in ACTIONABLE_OWNERS for q in f.get("qids") or []}
+        owned |= {q for f in search_findings if diagnose_rules.search_testable(f.get("cause")) for q in f.get("qids") or []}
         for t in targets:
             if t not in outside and t not in owned:
                 out.append(refusal("not_actionable", f"{t} is in no open finding owned by "

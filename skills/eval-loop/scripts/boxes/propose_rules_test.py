@@ -66,6 +66,14 @@ class CheckCandidate(unittest.TestCase):
         # Never diagnosed: the owner check cannot run; the caller says so.
         self.assertEqual(self.check(findings=None), [])
 
+    def test_a_question_of_an_open_search_finding_search_can_test_is_a_target(self):
+        # In no answer finding, it used to need --target-ok and --why.
+        self.assertEqual(self.check(targets=["q2"]), [("not_actionable", True, "q2")])
+        self.assertEqual(self.check(targets=["q2"], search_findings=[{"cause": "not returned", "qids": ["q2"]}]), [])
+        # A search finding search cannot test does not count.
+        self.assertEqual(self.check(targets=["q2"], search_findings=[{"cause": "never asked", "qids": ["q2"]}]),
+                         [("not_actionable", True, "q2")])
+
     def test_a_leak_and_a_repeat_are_read_from_the_diff(self):
         diff = "+++ b/m.malloy\n@@ -1 +1,2 @@\n+// 48213\n"
         working = {"qid": "q1", "kind": "value", "found": "48213", "line": "// 48213"}

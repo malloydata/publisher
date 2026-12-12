@@ -12,9 +12,9 @@ A loop stops at the first of these that holds (`stops`):
   dropped      this many candidates dropped in a row
   cost         the money spent reached its cap
   nothing_left no open finding the model owns is left to aim at
-  gain         the search loop only: the gain the paid answer check needs
-               was reached, so it goes to that check now (the owner's
-               decision: no running on to the end of the budget)
+  gain         the gain the paid answer check needs was reached (the
+               search loop does not stop on it: it says whether the bar is
+               reached, and its phase runs on while a finding is open)
 
 A kept candidate resets "dropped in a row". An undecided one counts as tried
 and neither resets nor adds to it: it is not a drop.
@@ -35,9 +35,9 @@ MAX_CANDIDATES = 3
 ROUTINE_MAX_EDITS = 1
 ROUTINE_MAX_DROPPED_IN_A_ROW = 3
 # The search loop (the search-first design, "Decided"): up to ten candidates,
-# stop early after three dropped in a row, and go on to the paid answer check
-# once the share of working items search finds rose by at least five points
-# and two items with no found item lost.
+# stop early after three dropped in a row. The bar: the share of working
+# items search finds rose by at least five points and two items with no found
+# item lost. It is reported; it does not end the search phase (search_phase).
 SEARCH = {"max_candidates": 10, "dropped_in_a_row": 3, "gain_points": 5.0, "gain_items": 2}
 
 
@@ -72,21 +72,27 @@ PHASE_WORDS = {"search": "the search phase: edits search can test, each checked 
                "answer": "the answer phase: edits that need an answer run, each with its own answer check"}
 
 
-def search_phase(*, open_loop: bool, next_step: str, next_why: str, untried: int, ended: str,
+def search_phase(*, open_loop: bool, next_step: str, next_why: str, open_findings: int, ended: str,
                  waiting: int) -> tuple[str, str]:
     """(phase, why the search phase ended; "" while it is open).
 
-      open_loop  the search loop still stands on its base: no answer check of its kept edits was decided
-      next_step  the loop's next (boxes/search_loop.account): go_on, stop or answer_check; next_why its words
-      untried    search findings search can test that no candidate tried was aimed at
-      ended      why the conductor ended the search phase itself ("" when it did not)
-      waiting    candidates kept at search that wait for their answer check
+    The search phase stays open while a finding search can test is open,
+    whatever the gain: the bar only says whether the gain is reached. It
+    ends at the search loop's stop rule, when no such finding is left open,
+    or when the conductor ends it with a reason.
+
+      open_loop      the search loop still stands on its base: no answer check of its kept edits was decided
+      next_step      the loop's next (boxes/search_loop.account): go_on while its stop rule does not hold
+      next_why       its words
+      open_findings  search findings search can test that no kept edit was aimed at
+      ended          why the conductor ended the search phase itself ("" when it did not)
+      waiting        candidates kept at search that wait for their answer check
     """
     if not open_loop:
         return "answer", "the answer check of the edits kept at search was decided"
-    if next_step == "go_on" and untried and not ended:
+    if next_step == "go_on" and open_findings and not ended:
         return "search", ""
-    why = next_why if next_step != "go_on" else (ended or "no search finding search can test is left untried")
+    why = next_why if next_step != "go_on" else (ended or "no search finding search can test is left open")
     return ("confirm" if waiting else "answer"), why
 
 

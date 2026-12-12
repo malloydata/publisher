@@ -31,22 +31,23 @@ class Account(unittest.TestCase):
                                    "+0 items, 0 lost; the bar is +5 points and +2 items with none lost), so report "
                                    "what is still missed for a person")
 
-    def test_a_kept_gain_over_the_bar_goes_to_the_answer_check_at_once(self):
+    def test_a_kept_gain_over_the_bar_is_reported_and_the_loop_goes_on(self):
         base, kept = card(5, "base"), card(7, "kept")
         steps = [step(base, kept, "kept", "cd-k")]
-        # The gain is reached by the first kept candidate: the loop goes to
-        # the paid answer check now, not at the end of its budget.
+        # The gain is reached by the first kept candidate: the loop says so and goes on
+        # (it used to go to the paid answer check at once); its phase ends on open findings.
         a = search_loop.account(base, steps, {kept.id: kept}, WORK)
-        self.assertEqual((a["tried"], a["kept"], a["next"]), (1, 1, "answer_check"))
-        self.assertEqual(a["why"], "the gain reached the bar (found share +20.0 points, +2 items, 0 lost; the bar "
-                                   "is +5 points and +2 items with none lost)")
+        self.assertEqual((a["tried"], a["kept"], a["next"], a["gain_reached"]), (1, 1, "go_on", True))
+        self.assertEqual(a["why"], "try candidate 2 of up to 10; 0 dropped in a row (stop at 3); the gain reached "
+                                   "the bar (found share +20.0 points, +2 items, 0 lost; the bar is +5 points and "
+                                   "+2 items with none lost)")
         # Later candidates are compared with the kept one; an undecided one is
         # tried, not dropped, and does not break a run of drops either.
         steps += [step(kept, card(7, "d0"), "dropped", "cd-0"), step(kept, card(7, "u"), "undecided", "cd-u"),
                   step(kept, card(7, "d1"), "dropped", "cd-1")]
         a = search_loop.account(base, steps, {kept.id: kept}, WORK)
         self.assertEqual((a["tried"], a["kept"], a["undecided"], a["dropped_in_a_row"], a["next"]),
-                         (4, 1, 1, 2, "answer_check"))
+                         (4, 1, 1, 2, "go_on"))
         self.assertEqual((a["gained"], a["rise_points"], a["gain_reached"]), (["q5", "q6"], 20.0, True))
         a = search_loop.account(base, steps, {kept.id: kept}, WORK, {"max_candidates": 4})
         self.assertTrue(a["why"].startswith("4 candidates tried, the budget; the gain reached the bar"))
@@ -89,21 +90,26 @@ class Phase(unittest.TestCase):
 
     def phase(self, **kw):
         from boxes import loop_rules
-        args = dict(open_loop=True, next_step="go_on", next_why="", untried=2, ended="", waiting=0)
+        args = dict(open_loop=True, next_step="go_on", next_why="", open_findings=2, ended="", waiting=0)
         return loop_rules.search_phase(**{**args, **kw})
 
-    def test_the_search_phase_is_open_while_search_findings_are_untried_and_the_loop_goes_on(self):
+    def test_the_search_phase_is_open_while_search_findings_are_open_and_the_loop_goes_on(self):
         self.assertEqual(self.phase(), ("search", ""))
+        # Past the bar too: the bar does not end it while a finding is open.
+        self.assertEqual(self.phase(next_why="try candidate 3; the gain reached the bar", waiting=2), ("search", ""))
 
-    def test_it_ends_at_the_bar_the_stop_rule_no_finding_left_or_the_conductors_reason(self):
-        self.assertEqual(self.phase(next_step="answer_check", next_why="bar", waiting=1), ("confirm", "bar"))
+    def test_it_ends_at_the_stop_rule_no_finding_left_open_or_the_conductors_reason(self):
+        self.assertEqual(self.phase(next_step="answer_check", next_why="10 tried; bar", waiting=1),
+                         ("confirm", "10 tried; bar"))
         self.assertEqual(self.phase(next_step="stop", next_why="3 dropped in a row"), ("answer", "3 dropped in a row"))
-        self.assertEqual(self.phase(untried=0, waiting=1),
-                         ("confirm", "no search finding search can test is left untried"))
+        self.assertEqual(self.phase(next_step="stop", next_why="3 dropped in a row", waiting=1),
+                         ("confirm", "3 dropped in a row"))
+        self.assertEqual(self.phase(open_findings=0, waiting=1),
+                         ("confirm", "no search finding search can test is left open"))
         self.assertEqual(self.phase(ended="not worth it"), ("answer", "not worth it"))
 
     def test_after_the_answer_check_of_the_kept_edits_the_answer_phase_follows(self):
-        self.assertEqual(self.phase(open_loop=False, untried=5)[0], "answer")
+        self.assertEqual(self.phase(open_loop=False, open_findings=5)[0], "answer")
 
 
 class GainSql(unittest.TestCase):

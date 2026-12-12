@@ -1378,8 +1378,8 @@ class SearchFirstTest(Base):
 
         def mcp_call(url, tool, args, timeout=None):
             self.sent.append(args)
-            return search_response({"base": [self.TOTAL], "bad": [], "good": [self.TOTAL, self.REGION]}[self.served],
-                                   args)
+            return search_response({"base": [self.TOTAL], "bad": [], "good": [self.TOTAL, self.REGION],
+                                    "best": [self.TOTAL, self.REGION, self.CITY]}[self.served], args)
         run_baseline.mcp_call = mcp_call
 
     def tearDown(self):
@@ -1393,7 +1393,7 @@ class SearchFirstTest(Base):
     def phase(self):
         return json.loads(self.R("show", "--json")[1])["phase"]
 
-    def test_search_first_drops_for_free_keeps_and_asks_for_the_answer_check_at_the_bar(self):
+    def test_search_first_drops_for_free_keeps_tries_again_and_asks_for_the_answer_check(self):
         self.baseline()
         wf = self.state()["workflow"]
         # The base's search check is of the model its check measured.
@@ -1409,7 +1409,7 @@ class SearchFirstTest(Base):
                                                           {"target_type": "dimension", "search_text": "region q0"}])
         # The answerer asked for the region and the city, and search did not return them: two findings search can test.
         self.assertEqual({(r["cause"], r["owner"]) for r in self.rows("opt_finding__")}, {("not returned", "model")})
-        self.assertIn("phase: search. Next: 2 search finding(s) search can test are untried", self.err)
+        self.assertIn("phase: search. Next: 2 search finding(s) search can test are open", self.err)
         self.assertIn("the base's search check is measured", self.refused("measure", "--search"))
 
         # An edit that loses what search found: dropped for free, no answer run.
@@ -1432,21 +1432,35 @@ class SearchFirstTest(Base):
         st = self.state()
         self.assertEqual((st["candidates"]["2"]["last"], st["candidates"]["2"]["selection"]), ("kept", "search"))
         self.assertIn("found 6 of 10 working items (60.0%) before, 9 of 10", self.err)
-        self.assertIn(f"phase: confirm (the gain reached the bar", self.err)
-        self.assertIn(f"Next: the answer check of the edits kept at search ({wf}_c2)", self.err)
-        self.assertEqual(len(self.answer_runs()), paid)
-        self.assertIn("the search loop reached its bar", self.refused("candidate", "--targets", "q3", "--title", "x"))
+        self.assertIn("gain reached", self.err)
+        # The bar does not end the search phase: the city's finding is open, as c1, aimed at it, was dropped.
+        self.assertIn("phase: search. Next: 1 search finding(s) search can test are open", self.err)
+        self.assertEqual(self.phase()["phase"], "search")
         # Nor does an edit search cannot test go first, unless the conductor says why.
+        self.assertIn("the search phase is open: 1 search finding(s)", self.refused(
+            "candidate", "--targets", "q3", "--title", "x", "--skip-search", "built wrong"))
+        # A second wording aimed at the city's finding: no --why, and kept for free.
+        self.served = "good"
+        self.R("candidate", "--targets", "q3", "--title", "city, again")
+        self.assertEqual(self.rows("opt_candidate__")[-1]["gates"], "")
+        self.served = "best"
+        self.R("measure", "--search")
+        self.assertEqual(self.state()["candidates"]["3"]["search"]["result"], "kept")
+        self.assertIn("phase: confirm (search finds every working item", self.err)
+        self.assertIn(f"Next: the answer check of the edits kept at search ({wf}_c2, {wf}_c3)", self.err)
+        self.assertEqual(len(self.answer_runs()), paid)
+        self.assertIn("the search loop stopped, past its bar", self.refused("candidate", "--targets", "q3",
+                                                                          "--title", "x"))
         self.assertIn("wait for their answer check", self.refused("candidate", "--targets", "q3", "--title", "x",
                                                                   "--skip-search", "built wrong"))
         decisions = {r["candidate_id"]: r["result"] for r in self.rows("opt_decision__")
                      if r.get("instrument") == "search"}
-        self.assertEqual(decisions, {f"{wf}_c1": "dropped", f"{wf}_c2": "kept"})
-        # The history app's search checks: c1 cost no answer run, c2 waits for its answer check.
+        self.assertEqual(decisions, {f"{wf}_c1": "dropped", f"{wf}_c2": "kept", f"{wf}_c3": "kept"})
+        # The history app's search checks: c1 cost no answer run, c2 and c3 wait for their answer check.
         checks = {r["run_id"]: r for r in self.view("search_checks")}
         self.assertEqual({k: (r["state"], r["working_found"], r["is_current"], r["bar_reached"]) for k, r in checks.items()}, {
             f"s-{wf}-base1": ("base", "6", "false", "false"), f"s-{wf}-c1": ("dropped", "0", "false", "false"),
-            f"s-{wf}-c2": ("waiting", "9", "true", "true")})
+            f"s-{wf}-c2": ("waiting", "9", "false", "true"), f"s-{wf}-c3": ("waiting", "10", "true", "true")})
         self.assertEqual(checks[f"s-{wf}-c1"]["reason_words"],
                          record.decide_rules.REASON_WORDS[checks[f"s-{wf}-c1"]["reason_code"]])
         self.assertEqual({(r["qid"], r["moved"]) for r in self.view("search_moves") if r["candidate_id"] == f"{wf}_c2"
@@ -1455,12 +1469,12 @@ class SearchFirstTest(Base):
         # The answer check: the confirm check of the kept edits, on every question.
         self.fake.accept_rules = {"score rises": {"ok": True, "detail": "net +3"}, "holdout held": {"ok": True}}
         for side in "ab":
-            self.fake.run_meta[f"q-{wf}-2{side}-k"] = {"modelSha": "hash-good"}
+            self.fake.run_meta[f"q-{wf}-2{side}-k"] = {"modelSha": "hash-best"}
         self.R("measure"), self.R("measure"), self.R("check")
         self.assertEqual(len(self.answer_runs()), paid + 2)
         self.R("decide")
         st = self.state()
-        self.assertEqual((st["confirm"]["decided"], st["confirmed"]), ("kept", [f"{wf}_c2"]))
+        self.assertEqual((st["confirm"]["decided"], st["confirmed"]), ("kept", [f"{wf}_c2", f"{wf}_c3"]))
         self.assertIsNone(st["search"])
         self.assertEqual(st["base_labels"], [f"q-{wf}-2a-k", f"q-{wf}-2b-k"])
         self.assertEqual({r["run_id"]: r["state"] for r in self.view("search_checks")}[f"s-{wf}-c2"], "answer_checked")
@@ -1475,9 +1489,9 @@ class SearchFirstTest(Base):
         self.baseline()
         wf = self.state()["workflow"]
         self.R("measure", "--search")
-        # It used to open at once and go to its answer check while search findings were untried.
+        # It used to open at once and go to its answer check while search findings were open.
         said = self.refused("candidate", "--targets", "q4", "--title", "t", "--skip-search", "the agent never asked")
-        self.assertIn("the search phase is open: 2 search finding(s) search can test are untried", said)
+        self.assertIn("the search phase is open: 2 search finding(s) search can test are open", said)
         self.assertIn("try them first: R candidate aimed at one, without --skip-search", said)
         self.assertEqual(len(self.rows("opt_candidate__")), 0)
         # The conductor judges them not worth trying: past the gate with its reason, which is stored.
@@ -1507,7 +1521,7 @@ class SearchFirstTest(Base):
             self.R("measure", "--search")
             self.assertIn("phase: answer (1 dropped in a row", self.err)
             self.assertIn("Next: undo the edit, then the answer phase", self.err)
-            # The region is untried, but the phase ended: an edit search cannot test opens with no reason.
+            # The region is open, but the phase ended: an edit search cannot test opens with no reason.
             self.served = "base"
             self.R("candidate", "--targets", "q0", "--title", "t", "--skip-search", "built wrong")
             self.assertEqual(self.rows("opt_candidate__")[-1]["gates"], "")
@@ -1515,20 +1529,39 @@ class SearchFirstTest(Base):
             search_loop.SETTINGS.clear()
             search_loop.SETTINGS.update(saved)
 
-    def test_the_search_phase_ends_when_no_search_finding_is_left_untried(self):
+    def test_a_finding_whose_edits_were_dropped_stays_open_until_the_stop_rule(self):
         self.baseline()
         self.R("measure", "--search")
-        for n, (targets, served) in enumerate([("q3", "bad"), ("q0", "bad")], 1):
+        for n, (targets, served) in enumerate([("q3", "bad"), ("q0", "bad"), ("q3", "bad")], 1):
             self.served = "base"
+            # The third aims at the city's finding again: no --why.
             self.R("candidate", "--targets", targets, "--title", f"bad {n}")
+            self.assertEqual(self.rows("opt_candidate__")[-1]["gates"], "")
             self.served = served
             self.R("measure", "--search")
-        self.assertIn("phase: answer (no search finding search can test is left untried)", self.err)
-        self.assertEqual(self.phase()["untried"], [])
+            if n == 2:
+                # Both findings were tried and dropped: both stay open, so the phase does too.
+                self.assertEqual((self.phase()["phase"], len(self.phase()["open"])), ("search", 2))
+        self.assertIn("phase: answer (3 dropped in a row", self.err)
+        self.assertEqual(len(self.phase()["open"]), 2)
         # Nothing was kept, so there is no answer check of search edits: an answer candidate measures at once.
         self.served = "base"
         self.R("candidate", "--targets", "q0", "--title", "a definition")
         self.assertEqual(self.R("measure")[0], 0)
+
+    def test_a_question_of_an_open_search_finding_is_a_target_of_a_search_candidate(self):
+        self.baseline()
+        wf = self.state()["workflow"]
+        # Diagnose names q1 and q2 only: q3 is in no answer finding, only in the city's search finding.
+        self.R("exec", "--", "EVAL", "diagnose", "--set", str(self.set), "--run", f"q-{wf}-1a")
+        self.R("measure", "--search")
+        self.R("candidate", "--targets", "q3", "--title", "city")
+        self.assertEqual(self.state()["candidates"]["1"]["targets"], ["q3"])
+        self.assertNotIn("left out of the targets", self.err)
+        self.R("reject", "--reason", "other", "--note", "n")
+        # An edit search cannot test is no search candidate: q3 is left out, as before.
+        self.assertIn("every target was left out", self.refused(
+            "candidate", "--targets", "q3", "--title", "t", "--skip-search", "built wrong", "--why", "w"))
 
     def test_resume_rebuilds_the_search_loop_from_its_stored_decisions(self):
         self.baseline()
@@ -1538,7 +1571,7 @@ class SearchFirstTest(Base):
         self.served = "bad"
         self.R("measure", "--search")
         before_phase = self.phase()
-        self.assertEqual((before_phase["phase"], len(before_phase["untried"])), ("search", 1))
+        self.assertEqual((before_phase["phase"], len(before_phase["open"])), ("search", 2))
         self.served = "base"
         self.R("candidate", "--targets", "q0,q1,q2", "--title", "good")
         self.served = "good"
@@ -1553,10 +1586,9 @@ class SearchFirstTest(Base):
         for n in ("1", "2"):
             self.assertEqual(st["candidates"][n]["search"], before["candidates"][n]["search"])
         self.assertEqual(st["candidates"]["2"]["selection"], "search")
-        # The loop goes on where it stood: at its bar, so the answer check is next.
+        # The loop goes on where it stood: past its bar, and the city's finding still open.
         self.assertEqual(self.phase(), before_phase)
-        self.assertEqual(before_phase["phase"], "confirm")
-        self.assertIn("the search loop reached its bar", self.refused("candidate", "--targets", "q3", "--title", "x"))
+        self.assertEqual((before_phase["phase"], before_phase["waiting"]), ("search", [f"{wf}_c2"]))
 
 
 class SelectionTest(SelectionBase):

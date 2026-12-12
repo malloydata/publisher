@@ -300,7 +300,7 @@ from boxes.loop_rules import MAX_CANDIDATES as MAX_TRIES  # noqa: E402
 CANDIDATE_GATES = ("no_judge_check", "judge_mixed", "max_tries", "doubted_target", "mixed_target",
                    # Propose's checks a reason may go past (boxes/propose_rules.check_candidate).
                    "not_actionable", "leaked_golden", "repeated_edit",
-                   # A candidate search cannot test while search findings are untried (loop_rules.PHASES).
+                   # A candidate search cannot test while search findings are open (loop_rules.PHASES).
                    "search_first")
 GATE_WORDS = {"no_judge_check": "no judge check of this set version",
               "judge_mixed": f"more than {JUDGE_MIXED_MAX:.0%} of answers got mixed verdicts in the judge check",
@@ -1658,7 +1658,7 @@ def show_report(a, st: State) -> dict:
     rep["search"] = search_show(a, st, splits)
     ph = loop_phase(a, st)
     rep["phase"] = {"phase": ph["phase"], "why": ph["why"], "next": phase_next(ph),
-                    "untried": [f.id for f in ph["untried"]], "waiting": ph["waiting"]}
+                    "open": [f.id for f in ph["open"]], "waiting": ph["waiting"]}
     rep["waiting_for"] = waiting_for(st, ph["phase"])
     return rep
 
@@ -3921,14 +3921,15 @@ def search_account(a, st: State) -> dict | None:
     return search_loop.account(base, steps, cards, search_loop.working(store.workload(base.workload_id)))
 
 
-def untried_search_findings(a, st: State, acc: dict) -> list:
+def open_search_findings(a, st: State, acc: dict) -> list:
     """The findings of the search loop's current Scorecard that search can
     test (diagnose_rules.search_testable) and that name a working question no
-    candidate the loop tried was aimed at."""
+    kept edit was aimed at. One whose edits were all dropped stays open: a
+    new wording is tried again for free."""
     from boxes import diagnose_rules, store as box_store
     store = box_store.Store(a.out, st["target"], workflow_run_id=st.wf)
     splits = case_splits(a.set_dir)
-    aimed = {q for s in acc["steps"] for q in s["aims"]}
+    aimed = {q for s in acc["steps"] if s["result"] == "kept" for q in s["aims"]}
     out = []
     for f in store.findings(acc["current_scorecard_id"]):
         work = {i["qid"] for i in f.items if splits.get(i["qid"], "") in WORKING_SPLITS}
@@ -3946,9 +3947,9 @@ def loop_phase(a, st: State) -> dict:
     from boxes import loop_rules
     sr = st.get("search") or {}
     if not sr.get("base") and not st.get("search_n"):
-        return {"phase": "", "why": "", "untried": [], "waiting": [], "account": None}
+        return {"phase": "", "why": "", "open": [], "waiting": [], "account": None}
     acc = search_account(a, st) if sr.get("base") else None
-    untried = untried_search_findings(a, st, acc) if acc else []
+    found = open_search_findings(a, st, acc) if acc else []
     due = set(confirm_due(st))
     waiting = [c["id"] for _, c in kept_quality(st) if c["id"] in due and c.get("selection") == "search"]
     ended = "; ".join(r.get("why") or "" for r in stored_rows(a, "candidate") if r.get("workflow_run_id") == st.wf
@@ -3956,16 +3957,16 @@ def loop_phase(a, st: State) -> dict:
     if not ended and (st.get("confirm") or (st.get("pending") or {}).get("confirm")):
         ended = "the answer check of the kept edits started"
     phase, why = loop_rules.search_phase(open_loop=bool(acc), next_step=(acc or {}).get("next", ""),
-                                         next_why=(acc or {}).get("why", ""), untried=len(untried), ended=ended,
-                                         waiting=len(waiting))
-    return {"phase": phase, "why": why, "untried": untried, "waiting": waiting, "account": acc}
+                                         next_why=(acc or {}).get("why", ""), open_findings=len(found),
+                                         ended=ended, waiting=len(waiting))
+    return {"phase": phase, "why": why, "open": found, "waiting": waiting, "account": acc}
 
 
 def phase_next(ph: dict) -> str:
     """What the conductor does next in this phase, in words."""
     if ph["phase"] == "search":
-        return (f"{len(ph['untried'])} search finding(s) search can test are untried "
-                f"({', '.join(f.id for f in ph['untried'])}): R candidate aimed at one, edit, R measure --search")
+        return (f"{len(ph['open'])} search finding(s) search can test are open "
+                f"({', '.join(f.id for f in ph['open'])}): R candidate aimed at one, edit, R measure --search")
     if ph["phase"] == "confirm":
         return (f"the answer check of the edits kept at search ({', '.join(ph['waiting'])}): R measure, R measure, "
                 f"R check, R decide")
@@ -3982,8 +3983,8 @@ def phase_gate(a, st: State, ph: dict) -> bool:
     search_first gate with a reason, which is stored on its row and ends the
     search phase."""
     if ph["phase"] == "search":
-        said = (f"the search phase is open: {len(ph['untried'])} search finding(s) search can test are untried "
-                f"({', '.join(f'{f.id} ({f.cause}: {f.need})' for f in ph['untried'][:5])}).")
+        said = (f"the search phase is open: {len(ph['open'])} search finding(s) search can test are open "
+                f"({', '.join(f'{f.id} ({f.cause}: {f.need})' for f in ph['open'][:5])}).")
         fix = "try them first: R candidate aimed at one, without --skip-search, edit, R measure --search"
         if ph["waiting"]:
             fix += "; or end the search phase with the answer check of the kept edits (R measure, R measure, R check, R decide)"
@@ -4002,7 +4003,7 @@ def search_refusal(ph: dict) -> tuple[str, str] | None:
     or None. In the answer phase a candidate is an answer candidate."""
     if ph["phase"] != "confirm":
         return None
-    said = {"answer_check": "the search loop reached its bar", "stop": "the search loop stopped"}.get(
+    said = {"answer_check": "the search loop stopped, past its bar", "stop": "the search loop stopped"}.get(
         ph["account"]["next"], "the search phase ended")
     return (f"{said}: {ph['why']}.", "the answer check of the kept edits: R measure, R measure, R check, R decide")
 
@@ -5397,7 +5398,10 @@ def cmd_candidate(a) -> int:
             raise Refused("every target was left out (see above), so the candidate targets nothing.",
                           "name other dev questions in --targets; or keep a flagged one with --target-ok "
                           '<qid> --why "<the reason>"')
-        targets, checked = candidate_checks(a, st, targets, st.get("base_labels") or ck0["a"] + ck0["b"])
+        # A search candidate may aim at a question of an open search finding (propose_rules.check_candidate).
+        found = [] if skip or ph["phase"] != "search" else [
+            {"cause": f.cause, "qids": [i["qid"] for i in f.items]} for f in ph["open"]]
+        targets, checked = candidate_checks(a, st, targets, st.get("base_labels") or ck0["a"] + ck0["b"], found)
         gates += checked
     if kind == "quality" and (st.get("confirm") or (st.get("pending") or {}).get("confirm")):
         cf = st.get("confirm") or st.get("pending") or {}
@@ -5731,10 +5735,12 @@ def option_checks(a, st: State, option: str, base: str | None, finished: bool) -
                       f"option the edit writes")
 
 
-def candidate_checks(a, st: State, targets: list[str], base_runs: list[str]) -> tuple[list[str], list[str]]:
+def candidate_checks(a, st: State, targets: list[str], base_runs: list[str],
+                     search_findings: list[dict] = ()) -> tuple[list[str], list[str]]:
     """Propose's checks on a quality candidate (propose_rules.check_candidate),
     whichever path made it: (the targets kept, the gates gone past). A target
-    in no open finding owned by the model or a package skill is left out, as
+    in no open finding owned by the model or a package skill (nor, for a
+    search candidate, in an open search finding) is left out, as
     a doubted one is, unless --target-ok keeps it with --why. A leak of a
     working golden or a repeat of a dropped edit needs --why; a leak of a
     held-out golden, or a read of one by the candidate's author, cannot be
@@ -5760,7 +5766,8 @@ def candidate_checks(a, st: State, targets: list[str], base_runs: list[str]) -> 
             raise Refused(f"the golden audit could not run, so no candidate is opened: {exc}", exc.fix) from exc
     got = propose_rules.check_candidate(
         targets=targets, splits=case_splits(a.set_dir), findings=findings, diff=diff,
-        leaks_of=lambda d: propose_rules.leaks(d, a.set_dir), rejected=rejected_edits(a), golden_read=read)
+        leaks_of=lambda d: propose_rules.leaks(d, a.set_dir), rejected=rejected_edits(a), golden_read=read,
+        search_findings=search_findings)
     ok = {q.strip() for q in (getattr(a, "target_ok", "") or "").split(",") if q.strip()}
     kept, gates = list(targets), []
     for r in got:

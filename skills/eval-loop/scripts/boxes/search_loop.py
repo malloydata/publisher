@@ -5,10 +5,11 @@ The owner's decisions (the search-first design, "Decided"):
 - Stop on a budget, not a target share: up to `max_candidates` candidates
   tried, and stop early when `dropped_in_a_row` in a row are dropped.
 - An item is found when its status is `ready` or `shaky` (FOUND).
-- Go on to the paid answer check as soon as there is a real gain: the share
-  of working items search finds rose by at least `gain_points` points and at
-  least `gain_items` items, with no item found on the base lost. It does not
-  run on to the end of its budget first.
+- The bar: the share of working items search finds rose by at least
+  `gain_points` points and at least `gain_items` items, with no item found
+  on the base lost. The loop says whether it is reached; reaching it does not
+  end the search phase while a finding search can test is open (the owner's
+  later decision, loop_rules.search_phase).
 - What is still missed is reported for a person, not chased.
 
 The numbers and the stop rules are the loop's (boxes/loop_rules.py).
@@ -91,12 +92,12 @@ def account(base: values.Scorecard, steps: list[tuple[values.Decision, values.Co
     gain_words = (f"found share {'+' if (rise or 0) >= 0 else ''}{rise or 0:.1f} points, "
                   f"{after['found'] - before['found']:+d} items, {len(lost)} lost; the bar is "
                   f"+{cfg['gain_points']:g} points and +{cfg['gain_items']} items with none lost")
-    if reached:
-        nxt, why = "answer_check", "; ".join([*ends, f"the gain reached the bar ({gain_words})"])
-    elif not ends:
+    if not ends:
         nxt = "go_on"
         why = (f"try candidate {len(tried) + 1} of up to {cfg['max_candidates']}; {streak} dropped in a row "
-               f"(stop at {cfg['dropped_in_a_row']})")
+               f"(stop at {cfg['dropped_in_a_row']})" + (f"; the gain reached the bar ({gain_words})" if reached else ""))
+    elif reached:
+        nxt, why = "answer_check", "; ".join([*ends, f"the gain reached the bar ({gain_words})"])
     else:
         nxt, why = "stop", "; ".join(ends) + f"; the gain did not reach the bar ({gain_words}), so report what is " \
                                              "still missed for a person"
