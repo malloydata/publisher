@@ -25,10 +25,13 @@ and precision and latency side by side. No verdict is involved. Run it on two
 replays of one configuration to see how many answers move with nothing changed.
 
 Two query replays (`query_replay.py`, phase `query-replay`) are compared on
-speed instead: rows first (a query whose rows changed blocks, exit 1), then
-which queries got faster or slower than `--latency-band` (default: the newer
-replay's `latencyBand`, else 0.2). Run it on two replays of one version to see
-how far timings move with nothing changed.
+speed instead, as the replay itself compares them (`query_replay.compare`):
+rows first (a query whose rows changed blocks, exit 1), a query whose
+source's data moved set aside, then which queries got faster or slower than
+the band (`--latency-band`, else the newer replay's `latencyBand`, else
+boxes/decide_rules.py's). When the newer replay was compared with the older
+one as it ran, that recorded comparison is printed. Run it on two replays of
+one version to see how far timings move with nothing changed.
 """
 from __future__ import annotations
 import sys as _sys; _sys.dont_write_bytecode = True  # a host may mount this package read-only
@@ -633,7 +636,26 @@ def speed_report(args: argparse.Namespace, la: str, lb: str, phases: list[Any]) 
     for k in ("environment", "package", "repeats"):
         if ca.get(k) != cb.get(k):
             print(f"note: {k} differs ({ca.get(k)} vs {cb.get(k)})")
-    band = args.latency_band or cb.get("latencyBand") or 0.2
+    from query_replay import data_moved
+    from boxes.decide_rules import LATENCY_BAND, MIN_DELTA_MS
+
+    def summary(run: Path) -> dict[str, Any]:
+        try:
+            return json.loads((run / "summary.json").read_text())
+        except (OSError, ValueError):
+            return {}
+    band = args.latency_band or cb.get("latencyBand") or LATENCY_BAND
+    sa, sb = summary(args.a), summary(args.b)
+    # The comparison the recorder made, when the newer replay compared with
+    # this one: the same moved sources and the same touched sources.
+    recorded = sb.get("compare") or {}
+    if (recorded.get("baseline") == args.a.name and not (args.slice or args.tag)
+            and args.latency_band in (None, recorded.get("band"))):
+        print(f"{la}: version {(ca.get('packageVersion') or {}).get('id') or 'working copy'}    "
+              f"{lb}: version {(cb.get('packageVersion') or {}).get('id') or 'working copy'}")
+        print("(the comparison recorded when the newer replay ran)")
+        print("\n".join(fmt_compare(recorded, la, lb)))
+        return 1 if recorded.get("blocked") else 0
     A = load_rows(args.a, [json.loads(x) for x in (args.a / "results.jsonl").read_text().splitlines() if x.strip()])
     B = load_rows(args.b, [json.loads(x) for x in (args.b / "results.jsonl").read_text().splitlines() if x.strip()])
     if args.slice or args.tag:
@@ -648,7 +670,10 @@ def speed_report(args: argparse.Namespace, la: str, lb: str, phases: list[Any]) 
     va = (ca.get("packageVersion") or {}).get("id") or "working copy"
     vb = (cb.get("packageVersion") or {}).get("id") or "working copy"
     print(f"{la}: version {va}    {lb}: version {vb}")
-    c = compare(A, B, band)
+    # As the recorder compares (query_replay.replay): moved from the two
+    # replays' source counts, and the sources the edit touched (--touched).
+    c = compare(A, B, band, MIN_DELTA_MS, data_moved(sa.get("source_rows"), sb.get("source_rows")),
+                touched={x.strip() for x in args.touched.split(",") if x.strip()} if args.touched is not None else None)
     print("\n".join(fmt_compare(c, la, lb)))
     return 1 if c["blocked"] else 0
 
@@ -678,6 +703,9 @@ def main() -> int:
     slices.add_arguments(p)
     p.add_argument("--latency-band", type=float, default=None,
                    help="for two query replays: a change under this fraction is noise")
+    p.add_argument("--touched", default=None,
+                   help="for two query replays: the sources the edit changed, comma-separated, as "
+                        "query-replay --touched; a result the row limit cut off blocks only on these")
     p.add_argument("--calibration", action="store_true",
                    help="print the set's CALIBRATION.md entry for this pair, "
                         "ready to append. Use it on an A/A.")
@@ -753,8 +781,8 @@ def main() -> int:
     print(f"  {lb:<24} {pb:>3} / {scored} passed")
     print(f"  {'difference':<24} {pb - pa:>+3}\n")
 
-    print(f"  stable pass            {len(both_pass):>3}")
-    print(f"  stable fail            {len(both_fail):>3}")
+    print(f"  passed in both         {len(both_pass):>3}")
+    print(f"  failed in both         {len(both_fail):>3}")
     print(f"  flipped                {flips:>3}"
           f"  ({flips / scored * 100:.0f}% of scored)" if scored else "")
     print(f"    {la} only            {len(a_only):>3}")
