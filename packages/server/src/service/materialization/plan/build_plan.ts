@@ -128,6 +128,7 @@ import {
    extensionRefusal,
    extensionFullRefreshFinding,
    extensionKeepsMovedRowsFinding,
+   planModelMaterialize,
 } from "./materialize_plan";
 import { runContainedLeg, type LegOutcome } from "./leg_containment";
 import {
@@ -1935,18 +1936,21 @@ function foldSharedAddressFreshness(
 }
 
 /**
- * A `materialize-not-built` warning for each stored source (`#(materialize)`
- * or its `#@ persist` synonym) the model reaches in a file under a
- * dot-directory: no model list holds that file, so nothing plans it, and it
- * is answered live. An extension or downstream over it is refused, never
- * built over a table no one builds.
+ * The findings of the stored sources (`#(materialize)` or its `#@ persist`
+ * synonym) the model reaches in a file under a dot-directory, read in that
+ * file's own compile. No model list holds such a file, so nothing plans
+ * them: each valid one warns `materialize-not-built` and is answered live,
+ * and an extension or downstream over it is refused. Its lines are still
+ * validated as a model's own are: a malformed one (both annotations on one
+ * source, an invalid key) fails the load, and its `#@` line findings
+ * (deprecated keys, a line that does not parse) are reported.
  */
-function dotDirectoryFindings(
+async function dotDirectoryFindings(
    parts: BuildPlanParts,
-   args: Pick<CollectArgs, "malloyModel" | "packagePath">,
-): void {
+   args: Pick<CollectArgs, "malloyModel" | "packagePath" | "getRuntime">,
+): Promise<void> {
    const authorDef = modelDefOf(args.malloyModel);
-   const contents = (authorDef.contents ?? {}) as Record<string, unknown>;
+   const files = new Map<string, { modelPath: string; ids: Set<string> }>();
    for (const node of SourceMap.of(authorDef).nodes()) {
       const at = parseSourceID(node.sourceID);
       if (!at || !at.url.startsWith("file:")) continue;
@@ -1957,16 +1961,70 @@ function dotDirectoryFindings(
          continue;
       }
       if (stepsOutside(relative) || !underDotDirectory(relative)) continue;
-      const def = node.def as Parameters<typeof tableOwnerOf>[0];
-      if (tableOwnerOf(def, contents) === "none") continue;
-      addAnnotationFinding(parts, {
-         route: "materialize",
-         outcome: "unservable",
-         code: MATERIALIZE_NOT_BUILT_CODE,
-         message: `#(materialize) on source "${at.name}" is not built, so the source is served live: ${DOT_DIRECTORY_UNPLANNED}; move its file out of the dot-directory to store it.`,
-         subject: at.name,
-         model: relative.split(path.sep).join("/"),
-      });
+      const file = files.get(at.url) ?? {
+         modelPath: relative.split(path.sep).join("/"),
+         ids: new Set<string>(),
+      };
+      files.set(at.url, file);
+      file.ids.add(node.sourceID);
+   }
+   for (const [href, file] of files) {
+      let def: ModelDef;
+      try {
+         def = modelDefOf(
+            (await GeneratedFiles.over(args.getRuntime).compile(new URL(href)))
+               .model,
+         );
+      } catch {
+         // The importing model compiled it: a failure here is transient.
+         continue;
+      }
+      const contents = (def.contents ?? {}) as Record<string, unknown>;
+      // By identity: the reached sources and those their chains refine there.
+      const map = SourceMap.of(def);
+      const reached = new Set<string>();
+      for (const id of file.ids) {
+         for (const up of map.refinementChain(id)) reached.add(up);
+      }
+      for (const finding of persistLineFindings(
+         contents,
+         (url) => sameFile(url, href),
+         file.modelPath,
+         reached,
+      )) {
+         addAnnotationFinding(parts, finding);
+      }
+      const declared = planModelMaterialize(
+         contents,
+         (url) => sameFile(url, href),
+         (def.givens ?? {}) as Record<string, unknown>,
+      );
+      const malformed = new Set<string>();
+      for (const r of declared.refused) {
+         if (r.sourceID === undefined || !reached.has(r.sourceID)) continue;
+         if (!("malformed" in r.outcome)) continue;
+         malformed.add(r.sourceID);
+         addAnnotationFinding(
+            parts,
+            materializeRefusalFinding(r, file.modelPath),
+         );
+      }
+      for (const id of file.ids) {
+         const at = parseSourceID(id);
+         const source = map.node(id)?.def as
+            | Parameters<typeof tableOwnerOf>[0]
+            | undefined;
+         if (!at || !source || malformed.has(id)) continue;
+         if (tableOwnerOf(source, contents) !== "materialize") continue;
+         addAnnotationFinding(parts, {
+            route: "materialize",
+            outcome: "unservable",
+            code: MATERIALIZE_NOT_BUILT_CODE,
+            message: `#(materialize) on source "${at.name}" is not built, so the source is served live: ${DOT_DIRECTORY_UNPLANNED}; move its file out of the dot-directory to store it.`,
+            subject: at.name,
+            model: file.modelPath,
+         });
+      }
    }
 }
 
@@ -2141,7 +2199,7 @@ async function collectGeneratedTables(
          });
          return;
       }
-      dotDirectoryFindings(parts, args);
+      await dotDirectoryFindings(parts, args);
       materialized = await withOtherFileBases(mat.value, args);
       // `#@ persist` on a view, under the same switch.
       const views = await leg("persisted_view", viewFile, () =>

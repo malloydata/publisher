@@ -194,7 +194,7 @@ describe("a stored source declared under a dot-directory", () => {
                ["c", `${dir}/base.malloy`],
             ]);
             const message = parts.annotationFindings.find(
-               (f) => f.subject === "a",
+               (f) => f.subject === "a" && f.code === "materialize-not-built",
             )?.message;
             expect(message).toContain("under a dot-directory");
             expect(message).toContain("served live");
@@ -253,6 +253,89 @@ source: q is a -> { aggregate: n is count() }
             mode,
          );
          expect(outcome(parts)).toEqual({ planned: ["q"], edges: [] });
+      });
+   }
+});
+
+// Not planned is not unchecked: a dot-directory file's lines are validated
+// as a model's own are, so a malformed one fails the load.
+describe("the lines of a reached dot-directory source, validated though not planned", () => {
+   for (const mode of MODES) {
+      it(`refuses one carrying both #(materialize) and #@ persist, materialize-invalid (${mode})`, async () => {
+         const parts = await planPackage(
+            {
+               ".shared/base.malloy": `##! experimental { persistence }
+source: raw is duckdb.sql("SELECT 1 AS a")
+#(materialize) name="dm_both"
+#@ persist
+source: both is raw -> { select: a }
+`,
+               "m.malloy": importing(".shared", "both"),
+            },
+            ["m.malloy"],
+            mode,
+         );
+         expect(
+            parts.annotationFindings.map((f) => [f.code, f.subject, f.outcome]),
+         ).toEqual([["materialize-invalid", "both", "malformed"]]);
+      });
+
+      it(`warns deprecated-persist-keys for a keyed #@ persist line (${mode})`, async () => {
+         const parts = await planPackage(
+            {
+               ".shared/base.malloy": SHARED,
+               "m.malloy": importing(".shared", "a"),
+            },
+            ["m.malloy"],
+            mode,
+         );
+         expect(
+            parts.annotationFindings
+               .filter((f) => f.code === "deprecated-persist-keys")
+               .map((f) => [f.subject, f.model]),
+         ).toEqual([["a", ".shared/base.malloy"]]);
+      });
+
+      it(`reports a reached source's #@ line that does not parse (${mode})`, async () => {
+         const parts = await planPackage(
+            {
+               ".shared/base.malloy": `##! experimental { persistence }
+source: raw is duckdb.sql("SELECT 1 AS a, 2 AS b")
+#(materialize) name="dd_m0"
+source: m0 is raw -> { group_by: a, b }
+#@ refresh="incremental
+source: mid is m0 extend { dimension: a2 is a + 1 }
+`,
+               "m.malloy": importing(".shared", "mid"),
+            },
+            ["m.malloy"],
+            mode,
+         );
+         expect(
+            parts.annotationFindings
+               .filter((f) => f.code === "persist-unparseable")
+               .map((f) => f.model),
+         ).toEqual([".shared/base.malloy"]);
+      });
+
+      it(`keeps a typed query_metadata value malformed (${mode})`, async () => {
+         const parts = await planPackage(
+            {
+               ".lib/base.malloy": `##! experimental { persistence }
+source: raw is duckdb.sql("SELECT 1 AS a")
+#(materialize) name="tq_a" query_metadata.note=7
+source: a is raw -> { select: a }
+`,
+               "m.malloy": importing(".lib", "a"),
+            },
+            ["m.malloy"],
+            mode,
+         );
+         expect(
+            parts.annotationFindings
+               .filter((f) => f.outcome === "malformed")
+               .map((f) => [f.subject, f.model]),
+         ).toEqual([["a", ".lib/base.malloy"]]);
       });
    }
 });

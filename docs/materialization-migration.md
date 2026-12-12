@@ -78,7 +78,10 @@ over it; 0.24.x planned a `#@ persist` one. Add the source to the list to store 
 spelling, is not planned: a model that reaches it warns `materialize-not-built` ("its file is
 under a dot-directory"), and it is answered live. Nothing is built over it: an extension, persisted
 view, named query or rollup over it is refused (`upstream_table_unusable`) and answered live. 0.24.x
-planned a `#@ persist` one. Move the file out of the dot-directory to store the source.
+planned a `#@ persist` one. Only the planning is dropped: its lines are validated as a model's own
+are, so a deprecated key or an unparseable line is reported, and a malformed one (both annotations on
+one source, an invalid key) fails the load. Move the file out of the dot-directory to store the
+source.
 
 **What now loads or builds that did not:**
 
