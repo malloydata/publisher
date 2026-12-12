@@ -18,6 +18,7 @@ from unittest import mock
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import run_baseline as rb  # noqa: E402
+from boxes import pin_rules  # noqa: E402
 import agent_harness  # noqa: E402
 from boxes import measure_answer as ma  # noqa: E402
 from boxes import score_answer as sa  # noqa: E402
@@ -2994,7 +2995,7 @@ class McpCallToolErrors(unittest.TestCase):
         with self.reply(result), \
                 mock.patch.object(rb, "mcp_call", counted), \
                 mock.patch.object(time, "sleep", lambda s: None):
-            ready, said = rb.wait_retrieval_ready(a)
+            ready, said, _ = pin_rules.ready(lambda: rb.retrieval_probe(a))
         self.assertFalse(ready)
         self.assertEqual(len(calls), 1)
         self.assertEqual(said, rb.retrieval_error_message("provider-error"))
@@ -3011,7 +3012,7 @@ class McpCallToolErrors(unittest.TestCase):
                 {"type": "text", "text": json.dumps(payload)}]}
             with self.reply(result), \
                     mock.patch.object(time, "sleep", lambda s: None):
-                ready, said = rb.wait_retrieval_ready(a)
+                ready, said, _ = pin_rules.ready(lambda: rb.retrieval_probe(a))
             self.assertTrue(ready, payload)
             self.assertEqual(said, "no embedding provider configured, so "
                                    "every call is lexical; the run is "
@@ -3026,7 +3027,7 @@ class McpCallToolErrors(unittest.TestCase):
              "text": json.dumps({"sources": [], "retrieval": "lexical"})}]}
         with self.reply(result), \
                 mock.patch.object(time, "sleep", lambda s: None):
-            ready, said = rb.wait_retrieval_ready(a)
+            ready, said, _ = pin_rules.ready(lambda: rb.retrieval_probe(a))
         self.assertFalse(ready)
         self.assertIn("unrecognised retrieval value 'lexical'", said)
 
@@ -3040,7 +3041,7 @@ class McpCallToolErrors(unittest.TestCase):
             {"type": "text", "text": json.dumps(payload)}]}
         with self.reply(result), \
                 mock.patch.object(time, "sleep", lambda s: None):
-            ready, said = rb.wait_retrieval_ready(a)
+            ready, said, _ = pin_rules.ready(lambda: rb.retrieval_probe(a))
         self.assertFalse(ready)
         self.assertEqual(said, rb.withheld_key_message("credential-withheld"))
 

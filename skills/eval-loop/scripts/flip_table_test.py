@@ -409,17 +409,17 @@ class CountsTowardScore(unittest.TestCase):
     """
 
     def test_a_verified_wrong_golden_leaves_the_aggregates(self):
-        self.assertFalse(ft.counts_toward_score("verified_wrong"))
+        self.assertFalse(ft.counts({"judge_doubt": "verified_wrong"}))
 
     def test_every_other_status_counts(self):
         for s in ("verified", "verified_benign", "suspect", "provisional",
                   "ambiguous", "invalid"):
             with self.subTest(status=s):
-                self.assertTrue(ft.counts_toward_score(s))
+                self.assertTrue(ft.counts({"judge_doubt": s}))
 
     def test_an_absent_status_counts(self):
         # A run predating judge_doubt must not silently lose every case.
-        self.assertTrue(ft.counts_toward_score(None))
+        self.assertTrue(ft.counts({"judge_doubt": None}))
 
     def test_run_baseline_reads_this_rule_rather_than_restating_it(self):
         src = (pathlib.Path(__file__).resolve().parent

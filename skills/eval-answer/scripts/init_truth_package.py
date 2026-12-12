@@ -94,7 +94,6 @@ JSON_FUNCTIONS = {
     "duckdb": ("json_extract", "json_extract_string", "json_extract_path", "json_extract_path_text",
                "json_value", "json_keys", "json_transform"),
 }
-JSON_OPERATORS = ("#>>", "#>", "->>", "->")  # Postgres and DuckDB, in SQL
 JSON_CALL = re.compile(
     r"""\b(?P<fn>""" + "|".join(sorted({f for fs in JSON_FUNCTIONS.values() for f in fs}, key=len, reverse=True))
     + r""")(?:!\w*)?\s*\(\s*(?:input\s*=>\s*)?(?P<col>[A-Za-z_][\w.]*)(?:\s*,\s*['"](?P<path>[^'"]*)['"])?""",

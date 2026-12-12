@@ -1,5 +1,5 @@
 """The replay through the boxes reaches today's outcome (query_replay.compare,
-then record.confirm_outcome), and keeps its rows when stored."""
+then decide_rules.latency_keep), and keeps its rows when stored."""
 import pathlib
 import tempfile
 import unittest
@@ -9,7 +9,6 @@ from boxes import compare, decide, decide_rules, measure_replay, score_replay, v
 from boxes.store import Store
 
 import query_replay as qr  # noqa: E402
-import record  # noqa: E402
 from query_replay_test import result  # noqa: E402
 
 BAND, FLOOR = 0.2, 10.0
@@ -40,8 +39,8 @@ def boxes_outcome(old, new, before=None, after=None, readable=True):
 
 def today(old, new, before=None, after=None, readable=True):
     if not readable:
-        return record.confirm_outcome({})
-    return record.confirm_outcome(qr.compare(old, new, BAND, FLOOR, qr.data_moved(before, after)))
+        return decide_rules.latency_keep({})
+    return decide_rules.latency_keep(qr.compare(old, new, BAND, FLOOR, qr.data_moved(before, after)))
 
 
 BASE = [row("a", 100), row("b", 200), row("c", 300, source="users")]

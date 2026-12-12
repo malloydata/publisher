@@ -223,11 +223,6 @@ def watch_note(watch_env: str | None, seed: bool) -> str | None:
 # the fix.
 WARM_SEARCH_TEXT = "what data is in this package"
 
-# `indexing` is the only non-terminal one. `lexical` (no provider configured)
-# and `error` (the reason says why) are settled answers, and `error` clears
-# only when something outside the poll changes.
-TERMINAL_INDEX_STATES = frozenset({"ready", "lexical", "error"})
-
 
 def warm_arguments(environment: str, package: str) -> dict:
     """The get_context arguments for the warm-up call."""
@@ -257,17 +252,6 @@ def read_index(port: int, environment: str, package: str) -> dict | None:
     with urllib.request.urlopen(package_url, timeout=10) as r:
         index = json.loads(r.read().decode()).get("embeddingIndex")
     return index if isinstance(index, dict) else None
-
-
-def index_status(package_payload: dict) -> str | None:
-    """`embeddingIndex.status` from a package resource, or None if absent.
-
-    Absent means a server older than the status field, which reported nothing
-    when it had no provider. That is a different fact from `indexing` and must
-    not be waited on.
-    """
-    index = package_payload.get("embeddingIndex")
-    return index.get("status") if isinstance(index, dict) else None
 
 
 def _mcp_call(mcp_port: int, name: str, arguments: dict, timeout: int) -> None:

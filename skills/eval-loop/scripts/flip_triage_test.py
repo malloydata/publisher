@@ -27,11 +27,6 @@ class FailedRunTest(unittest.TestCase):
         # A null verdict for the golden's own state is the set's problem, not the run's.
         self.assertFalse(ft.failed_run({"verdict": None, "judge_reason": "golden_provisional"}))
 
-    def test_classes_are_record_s(self):
-        self.assertEqual(ft.CLASSES, record.FLIP_CLASSES)
-        self.assertEqual(set(ft.OWNERS) - {""}, set(record.FLIP_CLASSES))
-        self.assertNotIn("fix", ft.PROMPT.split("Reply with")[1])
-
 
 class ModelInThePromptTest(unittest.TestCase):
     def setUp(self):

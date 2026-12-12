@@ -1471,10 +1471,6 @@ def with_version(location: pathlib.Path) -> pathlib.Path:
 OLD_FORM_WARNINGS = ("storage-rewritten",)
 
 
-# The line a failed load starts its `#(extract)` findings with, each after it
-# as `<file>:<line>: [<code>] <message>` (Publisher's extract_scan.ts,
-# EXTRACT_DECLARATIONS_HEADER and formatExtractFindings).
-EXTRACT_LOAD_HEADER = "The package's #(extract) declarations cannot be bound:"
 LOAD_LINE = re.compile(r"^(?P<at>\S+?:\d+): \[(?P<code>[a-z][a-z0-9-]*)\] ", re.M)
 # The findings that say this server has nowhere to build an extract: no
 # managed DuckLake connection by the `into=` name (`extract-into-invalid`,
@@ -2447,22 +2443,6 @@ def earns(with_: dict[str, Any], without: dict[str, Any], obj: dict[str, Any]) -
     floor = obj.get("min_table_saved_ms_per_day")
     floor = MIN_TABLE_SAVED_MS_PER_DAY if floor is None else float(floor)
     return (with_["saved_ms_per_day"] - without["saved_ms_per_day"]) >= floor
-
-
-def pareto_front(points: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """The points no other point is at least as good as on every dimension:
-    each of `key`'s parts (under `latency`, the share of runs over
-    slow_query_ms and the p95, each its own dimension), `tables` and `build`
-    (build ms a day, unknown last). Sorted by key. Not the objective's whole
-    lexicographic key: its last parts (the p50 and the mean) differ between
-    almost any two sets, so nearly every set was on the front."""
-    pts = sorted(points, key=lambda p: (p["key"], p["tables"], p["build"]))
-    front: list[dict[str, Any]] = []
-    for p in pts:
-        if any(dominates(q, p) for q in front):
-            continue
-        front.append(p)
-    return front
 
 
 def dominates(q: dict[str, Any], p: dict[str, Any]) -> bool:

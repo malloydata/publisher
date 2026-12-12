@@ -22,6 +22,7 @@ sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE.parent.parent / "eval-answer" / "scripts"))
 import agent_harness as ah  # noqa: E402
 import run_baseline as rb  # noqa: E402
+from boxes import pin_rules  # noqa: E402
 from boxes import measure_answer as ma  # noqa: E402
 
 SKILLS_ROOT = HERE.parent.parent
@@ -287,7 +288,7 @@ class RetrievalGate(unittest.TestCase):
         kw.setdefault("pause", 10.0)
         with mock.patch.object(rb, "retrieval_probe", probe), \
              mock.patch.object(time, "sleep", sleep):
-            return rb.wait_retrieval_ready(a, clock=lambda: clock[0], **kw)
+            return pin_rules.ready(lambda: rb.retrieval_probe(a), clock=lambda: clock[0], **kw)[:2]
 
     def test_a_cold_index_is_waited_out(self):
         # indexing, indexing, then two semantic reads: proceeds, and it
@@ -396,7 +397,7 @@ class RetrievalGate(unittest.TestCase):
 class TheRetrievalGateIsWired(unittest.TestCase):
     """The gate ran nowhere: defined, tested, and never called.
 
-    `wait_retrieval_ready` had two passing tests and no caller, and
+    A readiness wait had two passing tests and no caller, and
     `--no-retrieval-gate` was parsed and never read -- so the suite was green
     over a gate that never fired, while an opt-OUT flag told every reader it
     was on. The two tests above cover the waiting; these cover the wiring, so
@@ -604,7 +605,7 @@ class AuthIsNotAColdIndex(unittest.TestCase):
                                package="p")
         with mock.patch.object(rb, "retrieval_probe", denied), \
              mock.patch.object(time, "sleep", lambda _s: None):
-            ready, said = rb.wait_retrieval_ready(a, pause=0)
+            ready, said, _ = pin_rules.ready(lambda: rb.retrieval_probe(a), pause=0)
         self.assertEqual((ready, len(calls)), (False, 1))
         self.assertIn("refused the probe's sign-in", said)
 

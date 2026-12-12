@@ -208,7 +208,6 @@ TASK_KIND = {
 }
 TASK_CODE = {"measure-quality": "mq", "sample-logs": "sl", "improve-quality": "iq",
              "measure-latency": "ml", "improve-latency": "il", "build-history-app": "bh", "review-set": "rs"}
-CODE_TASK = {v: k for k, v in TASK_CODE.items()}
 # A task that leads into another stays in the same workflow run.
 LEADS_INTO = {"sample-logs": ("measure-quality", "improve-quality")}
 # A workflow that only runs other tasks in one workflow run. It is recorded as
@@ -239,7 +238,6 @@ RELEASE_EVENTS = ("pr_opened", "merged", "published")
 EVENTS = ("open", "predicted", *OUTCOMES, *RELEASE_EVENTS, "reopened")
 EVENT_CODE = {"open": "op", "predicted": "pd", "kept": "kp", "dropped": "dp", "undecided": "ud",
               "pr_opened": "pr", "merged": "mg", "published": "pb", "reopened": "ro"}
-CODE_EVENT = {v: k for k, v in EVENT_CODE.items()}
 STATUS_LABEL = {"done": "done", "stopped": "stopped", "skipped": "skipped", "running": "running",
                 # A command that failed and then passed when it was run again
                 # (history_model.py decides it; R never stores it).
@@ -278,8 +276,6 @@ TEST_LABEL = {"unscored": "too many answers had no verdict", "doubted_goldens": 
               "abandoned": "it was abandoned",
               "voided": "an answer had no verdict because its run failed, ran out of turns or was contaminated"}
 CHECK_VERDICTS = ("VALID", "INVALID", "unverified")
-CHECK_TESTS = ("unscored", "doubted_goldens", "run_failed", "unclassified_flips",
-               "quick", "triage_skipped", "abandoned", "voided")
 # The tests a voided answer can fail, and so the only ones `R check
 # --recover` answers again for (reference/measurement.md, "Voided answers").
 RECOVERABLE_TESTS = ("unscored", "run_failed", "voided")
@@ -296,7 +292,6 @@ from boxes.loop_rules import MAX_CANDIDATES as MAX_TRIES  # noqa: E402
 CANDIDATE_GATES = ("no_judge_check", "judge_mixed", "max_tries", "doubted_target", "mixed_target",
                    # Propose's checks a reason may go past (boxes/propose_rules.check_candidate).
                    "not_actionable", "leaked_golden", "repeated_edit")
-REPAIR_GATES = ("max_repairs", "repeat_repair")
 GATE_WORDS = {"no_judge_check": "no judge check of this set version",
               "judge_mixed": f"more than {JUDGE_MIXED_MAX:.0%} of answers got mixed verdicts in the judge check",
               "max_tries": f"more than {MAX_TRIES} candidates in one workflow run",
@@ -1305,7 +1300,6 @@ WRITTEN = ".written"     # every batch CSV written, in order
 FLUSHED = ".flushed"     # every batch CSV R flush has printed
 
 
-
 # A strict write refuses a row whose columns differ from the table's: a
 # column it lacks, or one the table does not have. Without it a missing column is null and an unknown
 # one is dropped without a word, so a misspelt column name loses its value:
@@ -1350,13 +1344,6 @@ def load_line(path: pathlib.Path, table: str, rows: int) -> str:
     return json.dumps({"table": path.stem, "dir": str(path.parent), "filename": path.name,
                        "size_bytes": path.stat().st_size, "sha256": sha, "content_md5": md5, "rows": rows,
                        "keyed_table": f"{KEYED_SCHEMA}.{table}", "load_key": list(LOAD_KEYS[table])})
-
-
-# A batch written again after it was loaded or printed to load keeps its
-# first file and goes out under the next name, `<batch>_w2`, `_w3` ...: a load
-# is done once per name, so rows written again under the same name would never
-# reach storage.
-AGAIN = re.compile(r"_w\d+$")
 
 
 def shipped(out: pathlib.Path) -> set[str]:
@@ -1415,14 +1402,6 @@ def write(out: pathlib.Path, table: str, batch: str, rows: list[dict], strict: b
 
 def role_code(role: str, cand: int | None) -> str:
     return {"baseline": "b", "candidate": f"c{cand}", "confirm": f"f{cand}"}.get(role, "n")
-
-
-def parse_role(code: str) -> tuple[str, int | None]:
-    if code == "b":
-        return "baseline", None
-    if code[:1] in ("c", "f") and code[1:].isdigit():
-        return ("candidate" if code[0] == "c" else "confirm"), int(code[1:])
-    return "", None
 
 
 def step_batch(wf: str, seq: int, event: str, task: str = "", command: bool = False) -> str:
@@ -2892,7 +2871,6 @@ def cmd_exec(a) -> int:
 # like is defined once, beside the answerer's own check.
 from check_contamination import STORED_TABLE  # noqa: E402
 import publisher_rest  # noqa: E402
-
 
 
 def serve_kept_again(a, st: State) -> None:
@@ -4408,12 +4386,6 @@ def inherited_filter_reason(error: str | None) -> str | None:
     return m.group(1) if m else "unknown"
 
 
-def inherited_filter_refused(error: str | None) -> bool:
-    """Whether Publisher refused the query with a 403 INHERITED_FILTER_UNVERIFIED,
-    of any reason class: it refused the table, which is not a wrong answer."""
-    return inherited_filter_reason(error) is not None
-
-
 def _qids(xs: list[str]) -> str:
     return ", ".join(xs[:8]) + (f" and {len(xs) - 8} more" if len(xs) > 8 else "")
 
@@ -4506,15 +4478,6 @@ def replay_compare(run: pathlib.Path) -> tuple[dict, str | None]:
     return cmp_, None if cmp_ else f"{run / 'summary.json'} holds no comparison with the baseline"
 
 
-def confirm_outcome(cmp_: dict, aimed: list[str] | tuple = (),
-                    answered: dict | None = None) -> tuple[str, str | None]:
-    """A confirm replay's (result, reason) from the one latency keep rule,
-    decide_rules.latency_keep: the comparison with the baseline (empty when
-    there is none), the queries the candidate was aimed at, and what answered
-    each query (None: not read)."""
-    return decide_rules.latency_keep(cmp_, answered=answered, aimed=aimed)
-
-
 def answered_by(run: pathlib.Path) -> dict[str, str | None]:
     """What answered each query of a replay that did not error: "table",
     "live", or None when the host reported neither servedFrom nor a path."""
@@ -4570,13 +4533,6 @@ def without_flags(words: list[str], flags: tuple[str, ...]) -> list[str]:
         elif not any(w.startswith(f + "=") for f in flags):
             out.append(w)
     return out
-
-
-def storage_answered(run: pathlib.Path) -> tuple[int, bool]:
-    """How many queries of a replay a stored table answered, and whether the
-    host said what answered any of them (answered_by, per query)."""
-    got = answered_by(run)
-    return sum(k == "table" for k in got.values()), any(k is not None for k in got.values())
 
 
 def side_by_side_baseline(a, st: State, label: str, workload: pathlib.Path, extra: list[str]) -> str | None:

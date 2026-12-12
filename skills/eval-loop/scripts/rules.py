@@ -343,9 +343,6 @@ def table_tag(route: str | None, payload: str) -> str | None:
     return f"#({route})" if route in ("materialize", "rollup", "preaggregate", "extract") else None
 
 
-# The annotations that declare a stored table, by the name each is read as.
-TABLE_TAGS = ("#@ persist", "#@ preaggregate", "#(materialize)", "#(rollup)",
-              "#(preaggregate)", "#(extract)")
 _KEYWORDS = "source|view|query|measure|dimension"
 _BLOCK = re.compile(rf"^({_KEYWORDS})\s*:\s*$")
 _DEF = re.compile(rf"^(?:({_KEYWORDS})\s*:\s*)?(\w+)\s+is\b")

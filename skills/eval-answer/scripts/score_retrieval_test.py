@@ -14,7 +14,7 @@ import score_retrieval
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from score_retrieval import (  # noqa: E402
-    MEASURED_GAPS, MEASURED_OK, attribute, cascade, coverage_report_summary,
+    MEASURED_GAPS, attribute, cascade, coverage_report_summary,
     load_coverage_report, main, score_case, summarise,
 )
 
@@ -429,7 +429,6 @@ class MeasuredCoverage(unittest.TestCase):
         import check_coverage as cc
         for v in cc.FAIL_VERDICTS:
             self.assertIn(v, MEASURED_GAPS, v)
-        self.assertEqual(cc.OK, MEASURED_OK)
 
     def test_load_coverage_report_keys_verdicts_by_qid(self):
         with tempfile.TemporaryDirectory() as d:

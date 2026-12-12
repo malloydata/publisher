@@ -554,24 +554,6 @@ def retrieval_probe(a: argparse.Namespace) -> tuple[str | None, str | None]:
     return retrieval_of(payload)
 
 
-# Pin's wait, from boxes/pin_rules.py; the name stays importable here.
-STALL_WINDOW_SECONDS = pin_rules.STALL_WINDOW_S
-
-
-def wait_retrieval_ready(a: argparse.Namespace,
-                         stall_window: float = pin_rules.STALL_WINDOW_S,
-                         pause: float = pin_rules.PROBE_PAUSE_S,
-                         confirmations: int = pin_rules.CONFIRMATIONS,
-                         clock: Any = None) -> tuple[bool, str]:
-    """Hold the arm until retrieval answers the way it will for the whole run:
-    `pin_rules.ready`, the one readiness check, probing with `retrieval_probe`.
-    Returns (ready, what it found). A refused sign-in is not ready, with the
-    reason, like any other answer waiting cannot change."""
-    ok, said, _ = pin_rules.ready(lambda: retrieval_probe(a), stall_window=stall_window,
-                                  pause=pause, confirmations=confirmations, clock=clock)
-    return ok, said
-
-
 def resolve_target_version(scope: str | None, target_version: str | None
                            ) -> tuple[str | None, list[str]]:
     """The one pin for a platform run, normalised however it was spelled.

@@ -38,7 +38,6 @@ import sys as _sys; _sys.dont_write_bytecode = True  # a host may mount this pac
 
 import argparse
 import json
-import statistics
 import sys
 import time
 from pathlib import Path
@@ -54,12 +53,6 @@ import slices  # noqa: E402
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from boxes.score_rules import FAIL, NEITHER, PASS, outcome, passed  # noqa: E402,F401
 from boxes.score_rules import counts  # noqa: E402
-
-
-def counts_toward_score(judge_doubt: str | None) -> bool:
-    """score_rules.counts for a bare `judge_doubt`: kept for callers that
-    hold only that field."""
-    return counts({"judge_doubt": judge_doubt})
 
 
 def verdicts(run: Path) -> dict[str, dict[str, Any]]:

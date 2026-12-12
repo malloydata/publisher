@@ -117,28 +117,6 @@ class WarmArguments(unittest.TestCase):
             self.assertNotIn(key, self.args()["scopes"][0])
 
 
-class IndexStatus(unittest.TestCase):
-    def test_it_reads_the_status(self):
-        self.assertEqual(
-            serve.index_status({"embeddingIndex": {"status": "ready"}}), "ready")
-
-    def test_a_package_without_an_index_is_not_indexing(self):
-        # No provider configured is a different fact from "still working", and
-        # waiting on it would hang until the deadline for no reason.
-        self.assertIsNone(serve.index_status({}))
-        self.assertIsNone(serve.index_status({"embeddingIndex": None}))
-
-    def test_only_indexing_is_non_terminal(self):
-        self.assertEqual(serve.TERMINAL_INDEX_STATES,
-                         frozenset({"ready", "lexical", "error"}))
-        self.assertNotIn("indexing", serve.TERMINAL_INDEX_STATES)
-
-    def test_the_retired_values_are_not_terminal_states_any_more(self):
-        # They are now `error` reasons, not statuses.
-        for old in ("cooldown", "oversize", "too-many-entities"):
-            self.assertNotIn(old, serve.TERMINAL_INDEX_STATES)
-
-
 class WarmRetrievalSeparatesFailureFromAbsence(unittest.TestCase):
     """A transport failure is not a verdict on the server's capability.
 
@@ -611,7 +589,6 @@ class Roles(unittest.TestCase):
         self.assertEqual(seen.get("PUBLISHER_ROOT"), str(root.resolve()))
 
 
-
 class WatchNote(unittest.TestCase):
     """--watch-env mounts in place only on a start that seeds the store."""
 
@@ -641,8 +618,6 @@ class WarmByDefault(unittest.TestCase):
     def test_the_truth_server_is_never_warmed(self):
         """Nothing ranks on it; the answerer never reaches it."""
         self.assertFalse(serve.warm_by_default("truth", False, {"EMBEDDING_API_KEY": "k"}))
-
-
 
 
 class EmbeddingKeyNames(unittest.TestCase):

@@ -109,12 +109,6 @@ def row_outcome(row: dict[str, Any]) -> str | None:
     return outcome(row["verdict"])
 
 
-def row_passed(row: dict[str, Any]) -> bool | None:
-    """True for a pass, False for a fail, None for neither, no verdict, or
-    an answer that does not count."""
-    return {"pass": True, "fail": False}.get(row_outcome(row))
-
-
 def tally(rows: Iterable[dict[str, Any]]) -> dict[str, int]:
     """The counts every report shows beside its pass rate.
 
@@ -247,7 +241,7 @@ JUDGE_MIXED_MAX = 0.10
 def check_failures(*, items: int, unscored: int, doubted: int, voided: int,
                    run_failed_flips: int = 0) -> list[str]:
     """The tests a measurement of one model fails (R check's INVALID), in
-    record.py CHECK_TESTS order; empty when it is valid. `items` are the
+    the order it tests them; empty when it is valid. `items` are the
     questions with a golden it answered, `unscored` those with no verdict,
     `doubted` the goldens the judge doubted that no run matched, `voided` the
     answers with no verdict for a harness reason, and `run_failed_flips` the
@@ -264,17 +258,6 @@ def mixed(outcomes: Iterable[str | None]) -> bool:
     return len({outcome(v) for v in outcomes if v is not None}) > 1
 
 
-# ------------------------------------------------------------ search
-# How a needed field reached the answerer, best first. Only `exact` is the
-# headline (exact recall); `alias` and `in_docs` are credited beside it
-# (credited recall).
-#   exact    returned under its own id.
-#   alias    returned under another source with the same kind and name (a
-#            sibling source: the set names one source and the model has
-#            several). Stored as `alias`, the value the record has always held.
-#   in_docs  its name appears in a returned source's documentation.
-#   missing  none of these.
-DELIVERY = ("exact", "alias", "in_docs", "missing")
 CREDITED = ("exact", "alias", "in_docs")
 
 

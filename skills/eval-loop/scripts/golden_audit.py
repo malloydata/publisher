@@ -539,10 +539,6 @@ def harness_verb(part: str) -> str | None:
     return next((w for w in rest if not w.startswith("-")), None)
 
 
-def decision_line(f: pathlib.Path) -> int | None:
-    return decision_point(f)[0]
-
-
 def decision_point(f: pathlib.Path) -> tuple[int | None, Any, bool]:
     """`decision_line`, with the time its line carries (None without one)
     and whether it is a deciding command (False for the `R end` fallback).

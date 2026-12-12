@@ -43,7 +43,7 @@ from typing import Any
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent.parent
                        / "eval-answer" / "scripts"))
 from score_retrieval import (DELIVERED, MODEL, NEVER_ASKED,  # noqa: E402
-                             NOT_RETURNED, REFUSAL, UNMEASURED,
+                             NOT_RETURNED, REFUSAL,
                              load, score_case)
 
 # The labels are imported, never spelled again here. They were spelled out
@@ -57,7 +57,6 @@ WHERE_NOT_RETRIEVED = NOT_RETURNED[2]
 WHERE_NEVER_ASKED = NEVER_ASKED[2]
 WHERE_MODEL = MODEL[2]
 WHERE_REFUSAL = REFUSAL[2]
-WHERE_UNMEASURED = UNMEASURED[2]
 
 # A DIAGNOSED cluster arrives labelled by eval-diagnose's OWNER rather than by
 # a retrieval outcome, and both land in the same `where_to_fix` column of the

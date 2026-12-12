@@ -522,14 +522,14 @@ class SameData(unittest.TestCase):
         # orders moved under a; b reads users, which did not move, and got
         # slower. One moved source used to make the whole candidate
         # undecided, which hid b. Now a is set aside and b is judged.
-        import record
+        from boxes import decide_rules
         old = [result("a", 2000, "s1", source="orders"), result("b", 100, "s1", source="users")]
         new = [result("a", 100, "s2", source="orders"), result("b", 300, "s1", source="users")]
         c = qr.compare(old, new, band=0.2, moved={"orders": [500, 520]})
         self.assertEqual((c["data_moved"], c["set_aside"], c["blocked"]), (["a"], ["a"], False))
         self.assertEqual([e["qid"] for e in c["slower"]], ["b"])
         self.assertEqual(c["faster"], [])
-        self.assertEqual(record.confirm_outcome(c), ("dropped", "slower"))
+        self.assertEqual(decide_rules.latency_keep(c), ("dropped", "slower"))
 
     def test_a_query_whose_source_moved_is_not_timed_even_when_its_rows_held(self):
         old = [result("a", 100, "s1", source="orders"), result("b", 100, "s1", source="users")]
@@ -538,14 +538,14 @@ class SameData(unittest.TestCase):
         self.assertEqual((c["set_aside"], c["slower"], c["blocked"]), (["a"], [], False))
 
     def test_moved_data_leaves_the_candidate_undecided_only_when_nothing_else_compares_or_an_aimed_query_moved(self):
-        import record
+        from boxes import decide_rules
         old = [result("a", 2000, "s1", source="orders"), result("b", 100, "s1", source="users")]
         new = [result("a", 100, "s2", source="orders"), result("b", 100, "s1", source="users")]
         both = qr.compare(old, new, band=0.2, moved={"orders": [500, 520], "users": [9, 10]})
-        self.assertEqual(record.confirm_outcome(both), ("undecided", "nothing_compared"))
+        self.assertEqual(decide_rules.latency_keep(both), ("undecided", "nothing_compared"))
         one = qr.compare(old, new, band=0.2, moved={"orders": [500, 520]})
-        self.assertEqual(record.confirm_outcome(one), ("kept", None))
-        self.assertEqual(record.confirm_outcome(one, aimed={"a"}), ("undecided", "data_moved"))
+        self.assertEqual(decide_rules.latency_keep(one), ("kept", None))
+        self.assertEqual(decide_rules.latency_keep(one, aimed={"a"}), ("undecided", "data_moved"))
 
     def test_a_source_that_could_not_be_counted_is_not_assumed_to_have_moved(self):
         self.assertEqual(qr.data_moved({"orders": None}, {"orders": 520}), {})

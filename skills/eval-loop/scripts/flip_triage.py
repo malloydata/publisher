@@ -52,10 +52,7 @@ import ledger  # noqa: E402
 
 from boxes import diagnose_rules  # noqa: E402
 
-# Diagnose's, asked here (boxes/diagnose_rules.py): never a second copy.
-CLASSES = diagnose_rules.FLIP_CLASSES
 OWNERS = {**diagnose_rules.FLIP_OWNER, "": ""}
-DIMENSIONS = diagnose_rules.FLIP_DIMENSIONS
 classify = diagnose_rules.flip_class
 failed_run = diagnose_rules.failed_run
 # The most model text one prompt carries. A model past it is cut, and says so.

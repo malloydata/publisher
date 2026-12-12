@@ -132,7 +132,6 @@ UNATTRIBUTED = ("", "", "")
 # Coverage values that were MEASURED and found nothing to surface, and the
 # measured `covered`: score_rules' (score_rules.miss_cause reads them).
 MEASURED_GAPS = score_rules.MEASURED_GAPS
-MEASURED_OK = "MODELLED"
 # A failure that is retrieval's or the model's, and nothing measured which. Its
 # own bucket, because the alternative was worse: with no authored `coverage`
 # label the case fell through to MODEL with the words "coverage is unknown, so
@@ -151,7 +150,6 @@ UNMEASURED = ("get_context", "", "coverage not measured")
 # The empty owner on purpose: LEVER_BY_OWNER yields no lever for it, which is
 # the point. Nothing here knows whose fix this is.
 NO_ENTITIES = ("undecided", "", "retrieval not measured")
-
 
 
 def read_jsonl(path: str) -> list[dict[str, Any]]:

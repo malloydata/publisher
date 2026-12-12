@@ -78,14 +78,6 @@ def rerun_plan(want: dict[str, int]) -> list[list[str]]:
             for i in range(1, min(max(want.values(), default=0), RERUNS) + 1)]
 
 
-def latency_numbers(cfg: Any = None) -> tuple[float, float]:
-    """The band and the floor a set's config sets, else the defaults."""
-    if cfg is None or not getattr(cfg, "path", None):
-        return LATENCY_BAND, MIN_DELTA_MS
-    return (float(cfg.get("performance", "latency_band") or LATENCY_BAND),
-            float(cfg.get("performance", "min_delta_ms") or MIN_DELTA_MS))
-
-
 def speed(before_ms: float, after_ms: float, band: float = LATENCY_BAND,
           min_delta_ms: float = MIN_DELTA_MS) -> str:
     """`faster`, `slower` or `within`: a query's typical time moved by more

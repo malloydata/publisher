@@ -70,14 +70,12 @@ import run_baseline as rb  # noqa: E402
 from import_cases import search_target_findings  # noqa: E402
 # The request, the call and its event are the Measure box's (boxes/measure_search.py),
 # lifted from here; the names stay importable from this module.
-from boxes.measure_search import PHASE, ask, call_event, cards_of, request_for  # noqa: E402,F401
-from score_retrieval import groups, score_case  # noqa: E402
+from boxes.measure_search import PHASE, ask, call_event, request_for  # noqa: E402,F401
+from score_retrieval import score_case  # noqa: E402
 # Ready and not stale, which questions go in, and the pins are Pin's; the
 # timeout, the void share and whether the check finished are Measure's.
 from boxes import measure_rules, pin_rules  # noqa: E402
 import target_outcomes  # noqa: E402
-
-LABEL_KEYS = ("required", "requiredAnyOf", "acceptable")
 
 
 # --------------------------------------------------------------------------- inputs

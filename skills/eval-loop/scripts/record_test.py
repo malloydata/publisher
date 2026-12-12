@@ -352,19 +352,6 @@ class Base(unittest.TestCase):
             return ""
 
 
-class StorageAnsweredTest(unittest.TestCase):
-    def test_every_tier_that_names_a_table_counts_as_a_table_that_answered(self):
-        import tempfile as _t
-        d = pathlib.Path(_t.mkdtemp())
-        rows = [{"qid": "a", "served_by": {}, "served_from": ["extract"]},
-                {"qid": "b", "served_by": {}, "served_from": ["database"]},
-                {"qid": "c", "served_by": {}, "served_from": ["storage"]},
-                {"qid": "d", "served_by": {"kind": "live"}, "served_from": ["none"]},
-                {"qid": "e", "served_by": {"kind": "extract"}, "served_from": []}]
-        (d / "results.jsonl").write_text("\n".join(json.dumps(r) for r in rows) + "\n")
-        self.assertEqual(record.storage_answered(d), (4, True))
-
-
 class ImproveQualityTest(Base):
     def test_dry_walk_kept_then_pr(self):
         self.baseline()
@@ -476,7 +463,6 @@ class ImproveQualityTest(Base):
         # (test_run_failed_flip_makes_the_check_invalid). Flips are not one.
         self.assertEqual(record.MAX_DOUBTED, 2)
         self.assertFalse(hasattr(record, "MAX_FLIP_SHARE"))
-        self.assertNotIn("flips", record.CHECK_TESTS)
 
     def doubted_check(self, doubts: list[str], matched_in_a: bool) -> dict:
         """A check where run b missed each of `doubts` and doubted its golden;
@@ -1935,18 +1921,18 @@ class LatencyTest(Base):
     def test_a_confirm_with_a_slower_query_is_not_kept(self):
         slow = [{"qid": "dash-season", "before_ms": 21, "after_ms": 3809, "ratio": 181.4}]
         # No comparison is no evidence: never confirmed.
-        self.assertEqual(record.confirm_outcome({}), ("undecided", "compare_unreadable"))
-        self.assertEqual(record.confirm_outcome({"compared": 3}), ("kept", None))
-        self.assertEqual(record.confirm_outcome({"compared": 3, "faster": [{"qid": "x"}], "slower": slow}),
+        self.assertEqual(record.decide_rules.latency_keep({}), ("undecided", "compare_unreadable"))
+        self.assertEqual(record.decide_rules.latency_keep({"compared": 3}), ("kept", None))
+        self.assertEqual(record.decide_rules.latency_keep({"compared": 3, "faster": [{"qid": "x"}], "slower": slow}),
                          ("dropped", "slower"))
         # Changed rows refuse first. A query whose data moved is set aside by
         # the comparison, so the slower query on the rest still drops it.
-        self.assertEqual(record.confirm_outcome({"compared": 3, "rows_changed": ["z"], "slower": slow}),
+        self.assertEqual(record.decide_rules.latency_keep({"compared": 3, "rows_changed": ["z"], "slower": slow}),
                          ("dropped", "rows_changed"))
-        self.assertEqual(record.confirm_outcome({"compared": 2, "set_aside": ["y"], "data_moved": ["y"],
+        self.assertEqual(record.decide_rules.latency_keep({"compared": 2, "set_aside": ["y"], "data_moved": ["y"],
                                                  "slower": slow}), ("dropped", "slower"))
         # An answer that could not be checked is undecided, not a changed one.
-        self.assertEqual(record.confirm_outcome({"compared": 3, "missing": ["m"]}), ("undecided", "answers_unchecked"))
+        self.assertEqual(record.decide_rules.latency_keep({"compared": 3, "missing": ["m"]}), ("undecided", "answers_unchecked"))
         self.assertIn("dash-season 21 -> 3809 ms", record.slower_message("w_c1", {"slower": slow}))
         self.assertEqual(record.OUTCOMES, ("kept", "dropped", "undecided"))
 
@@ -3659,8 +3645,6 @@ class WriteAgainTest(unittest.TestCase):
             record.write(self.out, "candidate_event", "w_c1_ud", [{**self.row, "reason": "rows_moved"}])
         self.assertEqual(len(list(self.out.glob("opt_*.csv"))), 1)
 
-    def test_resume_reads_a_written_again_name_as_its_batch(self):
-        self.assertEqual(record.AGAIN.sub("", "w_c1_ud_w2"), "w_c1_ud")
 
 
 class PushTest(Base):
@@ -6067,8 +6051,8 @@ class RefusalMessageTest(unittest.TestCase):
         self.assertIn("INHERITED_FILTER_UNVERIFIED, reason unresolved_declaration (b)", msg)
 
     def test_a_gate_denial_is_not_mistaken_for_it(self):
-        self.assertFalse(record.inherited_filter_refused('HTTP 403: {"reason":"ACCESS_DENIED"}'))
-        self.assertTrue(record.inherited_filter_refused(self.DENIED))
+        self.assertIsNone(record.inherited_filter_reason('HTTP 403: {"reason":"ACCESS_DENIED"}'))
+        self.assertIsNotNone(record.inherited_filter_reason(self.DENIED))
 
 
 
