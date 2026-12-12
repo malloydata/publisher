@@ -181,7 +181,8 @@ What `bindings/` held is two things inputs already names: an **interface** (the 
   Databricks metric view or an Ossie document describes tables something else built, so their
   sources are plain relations with no tag, resolved by inputs' full order
   ([section 4](#4-binding-freshness-and-drift)): including the package's own provider, where a dbt
-  import in the same package reads the same table on the same connection.
+  import in the same package reads the same table on the same connection in the `conn.table()`
+  form.
 - **What becomes of the dbt keys.** `dbt.bindings` goes, and `dbt.generated` keeps its default
   (`generated`, with `generated/dbt/` beneath it). Both are unreleased, so this is a change on
   paper.
