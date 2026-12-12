@@ -91,6 +91,20 @@ def replay_base(st: box_store.Store, run_dir: pathlib.Path, base: str | None) ->
     return measure_replay.measure_run(folder, pin_replay.workload_of_run(folder), pin_replay.subject_of_run(meta))
 
 
+def replay_comparison(st: box_store.Store, run_dir: pathlib.Path, base: str | None,
+                      sc: values.Scorecard) -> values.Comparison | None:
+    """A replay's Scorecard `sc` beside its base replay's: the base's
+    Measurement (replay_base) scored against its own rows, then Compare.
+    None when the base is not here. Raises compare.CompareRefused."""
+    from boxes import compare
+    bm = replay_base(st, run_dir, base)
+    if bm is None:
+        return None
+    bw = st.workload(bm.workload_id) if st.rows("workload", workload_id=bm.workload_id) else \
+        pin_replay.workload_of_run(run_dir.parent / str(base))
+    return compare.compare(score_replay.score(bm, score_replay.goldens(bm, bw.id), bw), sc)
+
+
 def replay_run(st: box_store.Store, run_dir: pathlib.Path, base: str | None = None,
                bookkeeping: dict[str, Any] | None = None, batch: str = "",
                rewritten: set[str] | None = None) -> tuple[values.Measurement, values.Scorecard]:

@@ -355,7 +355,7 @@ RUN_OPTIONAL = {"label", "effort", "environment", "package", "modelPath",
                 # persisted and had built when it ran, and the sources the
                 # edit touched (a cut-off result is judged by them).
                 "fromRun", "repeats", "cold", "asOf", "budgetMs", "latencyBand",
-                "materialization", "touched"} | RUN_RECOMMENDED
+                "minDeltaMs", "materialization", "touched"} | RUN_RECOMMENDED
 
 
 def dataset_sha(set_dir: pathlib.Path) -> str | None:

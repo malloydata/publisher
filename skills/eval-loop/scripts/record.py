@@ -3297,12 +3297,13 @@ def record_measurement(a, st: State, run: pathlib.Path, seq: int, kind: str, rol
                        cand: int | None, cid: str, check_n: int | None = None, side: str = "",
                        slice_: str | None = None, rerun: int | None = None, selection: str = "",
                        params: dict | None = None, link_role: str | None = None,
-                       compared: dict | None = None) -> dict:
+                       base: str | None = None) -> dict:
     """The measurement's rows. `link_role` is the role its candidate_run row
     takes when it differs from the measurement's: `confirm` for the confirm
     check of the kept edits, a draft measured as the newest kept candidate.
-    `compared` is a latency replay's comparison with its baseline
-    (replay_compare), which carries the thresholds it used."""
+    `base` is the name of the replay a latency replay was compared with; its
+    row then carries the band and floor it was compared by (replay_bounds).
+    A replay's `scorecard` is in what it returns."""
     import export_run as ex
     meta = json.loads((run / "run.json").read_text())
     pv = meta.get("packageVersion") or {}
@@ -3328,7 +3329,7 @@ def record_measurement(a, st: State, run: pathlib.Path, seq: int, kind: str, rol
         "published": bool(pv.get("id")) if isinstance(meta.get("packageVersion"), dict) else None,
         "full": full_measurement(meta.get("status"), rerun, selection if kind == "quality" else ""),
         "model_sha": meta.get("modelSha"),
-        "latency_band": (compared or {}).get("band"), "min_delta_ms": (compared or {}).get("min_delta_ms")}
+        **dict(zip(("latency_band", "min_delta_ms"), replay_bounds(a, meta) if base else (None, None)))}
     out: dict = {"label": rid, "slice": slice_, "status": meta.get("status")}
     if kind == "quality":
         st["last_quality_run"] = rid
@@ -3350,10 +3351,10 @@ def record_measurement(a, st: State, run: pathlib.Path, seq: int, kind: str, rol
         # Measurement, which carries this row, and each checked against the
         # base replay's rows in its Scorecard.
         from boxes import chain, store as box_store
-        chain.replay_run(box_store.Store(a.out, st["target"], quiet=False, workflow_run_id=st.wf), run,
-                         (compared or {}).get("baseline"), bookkeeping=row,
-                         batch=measurement_batch(rid, role, cand),
-                         rewritten={q.strip() for q in (getattr(a, "rewritten", None) or "").split(",") if q.strip()})
+        _, out["scorecard"] = chain.replay_run(
+            box_store.Store(a.out, st["target"], quiet=False, workflow_run_id=st.wf), run, base, bookkeeping=row,
+            batch=measurement_batch(rid, role, cand),
+            rewritten={q.strip() for q in (getattr(a, "rewritten", None) or "").split(",") if q.strip()})
         write(a.out, "build", rid, build_rows(st, rid, cid, meta.get("materialization") or {}))
         write_host_builds(a.out, base_row(st), rid, run, meta)
         write(a.out, "source_size", rid, replay_sizes(st, run, meta))
@@ -4406,8 +4407,8 @@ def measure_latency(a, st: State, role: str, cand: int | None, cid: str, extra: 
     if not (run / "run.json").is_file():
         st.save()
         return rc or 1
-    cmp_, cmp_error = replay_compare(run)
-    record_measurement(a, st, run, seq, "latency", role, cand, cid, compared=cmp_)
+    base_name = pathlib.Path(base).name if base else None
+    sc = record_measurement(a, st, run, seq, "latency", role, cand, cid, base=base_name)["scorecard"]
     if role == "baseline":
         st["baseline_replay"] = label
     if role == "confirm" and json.loads((run / "run.json").read_text()).get("status") in ("aborted", "incomplete"):
@@ -4438,7 +4439,8 @@ def measure_latency(a, st: State, role: str, cand: int | None, cid: str, extra: 
         # aimed at, no answer changed, every answer was checked, and no
         # query is slower beyond the band.
         c_ = st.cands().get(str(cand)) or {}
-        result, reason = confirm_decision(run, cmp_ if not cmp_error else {}, c_.get("targets") or [])
+        cmp_, cmp_error, result, reason = replay_decision(a, st, run, sc, base_name, c_.get("targets") or [], cid)
+        cmp_ = cmp_ or {}
         if reason == "none_from_storage":
             # The replay ran on the live tables only, so it measured the model
             # as it was: its answers and times say nothing about the candidate.
@@ -4601,43 +4603,38 @@ def refusal_message(cid: str, run: pathlib.Path, cmp_: dict) -> str:
     return "\n".join(parts)
 
 
-def replay_compare(run: pathlib.Path) -> tuple[dict, str | None]:
-    """A replay's comparison with its baseline (summary.json `compare`), and
-    why there is none: summary.json could not be read, or holds no
-    comparison (as a replay with no baseline does)."""
+def replay_bounds(a, meta: dict) -> tuple[float, float]:
+    """The band and floor a replay compared times by (run.json `latencyBand`
+    and `minDeltaMs`), else the set's (decide_rules.band_of, min_delta_of)."""
+    import config
+    cfg = config.load(a.set_dir) if (a.set_dir / "eval.toml").is_file() else None
+    band, floor = meta.get("latencyBand"), meta.get("minDeltaMs")
+    return (float(band) if band is not None else decide_rules.band_of(cfg),
+            float(floor) if floor is not None else decide_rules.min_delta_of(cfg))
+
+
+def replay_decision(a, st: State, run: pathlib.Path, sc, base: str | None, aimed: list[str],
+                    cid: str) -> tuple[dict | None, str | None, str, str | None]:
+    """The latency keep rule over one confirm replay, through Compare and
+    Decide: its Scorecard `sc` beside its base replay's, decided by
+    decide.replay_rule (decide_rules.latency_keep). Returns the Comparison as
+    the replay's lists (decide.replay_lists, None when there is none), why
+    there is none, the result and its reason code."""
+    from boxes import chain, compare as compare_box, decide as decide_box, store as box_store
+    band, floor = replay_bounds(a, json.loads((run / "run.json").read_text()))
     try:
-        cmp_ = json.loads((run / "summary.json").read_text()).get("compare") or {}
-    except (OSError, ValueError, AttributeError) as exc:
-        return {}, f"{run / 'summary.json'} could not be read: {exc}"
-    if not isinstance(cmp_, dict):
-        # query_replay.py writes an object; anything else is read as none, so
-        # the measurement is still recorded and a confirm stays undecided.
-        return {}, f"{run / 'summary.json'} could not be read: its compare is not an object"
-    return cmp_, None if cmp_ else f"{run / 'summary.json'} holds no comparison with the baseline"
-
-
-def answered_by(run: pathlib.Path) -> dict[str, str | None]:
-    """What answered each query of a replay that did not error: "table",
-    "live", or None when the host reported neither servedFrom nor a path."""
-    out: dict[str, str | None] = {}
-    try:
-        lines = (run / "results.jsonl").read_text().splitlines()
-    except OSError:
-        return out
-    from boxes.score_replay import answered_from
-    for line in lines:
-        if not line.strip():
-            continue
-        r = json.loads(line)
-        if r.get("error") or not r.get("qid"):
-            continue
-        out[r["qid"]] = answered_from(r)
-    return out
-
-
-def confirm_decision(run: pathlib.Path, cmp_: dict, aimed: list[str]) -> tuple[str, str | None]:
-    """The latency keep rule over one confirm replay: (result, reason)."""
-    return decide_rules.latency_keep(cmp_, answered=answered_by(run), aimed=aimed)
+        c = chain.replay_comparison(box_store.Store(a.out, st["target"], workflow_run_id=st.wf), run, base, sc)
+        error = None if c else f"its baseline replay {base} is neither recorded here nor beside it"
+    except compare_box.CompareRefused as exc:
+        c, error = None, str(exc)
+    lists = decide_box.replay_lists(c, band, floor) if c else None
+    if c is not None and lists is None:
+        error = f"its baseline replay {base} holds no query to compare with"
+    if c is None:
+        result, reason = decide_rules.latency_keep(None, aimed=aimed)
+        return None, error, result, reason
+    d = decide_box.decide(c, decide_box.replay_rule(band, floor), aimed, cid, at=now())
+    return lists, error, d.result, box_store.decision_reason(d) or None
 
 
 def slower_message(cid: str, cmp_: dict) -> str:

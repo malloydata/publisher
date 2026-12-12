@@ -2854,12 +2854,16 @@ class LatencyTest(Base):
         self.assertEqual(got[last(conf, "--label")[0]], ("host.example:443", "stg", "true"))
         self.assertEqual(got[last(base, "--label")[0]], ("host.example:443", "stg", "false"))
 
-    def confirm(self, compare, status="complete", served=None, summary=None, simulated=False):
-        """A candidate published, then its confirm replay, whose comparison
-        with the baseline is `compare`. Returns the candidate's events."""
+    def confirm(self, patch=None, status="complete", served=None, summary=None, simulated=False, base=None):
+        """A candidate published, then its confirm replay, whose rows are the
+        baseline's with `patch` (qid -> fields) laid over them and whose
+        summary.json is `summary`; `base` is the baseline's summary.json.
+        Returns the candidate's events."""
         self.R("begin", "--task", "improve-latency", "--target", TARGET)
         wf = self.state()["workflow"]
+        self.fake.replay_summary = base
         self.R("measure")
+        self.fake.replay_summary = None
         self.options("fastest")
         self.R("candidate", "--option", "fastest", "--title", "store the source")
         self.R("predict", "--metric", "p95_ms", "--before", "2600", "--after", "300", "--basis", "predicted")
@@ -2873,7 +2877,10 @@ class LatencyTest(Base):
             got = self.fake(words, *args, **kw)
             if words[:2] == ["EVAL", "query-replay"]:
                 d = self.fake.work / "runs" / words[words.index("--label") + 1]
-                (d / "summary.json").write_text(json.dumps({"compare": compare, **(summary or {})}))
+                (d / "summary.json").write_text(json.dumps(summary or {}))
+                rows = [json.loads(l) for l in (d / "results.jsonl").read_text().splitlines()]
+                (d / "results.jsonl").write_text("".join(json.dumps({**r, **(patch or {}).get(r["qid"], {})}) + "\n"
+                                                         for r in rows))
                 if served is not None:
                     # What answered each query: `served` maps a qid to a path report's kind.
                     rows = [json.loads(l) for l in (d / "results.jsonl").read_text().splitlines()]
@@ -2892,13 +2899,19 @@ class LatencyTest(Base):
         return {r["event"] for r in self.rows("opt_candidate_event__")}
 
     def test_a_confirm_replay_that_changed_an_answer_refuses_the_candidate(self):
-        ev = self.confirm({"blocked": True, "rows_changed": ["w1"], "broke": [], "data_moved": []})
+        ev = self.confirm({"w1": {"rows_sha": "other"}}, served={"w0": "materialized"})
         self.assertIn("dropped", ev)
+        self.assertIn("# 1 returned other rows (w1): a wrong answer.", self.err)
         self.assertNotIn("kept", ev)
 
+    def test_a_confirm_replay_with_a_slower_query_drops_it_and_says_which(self):
+        ev = self.confirm({"w2": {"median_ms": 900.0}}, served={"w0": "materialized"})
+        self.assertIn("dropped", ev)
+        self.assertIn("1 queries were slower with its tables than the baseline, beyond the band (w2 300 -> 900 ms)",
+                      self.err)
+
     def test_a_confirm_replay_where_every_query_errored_leaves_it_undecided(self):
-        ev = self.confirm({"blocked": True, "rows_changed": [], "broke": ["w1", "w2"], "data_moved": []},
-                          status="aborted")
+        ev = self.confirm({"w1": {"error": "HTTP 500"}, "w2": {"error": "HTTP 500"}}, status="aborted")
         self.assertNotIn("dropped", ev)
         self.assertNotIn("kept", ev)
         (u,) = [r for r in self.rows("opt_candidate_event__") if r["event"] == "undecided"]
@@ -2906,16 +2919,14 @@ class LatencyTest(Base):
 
     def test_a_confirm_replayed_under_simulation_is_undecided_not_confirmed(self):
         # Same answers, but no table exists: every answer and time is live.
-        ok = {"blocked": False, "rows_changed": [], "broke": [], "data_moved": [], "compared": 3}
-        ev = self.confirm(ok, served={"w1": "rollup"}, simulated=True)
+        ev = self.confirm(served={"w1": "rollup"}, simulated=True)
         self.assertNotIn("kept", ev)
         self.assertEqual({r["reason"] for r in self.rows("opt_candidate_event__") if r["event"] == "undecided"},
                          {"simulated"})
         self.assertIn("without --materialize-simulate", self.err)
 
     def test_a_confirm_replay_no_table_answered_leaves_it_undecided(self):
-        ok = {"blocked": False, "rows_changed": [], "broke": [], "data_moved": [], "compared": 3}
-        ev = self.confirm(ok, served={}, summary={"as_of_extended": ["w0", "w1"]})
+        ev = self.confirm(served={}, summary={"as_of_extended": ["w0", "w1"]})
         self.assertNotIn("kept", ev)
         self.assertNotIn("dropped", ev)
         self.assertIn("undecided: none of its tables answered a query it was aimed at in its confirm replay",
@@ -2927,15 +2938,13 @@ class LatencyTest(Base):
         self.assertIn("run R measure --confirm", self.err)
 
     def test_a_confirm_replay_a_table_answered_is_confirmed(self):
-        ok = {"blocked": False, "rows_changed": [], "broke": [], "data_moved": [], "compared": 3}
-        self.assertIn("kept", self.confirm(ok, served={"w0": "materialized"}))
+        self.assertIn("kept", self.confirm(served={"w0": "materialized"}))
         self.assertNotIn("undecided", self.err)
 
     def test_a_host_that_does_not_say_what_answered_leaves_it_undecided(self):
         # Nothing shows a table answered: the one latency rule does not keep
         # a candidate on an answer it cannot check.
-        ok = {"blocked": False, "rows_changed": [], "broke": [], "data_moved": [], "compared": 3}
-        ev = self.confirm(ok)
+        ev = self.confirm()
         self.assertNotIn("kept", ev)
         self.assertEqual({r["reason"] for r in self.rows("opt_candidate_event__") if r["event"] == "undecided"},
                          {"answerer_unknown"})
@@ -2943,8 +2952,8 @@ class LatencyTest(Base):
 
     def test_rows_that_differ_because_the_data_moved_do_not_refuse_it(self):
         # Every query was set aside: nothing is left to compare, so undecided.
-        ev = self.confirm({"blocked": True, "rows_changed": [], "broke": [], "data_moved": ["w1"],
-                           "set_aside": ["w0", "w1", "w2"], "compared": 0}, served={"w0": "materialized"})
+        ev = self.confirm({"w1": {"rows_sha": "other"}}, served={"w0": "materialized"},
+                          summary={"source_rows": {"s": 12}}, base={"source_rows": {"s": 10}})
         self.assertNotIn("answers_changed", ev)
         self.assertNotIn("confirmed", ev)
         self.assertEqual({r["reason"] for r in self.rows("opt_candidate_event__") if r["event"] == "undecided"},
@@ -6818,24 +6827,29 @@ class MeasurementRecordTest(Base):
         self.assertEqual((m["model_sha"], m["content_hash"]), ("m1", "p1"))
 
     def test_a_replay_stores_the_thresholds_it_compared_with(self):
-        self.fake.replay_summary = {"compare": {"band": 0.3, "min_delta_ms": 25.0, "compared": 3}}
-        self.R("begin", "--task", "measure-latency", "--target", TARGET)
-        self.R("measure")
-        (m,) = self.measurements().values()
-        self.assertEqual((m["latency_band"], m["min_delta_ms"]), ("0.3", "25.0"))
-
-    def test_a_compare_that_is_not_an_object_is_no_comparison(self):
-        self.fake.replay_summary = {"compare": [1]}
-        self.R("begin", "--task", "measure-latency", "--target", TARGET)
-        self.assertEqual(self.R("measure")[0], 0)
-        (m,) = self.measurements().values()
-        self.assertEqual((m["latency_band"], m["min_delta_ms"]), ("", ""))
-
-    def test_a_confirm_whose_comparison_cannot_be_read_is_undecided(self):
-        """An error is not evidence: no summary.json is no confirm."""
         self.R("begin", "--task", "improve-latency", "--target", TARGET)
         wf = self.state()["workflow"]
         self.R("measure")
+        self.fake.replay_meta = {"latencyBand": 0.3, "minDeltaMs": 25.0}
+        self.R("measure")
+        m = self.measurements()
+        # The baseline compared with nothing; the second replay with it, by the band and floor it ran with.
+        self.assertEqual([(m[r]["latency_band"], m[r]["min_delta_ms"]) for r in sorted(m)],
+                         [("", ""), ("0.3", "25.0")])
+
+    def test_a_confirm_whose_comparison_cannot_be_read_is_undecided(self):
+        """An error is not evidence: a baseline with no query to compare with is no confirm."""
+        self.R("begin", "--task", "improve-latency", "--target", TARGET)
+        wf = self.state()["workflow"]
+
+        def empty(words, *args, **kw):
+            got = self.fake(words, *args, **kw)
+            if words[:2] == ["EVAL", "query-replay"]:
+                (self.fake.work / "runs" / words[words.index("--label") + 1] / "results.jsonl").write_text("")
+            return got
+        record.call = empty
+        self.R("measure")
+        record.call = self.fake
         self.options("o1")
         self.R("candidate", "--option", "o1", "--title", "t")
         self.R("candidate-status", "--candidate", f"{wf}_c1", "--published", "--version", "2")
@@ -6844,8 +6858,8 @@ class MeasurementRecordTest(Base):
         self.R("measure", "--confirm", f"{wf}_c1")
         (ev,) = [r for r in self.rows("opt_candidate_event__") if r["event"] in record.OUTCOMES]
         self.assertEqual((ev["event"], ev["reason"]), ("undecided", "compare_unreadable"))
-        self.assertIn("summary.json could not be read", self.err)
-        self.assertIn("summary.json could not be read", (self.out / "notes" / f"{wf}_c1.md").read_text())
+        self.assertIn("holds no query to compare with", self.err)
+        self.assertIn("holds no query to compare with", (self.out / "notes" / f"{wf}_c1.md").read_text())
 
     def test_the_keep_rule_reads_only_valid_checks(self):
         """keep-rule.md's "both checks VALID": R decide refuses before accept runs."""

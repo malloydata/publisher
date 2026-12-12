@@ -1131,7 +1131,7 @@ def replay(a: argparse.Namespace, cfg: config.Config) -> int:
         # What GET /api/v0/status said of the package before anything was
         # timed (model_status): kept with the materialization state, the
         # other state read before the queries ran.
-        "latencyBand": a.band, "materialization": {**mat, "modelStatus": served_model},
+        "latencyBand": a.band, "minDeltaMs": a.min_delta_ms, "materialization": {**mat, "modelStatus": served_model},
         # The sources the edit touched (--touched), which a cut-off result is judged by: the Scorer
         # R records the replay with reads it back.
         "touched": sorted({s.strip() for s in a.touched.split(",") if s.strip()}) if a.touched is not None else None,
