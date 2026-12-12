@@ -240,7 +240,7 @@ describe("a stored table past its freshness bound", () => {
       expect(await refusalOf(undefined, served(b), pinned)).toBeUndefined();
    });
 
-   it("refuses a database entry on the queried source's chain the same way", async () => {
+   it("refuses a database entry the plan lists as refusing, past its bound", async () => {
       const entries: FreshnessManifest = {
          addr_orders: {
             tableName: "t_orders",
@@ -249,23 +249,143 @@ describe("a stored table past its freshness bound", () => {
             freshnessFallback: "refuse",
          },
       };
-      const host = {
-         ...hostOf(undefined),
-         servingHost: () => ({
-            materializedTables: () => ({
-               planned: new Map([
-                  ["orders@m", { sourceEntityId: "addr_orders" }],
-               ]),
-            }),
+      const pinned = pin(
+         makeSnapshot(
+            [],
+            entries,
+            undefined,
+            undefined,
+            undefined,
+            undefined,
+            REFUSING,
+         ),
+         NOW,
+      );
+      expect(await refusalOf(undefined, LIVE, pinned)).toBeInstanceOf(
+         SourceRefusedError,
+      );
+   });
+});
+
+/** `orders`'s planned table refuses live (`Snapshot.refusing`). */
+const REFUSING = new Map([
+   ["addr_orders", { sourceName: "orders", sourceIDs: ["orders@m"] }],
+]);
+
+const snapshotWith = (bindings: Binding[]) =>
+   makeSnapshot(
+      bindings,
+      {},
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      REFUSING,
+   );
+
+describe("a refusing stored table with no table serving", () => {
+   it("refuses a query that reaches it only through a join", async () => {
+      // `customers` joins `orders`; `orders`'s table expired under refuse.
+      const joining = {
+         getPreparedQuery: async () => ({
+            _query: {
+               structRef: {
+                  type: "table",
+                  name: "customers",
+                  sourceID: "customers@m",
+                  tablePath: "customers",
+                  connection: "duckdb",
+                  fields: [
+                     {
+                        type: "table",
+                        name: "orders",
+                        join: "many",
+                        sourceID: "orders@m",
+                        tablePath: "orders",
+                        connection: "duckdb",
+                        fields: [],
+                     },
+                  ],
+               },
+               pipeline: [],
+            },
+            _modelDef: { name: "m", exports: [], contents: {} },
          }),
-      } as unknown as ModelServingHost;
-      const pinned = pin(makeSnapshot([], entries), NOW);
+      } as unknown as QueryMaterializer;
+      const pinned = pin(snapshotWith([table(9000, "refuse")]), NOW);
+      const refused = await stage()
+         .assertNotRefused(ctx, { liveRunnable: joining }, LIVE, pinned, {})
+         .then(
+            () => undefined,
+            (e: unknown) => e,
+         );
+      expect(refused).toBeInstanceOf(SourceRefusedError);
+      expect((refused as SourceRefusedError).finding.code).toBe(
+         "load-table-expired",
+      );
+   });
+
+   it("refuses once its table is withdrawn for drift or an incompatibility (no binding left)", async () => {
+      const pinned = pin(snapshotWith([]), NOW);
+      expect(await refusalOf(undefined, LIVE, pinned)).toBeInstanceOf(
+         SourceRefusedError,
+      );
+   });
+
+   it("refuses before its first build, as no stored table satisfies its contract", async () => {
+      // The plan lists it, nothing is bound: the same snapshot as above.
+      const refused = await refusalOf(
+         undefined,
+         LIVE,
+         pin(snapshotWith([]), NOW),
+      );
+      expect(refused?.finding.code).toBe("load-table-expired");
+   });
+
+   it("serves within its bound, and leaves a query that does not reach it alone", async () => {
+      const b = table(5400, "refuse");
+      expect(
+         await refusalOf(undefined, served(b), pin(snapshotWith([b]), NOW)),
+      ).toBeUndefined();
+      const elsewhere = {
+         getPreparedQuery: async () => ({
+            _query: {
+               structRef: {
+                  type: "table",
+                  name: "other",
+                  sourceID: "other@m",
+                  tablePath: "other",
+                  connection: "duckdb",
+                  fields: [],
+               },
+               pipeline: [],
+            },
+            _modelDef: { name: "m", exports: [], contents: {} },
+         }),
+      } as unknown as QueryMaterializer;
       await expect(
-         (new ModelServing(host) as unknown as Stage).assertNotRefused(
+         stage().assertNotRefused(
             ctx,
-            prepared,
+            { liveRunnable: elsewhere },
             LIVE,
-            pinned,
+            pin(snapshotWith([]), NOW),
+            {},
+         ),
+      ).resolves.toBeUndefined();
+   });
+
+   it("fails closed when what the query reaches cannot be read", async () => {
+      const unreadable = {
+         getPreparedQuery: async () => {
+            throw new Error("no compile");
+         },
+      } as unknown as QueryMaterializer;
+      await expect(
+         stage().assertNotRefused(
+            ctx,
+            { liveRunnable: unreadable },
+            LIVE,
+            pin(snapshotWith([]), NOW),
             {},
          ),
       ).rejects.toBeInstanceOf(SourceRefusedError);

@@ -21,7 +21,11 @@
  * 6. **report**: the caps, the metrics, the access record and the path report.
  */
 
-import { refusalOf, type InputVerdict } from "./inputs/refusal";
+import {
+   refusalOf,
+   sourceIDsReached,
+   type InputVerdict,
+} from "./inputs/refusal";
 import { recordSourceRefused } from "./inputs/inputs_metrics";
 import { errorCodeOf } from "../error_code";
 import {
@@ -124,14 +128,12 @@ import {
    type ResultRows as Float4ResultRows,
    roundFloat4AsLive,
 } from "./materialization/domain/live_float4";
-import type { Binding } from "./materialization/domain/binding";
+import type { Binding, RefusingTable } from "./materialization/domain/binding";
 import {
    readPreparedQuery,
    resolveStructRef,
    resolveStructRefSource,
 } from "./governance/ir/prepared_query";
-import { sourceChain } from "./materialization/text/source_map";
-import { parseSourceID } from "./source_identity";
 import {
    freshnessOf,
    refusesPastBound,
@@ -379,6 +381,8 @@ export interface ModelServingHost {
     * the version's inputs are checked again, in the background.
     */
    onWarehouseRejection?(): void;
+   /** The `sourceID`s `struct` derives from, itself first (materialization's source map). */
+   sourceChainOf?(struct: unknown, modelDef: unknown): readonly string[];
    /**
     * The package's extract targets, as a query's checks read them
     * (extracts/extract_query_checks.ts); empty, or absent, with none.
@@ -743,7 +747,7 @@ export class ModelServing {
          // After the gates, and before any statement runs: a source whose
          // input fails its binding check answers 409, and nothing reaches the
          // warehouse (docs/inputs.md, §5).
-         await this.assertNotRefused(ctx, prepared, answer, pinned, servedCopy);
+         await this.assertNotRefused(ctx, prepared, answer, pinned);
          await this.assertExtractReads(prepared);
          await this.refuseUnbuiltIndexSource(ctx, {
             pinned,
@@ -925,14 +929,11 @@ export class ModelServing {
       prepared: Prepared,
       answer: Answer,
       pinned: Pinned,
-      servedCopy: ServedCopyServe,
    ): Promise<void> {
-      if (answer.leg !== "live") {
-         await this.assertRunnableNotRefused(ctx, answer.answer.runnable);
-         return;
-      }
-      await this.assertNotExpired(ctx, prepared, pinned, servedCopy, answer);
-      await this.assertRunnableNotRefused(ctx, prepared.liveRunnable);
+      const runnable =
+         answer.leg === "live" ? prepared.liveRunnable : answer.answer.runnable;
+      await this.assertNotExpired(ctx, runnable, pinned, answer);
+      await this.assertRunnableNotRefused(ctx, runnable);
    }
 
    /**
@@ -943,20 +944,11 @@ export class ModelServing {
     */
    private async assertNotExpired(
       ctx: QueryContext,
-      prepared: Prepared,
+      runnable: QueryMaterializer,
       pinned: Pinned,
-      servedCopy: ServedCopyServe,
       answer: Answer = LIVE_ANSWER,
    ): Promise<void> {
       const { snapshot, asOf } = pinned;
-      const refusing = (fallback: Binding["freshnessFallback"]) =>
-         refusesPastBound(fallback);
-      const anyRefusing =
-         snapshot.bindings.some((b) => refusing(b.freshnessFallback)) ||
-         Object.values(snapshot.entries).some((e) =>
-            refusing(e.freshnessFallback),
-         );
-      if (!anyRefusing) return;
       // A rollup, persisted view or persisted query that would have answered
       // but is past its bound (its leg's `*_stale` decline): the query it
       // covered follows its fallback, not its base's.
@@ -964,46 +956,36 @@ export class ModelServing {
       if (covered !== undefined) {
          this.throwExpired(ctx, covered, asOf);
       }
-      let chain: readonly string[];
+      const unserved = unservedRefusingTables(pinned);
+      if (unserved.length === 0) return;
+      let reached: ReadonlySet<string>;
       try {
-         const read = await readPreparedQuery(prepared.liveRunnable);
-         const modelDef = read.modelDef ?? this.host.modelDef();
-         chain = sourceChain(
-            resolveStructRefSource(read.structRef, modelDef as never),
-            modelDef,
+         const compiled = await compiledQueryOf(runnable);
+         const modelDef = compiled.modelDef ?? this.host.modelDef();
+         const ids = sourceIDsReached(
+            compiled.query,
+            modelDef?.contents as Record<string, unknown> | undefined,
          );
-      } catch {
-         return;
-      }
-      if (chain.length === 0) return;
-      const onChain = new Set(chain);
-      const expired = snapshot.bindings.find(
-         (b) =>
-            refusing(b.freshnessFallback) &&
-            (b.sourceIDs ?? []).some((id) => onChain.has(id)) &&
-            !pinned.serves(b),
-      );
-      let sourceName = expired?.sourceName;
-      if (!expired) {
-         const planned = this.host
-            .servingHost(servedCopy)
-            .materializedTables()?.planned;
-         for (const id of chain) {
-            const address = planned?.get(id)?.sourceEntityId;
-            const entry =
-               address !== undefined ? snapshot.entries[address] : undefined;
-            if (
-               entry &&
-               refusing(entry.freshnessFallback) &&
-               freshnessOf(entry, asOf) === "expired"
-            ) {
-               sourceName = parseSourceID(id)?.name ?? id;
-               break;
-            }
+         // The queried source's refinement chain, through the model's
+         // registry, so a base refined in another file is reached too.
+         const ref = (compiled.query as { structRef?: unknown } | undefined)
+            ?.structRef;
+         for (const up of this.host.sourceChainOf?.(
+            resolveStructRefSource(ref, modelDef as never),
+            modelDef,
+         ) ?? []) {
+            ids.add(up);
          }
+         reached = ids;
+      } catch {
+         // What the query reaches is not known: fail closed, since a table
+         // that refuses live has no stored answer here.
+         this.throwExpired(ctx, unserved[0].sourceName, asOf);
       }
-      if (sourceName === undefined) return;
-      this.throwExpired(ctx, sourceName, asOf);
+      const hit = unserved.find((t) =>
+         t.sourceIDs.some((id) => reached.has(id)),
+      );
+      if (hit) this.throwExpired(ctx, hit.sourceName, asOf);
    }
 
    /** 409 `SOURCE_REFUSED` with `load-table-expired` for `sourceName`. */
@@ -2288,6 +2270,40 @@ const EXTRACT_UNAVAILABLE_REASON: Record<
  * Malloy falls back to the manifest the model's runtime was reloaded with,
  * which no freshness window filters and no path report names.
  */
+/**
+ * The stored tables whose fallback refuses live that no table serves at
+ * `pinned`'s instant: none bound (not built yet, or withdrawn for drift or an
+ * incompatibility), or each bound one past its bound. A binding or entry
+ * whose own stamped fallback refuses counts as well as one the plan lists.
+ */
+function unservedRefusingTables(pinned: Pinned): RefusingTable[] {
+   const { snapshot, asOf } = pinned;
+   const tables = new Map<string, RefusingTable>(snapshot.refusing ?? []);
+   for (const b of snapshot.bindings) {
+      if (
+         refusesPastBound(b.freshnessFallback) &&
+         !tables.has(b.virtualHandle)
+      ) {
+         tables.set(b.virtualHandle, {
+            sourceName: b.sourceName,
+            sourceIDs: b.sourceIDs ?? [],
+         });
+      }
+   }
+   const out: RefusingTable[] = [];
+   for (const [address, table] of tables) {
+      const bound = snapshot.bindings.filter(
+         (b) => b.virtualHandle === address,
+      );
+      const entry = snapshot.entries[address];
+      const served =
+         bound.some((b) => pinned.serves(b)) ||
+         (entry !== undefined && freshnessOf(entry, asOf) !== "expired");
+      if (!served) out.push(table);
+   }
+   return out;
+}
+
 /** The decline codes a leg gives when its table is past its freshness bound. */
 const EXPIRED_DECLINES = new Set(["rollup_stale", "view_stale", "query_stale"]);
 

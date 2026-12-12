@@ -42,7 +42,11 @@ import {
    type DryRunFallbackTold,
    refreshStringCapabilities,
 } from "./serve/source_capability";
-import { expiresAt, stampFreshnessMax } from "./domain/freshness";
+import {
+   expiresAt,
+   refusesPastBound,
+   stampFreshnessMax,
+} from "./domain/freshness";
 import { recordScopeFacts } from "./serve/scope_facts";
 import type { Connection, MalloyConfig } from "@malloydata/malloy";
 import { components } from "../../api";
@@ -62,6 +66,7 @@ import type { MaterializationSummary } from "./materialization_summary";
 import type { Model } from "../model";
 import {
    type Binding,
+   type RefusingTable,
    makeSnapshot,
    pin,
    type Snapshot,
@@ -819,8 +824,37 @@ export class BindingLifecycle implements BoundTables {
          this.servedContracts(bindings, servedEntries, entries),
          this.mode(),
          Object.values(this.extractEntries),
+         this.refusingTables(),
       );
       return { snapshot, signature, outcome };
+   }
+
+   /**
+    * Each planned stored table whose fallback refuses live, by address, with
+    * the sources it stores (`Snapshot.refusing`). An extract's entry is the
+    * extract binder's to refuse, so it is left out.
+    */
+   private refusingTables(): Map<string, RefusingTable> {
+      const out = new Map<
+         string,
+         { sourceName: string; sourceIDs: string[] }
+      >();
+      for (const [sourceID, source] of Object.entries(
+         this.plan.servingPlan()?.sources ?? {},
+      )) {
+         if (source.extract || !refusesPastBound(source.freshness?.fallback)) {
+            continue;
+         }
+         const at = out.get(source.sourceEntityId);
+         if (at) at.sourceIDs.push(sourceID);
+         else {
+            out.set(source.sourceEntityId, {
+               sourceName: source.name,
+               sourceIDs: [sourceID],
+            });
+         }
+      }
+      return out;
    }
 
    /**

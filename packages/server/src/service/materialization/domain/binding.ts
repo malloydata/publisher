@@ -189,6 +189,23 @@ export interface Snapshot {
     * its own bound entries.
     */
    readonly extracts?: readonly ManifestEntry[];
+   /**
+    * Each planned stored table whose `freshness.fallback` refuses live
+    * (`refuse`, or the retired `stale_ok`), by content address, with the
+    * sources it stores: whether or not a table is bound for it now (none
+    * built yet, withdrawn for drift or an incompatibility, or expired). A
+    * query that reaches one of those sources while no table of it serves is
+    * refused, never answered live (docs/inputs.md, §5). Absent: none.
+    */
+   readonly refusing?: ReadonlyMap<string, RefusingTable>;
+}
+
+/** A planned stored table whose fallback refuses live (see {@link Snapshot.refusing}). */
+export interface RefusingTable {
+   /** The name of the source it stores, as the model writes it. */
+   readonly sourceName: string;
+   /** The sourceIDs of the sources it stores. */
+   readonly sourceIDs: readonly string[];
 }
 
 /** How a package's tables came to be, as the summary names it. */
@@ -205,10 +222,12 @@ export function makeSnapshot(
    contracts?: ReadonlyMap<string, ColumnContract>,
    mode?: MaterializationMode,
    extracts?: readonly ManifestEntry[],
+   refusing?: ReadonlyMap<string, RefusingTable>,
 ): Snapshot {
    return Object.freeze({
       bindings,
       entries,
+      ...(refusing && refusing.size > 0 ? { refusing } : {}),
       ...(extracts ? { extracts: Object.freeze([...extracts]) } : {}),
       ...(mode ? { mode } : {}),
       ...(compilerKeys && Object.keys(compilerKeys).length > 0

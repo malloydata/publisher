@@ -16,6 +16,9 @@ import { Environment } from "./environment";
 import { parsePackageName } from "./identity";
 import type { Package } from "./package";
 import { installSettings } from "../test_helpers/settings_env";
+import { unrecordedAudit } from "./access_record";
+import { QueryPrivileges } from "./model_query_request";
+import { SourceRefusedError } from "../errors";
 import { writePackageFiles } from "../test_helpers/temp_package";
 
 let rootDir: string;
@@ -602,5 +605,35 @@ source: daily is ${ROWS} -> { group_by: category; aggregate: total is amount.sum
 source: daily is ${ROWS} -> { group_by: category; aggregate: total is amount.sum() }
 `),
       ).rejects.toThrow("shorter than its freshness.window=");
+   });
+});
+
+describe('freshness.fallback="refuse" before its first build (inputs PR 2b, I8)', () => {
+   it("refuses the source, 409 SOURCE_REFUSED, rather than answering live; a live source on the same model answers", async () => {
+      const pkg = await load(`${HEAD}
+#(materialize) freshness.window="1h" freshness.fallback="refuse"
+source: daily is ${ROWS} -> { group_by: category; aggregate: total is amount.sum() }
+source: plain is ${ROWS}
+`);
+      const run = (query: string) =>
+         pkg
+            .getModel("model.malloy")!
+            .runQuery(
+               unrecordedAudit(),
+               { query } as never,
+               QueryPrivileges.of({ includeHiddenFilesAndSources: true }),
+            );
+      const refused = await run(
+         "run: daily -> { group_by: category; aggregate: t is total.sum() }",
+      ).then(
+         () => undefined,
+         (e: unknown) => e,
+      );
+      expect(refused).toBeInstanceOf(SourceRefusedError);
+      expect((refused as SourceRefusedError).finding.code).toBe(
+         "load-table-expired",
+      );
+      const answered = await run("run: plain -> { aggregate: n is count() }");
+      expect(answered.compactResult).toBeDefined();
    });
 });

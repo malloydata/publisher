@@ -4524,7 +4524,7 @@
       "status": 409,
       "json": {
         "code": 409,
-        "message": "Source credible.orders is refused: The stored table of a source is past its freshness bound. Its table is older than its freshness.max= (or twice its freshness window when it declares none), and the source does not answer live: it is an extract, its freshness.fallback is refuse, or its upstream input is refused. It answers again once a build lands and passes its check.",
+        "message": "Source credible.orders is refused: No stored table of a source serves: it is past its freshness bound, or not built. The source does not answer live (it is an extract, its freshness.fallback is refuse, or its upstream input is refused), and no stored table of it satisfies its contract: none is built yet, it was taken out for drift, or it is older than its freshness.max= (or twice its freshness window when it declares none). It answers again once a build lands and passes its check.",
         "reason": "SOURCE_REFUSED",
         "finding": {
           "id": "5d25e5d780fd8bc7",
@@ -4532,8 +4532,8 @@
           "cause": "origin",
           "code": "load-table-expired",
           "severity": "error",
-          "message": "The stored table of a source is past its freshness bound.",
-          "why": "Its table is older than its freshness.max= (or twice its freshness window when it declares none), and the source does not answer live: it is an extract, its freshness.fallback is refuse, or its upstream input is refused. It answers again once a build lands and passes its check.",
+          "message": "No stored table of a source serves: it is past its freshness bound, or not built.",
+          "why": "The source does not answer live (it is an extract, its freshness.fallback is refuse, or its upstream input is refused), and no stored table of it satisfies its contract: none is built yet, it was taken out for drift, or it is older than its freshness.max= (or twice its freshness window when it declares none). It answers again once a build lands and passes its check.",
           "phase": "load",
           "detectedAt": "2026-12-12T00:00:00.000Z"
         }
@@ -4542,7 +4542,7 @@
       "logs": []
     },
     "mcp": {
-      "message": "Source credible.orders is refused: The stored table of a source is past its freshness bound. Its table is older than its freshness.max= (or twice its freshness window when it declares none), and the source does not answer live: it is an extract, its freshness.fallback is refuse, or its upstream input is refused. It answers again once a build lands and passes its check.",
+      "message": "Source credible.orders is refused: No stored table of a source serves: it is past its freshness bound, or not built. The source does not answer live (it is an extract, its freshness.fallback is refuse, or its upstream input is refused), and no stored table of it satisfies its contract: none is built yet, it was taken out for drift, or it is older than its freshness.max= (or twice its freshness window when it declares none). It answers again once a build lands and passes its check.",
       "suggestions": [
         "The query is fine. Do not rewrite it: a table this source reads no longer matches what the published version was built against, so the source is refused whole, with everything that depends on it.",
         "It answers again, with no reload, once the table is restored; or republish the package to adopt the change. The rest of the package still answers."
@@ -4555,8 +4555,8 @@
           "cause": "origin",
           "code": "load-table-expired",
           "severity": "error",
-          "message": "The stored table of a source is past its freshness bound.",
-          "why": "Its table is older than its freshness.max= (or twice its freshness window when it declares none), and the source does not answer live: it is an extract, its freshness.fallback is refuse, or its upstream input is refused. It answers again once a build lands and passes its check.",
+          "message": "No stored table of a source serves: it is past its freshness bound, or not built.",
+          "why": "The source does not answer live (it is an extract, its freshness.fallback is refuse, or its upstream input is refused), and no stored table of it satisfies its contract: none is built yet, it was taken out for drift, or it is older than its freshness.max= (or twice its freshness window when it declares none). It answers again once a build lands and passes its check.",
           "phase": "load",
           "detectedAt": "2026-12-12T00:00:00.000Z"
         }
@@ -4564,7 +4564,7 @@
       "logs": []
     },
     "mcpSetup": {
-      "message": "Source credible.orders is refused: The stored table of a source is past its freshness bound. Its table is older than its freshness.max= (or twice its freshness window when it declares none), and the source does not answer live: it is an extract, its freshness.fallback is refuse, or its upstream input is refused. It answers again once a build lands and passes its check.",
+      "message": "Source credible.orders is refused: No stored table of a source serves: it is past its freshness bound, or not built. The source does not answer live (it is an extract, its freshness.fallback is refuse, or its upstream input is refused), and no stored table of it satisfies its contract: none is built yet, it was taken out for drift, or it is older than its freshness.max= (or twice its freshness window when it declares none). It answers again once a build lands and passes its check.",
       "suggestions": [
         "The query is fine. Do not rewrite it: a table this source reads no longer matches what the published version was built against, so the source is refused whole, with everything that depends on it.",
         "It answers again, with no reload, once the table is restored; or republish the package to adopt the change. The rest of the package still answers."
@@ -4577,8 +4577,8 @@
           "cause": "origin",
           "code": "load-table-expired",
           "severity": "error",
-          "message": "The stored table of a source is past its freshness bound.",
-          "why": "Its table is older than its freshness.max= (or twice its freshness window when it declares none), and the source does not answer live: it is an extract, its freshness.fallback is refuse, or its upstream input is refused. It answers again once a build lands and passes its check.",
+          "message": "No stored table of a source serves: it is past its freshness bound, or not built.",
+          "why": "The source does not answer live (it is an extract, its freshness.fallback is refuse, or its upstream input is refused), and no stored table of it satisfies its contract: none is built yet, it was taken out for drift, or it is older than its freshness.max= (or twice its freshness window when it declares none). It answers again once a build lands and passes its check.",
           "phase": "load",
           "detectedAt": "2026-12-12T00:00:00.000Z"
         }

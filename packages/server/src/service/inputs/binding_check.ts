@@ -220,8 +220,8 @@ function wording(
          };
       case "load-table-expired":
          return {
-            message: `The stored table of ${source} is past its freshness bound.`,
-            why: "Its table is older than its freshness.max= (or twice its freshness window when it declares none), and the source does not answer live: it is an extract, its freshness.fallback is refuse, or its upstream input is refused. It answers again once a build lands and passes its check.",
+            message: `No stored table of ${source} serves: it is past its freshness bound, or not built.`,
+            why: "The source does not answer live (it is an extract, its freshness.fallback is refuse, or its upstream input is refused), and no stored table of it satisfies its contract: none is built yet, it was taken out for drift, or it is older than its freshness.max= (or twice its freshness window when it declares none). It answers again once a build lands and passes its check.",
          };
       case "load-connection-unavailable":
          return {

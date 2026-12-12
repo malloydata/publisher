@@ -137,6 +137,58 @@ function relationKey(struct: Obj): string | undefined {
 }
 
 /**
+ * Every `sourceID` `root` reaches, by the same walk as
+ * {@link relationsReached}: each struct's own and the one it refines
+ * (`extends`, `referenceID`), the sources it joins at any depth, a
+ * query-shaped source's query, and each source a `structRef` names.
+ * Over-approximates, as whole-source refusal requires.
+ */
+export function sourceIDsReached(
+   root: unknown,
+   contents: Readonly<Record<string, unknown>> | undefined,
+): Set<string> {
+   const reached = new Set<string>();
+   walkStructs(root, contents, (struct) => {
+      // Its own, and the sources it refines (an extension's `extends`, a
+      // rename's `referenceID`).
+      for (const id of [struct.sourceID, struct.extends, struct.referenceID]) {
+         if (typeof id === "string") reached.add(id);
+      }
+   });
+   return reached;
+}
+
+/** Visit every object `root` reaches, and each source a `structRef` in it names. */
+function walkStructs(
+   root: unknown,
+   contents: Readonly<Record<string, unknown>> | undefined,
+   visitStruct: (struct: Obj) => void,
+): void {
+   const seen = new WeakSet<object>();
+   const named = new Set<string>();
+   const visit = (value: unknown, depth: number): void => {
+      if (!isObj(value) || depth > MAX_DEPTH) return;
+      if (seen.has(value)) return;
+      seen.add(value);
+      if (Array.isArray(value)) {
+         for (const item of value) visit(item, depth + 1);
+         return;
+      }
+      visitStruct(value);
+      const ref = value.structRef;
+      if (typeof ref === "string" && contents && !named.has(ref)) {
+         named.add(ref);
+         visit(contents[ref], depth + 1);
+      }
+      for (const [field, child] of Object.entries(value)) {
+         if (field === "location" || field === "annotation") continue;
+         if (isObj(child)) visit(child, depth + 1);
+      }
+   };
+   visit(root, 0);
+}
+
+/**
  * Every relation `root` reaches, as handle keys: the relation of each struct
  * in it (a source's own, each join's, at any depth, a query-shaped source's
  * query), and of each source it names by a `structRef` in `contents` (a named
@@ -148,31 +200,10 @@ export function relationsReached(
    contents: Readonly<Record<string, unknown>> | undefined,
 ): Set<string> {
    const reached = new Set<string>();
-   const seen = new WeakSet<object>();
-   const named = new Set<string>();
-   const visit = (value: unknown, depth: number): void => {
-      if (!isObj(value) || depth > MAX_DEPTH) return;
-      if (seen.has(value)) return;
-      seen.add(value);
-      if (Array.isArray(value)) {
-         for (const item of value) visit(item, depth + 1);
-         return;
-      }
-      const key = relationKey(value);
+   walkStructs(root, contents, (struct) => {
+      const key = relationKey(struct);
       if (key) reached.add(key);
-      // A source named by reference: a named query's, a refinement's.
-      const ref = value.structRef;
-      if (typeof ref === "string" && contents && !named.has(ref)) {
-         named.add(ref);
-         visit(contents[ref], depth + 1);
-      }
-      for (const [field, child] of Object.entries(value)) {
-         // A location or annotation never names a relation.
-         if (field === "location" || field === "annotation") continue;
-         if (isObj(child)) visit(child, depth + 1);
-      }
-   };
-   visit(root, 0);
+   });
    return reached;
 }
 
