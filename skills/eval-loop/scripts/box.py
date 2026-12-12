@@ -12,6 +12,8 @@
   python3 box.py diagnose  --record <dir> --scorecard <id>
   python3 box.py agree     --record <dir> --a <scorecard-id> --b <scorecard-id>
                            [--a-reading <name>] [--b-reading <name>]
+  python3 box.py redo      --record <dir> --scorecard <id> [--credits exact] [--tally first] [--no-veto]
+                           [--scorer-setting key=<json> ...] [keep rule settings, as for decide]
   python3 box.py loop      --record <dir> --base <scorecard-id> [--max-candidates 10]
                            [--dropped-in-a-row 3] [--gain-points 5] [--gain-items 2]
   python3 box.py report    --record <dir> --base <scorecard-id> [--json recommendations.json]
@@ -60,6 +62,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 
 from boxes import agree as agree_box  # noqa: E402
 from boxes import compare as compare_box  # noqa: E402
+from boxes import redo as redo_box  # noqa: E402
 from boxes import decide as decide_box  # noqa: E402
 from boxes import instruments, pin, values  # noqa: E402
 from boxes import pin_replay, score_answer, score_search, score_simulation  # noqa: E402
@@ -276,6 +279,66 @@ def cmd_agree(a: argparse.Namespace) -> int:
     return 0
 
 
+def scorer_settings(a: argparse.Namespace) -> dict:
+    """The Scorer settings a command changes: each --scorer-setting key=<JSON>, and the named flags."""
+    over: dict = {}
+    for kv in a.scorer_setting or []:
+        k, _, v = kv.partition("=")
+        try:
+            over[k] = json.loads(v)
+        except ValueError:
+            over[k] = v
+    if a.credits is not None:
+        over["credits"] = [c for c in score_search.CREDITS if c in a.credits.split(",")]
+    if a.tally is not None:
+        over["tally"] = a.tally
+    if a.no_veto:
+        over["veto"] = False
+    return over
+
+
+def cmd_redo(a: argparse.Namespace) -> int:
+    """Make the boxes after a changed Scorer or keep rule again, from the stored Measurements (boxes/redo.py)."""
+    st = store_for(a)
+    if a.measurement:
+        mine = [sid for t, sid in st.children(a.measurement) if t == "scorecard"]
+        if not mine:
+            raise SystemExit(f"Refused: measurement {a.measurement} has no Scorecard to make again.\n"
+                             f"Fix: python3 box.py score --record {a.record} --measurement {a.measurement} ...")
+        a.scorecard = mine[-1]
+    if not a.scorecard:
+        raise SystemExit("Refused: redo needs --scorecard or --measurement.")
+    old = st.scorecard(a.scorecard)
+    st.target = st.subject(old.subject_id).package
+    over = scorer_settings(a)
+
+    def scorer_for(m: values.Measurement, w: values.Workload, sc: values.Scorecard) -> values.Scorer:
+        inst = instruments.get(sc.instrument)
+        base = st.scorer(sc.scorer_id).settings if sc.scorer_id else inst.scorer(
+            argparse.Namespace(credits=",".join(score_search.CREDITS), tally="majority", no_veto=False, set=None),
+            st, m, w).settings
+        unknown = sorted(k for k in over if k not in base)
+        if unknown:
+            raise SystemExit(f"Invalid --scorer-setting {', '.join(unknown)}: the {sc.instrument} Scorer has no such "
+                             f"setting. Fix: one of {', '.join(sorted(base))}.")
+        return values.Scorer(instrument=sc.instrument, settings={**base, **over})
+    changed_rule = a.final or a.explanation is not None or a.latency_band is not None or a.min_delta_ms is not None
+    rule = None
+    if changed_rule:
+        a.latency_band = 0.2 if a.latency_band is None else a.latency_band
+        a.min_delta_ms = 10.0 if a.min_delta_ms is None else a.min_delta_ms
+        rule = instruments.get(old.instrument).keep_rule(a)
+    steps = redo_box.redo(st, old.id, scorer_for, rule, at=ledger.now())
+    for s in steps:
+        if s.kind == "scorecard":
+            print(f"{instruments.get(s.new.instrument).line(s.new)} (was {s.old_id})")
+        elif s.kind == "comparison":
+            print(f"{compare_line(s.new)} (was {s.old_id})")
+        else:
+            print(f"decided {s.new.id}: {s.new.reason} (was {s.old_id})")
+    return 0
+
+
 def loop_state(a: argparse.Namespace, st: Store) -> tuple[dict, values.Scorecard]:
     """The search loop on one base, from the record: every Decision of its instrument, in the order made."""
     base = st.scorecard(a.base)
@@ -377,6 +440,18 @@ def main(argv: list[str] | None = None) -> int:
     x.add_argument("--b", required=True, help="a scorecard of the same items, scored another way")
     x.add_argument("--a-reading", default=None, help="how A's verdicts read as pass or fail (default: its first)")
     x.add_argument("--b-reading", default=None, help="how B's verdicts read as pass or fail (default: its first)")
+    x = p("redo")
+    x.add_argument("--scorecard", default=None, help="the Scorecard whose downstream values are made again")
+    x.add_argument("--measurement", default=None, help="or: a Measurement, whose latest Scorecard is used")
+    x.add_argument("--scorer-setting", action="append", metavar="KEY=JSON",
+                   help="a Scorer setting to change (box.py prints them in the scorer table)")
+    x.add_argument("--credits", default=None, help="search: the delivery routes counted as found")
+    x.add_argument("--tally", default=None, choices=score_answer.TALLIES, help="answer: how saved votes are tallied")
+    x.add_argument("--no-veto", action="store_true", help="answer: do not apply the mustNotUse veto")
+    x.add_argument("--latency-band", type=float, default=None, help="a changed keep rule: replay and simulation")
+    x.add_argument("--min-delta-ms", type=float, default=None, help="a changed keep rule: replay and simulation")
+    x.add_argument("--final", action="store_true", help="a changed keep rule: answer, no more reruns")
+    x.add_argument("--explanation", default=None, help="a changed keep rule: answer, the written reason")
     x = p("diagnose")
     x.add_argument("--scorecard", required=True)
     for name in ("loop", "report"):
@@ -391,6 +466,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         return {"pin": cmd_pin, "measure": cmd_measure, "score": cmd_score, "candidate": cmd_candidate,
                 "compare": cmd_compare, "decide": cmd_decide, "diagnose": cmd_diagnose, "agree": cmd_agree,
+                "redo": cmd_redo,
                 "loop": cmd_loop, "report": cmd_report}[a.cmd](a)
     except SystemExit as e:
         if isinstance(e.code, str):

@@ -22,6 +22,8 @@ A field that runs a box takes the same few things for every instrument:
                               so a Scorecard can be made again (box.py redo).
   score(st, m, w, by, ctx)    the Scorecard.
   keep_rule(a)                the keep rule, with the command's settings.
+  redo_refusal(old, new)      why a Scorecard cannot be made again under a
+                              new Scorer for free, or None.
 """
 from __future__ import annotations
 
@@ -81,6 +83,9 @@ class Instrument:
     # How a verdict reads as `pass`, `fail` or `undecided`, by name; the first
     # is the default (boxes/agree.py).
     readings: dict[str, Callable[[dict[str, Any]], str]] = dataclasses.field(default_factory=dict)
+    # Why a Scorecard made by `old` cannot be made again by `new` from the
+    # stored Measurement without a paid call, or None when it can (box.py redo).
+    redo_refusal: Callable[[values.Scorer, values.Scorer], str | None] = lambda old, new: None
     # Diagnose, when it has one: the name of a module with `diagnose` and `lines`.
     diagnose: str | None = None
 

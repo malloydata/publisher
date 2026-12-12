@@ -33,6 +33,20 @@ FLAGS = ("doubted",)
 # A verdict's fields with a column of their own; the rest is its `detail_json`.
 VERDICT_COLUMNS = ("qid", "status", "score", "item_sha", "key_sha")
 ROW_TO_RESULT = {v: k for k, v in RESULT_TO_ROW.items()}
+# Where the record names what each value came from: per table, the column of
+# its own id, the columns that name a parent, and the columns that hold a JSON
+# list of parents. `lineage` reads these; values.Value.parents() is the same
+# list, made from the value itself.
+PARENT_COLUMNS = {
+    "measurement": ("run_id", ("workload_id", "subject_id"), ()),
+    "scorecard": ("scorecard_id", ("measurement_id", "key_id", "candidate_id", "scorer_id"), ()),
+    "candidate": ("candidate_id", ("base_subject_id",), ()),
+    "comparison": ("comparison_id", ("base_scorecard_id", "candidate_scorecard_id"),
+                   ("base_scorecard_ids_json", "candidate_scorecard_ids_json")),
+    "decision": ("decision_id", ("comparison_id",), ()),
+    "finding": ("finding_id", ("scorecard_id", "measurement_id"), ()),
+    "agreement": ("agreement_id", ("a_scorecard_id", "b_scorecard_id"), ()),
+}
 
 
 def j(x: Any) -> str:
@@ -260,6 +274,28 @@ class Store:
             "code": f.code, "owner": f.owner, "items": len(f.items), "qids": ",".join(i["qid"] for i in f.items),
             "items_json": j(f.items), "model_json": j(f.model), "at": f.at} for f in findings])
         return [f.id for f in findings]
+
+    # ------------------------------------------------------------ lineage
+    def children(self, vid: str) -> list[tuple[str, str]]:
+        """The values made directly from `vid`: (table, id), in the order the record holds them."""
+        out: list[tuple[str, str]] = []
+        for table, (own, cols, lists) in PARENT_COLUMNS.items():
+            for r in self.rows(table):
+                named = [r.get(c) for c in cols] + [x for c in lists if r.get(c) for x in json.loads(r[c])]
+                if vid in named and r.get(own) and (table, r[own]) not in out:
+                    out.append((table, r[own]))
+        return out
+
+    def lineage(self, vid: str) -> list[tuple[str, str]]:
+        """Every value made from `vid`, directly or through others: (table, id), each once, nearest first."""
+        out: list[tuple[str, str]] = []
+        todo = [vid]
+        while todo:
+            for x in self.children(todo.pop(0)):
+                if x not in out:
+                    out.append(x)
+                    todo.append(x[1])
+        return out
 
     # ------------------------------------------------------------ read
     def workload(self, wid: str, keys_version: str | None = None) -> values.Workload:

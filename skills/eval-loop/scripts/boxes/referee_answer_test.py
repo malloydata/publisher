@@ -165,6 +165,18 @@ class Referee(unittest.TestCase):
         self.assertIn(": kept: ", said)
         self.assertEqual({r["round"]: r["result"] for r in st.rows("decision", candidate_id=cand)},
                          {1: "inconclusive", 2: "kept"})
+        # A new judge prompt needs new votes, which are paid: redo says so and writes nothing.
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), NO_MODEL:
+            code = box_cli.main(["redo", "--record", str(rec), "--scorecard", bases[0],
+                                 "--scorer-setting", 'judgePromptSha="new"'])
+        self.assertEqual(code, 1)
+        self.assertEqual(out.getvalue(), f"Refused: scorecard {bases[0]} needs a judge run: judgePromptSha changed, "
+                         "and only tally and veto can be made again from the saved judge replies. Fix: run the judge "
+                         "with run_baseline.py, then measure and score that run.\n")
+        # Another tally of the saved replies is free: ten Scorecards, one Comparison, two Decisions made again.
+        _, said = box("redo", "--scorecard", bases[0], "--tally", "first")
+        self.assertEqual([x.split()[0] for x in said.splitlines()], ["scored"] * 10 + ["compared"] + ["decided"] * 2)
 
 class Pool(unittest.TestCase):
     def test_a_pooled_comparison_reads_back_from_the_record_as_written(self):

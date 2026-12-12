@@ -227,6 +227,17 @@ def keep_rule(a: Any) -> dict[str, Any]:
                               explanation=getattr(a, "explanation", None) or "")
 
 
+def redo_refusal(old: values.Scorer, new: values.Scorer) -> str | None:
+    """A change outside FREE_SETTINGS needs new judge votes, which are paid."""
+    moved = sorted(k for k in set(old.settings) | set(new.settings)
+                   if old.settings.get(k) != new.settings.get(k) and k not in FREE_SETTINGS)
+    if not moved:
+        return None
+    return (f"needs a judge run: {', '.join(moved)} changed, and only {' and '.join(FREE_SETTINGS)} can be "
+            f"made again from the saved judge replies. Fix: run the judge with run_baseline.py, then measure "
+            f"and score that run.")
+
+
 def _spec():
     from boxes.instruments import Instrument, by_status
     return Instrument(
@@ -237,7 +248,7 @@ def _spec():
         headline=("working pass rate", "working_pass_rate"), keep_rule=keep_rule, pooled=True,
         rest_totals=lambda vs, t: totals(vs, t.get("settings")),
         # A failure is any verdict that is not a pass, near included, as accept.py counts it.
-        readings={"passed": by_status(("pass",), ("near", "fail"))})
+        readings={"passed": by_status(("pass",), ("near", "fail"))}, redo_refusal=redo_refusal)
 
 
 SPEC = _spec()
