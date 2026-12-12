@@ -1265,6 +1265,16 @@ class SelectionTest(SelectionBase):
         self.assertEqual(self.state()["confirm"]["decided"], "confirmed")
         self.assertEqual(self.R("pr", "--url", "https://x/pull/9")[0], 0)
 
+    def test_a_run_of_an_undecided_confirm_check_cannot_be_voided(self):
+        """R decide reads the confirm check's runs: voiding one before the
+        decision left the decision reading a run that must not count."""
+        wf = self.kept_on_focus()
+        self.R("measure"), self.R("measure"), self.R("check")
+        self.assertIn("the confirm check 3", self.refused("void", "--run", f"q-{wf}-3a-k", "--why", "x"))
+        self.fake.accept_rules = {"score rises": {"ok": True, "detail": "net +1"}, "holdout held": {"ok": True}}
+        self.R("decide")
+        self.assertEqual(self.R("void", "--run", f"q-{wf}-3a-k", "--why", "x")[0], 0)
+
     def test_a_candidate_after_the_confirm_check_started_runs_it_again(self):
         wf = self.kept_on_focus()
         self.R("measure")  # run a of the confirm check
@@ -1739,7 +1749,9 @@ class LatencyTest(Base):
 
     def test_a_confirm_with_a_slower_query_is_not_kept(self):
         slow = [{"qid": "dash-season", "before_ms": 21, "after_ms": 3809, "ratio": 181.4}]
-        self.assertEqual(record.confirm_outcome({}), "confirmed")
+        # No comparison is no evidence: never confirmed.
+        self.assertEqual(record.confirm_outcome({}), "undecided")
+        self.assertEqual(record.confirm_outcome({"compared": 3}), "confirmed")
         self.assertEqual(record.confirm_outcome({"faster": [{"qid": "x"}], "slower": slow}), "slower")
         # Changed answers refuse first, and moved data settles nothing.
         self.assertEqual(record.confirm_outcome({"blocked": True, "slower": slow}), "answers_changed")
@@ -1991,6 +2003,7 @@ class LatencyTest(Base):
         self.R("end")
 
     def test_confirm_replay_against_the_baseline(self):
+        self.fake.replay_summary = {"compare": {"compared": 3}}
         self.R("begin", "--task", "improve-latency", "--target", TARGET)
         wf = self.state()["workflow"]
         self.R("measure")
@@ -2138,6 +2151,7 @@ class LatencyTest(Base):
     def test_a_confirm_beside_another_package_replays_both_now(self):
         # A candidate published as a test package on a staging host, and the
         # untouched package on the same host, replayed side by side.
+        self.fake.replay_summary = {"compare": {"compared": 3}}
         self.R("begin", "--task", "improve-latency", "--target", TARGET)
         wf = self.state()["workflow"]
         self.R("measure")
@@ -2494,6 +2508,19 @@ class ResumeTest(Base):
         self.assertEqual(self.state()["candidates"]["1"]["targets"], ["q1"])  # a column, not a name
         self.R("decide")
         self.assertEqual(self.state()["candidates"]["1"]["last"], "kept")
+
+    def test_resume_never_reuses_a_voided_replays_number(self):
+        """Replays 1 and 2, replay 1 voided: a resume counted only replay 2,
+        so the next replay was numbered 2 again."""
+        self.R("begin", "--task", "measure-latency", "--target", TARGET)
+        wf = self.state()["workflow"]
+        self.R("measure"), self.R("measure")
+        self.assertEqual(self.R("void", "--run", f"l-{wf}-1", "--why", "wrong host")[0], 0)
+        (self.out / "state.json").unlink()
+        self.R("begin", "--resume", wf, "--rows", str(self.out), "--target", TARGET)
+        self.R("measure")
+        runs = sorted(r["run_id"] for r in self.rows("opt_measurement__"))
+        self.assertEqual(runs, [f"l-{wf}-1", f"l-{wf}-2", f"l-{wf}-3"])
 
     def test_a_run_that_is_gone_refuses_with_fix(self):
         self.baseline()
@@ -2926,7 +2953,7 @@ class RepairTest(Base):
     def repair(self, qid, golden, record=None, reason=REASON, still_wrong="none"):
         g = self.tmp / f"g_{qid}.json"
         g.write_text(json.dumps(golden))
-        argv = ["repair", "--qid", qid, "--golden", str(g), "--reason", reason]
+        argv = ["repair", "--qid", qid, "--golden", str(g), "--reason", reason, "--needs-unchanged"]
         if golden.get("rubric", "old") != "old":
             argv += ["--reading", "net revenue, labelled", "--still-wrong", still_wrong]
         if record is not None:
@@ -2963,7 +2990,7 @@ class RepairTest(Base):
     def test_a_changed_rubric_names_its_reading_and_still_fails_the_other_wrong_answers(self):
         g = self.tmp / "g.json"
         g.write_text(json.dumps({"kind": "scalar", "value": {"n": 1}, "rubric": "new"}))
-        argv = ["repair", "--qid", "a", "--golden", str(g), "--reason", self.REASON]
+        argv = ["repair", "--qid", "a", "--golden", str(g), "--reason", self.REASON, "--needs-unchanged"]
         self.assertIn("labelled reading", self.refused(*argv))
         self.assertIn("names none", self.refused(*argv, "--reading", "net revenue"))
         for lab in ("w1", "w2"):
@@ -2984,7 +3011,7 @@ class RepairTest(Base):
 
     def test_a_reworded_question_is_a_new_case_and_golden_revision(self):
         self.assertEqual(self.R("repair", "--qid", "a", "--question", "How many real users, leaving out tests?",
-                                "--reason", self.REASON)[0], 0)
+                                "--reason", self.REASON, "--needs-unchanged")[0], 0)
         (case,) = self.rows("opt_case__")
         self.assertEqual((case["revision"], case["question"]), ("2", "How many real users, leaving out tests?"))
         (g,) = self.rows("opt_golden__")
@@ -3000,7 +3027,7 @@ class RepairTest(Base):
         cases["b"]["questionSha"] = hashlib.sha256(b"qb").hexdigest()[:16]
         (self.set / "cases.jsonl").write_text("".join(json.dumps(c) + "\n" for c in cases.values()))
         wording = "How many real users, leaving out tests?"
-        self.R("repair", "--qid", "b", "--question", wording, "--reason", self.REASON)
+        self.R("repair", "--qid", "b", "--question", wording, "--reason", self.REASON, "--needs-unchanged")
         c = self.cases()["b"]
         self.assertEqual(c["questionSha"], hashlib.sha256(wording.encode()).hexdigest()[:16])
         self.assertEqual(c["repair"]["fromQuestionSha"], hashlib.sha256(b"qb").hexdigest()[:16])
@@ -3093,7 +3120,7 @@ class RepairBaseTest(Base):
         g = self.tmp / "g.json"
         g.write_text(json.dumps({k: v for k, v in {**(old.get("golden") or {}), "rubric": "new"}.items()
                                  if k not in ("status", "repair")}))
-        return ["repair", "--qid", qid, "--golden", str(g), "--reason", RepairTest.REASON,
+        return ["repair", "--qid", qid, "--golden", str(g), "--reason", RepairTest.REASON, "--needs-unchanged",
                 "--reading", "net revenue, labelled", "--still-wrong", "none"]
 
     def test_a_repair_waits_for_the_open_candidate(self):
@@ -3622,11 +3649,14 @@ class NamesTest(unittest.TestCase):
         wf = record.workflow_id(datetime.datetime(2026, 12, 31, 23, 59, 59))
         cid = record.candidate_id(wf, 3)
         labels = [record.quality_label(wf, 12, "b", "half-a"), record.latency_label(wf, 99)]
+        rerun = record.rerun_label(wf, 3, 2, "baseline", 3, {record.rerun_label(wf, 3, 2, "baseline", 3)})
         names = [record.table_name("workflow", wf)]
+        names += [record.table_name("measurement_void", f"{lab}_v") for lab in (*labels, rerun)]
         for seq in (99,):
             names += [record.table_name("step", record.step_batch(wf, seq, "started", t, c))
                       for t in record.TASK_KIND for c in (True, False)]
             names.append(record.table_name("step", record.step_batch(wf, seq, "ended")))
+            names.append(record.table_name("step", record.step_batch(wf, seq, "voided")))
         for lab in labels:
             for t in ("answer", "timing", "timing_call", "issue", "build", "source_size"):
                 names.append(record.table_name(t, lab))
@@ -4206,15 +4236,16 @@ class SetVersionTest(Base):
             record.write = real
         self.assertEqual({r["qid"] for r in self.rows("opt_set_member__")}, set(QIDS))
 
-    def test_a_set_already_stored_is_not_stored_again(self):
+    def test_a_set_already_stored_is_stored_again_as_stored(self):
         self.R("begin", "--task", "measure-quality", "--target", TARGET)
         self.R("measure")
         before = len(self.rows("opt_case__"))
         self.R("end")
         self.R("begin", "--task", "measure-quality", "--target", TARGET)
         self.R("measure")
-        # a second workflow run writes the version again (it is keyed), never the cases
-        self.assertEqual(len(self.rows("opt_case__")), before)
+        # a second workflow run writes the version and its cases again (both keyed): the same rows
+        self.assertEqual(len(self.rows("opt_case__")), 2 * before)
+        self.assertEqual(len({r["key"] for r in self.rows("opt_case__")}), before)
         self.assertEqual(len(self.rows("opt_set_version__")), 2)
 
     def test_a_set_changed_since_the_run_stores_no_version(self):
@@ -4671,19 +4702,27 @@ class HistoryModelTest(unittest.TestCase):
             step("b", 1, "improve-quality", "ended", status="stopped", reason="too_few_targets")
             step("b", 2, "improve-quality", "started")
             step("b", 2, "improve-quality", "ended", status="done")
+            # a: the command that passed the second time was voided, so the first still stopped.
+            step("a", 1, "improve-quality", "started")
+            command("a", 2, "stopped", "exit 1", "Baseline, run a of check 1", "q-a-1a")
+            command("a", 3, "done", "", "Baseline, run a of check 1", "q-a-1a")
+            step("a", 3, "improve-quality", "voided", True, label="Baseline, run a of check 1", run_id="q-a-1a")
+            step("a", 1, "improve-quality", "ended", status="done")
         parts = {t: [] for t in record.SCHEMA}
         parts["step"] = [f"read_csv('{f}', all_varchar = true)" for f in sorted(d.glob("opt_step__*.csv"))]
         src = history_model.sources(parts, "t")
         run = lambda sql: subprocess.run(["duckdb", "-csv", "-noheader", "-c", sql], capture_output=True, text=True)  # noqa: E731
         r = run(f"select workflow_run_id || seq || '=' || status from ({src['steps']}) order by 1")
-        self.assertEqual(r.stdout.split(), ["b1=stopped", "b2=done", "f1=done", "f2=stopped", "o1=done", "o2=retried", "o3=done",
+        self.assertEqual(r.stdout.split(), ["a1=done", "a2=stopped", "a3=voided",
+                                            "b1=stopped", "b2=done", "f1=done", "f2=stopped", "o1=done", "o2=retried", "o3=done",
                                             "r1=done", "r2=retried", "r3=done", "r4=done",
                                             "s1=stopped", "s2=stopped"], r.stderr)
         # A kind takes its workflow step's status: a command that failed inside a workflow that ended done is
         # not a stop, whether it was run again or not.
         r = run("select workflow_run_id || '=' || status || ':' || coalesce(reason_label, '') "
                 f"from ({src['kind_status_labelled']}) order by 1")
-        self.assertEqual(r.stdout.splitlines(), ["b=done:", "f=done:", "o=done:", "r=done:", "s=stopped:the budget was reached"],
+        self.assertEqual(r.stdout.splitlines(), ["a=done:", "b=done:", "f=done:", "o=done:", "r=done:",
+                                                 "s=stopped:the budget was reached"],
                          r.stderr)
         # The timeline says which try measured, which was the first attempt, and keeps a diagnosis its own label.
         r = run(f"select seq || '=' || label || '|' || status from ({src['timeline']}) "
@@ -4936,7 +4975,8 @@ class SchemaTest(unittest.TestCase):
                                 ("tool_call", "error"), ("search_target", "search_text"),
                                 ("host_build_unit", "message"), ("host_build", "error"),
                                 ("decision", "explanation"), ("candidate", "why"), ("workflow", "caveat"),
-                                ("set_audit", "skip_reason"), ("candidate_event", "reason")},
+                                ("set_audit", "skip_reason"), ("candidate_event", "reason"),
+                                ("step", "why"), ("measurement_void", "why")},
                          set(record.STORED_TEXT))
         # A judge's reason is stored whole: a long one is not cut at a few lines.
         self.assertEqual(record.clip("answer", "judge_reason", "x" * 999), "x" * 999)
@@ -5380,7 +5420,7 @@ class JudgeCheckTest(Base):
         g = self.tmp / "g.json"
         g.write_text(json.dumps({"kind": "scalar", "value": {"n": 1}, "rubric": "new"}))
         repair = ["--golden", str(g), "--reason", RepairTest.REASON, "--reading", "net revenue, labelled",
-                  "--still-wrong", "none"]
+                  "--still-wrong", "none", "--needs-unchanged"]
         for q in ("q1", "q2"):
             self.assertEqual(self.R("repair", "--qid", q, *repair)[0], 0, self.err)
         self.judged(unstable=3, sampled=25, mixed=["q3", "q4", "q5"])  # R judge-check --again
@@ -5499,12 +5539,14 @@ class SetAuditBeginTest(Base):
         self.cfg = self.set / "eval.toml"
         self.cfg.write_text('[storage]\nkind = "local"\ndir = "%s"\n' % (self.tmp / "store"))
         record.init_local_store(self.tmp / "store")
-        # No model server is read here: the test that needs a mode sets one.
-        self._mode = record.configured_retrieval
+        # No model server is read here: the test that needs a mode, or the
+        # model's fields, sets one.
+        self._mode, self._entities = record.configured_retrieval, record.model_entities
         record.configured_retrieval = lambda a: None
+        record.model_entities = lambda a: None
 
     def tearDown(self):
-        record.configured_retrieval = self._mode
+        record.configured_retrieval, record.model_entities = self._mode, self._entities
         super().tearDown()
 
     def cases(self, rows):
@@ -5580,6 +5622,38 @@ class SetAuditBeginTest(Base):
         self.assertIn("set up for lexical search; the previous run searched semantic", self.err)
         [row] = self.audit_rows()
         self.assertEqual((row["retrieval_configured"], row["retrieval_previous"]), ("lexical", "semantic"))
+
+    def test_a_need_the_model_lacks_is_noted_and_does_not_stop_the_run(self):
+        rows = self.tagged()
+        rows[0].update(golden={"kind": "scalar", "value": {"n": 2}},
+                       expectedEntities={"required": ["dimension:orders:region"]})
+        self.cases(rows)
+        record.model_entities = lambda a: {"orders": {"source:orders", "measure:region"}}
+        rc, _ = self.R("begin", "--task", "measure-quality", "--target", TARGET)
+        self.assertEqual(rc, 0)
+        self.assertIn("# set audit: ~ needs (a note, it does not stop a run): a need names something the model "
+                      "does not have: dimension:orders:region: orders.region is declared measure, not dimension",
+                      self.err)
+        [row] = self.audit_rows()
+        self.assertEqual((row["ok"], json.loads(row["checks_json"])["needs"]), ("true", "note"))
+
+    def test_the_models_fields_are_read_from_the_model_server_eval_toml_names(self):
+        import check_findable
+        record.model_entities = self._entities
+        a = record.parser().parse_args(["show", "--out", str(self.out), "--set", str(self.set)])
+        self.assertIsNone(record.model_entities(a))  # no [model] environment and package: nothing read
+        self.cfg.write_text(self.cfg.read_text() + '[model]\nport = 4984\nenvironment = "e"\npackage = "p"\n')
+        old, asked = check_findable.current_entities, []
+        check_findable.current_entities = lambda url, env, pkg: (asked.append((url, env, pkg))
+                                                                 or ({"o": {"source:o"}}, "e/p is serving a STALE model"))
+        err = io.StringIO()
+        try:
+            with contextlib.redirect_stderr(err):
+                self.assertEqual(record.model_entities(a), {"o": {"source:o"}})
+        finally:
+            check_findable.current_entities = old
+        self.assertEqual(asked, [("http://localhost:4984", "e", "p")])
+        self.assertEqual(err.getvalue(), "# set audit: needs: e/p is serving a STALE model\n")
 
     def test_the_search_mode_is_read_from_the_model_servers_index(self):
         import serve
@@ -5920,6 +5994,276 @@ class KeptUnservedFilesTest(unittest.TestCase):
             self.guard()
         self.assertEqual(self.m.read_text(), "origin\nconductor's new edit\n")
         self.assertIn("kept_unserved", record.State.load(self.out))
+
+
+class MeasurementRecordTest(Base):
+    """What a measurement row says about itself: whether it is full, which
+    model it measured, the latency thresholds it used, and how a step or a
+    measurement is voided."""
+
+    def measurements(self):
+        return {r["run_id"]: r for r in self.rows("opt_measurement__")}
+
+    def test_only_a_complete_run_of_every_question_is_full(self):
+        self.baseline()
+        self.R("candidate", "--targets", "q1", "--title", "t")
+        self.R("measure"), self.R("measure"), self.R("check")
+        wf = self.state()["workflow"]
+        self.fake.accept_rc = 4
+        self.R("decide")
+        self.R("measure", "--rerun")
+        m = self.measurements()
+        self.assertEqual((m[f"q-{wf}-1a"]["full"], m[f"q-{wf}-c1r1c1"]["full"]), ("true", "false"))
+        self.assertFalse(record.full_measurement("complete", None, "focus"))
+        self.assertFalse(record.full_measurement("incomplete", None, "all"))
+        self.assertTrue(record.full_measurement("complete", None, ""))
+
+    def test_the_model_a_run_measured_is_its_model_sha(self):
+        self.R("begin", "--task", "measure-quality", "--target", TARGET)
+        wf = self.state()["workflow"]
+        self.fake.run_meta[f"q-{wf}-1a"] = {"modelSha": "m1", "packageSha": "p1"}
+        self.R("measure")
+        m = self.measurements()[f"q-{wf}-1a"]
+        self.assertEqual((m["model_sha"], m["content_hash"]), ("m1", "p1"))
+
+    def test_a_replay_stores_the_thresholds_it_compared_with(self):
+        self.fake.replay_summary = {"compare": {"band": 0.3, "min_delta_ms": 25.0, "compared": 3}}
+        self.R("begin", "--task", "measure-latency", "--target", TARGET)
+        self.R("measure")
+        (m,) = self.measurements().values()
+        self.assertEqual((m["latency_band"], m["min_delta_ms"]), ("0.3", "25.0"))
+
+    def test_a_compare_that_is_not_an_object_is_no_comparison(self):
+        self.fake.replay_summary = {"compare": [1]}
+        self.R("begin", "--task", "measure-latency", "--target", TARGET)
+        self.assertEqual(self.R("measure")[0], 0)
+        (m,) = self.measurements().values()
+        self.assertEqual((m["latency_band"], m["min_delta_ms"]), ("", ""))
+
+    def test_a_confirm_whose_comparison_cannot_be_read_is_undecided(self):
+        """An error is not evidence: no summary.json is no confirm."""
+        self.R("begin", "--task", "improve-latency", "--target", TARGET)
+        wf = self.state()["workflow"]
+        self.R("measure")
+        self.R("candidate", "--option", "o1", "--title", "t")
+        self.R("candidate-status", "--candidate", f"{wf}_c1", "--published", "--version", "2")
+        self.R("end")
+        self.R("begin", "--task", "measure-latency", "--target", TARGET)
+        self.R("measure", "--confirm", f"{wf}_c1")
+        (ev,) = [r for r in self.rows("opt_candidate_event__") if r["event"] in record.OUTCOMES]
+        self.assertEqual((ev["event"], ev["reason"]), ("undecided", "compare_unreadable"))
+        self.assertIn("summary.json could not be read", self.err)
+        self.assertIn("summary.json could not be read", (self.out / "notes" / f"{wf}_c1.md").read_text())
+
+    def test_the_keep_rule_reads_only_valid_checks(self):
+        """keep-rule.md's "both checks VALID": R decide refuses before accept runs."""
+        self.baseline()
+        self.R("candidate", "--targets", "q1", "--title", "t")
+        self.R("measure", "--quick")
+        self.assertIn("the candidate's check is not VALID (unverified)", self.refused("decide"))
+        self.assertEqual([c for c in self.fake.calls if c[:2] == ["EVAL", "accept"]], [])
+
+    def test_a_flag_that_narrows_the_questions_is_refused_after_the_dashes(self):
+        """`R measure -- --only q1` answered one question and was recorded
+        as a full measurement of every question."""
+        self.R("begin", "--task", "measure-quality", "--target", TARGET)
+        for flags in (["--only", "q1"], ["--only=q1"], ["--limit", "3"], ["--slice", "s"], ["--tag", "t"]):
+            self.assertIn("narrows the questions", self.refused("measure", "--", *flags))
+        self.assertEqual(self.rows("opt_measurement__"), [])
+        self.assertEqual(self.R("measure", "--", "--max-cost-usd", "30")[0], 0)
+
+    def test_a_voided_step_is_a_row_of_its_own(self):
+        self.R("begin", "--task", "measure-quality", "--target", TARGET)
+        self.R("measure")
+        self.assertIn("one step or one measurement", self.refused("void", "--step", "2"))
+        self.assertIn("is the open step", self.refused("void", "--step", "1", "--why", "x"))
+        self.assertEqual(self.R("void", "--step", "2", "--why", "ran on the wrong model")[0], 0)
+        voided = [r for r in self.rows("opt_step__") if r["event"] == "voided"]
+        self.assertEqual([(r["seq"], r["command"], r["why"]) for r in voided], [("2", "true", "ran on the wrong model")])
+        self.assertIn("voided already", self.refused("void", "--step", "2", "--why", "x"))
+
+    def test_a_voided_rerun_is_run_again_under_a_new_label(self):
+        self.baseline()
+        wf = self.state()["workflow"]
+        self.R("candidate", "--targets", "q1", "--title", "t")
+        self.R("measure"), self.R("measure"), self.R("check")
+        self.fake.accept_rc = 4
+        self.R("decide")
+        self.R("measure", "--rerun")
+        first = f"q-{wf}-c1r1c1"
+        # A run a decision still reads is refused, not dropped from under it.
+        self.assertIn("the next decision compares with", self.refused("void", "--run", f"q-{wf}-1a", "--why", "x"))
+        self.assertEqual(self.R("void", "--run", first, "--why", "served the base by mistake")[0], 0)
+        (v,) = self.rows("opt_measurement_void__")
+        self.assertEqual((v["run_id"], v["by"], v["why"]), (first, record.holder_name(), "served the base by mistake"))
+        self.assertEqual(self.state()["candidates"]["1"]["reruns"]["candidate"], [])
+        self.R("measure", "--rerun")
+        self.assertEqual(self.state()["candidates"]["1"]["reruns"]["candidate"], [f"{first}-2"])
+
+    def test_voiding_again_finishes_a_void_that_stopped_before_the_state(self):
+        self.baseline()
+        self.R("candidate", "--targets", "q1", "--title", "t")
+        self.R("measure"), self.R("measure"), self.R("check")
+        self.fake.accept_rc = 4
+        self.R("decide")
+        self.R("measure", "--rerun")
+        first = f"q-{self.state()['workflow']}-c1r1c1"
+        before = (self.out / "state.json").read_text()
+        self.R("void", "--run", first, "--why", "served the base by mistake")
+        (self.out / "state.json").write_text(before)  # the row was written, the state was not
+        self.assertEqual(self.R("void", "--run", first, "--why", "again")[0], 0)
+        self.assertEqual(self.state()["candidates"]["1"]["reruns"]["candidate"], [])
+        self.assertIn("voided already", self.refused("void", "--run", first, "--why", "x"))
+
+
+class SetIntegrityTest(Base):
+    """The set rows a run writes: numbered from storage, complete for each
+    run, resolvable, and checked against the newest stored keys."""
+
+    def stored(self, table, qid, revision, question=None, golden=None):
+        """A row storage already holds, shaped as set_store shapes it, at a
+        revision the set file does not know."""
+        import set_store
+        c = {"qid": qid, "question": question or f"what is {qid}?", "split": "dev",
+             "caseRevision": revision, "goldenRevision": revision, "golden": golden}
+        at = "2026-12-01T00:00:00+00:00"
+        row = (set_store.case_row(c, TARGET, "earlier", at) if table == "case"
+               else set_store.golden_row(c, None, TARGET, "earlier", at))
+        with contextlib.redirect_stdout(io.StringIO()):
+            record.write(self.out, table, f"earlier_{table}_{qid}_{revision}", [row])
+
+    def test_every_writer_numbers_a_new_revision_from_storage(self):
+        # Seen on a run: a changed case written at revision 1 under a stored
+        # revision 2, so the older content read as the newest.
+        (self.set / "cases.jsonl").write_text("".join(json.dumps(
+            {"qid": q, "question": f"what is {q}?", "split": "dev", "caseRevision": 1, "goldenRevision": 1,
+             "golden": {"kind": "scalar", "status": "needs_review", "value": {"n": 1}}}) + "\n" for q in QIDS))
+        self.stored("case", "q1", 2, question="an older wording")
+        self.stored("golden", "q2", 5, golden={"kind": "scalar", "status": "verified", "value": {"n": 9}})
+        self.stored("case", "q3", 7)  # the same content as the set file's
+        late = "the test measures a set file behind storage on purpose"
+        self.R("begin", "--task", "measure-quality", "--target", TARGET, "--stale-set", late)
+        self.R("measure")
+        mine = lambda t, q: [r for r in self.rows(f"opt_{t}__") if r["qid"] == q and r["workflow_run_id"] != "earlier"]
+        self.assertEqual([r["revision"] for r in mine("case", "q1")], ["3"])
+        stored_again = [r for r in self.rows("opt_case__") if r["qid"] == "q3"]
+        self.assertEqual([r["revision"] for r in stored_again], ["7", "7"])  # stored content keeps its number
+        self.R("end")
+        self.R("begin", "--task", "improve-quality", "--target", TARGET)  # the run stored the file: current
+        self.R("repair", "--qid", "q2", "--hold", "--reason", RepairTest.REASON)
+        # The measured set's key went in above the stored 5, and the hold above that.
+        got = sorted(mine("golden", "q2"), key=lambda r: int(r["revision"]))
+        self.assertEqual([r["revision"] for r in got], ["6", "7"])
+        self.assertTrue(json.loads(got[-1]["golden_json"])["repair"]["held"])
+        self.R("end")
+        self.R("begin", "--task", "review-set", "--target", TARGET)
+        self.R("review", "--retire", "q3")
+        self.assertEqual([r["revision"] for r in mine("case", "q3") if r["state"] == "retired"], ["8"])
+
+    def test_each_run_stores_the_rows_of_the_set_it_measured(self):
+        (self.set / "cases.jsonl").write_text("".join(json.dumps(
+            {"qid": q, "question": f"what is {q}?", "split": "dev",
+             "golden": {"kind": "scalar", "status": "verified", "value": {"n": 1}}}) + "\n" for q in QIDS))
+        wfs = []
+        for _ in range(2):
+            self.R("begin", "--task", "measure-quality", "--target", TARGET, "--new")
+            wfs.append(self.state()["workflow"])
+            self.R("measure")
+            self.R("end")
+        for wf in wfs:
+            mine = lambda t: [r for r in self.rows(f"opt_{t}__") if r["workflow_run_id"] == wf]  # noqa: E731
+            cases = {r["content_sha"] for r in self.rows(f"opt_case__{wf}")}
+            goldens = {r["content_sha"] for r in self.rows(f"opt_golden__{wf}")}
+            members = mine("set_member")
+            self.assertEqual(len(members), len(QIDS))
+            self.assertTrue(all(m["case_sha"] in cases and m["golden_sha"] in goldens for m in members))
+            self.assertTrue(all(r["case_sha"] in cases and r["golden_sha"] in goldens for r in mine("answer")))
+
+    def test_publish_recording_refuses_a_record_that_lost_question_rows_and_names_them(self):
+        self.R("begin", "--task", "measure-quality", "--target", TARGET)
+        self.R("measure")
+        self.R("end")
+        self.assertEqual(self.R("publish-recording", "--package", str(self.tmp / "app"))[0], 0)
+        wf = self.state()["workflow"]
+        f = self.out / f"opt_case__{wf}_s1.csv"
+        kept = [r for r in self.rows(f"opt_case__{wf}_s1") if r["qid"] != "q4"]
+        record.write_csv(f, record.columns("case"), kept)
+        msg = self.refused("publish-recording", "--package", str(self.tmp / "app"))
+        self.assertIn("1 question(s) name a case or golden row that is not stored", msg)
+        self.assertIn(f"{TARGET}/q4: case_sha ", msg)
+        self.assertIn("named by answer ", msg)
+
+    def test_publish_recording_builds_a_hosted_run_on_a_set_pulled_from_storage(self):
+        """A set pulled from a database names its stored rows' hashes, and R
+        cannot read those rows back: it refused them all as missing."""
+        golden = {"kind": "scalar", "status": "verified", "value": {"n": 1}}
+        (self.set / "cases.jsonl").write_text("".join(json.dumps(
+            {"qid": q, "question": f"what is {q}?", "split": "dev", "golden": golden,
+             "caseSha": f"c{i:063d}", "goldenSha": f"g{i:063d}"}) + "\n" for i, q in enumerate(QIDS)))
+        self.R("begin", "--task", "measure-quality", "--target", TARGET, "--origin", "hosted")
+        self.R("measure")
+        self.R("end")
+        self.assertEqual(self.R("publish-recording", "--package", str(self.tmp / "app"))[0], 0)
+        self.assertIn("not checked here", self.err)
+
+    def test_begin_refuses_a_set_behind_the_stored_keys_unless_given_a_reason(self):
+        old = {"kind": "scalar", "status": "verified", "value": {"n": 1}}
+        (self.set / "cases.jsonl").write_text("".join(json.dumps(
+            {"qid": q, "question": f"what is {q}?", "split": "dev", "goldenRevision": 1, "golden": old}) + "\n"
+            for q in QIDS))
+        self.stored("golden", "q4", 1, golden=old)
+        self.stored("golden", "q4", 2, golden={**old, "status": "repaired", "value": {"n": 2}})
+        msg = self.refused("begin", "--task", "measure-quality", "--target", TARGET)
+        self.assertIn("behind the stored rows for 1 question(s): q4 (golden: storage has revision 2, "
+                      "the set file 1)", msg)
+        self.assertIn("pull_set.py --target", msg)
+        self.assertIn("--stale-set", msg)
+        self.assertEqual(self.rows("opt_workflow__"), [])     # no run was opened
+        self.assertEqual(self.R("begin", "--task", "measure-quality", "--target", TARGET,
+                                "--stale-set", "measuring the old key on purpose, to compare")[0], 0)
+        self.assertIn("the reason given: measuring the old key on purpose", self.err)
+
+    def test_a_key_repair_names_the_fields_its_answer_needs_now(self):
+        (self.set / "cases.jsonl").write_text(json.dumps(
+            {"qid": "a", "question": "how many states?", "split": "dev", "goldenRevision": 1,
+             "expectedEntities": {"required": ["measure:obs:state_count"]},
+             "golden": {"kind": "scalar", "status": "verified", "value": {"n": 65}, "rubric": "old"}}) + "\n")
+        self.R("begin", "--task", "improve-quality", "--target", TARGET)
+        g = self.tmp / "g.json"
+        g.write_text(json.dumps({"kind": "scalar", "value": {"n": 65}, "rubric": "only US and CA codes"}))
+        argv = ["repair", "--qid", "a", "--golden", str(g), "--reason", RepairTest.REASON,
+                "--reading", "US and Canada", "--still-wrong", "none"]
+        msg = self.refused(*argv)
+        self.assertIn("changes the rubric of a, so say whether the fields its answer needs changed too. "
+                      "It needs now: measure:obs:state_count.", msg)
+        self.assertIn("Invalid --needs on a", self.refused(*argv, "--needs", "state count"))
+        self.assertEqual(self.R(*argv, "--needs", "measure:obs:us_ca_state_count, dimension:obs:a | dimension:obs:b")[0],
+                         0, self.err)
+        self.assertIn("# a needs: measure:obs:us_ca_state_count, dimension:obs:a | dimension:obs:b", self.err)
+        (case,) = self.rows("opt_case__")
+        self.assertEqual((case["revision"], json.loads(case["extra_json"])["expectedEntities"]),
+                         ("2", {"required": ["measure:obs:us_ca_state_count"],
+                                "requiredAnyOf": [["dimension:obs:a", "dimension:obs:b"]]}))
+        (c,) = map(json.loads, (self.set / "cases.jsonl").read_text().splitlines())
+        self.assertEqual((c["caseRevision"], c["caseSha"]), (2, case["content_sha"]))
+
+    def test_a_flip_row_carries_the_earlier_candidates_title(self):
+        self.baseline()
+        for title in ("Send species totals to the species code", "Add a woodpecker field"):
+            self.R("candidate", "--targets", "q1" if title[0] == "S" else "q2", "--title", title)
+            self.R("measure"), self.R("measure"), self.R("check")
+            if title[0] == "S":
+                self.R("decide")   # kept: q1 gained
+        self.fake.accept_questions = [
+            {"qid": "q2", "split": "dev", "role": "target", "moved": "gained", "baseFailures": 2,
+             "baseAttempts": 2, "candidateFailures": 0, "candidateAttempts": 2},
+            {"qid": "q1", "split": "dev", "role": "other", "moved": "same", "baseFailures": 2,
+             "baseAttempts": 2, "candidateFailures": 2, "candidateAttempts": 2}]
+        self.R("decide", "--explain", "c1 answered q1 by a doc this edit replaced; restored in the same edit.")
+        wf = self.state()["workflow"]
+        got = {q["qid"]: (q["flip"], q["flip_title"]) for q in self.rows("opt_decision_question__")
+               if q["candidate_id"] == f"{wf}_c2"}
+        self.assertEqual(got, {"q1": (f"{wf}_c1", "Send species totals to the species code"), "q2": ("", "")})
 
 
 if __name__ == "__main__":

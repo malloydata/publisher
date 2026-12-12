@@ -7,12 +7,14 @@ into <out> and prints one JSON line per CSV, to load into storage.
 
   R begin --task T --target X [--origin local|hosted] [--base-version V]
           [--request "..."] [--agents-version V] [--caveat "..."] [--new]
-          [--skip-set-audit "<why>"]
+          [--skip-set-audit "<why>"] [--stale-set "<why>"]
                     open a workflow run and its step (or a new step in the
                     current run, when the last task leads into this one).
                     A new quality run audits the set first (set_audit.py)
                     and refuses on a gap, unless --skip-set-audit gives a
-                    reason, which is stored.
+                    reason, which is stored. It also refuses a set behind
+                    the newest stored keys (pull it again), unless
+                    --stale-set gives a reason.
                     Every begin prints a key-audit mark last: the audit
                     reads the transcript of the agent that got it back
   R caveat --text "..."
@@ -67,6 +69,12 @@ into <out> and prints one JSON line per CSV, to load into storage.
                     the list of targets: which packages the loops optimize,
                     and which loops are on; a scheduled run that names no
                     target takes the one whose loop ran longest ago
+  R void --step N --why "..." | --run RUN --why "..."
+                    a step, or a measurement, that must not count: a `voided`
+                    step row, or a measurement_void row; the old rows stay. A
+                    voided rerun of the open candidate is run again, under a
+                    new label. A run the open check or the open decision reads
+                    is refused: R check --abandon drops the open check
   R override --run R --qid Q --outcome pass|fail --reviewer P --why "..."
                     a person's correction of one verdict; the judge's row stays
   R pr --url U [--number N]
@@ -172,6 +180,10 @@ import subprocess
 import sys
 
 sys.dont_write_bytecode = True  # a package draft refuses binary files such as __pycache__
+# A golden's record_json holds its truth rows, uncapped: a long list key goes
+# past csv's default 131,072 characters. Every reader of the record's CSVs
+# (pull_set.py, and history_model.py through it) imports this module.
+csv.field_size_limit(sys.maxsize)
 
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
@@ -225,7 +237,8 @@ EVENT_CODE = {"open": "op", "kept": "kp", "rejected": "rj", "inconclusive": "ic"
 UNDECIDED_LABEL = {"aborted": "its After replay failed on every call",
                    "none_from_storage": "no stored table answered its After replay",
                    "simulated": "its After replay ran under simulated materialization, which builds no table",
-                   "data_moved": "the data of its sources moved since the baseline, so some answers could not be compared"}
+                   "data_moved": "the data of its sources moved since the baseline, so some answers could not be compared",
+                   "compare_unreadable": "its comparison with the baseline (summary.json) could not be read"}
 CODE_EVENT = {v: k for k, v in EVENT_CODE.items()}
 STATUS_LABEL = {"done": "done", "stopped": "stopped", "skipped": "skipped", "running": "running",
                 # A command that failed and then passed when it was run again
@@ -432,7 +445,9 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
     "step": (("workflow_run_id", "seq", "event"), [
         ("workflow_run_id", "varchar", V), ("target", "varchar", V), ("seq", "integer", V),
         ("task", "varchar", tuple(TASK_KIND)), ("kind", "varchar", KINDS),
-        ("event", "varchar", ("started", "ended")), ("at", "timestamp", V),
+        # `voided` (`R void --step`): the step must not count, and `why` says
+        # why. Its own row, so the started and ended rows stay as written.
+        ("event", "varchar", ("started", "ended", "voided")), ("at", "timestamp", V),
         ("status", "varchar", ("done", "stopped", "skipped", "")), ("reason", "varchar", V),
         ("run_id", "varchar", V),
         # A command's step (R exec, R measure, ...) inside a workflow step, which
@@ -441,7 +456,8 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         ("command", "boolean", V),
         # What the step did, in plain words R writes ("Baseline, run a of
         # check 1"). Never a command line or its output.
-        ("label", "varchar", V)]),
+        ("label", "varchar", V),
+        ("why", "varchar", V)]),
     "measurement": (("run_id",), [
         ("run_id", "varchar", V), ("workflow_run_id", "varchar", V), ("target", "varchar", V),
         ("seq", "integer", V), ("kind", "varchar", ("quality", "latency")),
@@ -473,7 +489,27 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         # Where it ran: the Publisher's host and environment, and whether the
         # version it measured was published (a local package served from its
         # folder is not). Empty on a row written before these were recorded.
-        ("host", "varchar", V), ("environment", "varchar", V), ("published", "boolean", V)]),
+        ("host", "varchar", V), ("environment", "varchar", V), ("published", "boolean", V),
+        # A full measurement (`full_measurement`): it ran to the end, is no
+        # rerun, and answered every question (selection `all`; a latency
+        # replay has no selection). Readers take "the model's number" only
+        # from these. Empty on a row written before it was stored.
+        ("full", "boolean", V),
+        # The model it measured: run.json's `modelSha`, the hash of the model
+        # files run_baseline.py pinned. Not `content_hash`, which is a
+        # version's hash of every file when one was served, else packageSha.
+        # Empty on a latency replay, whose run.json carries no modelSha.
+        ("model_sha", "varchar", V),
+        # The thresholds a latency replay compared with: a change under
+        # `latency_band` (a fraction) or under `min_delta_ms` is noise. From
+        # its summary.json `compare`; empty when it compared nothing.
+        ("latency_band", "double", V), ("min_delta_ms", "double", V)]),
+    # A measurement that must not count (`R void --run`): who voided it, when
+    # and why. The measurement's own rows stay as written; readers leave a
+    # voided run out of every number.
+    "measurement_void": (("run_id",), [
+        ("run_id", "varchar", V), ("workflow_run_id", "varchar", V), ("target", "varchar", V),
+        ("at", "timestamp", V), ("by", "varchar", V), ("why", "varchar", V)]),
     "answer": (("run_id", "qid", "attempt"), [
         ("run_id", "varchar", V), ("workflow_run_id", "varchar", V), ("target", "varchar", V),
         ("qid", "varchar", V), ("attempt", "integer", V),
@@ -600,7 +636,10 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         ("qid", "varchar", V), ("attempt", "integer", V), ("seq", "integer", V),
         ("target_index", "integer", V), ("entity_id", "varchar", V), ("entity_kind", "varchar", V),
         ("source", "varchar", V), ("source_rank", "integer", V), ("entity_rank_in_target", "integer", V),
-        ("position", "integer", V), ("is_required", "boolean", V), ("relevance", "double", V)]),
+        ("position", "integer", V), ("is_required", "boolean", V), ("relevance", "double", V),
+        # Whether it was returned for a target: false for target 0, the
+        # entities that matched none. Null on a row written before it was.
+        ("matched", "boolean", V)]),
     # One row per need the key names (a group of alternatives is one):
     # delivered or not, and why not.
     "retrieval_need": (("run_id", "qid", "attempt", "need"), [
@@ -721,7 +760,10 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         ("round", "integer", V), ("qid", "varchar", V), ("split", "varchar", ("dev", "holdout", "test", "")),
         ("role", "varchar", DECISION_ROLES), ("base_failed", "integer", V), ("base_attempts", "integer", V),
         ("candidate_failed", "integer", V), ("candidate_attempts", "integer", V),
-        ("moved", "varchar", DECISION_MOVES), ("flip", "varchar", V)]),
+        ("moved", "varchar", DECISION_MOVES), ("flip", "varchar", V),
+        # The title of the earlier candidate `flip` names, as it was stored
+        # (candidate.title); empty when there is no flip or no stored title.
+        ("flip_title", "varchar", V)]),
     # What a change did to the model's files: a candidate's edit (`edit_id`
     # is its candidate id), or a change the run did not make, such as a flaw
     # planted for a demo (`kind` planted, with the run's caveat). The commit
@@ -849,8 +891,8 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         *costmodel.PRICE_CARD]),
     # A version of the set a quality run measured, by its hash
     # (measurement.set_sha): written the first time a workflow run measures
-    # it, with a `set_member` row per question and the `case` and `golden`
-    # rows storage lacked, so the stored set is the set the runs measured.
+    # it, with a `set_member` row per question and each member's `case` and
+    # `golden` row, so the stored set is the set the runs measured.
     # When it was first measured is the earliest measurement of it.
     "set_version": (("target", "set_sha"), [
         ("target", "varchar", V), ("set_sha", "varchar", V), ("workflow_run_id", "varchar", V),
@@ -952,7 +994,8 @@ STORED_TEXT = {("answer", "final_query"): 4000, ("answer", "answer_text"): 2000,
                ("search_target", "search_text"): 1000, ("host_build_unit", "message"): 2000,
                ("host_build", "error"): 1000, ("decision", "explanation"): 2000, ("candidate", "why"): 2000,
                ("workflow", "caveat"): 2000, ("set_audit", "skip_reason"): 2000,
-               ("set_audit", "label"): 400, ("candidate_event", "reason"): 1000}
+               ("set_audit", "label"): 400, ("candidate_event", "reason"): 1000,
+               ("step", "why"): 1000, ("measurement_void", "why"): 1000}
 CUT = " […]"
 
 
@@ -1198,6 +1241,8 @@ def parse_role(code: str) -> tuple[str, int | None]:
 def step_batch(wf: str, seq: int, event: str, task: str = "", command: bool = False) -> str:
     if event == "ended":
         return f"{wf}_{seq}_e"
+    if event == "voided":
+        return f"{wf}_{seq}_v"
     return f"{wf}_{seq}_{'c' if command else 'b'}_{TASK_CODE[task]}"
 
 
@@ -1216,10 +1261,16 @@ def quality_label(wf: str, n: int, side: str, slice_: str | None, mark: str = ""
     return f"q-{wf}-{n}{side}" + (f"-{mark}" if mark else "") + (f"-{slice_}" if slice_ else "")
 
 
-def rerun_label(wf: str, cand: int, round_: int, side: str, i: int) -> str:
+def rerun_label(wf: str, cand: int, round_: int, side: str, i: int, taken: set[str] = frozenset()) -> str:
     """A rerun of candidate `cand`'s chosen questions: round, model (b the
-    base, c the candidate) and which of the round's runs."""
-    return f"q-{wf}-c{cand}r{round_}{side[0]}{i}"
+    base, c the candidate) and which of the round's runs. A label `taken`
+    already (a measurement recorded under it: voided, or not complete) gets
+    the next free suffix, `-2`, `-3`, so a run id is never used twice."""
+    label = f"q-{wf}-c{cand}r{round_}{side[0]}{i}"
+    k = 1
+    while (label if k == 1 else f"{label}-{k}") in taken:
+        k += 1
+    return label if k == 1 else f"{label}-{k}"
 
 
 def latency_label(wf: str, n: int) -> str:
@@ -1359,7 +1410,9 @@ def set_aside_unfinished(a, run: pathlib.Path) -> None:
     """Move a run that ended incomplete or aborted out of runs/, so the next
     R measure runs it again under the same label instead of re-reading it.
     Its folder is kept, in <workdir>/set-aside/; the rerun writes the
-    label's measurement rows again, with the new status."""
+    label's measurement rows again, with the new status. A rerun of a
+    candidate's questions never reaches here with a recorded label:
+    rerun_label gives the next try a label of its own."""
     if not (run / "run.json").is_file():
         return
     try:
@@ -1388,11 +1441,12 @@ def need_dir(path: pathlib.Path, what: str) -> pathlib.Path:
 # ---------------------------------------------------------------- steps
 
 def write_step(a, st: State, seq: int, event: str, task: str, command: bool = False,
-               status: str = "", reason: str = "", run_id: str = "", label: str = "") -> None:
+               status: str = "", reason: str = "", run_id: str = "", label: str = "", why: str = "") -> None:
     write(a.out, "step", step_batch(st.wf, seq, event, task, command), [{
         **base_row(st), "seq": seq, "task": task, "kind": TASK_KIND[task], "event": event,
         "at": now(), "status": status, "reason": reason, "run_id": run_id, "command": command,
-        "label": clip("step", "label", label or ("" if command else TASK_LABEL[task]), one_line=True)}])
+        "label": clip("step", "label", label or ("" if command else TASK_LABEL[task]), one_line=True),
+        "why": clip("step", "why", why, one_line=True)}])
 
 
 def command_step(a, st: State, words: list[str], run_id: str = "",
@@ -1643,6 +1697,7 @@ def cmd_publish_recording(a) -> int:
         store = storage(a)
     except Refused:
         store = {}
+    refuse_dangling(a, st, store.get("kind") == "local")
     words = ["SCRIPT", "history_model.py", "--package", str(pkg), "--set", str(a.set_dir)]
     if st.get("workflow"):
         words += ["--run", st["workflow"]]
@@ -1655,6 +1710,38 @@ def cmd_publish_recording(a) -> int:
     rc, _ = call(words, a.env_file)
     print(f"# history app {'built' if rc == 0 else f'not built (exit {rc})'} in {pkg}", file=sys.stderr)
     return rc
+
+
+def refuse_dangling(a, st: State, local: bool) -> None:
+    """Refuse to build the app over a record whose set members or answers
+    name a case or golden row no stored row has (set_store.dangling_hashes):
+    the app would show those questions as missing from the set. R reads its
+    out folder and a local store. With other storage it reads only the out
+    folder, so it checks this workflow run's references, which the run
+    stores whole, except a row of a set pulled from that storage, which R
+    cannot read back: it says those were not checked here. The history
+    build checks the rest."""
+    import set_store
+    rows = {t: stored_rows(a, t) for t in ("case", "golden", "set_member", "answer")}
+    if not local:
+        wf = st.get("workflow")
+        for t in ("set_member", "answer"):
+            rows[t] = [r for r in rows[t] if wf and r.get("workflow_run_id") == wf]
+    missing = set_store.dangling_hashes(rows)
+    if not local:
+        elsewhere = {tuple(x) for x in st.get("stored_elsewhere") or []}
+        unchecked = [m for m in missing if (m["target"], m["qid"], m["sha"]) in elsewhere]
+        missing = [m for m in missing if (m["target"], m["qid"], m["sha"]) not in elsewhere]
+        if unchecked:
+            print(f"# {len({(m['target'], m['qid']) for m in unchecked})} question(s) name a row of the set "
+                  f"pulled from storage, which R cannot read back: not checked here; the history build "
+                  f"reads storage", file=sys.stderr)
+    if missing:
+        lines = set_store.dangling_lines(missing)
+        raise Refused(f"the record is incomplete: {len(lines)} question(s) name a case or golden row that is "
+                      f"not stored, so the app would lose them:\n  " + "\n  ".join(lines),
+                      "store the rows of the set those runs measured (R set-rows --from <that set>), or "
+                      "load the batches that hold them, then build again")
 
 
 # ---------------------------------------------------------------- the lock
@@ -1892,6 +1979,8 @@ def begin(a) -> int:
     if not a.target:
         raise Refused("no workflow run to continue.", "R begin --task <task> --target <target>")
     audit = run_set_audit(a) if TASK_KIND.get(a.task) in QUALITY_TASK_KINDS else None
+    if TASK_KIND.get(a.task) in QUALITY_TASK_KINDS:
+        set_behind_check(a)
     wf = workflow_id(utcnow())
     known = {**st.get("known", {}), **{c["id"]: {"baseline": c.get("baseline"), "target": st.get("target"),
                                                "last": c.get("last"), "kind": c.get("kind")}
@@ -1940,7 +2029,8 @@ def run_set_audit(a) -> dict | None:
         return None
     rows_dir = local_rows_dir(a)
     target = a.target or set_target(a.set_dir)
-    r = set_audit.audit(cases, stored_baseline(rows_dir, target) if rows_dir else None)
+    r = set_audit.audit(cases, stored_baseline(rows_dir, target) if rows_dir else None,
+                        declared=model_entities(a))
     mode, previous = configured_retrieval(a), previous_retrieval(rows_dir, target) if rows_dir else None
     for line in set_audit.lines(r):
         print(f"# set audit: {line}", file=sys.stderr)
@@ -1958,6 +2048,41 @@ def run_set_audit(a) -> dict | None:
             "checks_json": json.dumps({k: c["status"] for k, c in r["checks"].items()}),
             "patterns_json": json.dumps(r["patterns"]), "no_working_json": json.dumps(r["no_working_pattern"]),
             "retrieval_configured": mode, "retrieval_previous": previous}
+
+
+def set_behind_check(a) -> None:
+    """Refuse a new quality run on a set directory that is behind the newest
+    stored case or golden rows (set_store.set_behind): it would score
+    against a key a person or a repair has since replaced. The conductor
+    may go on with `--stale-set "<why>"`. It reads what R can read (its out
+    folder and a local store); other storage is not read here, and it says so."""
+    import set_store
+    try:
+        cases = set_store.read_cases(a.set_dir)
+    except OSError:
+        return
+    if not cases:
+        return
+    target = a.target or set_target(a.set_dir)
+    if local_rows_dir(a) is None:
+        print("# set check: storage is not a local folder, so the set was compared with this out folder's "
+              "rows only", file=sys.stderr)
+    late = set_store.set_behind(a.set_dir, target, {t: stored_rows(a, t) for t in ("case", "golden")})
+    if not late:
+        return
+    said = [f"{m['qid']} ({m['table']}: " + ("stored as selected, not in the set" if m["why"] == "missing" else
+            f"storage has revision {m['stored_revision']}, the set file {m['file_revision']}") + ")"
+            for m in late]
+    why = " ".join((getattr(a, "stale_set", "") or "").split())
+    if why:
+        print(f"# set check: going on with a set behind storage for {', '.join(m['qid'] for m in late)}; "
+              f"the reason given: {why}", file=sys.stderr)
+        return
+    raise Refused(f"the set at {a.set_dir} is behind the stored rows for {len(late)} question(s): "
+                  f"{'; '.join(said)}. A run on it scores against keys storage has replaced.",
+                  f"pull the set again (python3 pull_set.py --target {target} --out {a.set_dir} --csv <the "
+                  f"stored rows> or --publisher <url> --environment <env>), or run anyway with "
+                  f"R begin ... --stale-set \"<why this run uses the older set>\"")
 
 
 def local_rows_dir(a) -> pathlib.Path | None:
@@ -1986,6 +2111,28 @@ def stored_baseline(rows_dir: pathlib.Path, target: str) -> list[dict[str, dict]
         out.append({x["qid"]: {"verdict": x.get("verdict") or None, "passed": truthy(x.get("passed"))}
                     for x in sorted(ans, key=lambda x: x.get("attempt") or "")})
     return out or None
+
+
+def model_entities(a) -> dict[str, set[str]] | None:
+    """The compiled model's entities by source, for the audit's needs check,
+    read as set_audit.py --publisher reads them (check_findable.current_entities)
+    from the model server eval.toml's [model] names. R begin may run before
+    that server is up, so this is best effort: no [model] section, or a server
+    that does not answer, gives None, and the audit then checks only that each
+    value key lists its needs. A warning (a stale model, say) is printed."""
+    try:
+        import config
+        cfg = config.load(a.set_dir)
+        env, pkg = cfg.get("model", "environment"), cfg.get("model", "package")
+        if not (env and pkg and (cfg.get("model", "publisher") or cfg.get("model", "port"))):
+            return None
+        import check_findable
+        declared, warning = check_findable.current_entities(cfg.model_publisher(), env, pkg)
+    except Exception:  # noqa: BLE001
+        return None
+    if warning:
+        print(f"# set audit: needs: {warning}", file=sys.stderr)
+    return declared
 
 
 # What the model server's embedding index says, as the search mode it gives.
@@ -2105,7 +2252,8 @@ def truthy(v) -> bool:
 RESUME_TABLES = {"workflow": "workflows", "step": "steps", "measurement": "measurements", "check": "checks",
                  "candidate": "candidates", "candidate_run": "candidate_runs", "candidate_event": "candidate_events",
                  "golden": "goldens", "log_sample": "log_samples", "option": "options",
-                 "check_run": "check_runs", "candidate_target": "candidate_targets"}
+                 "check_run": "check_runs", "candidate_target": "candidate_targets",
+                 "measurement_void": "measurement_voids"}
 
 
 def print_resume_queries(wf: str) -> int:
@@ -2202,9 +2350,18 @@ def resume(a) -> int:
                                 "verdict": r.get("verdict") or "", "a": a_runs, "b": b_runs,
                                 "mark": mark_of(a_runs + b_runs)}
         st["check_n"] = max(st["check_n"], n)
+    # A voided measurement is no run of its check or round. Not in
+    # RESUME_TABLES until the history model has a source for it, so only a
+    # folder of rows that holds the table says so.
+    voided = {r["run_id"] for r in read_rows(rows_dir, "measurement_void", workflow_run_id=wf)}
     for r in sorted(R["measurement"], key=lambda r: (r.get("started_at") or "", r["run_id"])):
         if r.get("kind") == "latency":
+            # A voided replay still holds its number: counting it keeps the
+            # next replay from taking that run id again.
             st["replay_n"] += 1
+        if r["run_id"] in voided:
+            continue
+        if r.get("kind") == "latency":
             if r.get("role") == "baseline":
                 st["baseline_replay"] = r["run_id"]
             continue
@@ -3030,13 +3187,23 @@ def host_of(url: str | None) -> str | None:
     return urllib.parse.urlparse(url).netloc or None if url else None
 
 
+def full_measurement(status: str | None, rerun: int | None, selection: str) -> bool:
+    """The one definition of a full measurement (measurement.full): complete,
+    not a rerun, and of every question. An empty selection is `all`, as on a
+    row stored before selections existed; `focus` and `rerun` are not."""
+    return status == "complete" and rerun is None and (selection or "all") == "all"
+
+
 def record_measurement(a, st: State, run: pathlib.Path, seq: int, kind: str, role: str,
                        cand: int | None, cid: str, check_n: int | None = None, side: str = "",
                        slice_: str | None = None, rerun: int | None = None, selection: str = "",
-                       params: dict | None = None, link_role: str | None = None) -> dict:
+                       params: dict | None = None, link_role: str | None = None,
+                       compared: dict | None = None) -> dict:
     """The measurement's rows. `link_role` is the role its candidate_run row
     takes when it differs from the measurement's: `confirm` for the confirm
-    check of the kept edits, a draft measured as the newest kept candidate."""
+    check of the kept edits, a draft measured as the newest kept candidate.
+    `compared` is a latency replay's comparison with its baseline
+    (replay_compare), which carries the thresholds it used."""
     import export_run as ex
     meta = json.loads((run / "run.json").read_text())
     pv = meta.get("packageVersion") or {}
@@ -3059,7 +3226,10 @@ def record_measurement(a, st: State, run: pathlib.Path, seq: int, kind: str, rol
         "max_turns": meta.get("maxTurns"), "ended_at": meta.get("ended") or file_time(run / "run.json"),
         "package": meta.get("package"), "host": host_of(meta.get("publisher")),
         "environment": meta.get("environment"),
-        "published": bool(pv.get("id")) if isinstance(meta.get("packageVersion"), dict) else None}])
+        "published": bool(pv.get("id")) if isinstance(meta.get("packageVersion"), dict) else None,
+        "full": full_measurement(meta.get("status"), rerun, selection if kind == "quality" else ""),
+        "model_sha": meta.get("modelSha"),
+        "latency_band": (compared or {}).get("band"), "min_delta_ms": (compared or {}).get("min_delta_ms")}])
     out: dict = {"label": rid, "slice": slice_, "status": meta.get("status")}
     if kind == "quality":
         st["last_quality_run"] = rid
@@ -3282,9 +3452,9 @@ def build_rows(st: State, rid: str, cid: str, mat: dict) -> list[dict]:
 def measured_set(a, st: State, sha: str | None) -> dict[str, dict]:
     """qid -> the set_member row of the set a quality run measured. The
     first time this workflow run sees a set hash it stores that version: a
-    `set_version` row, a `set_member` row per question, and the `case` and
-    `golden` rows storage does not hold yet. Nothing is stored when the set
-    on disk is not the one the run scored."""
+    `set_version` row, a `set_member` row per question, and every member's
+    `case` and `golden` row, so each run's rows resolve their own hashes.
+    Nothing is stored when the set on disk is not the one the run scored."""
     import ledger
     import set_store
     if not sha:
@@ -3317,13 +3487,39 @@ def measured_set(a, st: State, sha: str | None) -> dict[str, dict]:
         **base_row(st), "set_sha": sha, "at": at, "questions": len(members),
         **{s: splits.count(s) for s in ("dev", "holdout", "test")}}])
     write(a.out, "set_member", batch, list(members.values()))
-    # A row the set was pulled from (it names its hash) is in storage already.
+    # Every member's case and golden row goes in this run's batch, so its
+    # rows alone resolve every hash its members and answers name. A row
+    # storage holds is written again as stored (same key, same revision): a
+    # repeat is harmless. A pulled set's file is not that row (it carries a
+    # reviewed key's effective status), so a pulled row R cannot read here (a
+    # command loader's storage) is named, not rebuilt from the file.
+    unread: list[str] = []
+    elsewhere: list[list[str]] = []  # (target, qid, sha) of each: R publish-recording cannot check them
     for t, col, pulled in (("case", "case_sha", "caseSha"), ("golden", "golden_sha", "goldenSha")):
-        have = {(r.get("qid"), r.get("content_sha")) for r in stored_rows(a, t)}
-        write(a.out, t, batch, [r for r in rows[t] if not (cases.get(r["qid"]) or {}).get(pulled)
-                                and (r["qid"], members[r["qid"]][col]) not in have])
+        stored = stored_rows(a, t)
+        by_sha = {(str(r.get("qid") or ""), r.get("content_sha")): r for r in stored
+                  if str(r.get("target") or "") == target}
+        again, fresh = [], []
+        for r in rows[t]:
+            had = by_sha.get((r["qid"], members[r["qid"]][col]))
+            if had:
+                again.append({c: had.get(c) for c in columns(t) if c not in ("key", "content_sha")})
+            elif (cases.get(r["qid"]) or {}).get(pulled):
+                unread.append(f"{t} {r['qid']}")
+                elsewhere.append([target, r["qid"], members[r["qid"]][col]])
+            else:
+                fresh.append(r)
+        # Numbered from storage, never from the set file (new_revisions).
+        write(a.out, t, batch, again + new_revisions(t, fresh, stored, keep_stored=True)[0])
+    if unread:
+        print(f"# {len(unread)} row(s) the set was pulled from are not readable here, so this run's files do "
+              f"not hold them (storage does): {', '.join(unread[:10])}{' ...' if len(unread) > 10 else ''}",
+              file=sys.stderr)
     # Marked stored only once every row is written: a run killed part way
     # writes them all again (the same batch names) the next time.
+    if elsewhere:
+        st["stored_elsewhere"] = sorted({tuple(x) for x in map(tuple, st.get("stored_elsewhere") or [])}
+                                        | {tuple(x) for x in elsewhere})
     st["sets_seen"] = seen
     st.save()
     return members
@@ -3406,6 +3602,11 @@ def wait_for_index(a, st: State) -> None:
         waited += INDEX_POLL_S
 
 
+# Runner flags that answer fewer questions than the set (run_baseline.py and
+# slices.add_arguments). R measure chooses the questions itself.
+NARROWING_FLAGS = {"--only", "--limit", "--slice", "--tag"}
+
+
 def cmd_measure(a) -> int:
     st = State.load(a.out)
     st.wf
@@ -3415,6 +3616,13 @@ def cmd_measure(a) -> int:
         raise Refused(f"R measure has nothing to measure in the {st.task()} task.",
                       "R begin --task measure-quality (or measure-latency) first")
     extra = a.extra[1:] if a.extra[:1] == ["--"] else a.extra
+    narrow = [w for w in extra if w.split("=", 1)[0] in NARROWING_FLAGS]
+    if kind == "quality" and narrow:
+        # The row records the selection R chose; a runner flag that answers
+        # fewer questions would be recorded as a measurement of all of them.
+        raise Refused(f"{narrow[0].split('=', 1)[0]} after -- narrows the questions the run answers, and the "
+                      f"measurement would still be recorded as the selection R chose.",
+                      "R measure --select focus, or --slice <name>, to measure fewer questions")
     if a.select and a.quick:
         raise Refused("--quick is one run of the whole set, recorded as unverified; a selection is for a check.",
                       "R measure --quick without --select, or R measure --select ... twice and R check")
@@ -3700,7 +3908,8 @@ def measure_rerun(a, st: State, extra: list[str]) -> int:
                       + ".", "R decide: it says when more runs are needed, and which")
     side, i = nxt
     plan = c["plan"]
-    label = rerun_label(st.wf, n, plan["round"], side, i)
+    taken = {r["run_id"] for r in read_rows(a.out, "measurement", workflow_run_id=st.wf)}
+    label = rerun_label(st.wf, n, plan["round"], side, i, taken)
     run = run_dir(a, label)
     model = ("the candidate: the editable copy with this candidate's edit" if side == "candidate" else
              "the base: the published model, without any edit of this workflow run (the keep rule compares "
@@ -3861,7 +4070,8 @@ def measure_latency(a, st: State, role: str, cand: int | None, cid: str, extra: 
     if not (run / "run.json").is_file():
         st.save()
         return rc or 1
-    record_measurement(a, st, run, seq, "latency", role, cand, cid)
+    cmp_, cmp_error = replay_compare(run)
+    record_measurement(a, st, run, seq, "latency", role, cand, cid, compared=cmp_)
     if role == "baseline":
         st["baseline_replay"] = label
     if role == "confirm" and json.loads((run / "run.json").read_text()).get("status") == "aborted":
@@ -3911,13 +4121,14 @@ def measure_latency(a, st: State, role: str, cand: int | None, cid: str, extra: 
         # query's rows, or broke one, refuses the candidate however fast it
         # is. Rows that differ only because the source's data moved since
         # the baseline are not that (query_replay.compare, `data_moved`).
-        try:
-            cmp_ = json.loads((run / "summary.json").read_text()).get("compare") or {}
-        except (OSError, ValueError):
-            cmp_ = {}
         ev = confirm_outcome(cmp_)
+        if cmp_error:
+            # An error carries no evidence, so it is never read as confirmed.
+            print(f"# candidate {cid} is undecided: {cmp_error}. Replay it again (R measure --confirm {cid}).",
+                  file=sys.stderr)
+            notes(a, cid, f"Undecided: {cmp_error}.")
         if ev == "undecided":
-            undecided(a, st, cand, cid, "data_moved")
+            undecided(a, st, cand, cid, "compare_unreadable" if cmp_error else "data_moved")
         else:
             event(a, st, cid, ev, target=st.get("target"))
             if str(cand) in st.cands() and cid.startswith(st.wf):
@@ -4055,13 +4266,31 @@ def refusal_message(cid: str, run: pathlib.Path, cmp_: dict) -> str:
     return "\n".join(parts)
 
 
+def replay_compare(run: pathlib.Path) -> tuple[dict, str | None]:
+    """A replay's comparison with its baseline (summary.json `compare`), and
+    why there is none: summary.json could not be read, or holds no
+    comparison (as a replay with no baseline does)."""
+    try:
+        cmp_ = json.loads((run / "summary.json").read_text()).get("compare") or {}
+    except (OSError, ValueError, AttributeError) as exc:
+        return {}, f"{run / 'summary.json'} could not be read: {exc}"
+    if not isinstance(cmp_, dict):
+        # query_replay.py writes an object; anything else is read as none, so
+        # the measurement is still recorded and a confirm stays undecided.
+        return {}, f"{run / 'summary.json'} could not be read: its compare is not an object"
+    return cmp_, None if cmp_ else f"{run / 'summary.json'} holds no comparison with the baseline"
+
+
 def confirm_outcome(cmp_: dict) -> str:
     """A confirm replay's outcome from its comparison with the baseline. Same
     answers comes first: changed rows refuse the candidate however fast it is
     (`answers_changed`). Then time: a latency edit is kept only when no query is
     slower beyond the band (acceptance-check.md), so one that is refuses it too
     (`slower`), whatever it made faster. Rows that differ only because the
-    source's data moved since the baseline settle nothing (`undecided`)."""
+    source's data moved since the baseline settle nothing (`undecided`), and
+    so does no comparison at all (summary.json unread, or holding none)."""
+    if not cmp_:
+        return "undecided"
     if cmp_.get("blocked"):
         return "answers_changed"
     if cmp_.get("data_moved"):
@@ -5416,8 +5645,16 @@ def auto_repair(a, st: State, qid: str, why: str) -> str:
             g.write_text(json.dumps(resp["golden"]))
             rf.write_text(json.dumps(rec))
             try:
+                # The agent's reply may name the fields the repaired answer
+                # needs; when it does not, they stay as they were, and R says so.
+                needs = resp.get("needs")
+                if not needs:
+                    print(f"# {qid}: the repair agent named no needs, so they are kept as they were; "
+                          f"check them before the pull request", file=sys.stderr)
                 r_verb(a, "repair", "--qid", qid, "--golden", str(g), "--record", str(rf), "--reason", reason,
                        "--derivations", "3", "--why", AUTO_REPAIR_WHY,
+                       *(["--needs", needs if isinstance(needs, str) else ", ".join(needs)] if needs
+                         else ["--needs-unchanged"]),
                        *(["--reading", resp["reading"], "--still-wrong", resp.get("still_wrong") or "none"]
                          if resp.get("reading") else []))
                 return "repaired"
@@ -5514,6 +5751,7 @@ def write_decision(a, st: State, cid: str, round_: int, result: pathlib.Path,
     sc = r.get("score") or {}
     explain = explain if explain is not None else (r.get("explain") or {})
     flips = flips or {}
+    titles = {c.get("candidate_id"): c.get("title") for c in stored_rows(a, "candidate")} if flips else {}
     batch = f"{cid}_d{round_}{resumed_tag(st)}"
     write(a.out, "decision", batch, [{
         **base_row(st), "candidate_id": cid, "round": round_, "at": now(), "rule": DECISION_RULE,
@@ -5533,7 +5771,7 @@ def write_decision(a, st: State, cid: str, round_: int, result: pathlib.Path,
         "base_failed": q.get("baseFailures"), "base_attempts": q.get("baseAttempts"),
         "candidate_failed": q.get("candidateFailures"), "candidate_attempts": q.get("candidateAttempts"),
         "moved": q.get("moved") if q.get("moved") in DECISION_MOVES else "",
-        "flip": flip_cid(flips.get(q["qid"]))}
+        "flip": flip_cid(flips.get(q["qid"])), "flip_title": titles.get(flip_cid(flips.get(q["qid"]))) or None}
         for q in r.get("questions") or [] if q.get("qid")])
 
 
@@ -6075,9 +6313,9 @@ def cmd_set_rows(a) -> int:
     return 0
 
 
-# What makes two stored rows of a case or a golden the same row; the rest
-# (when and by which run it was written, its revision, its key) does not.
-ROW_IDENTITY_SKIP = ("at", "workflow_run_id", "revision", "key", "batch", "content_sha")
+# What makes two stored rows of a case or a golden the same row, and the
+# comparison itself: set_store defines both, for R begin's set check too.
+from set_store import ROW_IDENTITY_SKIP, same_row  # noqa: E402
 
 
 def stored_rows(a, table: str) -> list[dict]:
@@ -6095,29 +6333,66 @@ def stored_rows(a, table: str) -> list[dict]:
     return pull_set.from_csv([d for d in dirs if d.is_dir()], tables={table: None}).get(table, [])
 
 
-def new_revisions(table: str, rows: list[dict], stored: list[dict]) -> tuple[list[dict], list[str]]:
-    """The rows to store: a row the same as the latest stored one for its
-    qid is left out; a changed row whose revision is not above the stored
-    one gets the next revision, so the two can be ordered (a status changed
-    by hand keeps its goldenRevision). Returns (rows, the qids bumped)."""
+def of_question(stored: list[dict], target: str, qid: str) -> list[dict]:
+    return [s for s in stored if str(s.get("target") or "") == str(target or "")
+            and str(s.get("qid") or "") == str(qid or "")]
+
+
+def next_revision(stored: list[dict], target: str, qid: str, floor: int = 0) -> int:
+    """The revision a new row of one question gets: one above every stored
+    revision of it, and above `floor` (the set file's number: storage R
+    cannot read, such as a command loader's, may be ahead of what it sees).
+    Every writer of a new case or golden revision numbers it here, never
+    from the set file alone: a file that fell behind wrote a changed row
+    under a stored higher revision, and the older content read as newest."""
     import set_store
-    def same(x: dict, y: dict) -> bool:
-        norm = lambda r: {k: ("true" if v is True else "false" if v is False else "" if v is None else str(v))
-                          for k, v in r.items() if k not in ROW_IDENTITY_SKIP}
-        nx, ny = norm(x), norm(y)
-        return all(nx.get(k, "") == ny.get(k, "") for k in set(nx) | set(ny))
+    return max([floor, *(set_store.revision(s) for s in of_question(stored, target, qid))]) + 1
+
+
+def stored_revision(stored: list[dict], target: str, qid: str, sha: str | None) -> int | None:
+    """The revision storage gave the content `sha` of one question, or None
+    when that content is not stored."""
+    import set_store
+    got = [set_store.revision(s) for s in of_question(stored, target, qid) if sha and s.get("content_sha") == sha]
+    return max(got) if got else None
+
+
+def new_revisions(table: str, rows: list[dict], stored: list[dict],
+                  keep_stored: bool = False) -> tuple[list[dict], list[str]]:
+    """The rows to store, numbered from storage (next_revision).
+
+    A changed row whose revision is not above every stored one gets the
+    next revision, so the two can be ordered (a status changed by hand keeps
+    its goldenRevision). A row the same as the latest stored one is left out,
+    unless `keep_stored`: a run stores every row of the set it measured, and
+    a row whose content is stored at any revision keeps that revision, so a
+    keyed load (the content is in the key) never renumbers the stored row.
+    Returns (rows, the qids bumped)."""
+    import set_store
     latest = set_store.latest(stored)
+    # Each question's stored rows, grouped once: a scan of every stored row
+    # per incoming row is quadratic on a large set.
+    by_q: dict[tuple[str, str], list[dict]] = {}
+    for s in stored:
+        by_q.setdefault((str(s.get("target") or ""), str(s.get("qid") or "")), []).append(s)
     out, bumped = [], []
     for r in rows:
-        prev = latest.get((str(r.get("target") or ""), str(r.get("qid") or "")))
+        target, qid = str(r.get("target") or ""), str(r.get("qid") or "")
+        prev = latest.get((target, qid))
         if prev is None:
             out.append(r)
             continue
-        if same(r, prev):
+        mine = by_q.get((target, qid), [])
+        if keep_stored:
+            had = [s for s in mine if same_row(r, s)]
+            if had:
+                out.append({**r, "revision": max(set_store.revision(s) for s in had)})
+                continue
+        elif same_row(r, prev):
             continue
         if set_store.revision(r) <= set_store.revision(prev):
-            r = {**r, "revision": set_store.revision(prev) + 1}
-            bumped.append(str(r.get("qid")))
+            r = {**r, "revision": next_revision(mine, target, qid)}
+            bumped.append(qid)
         out.append(r)
     return out, bumped
 
@@ -6171,13 +6446,19 @@ def cmd_review(a) -> int:
     st["review_n"] = n
     st.save()
     batch = f"{wf}_rv{n}{resumed_tag(st)}"
+    # A review names the revision storage gave the content the person saw;
+    # a new case revision is one above every stored one (next_revision).
+    goldens, stored_cases = stored_rows(a, "golden"), stored_rows(a, "case")
     write(a.out, "review", batch, [
-        {"target": target, "qid": q, "revision": int(measured[q].get("goldenRevision") or 1),
+        {"target": target, "qid": q,
+         "revision": stored_revision(goldens, target, q, measured[q].get("goldenSha"))
+         or int(measured[q].get("goldenRevision") or 1),
          "golden_sha": measured[q].get("goldenSha") or "",
          "workflow_run_id": wf, "decision": d, "reviewer": a.reviewer, "at": at}
         for d, qids in (("accept", accept), ("reject", reject)) for q in qids])
     write(a.out, "case", batch, [
-        set_store.case_row({**src[q], "caseRevision": int(src[q].get("caseRevision") or 1) + 1},
+        set_store.case_row({**src[q], "caseRevision": next_revision(stored_cases, target, q,
+                                                                    int(src[q].get("caseRevision") or 1))},
                            target, wf, at, state=state)
         for state, qids, src in (("retired", retire, measured), ("selected", select, held)) for q in qids])
     print(f"# {target}: {len(accept)} accepted, {len(reject)} rejected, {len(retire)} retired, "
@@ -6222,6 +6503,97 @@ def target_batch(environment: str, name: str, revision: int) -> str:
     """A list change's batch: its revision and a hash of the environment and
     package, so the longest package name still fits a table name."""
     return f"t{revision}_{hashlib.sha256(f'{environment}|{name}'.encode()).hexdigest()[:8]}"
+
+
+def cmd_void(a) -> int:
+    """A step or a measurement that must not count, with why. Like a voided
+    answer or a key_read event, it adds a row and changes none: a `voided`
+    step row, or a measurement_void row. A rerun of the open candidate that
+    is voided leaves the round, so R measure --rerun runs it again under a
+    new label. A run the open check or a decision still to come reads is
+    refused, never dropped from under it."""
+    st = State.load(a.out)
+    st.wf
+    why = (a.why or "").strip()
+    if bool(a.step) == bool(a.run) or not why:
+        raise Refused("R void names one step or one measurement, and why it must not count.",
+                      'R void --step <n> --why "<what was wrong>", or R void --run <run id> --why "<...>"')
+    if a.step:
+        steps = read_rows(a.out, "step", workflow_run_id=st.wf, seq=str(a.step))
+        began = [r for r in steps if r["event"] == "started"]
+        if not began:
+            raise Refused(f"workflow run {st.wf} has no step {a.step} recorded here.",
+                          "R show lists the run; name a step it started")
+        if any(r["event"] == "voided" for r in steps):
+            raise Refused(f"step {a.step} is voided already.", "nothing to do")
+        if (st.get("step") or {}).get("seq") == a.step:
+            raise Refused(f"step {a.step} is the open step.", f"R end it first, then R void --step {a.step}")
+        r = began[-1]
+        write_step(a, st, a.step, "voided", r["task"], command=truthy(r.get("command")),
+                   run_id=r.get("run_id") or "", label=r.get("label") or "", why=why)
+        print(f"# step {a.step} voided: {why}", file=sys.stderr)
+        return 0
+    if not read_rows(a.out, "measurement", workflow_run_id=st.wf, run_id=a.run):
+        raise Refused(f"workflow run {st.wf} has no measurement {a.run} recorded here.",
+                      "name a run id from R show, or from the measurement rows")
+    if read_rows(a.out, "measurement_void", run_id=a.run):
+        # A void stopped after its row and before the state: finish it now.
+        if leave_reruns(a, st, a.run):
+            st.save()
+            print(f"# measurement {a.run} was voided already; the open candidate's reruns now leave it out",
+                  file=sys.stderr)
+            return 0
+        raise Refused(f"measurement {a.run} is voided already.", "nothing to do")
+    p = st.get("pending") or {}
+    if a.run in [x["label"] for x in p.get("a", []) + p.get("b", [])]:
+        raise Refused(f"{a.run} is a run of the open check {p.get('n')}.",
+                      "R check --abandon drops the whole check (stored as INVALID, abandoned)")
+    oc = st.open_candidate()
+    def runs_of(n) -> list[str]:
+        ck = st["checks"].get(str(n)) or {}
+        return (ck.get("a") or []) + (ck.get("b") or [])
+    reads = {"the base the next decision compares with": runs_of(st.get("baseline_check"))
+             + (st.get("base_labels") or [])}
+    if oc and oc[1].get("check"):
+        reads[f"the open candidate's check {oc[1]['check']}"] = runs_of(oc[1]["check"])
+    cf = st.get("confirm") or {}
+    if cf and not cf.get("decided"):
+        # decide_confirm reads the confirm check's runs and the origin check's.
+        reads[f"the confirm check {cf.get('check')}"] = (cf.get("a") or []) + (cf.get("b") or [])
+        reads["the baseline check the confirm check compares with"] = (
+            (st.get("origin") or {}).get("a", []) + (st.get("origin") or {}).get("b", []))
+    for what, runs in reads.items():
+        if a.run in runs:
+            raise Refused(f"{a.run} is a run of {what}, so voiding it would leave that decision reading it.",
+                          "decide or R reject the open candidate first, or measure the model again as a new "
+                          "check; then void it")
+    write(a.out, "measurement_void", f"{a.run}_v", [{
+        **base_row(st), "run_id": a.run, "at": now(), "by": holder_name(),
+        "why": clip("measurement_void", "why", why, one_line=True)}])
+    if leave_reruns(a, st, a.run):
+        st.save()
+    print(f"# measurement {a.run} voided: {why}", file=sys.stderr)
+    return 0
+
+
+def leave_reruns(a, st: State, run: str) -> bool:
+    """Take a voided run out of the open candidate's reruns and its round's
+    count, so R decide never reads it. True when it was there."""
+    oc = st.open_candidate()
+    if not oc:
+        return False
+    c, left = oc[1], False
+    for side, runs in (c.get("reruns") or {}).items():
+        if run in runs:
+            runs.remove(run)
+            left = True
+            row = read_rows(a.out, "measurement", run_id=run)[-1]
+            plan = c.get("plan") or {}
+            if str(plan.get("round")) == row.get("rerun") and plan["done"][side] > 0:
+                plan["done"][side] -= 1
+                print(f"# {run} left round {plan['round']}: R measure --rerun runs it again, under a new "
+                      f"label.", file=sys.stderr)
+    return left
 
 
 def cmd_override(a) -> int:
@@ -6527,6 +6899,10 @@ def cmd_repair(a) -> int:
     --retire --decide: a person let an agent decide a held question, and it
       retires it. A new case revision with state `retired`.
 
+    A change of key, rubric or wording also says what its answer needs:
+    `--needs "<entity ids>"` (a new case revision with those expectedEntities)
+    or `--needs-unchanged`. R prints the needs either way.
+
     --decide marks a held question's resolution as the agent's choice, which a
     person asked for. Only a held question takes it, and only --retire needs
     it. A new revision of anything sets the question aside in every comparison
@@ -6630,6 +7006,7 @@ def cmd_repair(a) -> int:
                       "on its own")
     changed = ("held" if a.hold else "retired" if a.retire else "question" if question
                else "key" if moved else "rubric")
+    needs = repair_needs(a, old, changed)
     note = {"reason": reason, "workflowRun": wf, "changed": changed,
             **({"reading": " ".join(a.reading.split())} if rubric_moved else {}),
             **({"decidedBy": "agent"} if a.decide else {}),
@@ -6637,8 +7014,12 @@ def cmd_repair(a) -> int:
     target, at = st["target"], now()
     case = dict(old)
     rows_golden, rows_case = [], []
-    if a.retire or question:
-        case["caseRevision"] = int(old.get("caseRevision") or 1) + 1
+    if needs is not None:
+        case["expectedEntities"] = needs
+    if a.retire or question or needs is not None:
+        # One above every stored revision (next_revision), not the set file's number plus one.
+        case["caseRevision"] = next_revision(stored_rows(a, "case"), target, a.qid,
+                                             int(old.get("caseRevision") or 1))
         case["repair"] = note
         if question:
             case["question"] = question
@@ -6648,12 +7029,17 @@ def cmd_repair(a) -> int:
                 stamp = str(old["questionSha"])
                 case["repair"] = {**note, "fromQuestionSha": stamp}
                 case["questionSha"] = hashlib.sha256(question.encode()).hexdigest()[:max(16, len(stamp))]
-        rows_case.append(set_store.case_row(case, target, wf, at, state="retired" if a.retire else None))
+        row = set_store.case_row(case, target, wf, at, state="retired" if a.retire else None)
+        case["caseSha"] = check_row("case", dict(row))["content_sha"]
+        rows_case.append(row)
     if not a.retire:
-        rev = int(old.get("goldenRevision") or 1) + 1
+        stored_goldens = stored_rows(a, "golden")
+        was = (stored_revision(stored_goldens, target, a.qid, old.get("goldenSha"))
+               or int(old.get("goldenRevision") or 1))
+        rev = next_revision(stored_goldens, target, a.qid, was)
         golden = {k: v for k, v in new.items() if k not in ("status", "repair")}
         golden.update(status="needs_review" if a.hold else "repaired",
-                      repair={**note, "fromRevision": rev - 1, **({"held": True} if a.hold else {})})
+                      repair={**note, "fromRevision": was, **({"held": True} if a.hold else {})})
         case.update(golden=golden, goldenRevision=rev)
         rec = record
         if rec is None:
@@ -6706,7 +7092,54 @@ def cmd_repair(a) -> int:
             "rubric": "repaired (rubric). Scored from now on; a person reviews it (R review --accept or --reject)"}
     print(f"# {target}: {a.qid} {said[changed]}{' (the agent decided)' if a.decide else ''}. Load the CSV.",
           file=sys.stderr)
+    if changed in ("key", "rubric", "question"):
+        print(f"# {a.qid} needs: {needs_words(case.get('expectedEntities'))}"
+              f"{'' if needs is not None else ' (unchanged)'}", file=sys.stderr)
     return 0
+
+
+def needs_words(exp: dict | None) -> str:
+    """A case's expectedEntities as `--needs` takes them: needs joined by
+    `, `, alternatives within one by ` | `; `none` when it names none."""
+    import score_retrieval
+    return ", ".join(" | ".join(g) for g in score_retrieval.groups(exp or {})) or "none"
+
+
+def repair_needs(a, old: dict, changed: str) -> dict | None:
+    """The case's expectedEntities after a repair that changes its key,
+    rubric or wording, or None when they stay as they are. Such a repair
+    names them (`--needs`) or says they did not change (`--needs-unchanged`):
+    a key repaired without its needs left one question needing the old field
+    and another needing none, so its search was never scored."""
+    given = getattr(a, "needs", None)
+    same = bool(getattr(a, "needs_unchanged", False))
+    if changed not in ("key", "rubric", "question"):
+        if given is not None or same:
+            raise Refused(f"--needs and --needs-unchanged go with a change of key, rubric or wording, and this "
+                          f"repair is {changed}.", "leave them out")
+        return None
+    now_ = needs_words(old.get("expectedEntities"))
+    if given is not None and same:
+        raise Refused("--needs and --needs-unchanged together.", "one of them")
+    if given is None and not same:
+        raise Refused(f"this repair changes the {changed} of {a.qid}, so say whether the fields its answer needs "
+                      f"changed too. It needs now: {now_}.",
+                      '--needs "<kind:source:name>, <kind:source:a> | <kind:source:b>" (a comma between needs, '
+                      '| between alternatives, none for no field), or --needs-unchanged')
+    if same:
+        return None
+    exp = {k: v for k, v in (old.get("expectedEntities") or {}).items() if k not in ("required", "requiredAnyOf")}
+    if given.strip().lower() == "none":
+        return exp
+    groups = [[e.strip() for e in part.split("|") if e.strip()] for part in given.split(",") if part.strip()]
+    bad = [e for g in groups for e in g if not re.fullmatch(r"[a-z_]+:[^\s:]+(:[^\s]+)?", e)]
+    if bad or not groups:
+        raise Refused(f"Invalid --needs on {a.qid}: expected entity ids (kind:source:name), got "
+                      f"{', '.join(map(repr, bad)) or repr(given)}.",
+                      '--needs "measure:observations:state_count" (or none)')
+    singles = [g[0] for g in groups if len(g) == 1]
+    anyof = [g for g in groups if len(g) > 1]
+    return {**exp, **({"required": singles} if singles else {}), **({"requiredAnyOf": anyof} if anyof else {})}
 
 
 def rows_agree(x: list, y: list) -> bool:
@@ -7448,6 +7881,8 @@ def parser() -> argparse.ArgumentParser:
     b.add_argument("--new", action="store_true", help="always a new workflow run")
     b.add_argument("--skip-set-audit", default="", metavar="WHY",
                    help="run a quality run although the set audit found gaps; the reason is stored")
+    b.add_argument("--stale-set", default="", metavar="WHY",
+                   help="run a quality run on a set behind the newest stored keys; the reason is printed")
     b.add_argument("--mark", action="store_true",
                    help="print a new key-audit mark for the open run, in the agent conducting it now")
     b.set_defaults(database=None)
@@ -7519,6 +7954,11 @@ def parser() -> argparse.ArgumentParser:
     cd.add_argument("--baseline-replay", default=None, metavar="LABEL",
                     help="latency: a baseline replay of the same model from an earlier workflow run "
                          "(refused only when the model content differs)")
+
+    vd = P("void", "a step or a measurement that must not count, with why")
+    vd.add_argument("--step", type=int, default=None, metavar="N", help="the step's number (its seq)")
+    vd.add_argument("--run", default=None, metavar="RUN_ID", help="a measurement's run id")
+    vd.add_argument("--why", default="", help="one line: what was wrong with it")
 
     d = P("decide", "quality: keep or reject the open candidate, by eval.py accept")
     d.add_argument("--no-auto", action="store_true",
@@ -7644,6 +8084,11 @@ def parser() -> argparse.ArgumentParser:
                     help="how many derivations must agree for a changed value (3 for an automatic repair)")
     rp.add_argument("--reading", default=None,
                     help="a changed rubric: the labelled reading it now accepts")
+    rp.add_argument("--needs", default=None,
+                    help="a change of key, rubric or wording: the entities its answer needs now, comma between "
+                         "needs, | between alternatives, or none (the case's expectedEntities)")
+    rp.add_argument("--needs-unchanged", action="store_true",
+                    help="a change of key, rubric or wording that leaves the entities its answer needs as they are")
     rp.add_argument("--still-wrong", default=None,
                     help="a changed rubric: run labels whose answer was wrong for another reason, which it "
                          "must still fail; or none")
@@ -7711,7 +8156,7 @@ VERBS = {"begin": cmd_begin, "measure": cmd_measure, "check": cmd_check, "candid
          "sample-logs": cmd_sample_logs, "options": cmd_options, "push": cmd_push,
          "set-rows": cmd_set_rows, "target": cmd_target, "parquet": cmd_parquet, "review": cmd_review, "override": cmd_override, "redact": cmd_redact, "backfill": cmd_backfill, "repair": cmd_repair,
          "flush": cmd_flush, "judge-check": cmd_judge_check, "caveat": cmd_caveat, "model-edit": cmd_model_edit,
-         "unlock": cmd_unlock, "show": cmd_show, "publish-recording": cmd_publish_recording}
+         "unlock": cmd_unlock, "show": cmd_show, "publish-recording": cmd_publish_recording, "void": cmd_void}
 
 
 def main(argv: list[str]) -> int:
