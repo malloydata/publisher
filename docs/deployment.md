@@ -131,17 +131,22 @@ One deadline bounds each package load, `PUBLISHER_PACKAGE_LOAD_TIMEOUT_MS` (by d
 `PUBLISHER_PACKAGE_LOAD_JOB_TIMEOUT_MS`, 4 minutes), until the package is committed. A request load (a
 publish, a dry run, a reload, an MCP `reload_package`) counts from the request's arrival, so the fetch
 of the package's location and the waits for the package's lock and for a package-load worker count
-against it. A load nobody waits on (a boot load, a watch-mode recompile, a background retry, the first
-load a query triggers, a manifest bind's recompile) counts from when a package-load worker takes its
-job, so a boot whose packages queue behind one worker loads every one of them however deep the queue.
-Until a worker takes its job, such a load's fetch and lock wait are not bounded.
+against it. A load nobody waits on (a boot load, a watch-mode recompile, a background retry, a
+manifest bind's recompile) counts from when a package-load worker takes its job, so a boot whose
+packages queue behind one worker loads every one of them however deep the queue. Until a worker takes
+its job, such a load's fetch and lock wait are not bounded. The first load of a published version is the exception: every request and query
+needing that version shares it, and it counts from its own start, so restoring its files and its waits
+for the files lock and for a worker count against it. A request that runs out of time waiting on it
+answers 504 and stops waiting; the shared load keeps its own deadline and, if it finishes, serves later
+requests.
 Either way it covers the compile and its schema reads, and the work after it.
 Separately, a compile still running at twice `PUBLISHER_PACKAGE_LOAD_JOB_TIMEOUT_MS` has its worker
 stopped.
 
 At either bound the load is cancelled: the git clone is killed and an S3 request aborted, the worker
-job is taken off the queue or its worker terminated, and each Postgres statement it sent is cancelled on
-the database. Nothing is committed, so a package that was serving keeps serving what it served before.
+job is taken off the queue or its worker terminated, and a cancel is sent to the database for each
+Postgres statement it sent. The cancel is an attempt: one that does not reach the database (its
+connection fails first) leaves that statement running on its session until it finishes. Nothing is committed, so a package that was serving keeps serving what it served before.
 
 Some work is not cancelled, and is only no longer waited on, or still waited on:
 

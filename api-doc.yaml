@@ -12414,11 +12414,14 @@ components:
             package load (a publish, a dry run, a reload) did not finish
             within PUBLISHER_PACKAGE_LOAD_TIMEOUT_MS, counted from the
             request's arrival to the commit (from when a worker took its job,
-            for a load no request waits on), or its compile ran past twice
-            PUBLISHER_PACKAGE_LOAD_JOB_TIMEOUT_MS. It was cancelled (a git
-            clone killed, an S3 request aborted, its package-load worker job,
-            its Postgres statements, on the database; a GCS download is only
-            no longer waited on) and nothing was committed: the package serves
+            for a load no request waits on; from its own start, for the
+            shared first load of a published version, which a request that
+            times out stops waiting on while it keeps its own deadline), or
+            its compile ran past twice PUBLISHER_PACKAGE_LOAD_JOB_TIMEOUT_MS.
+            It was cancelled (a git clone killed, an S3 request aborted, its
+            package-load worker job stopped, a cancel sent to the database
+            for each of its Postgres statements, which can fail to arrive; a
+            GCS download is only no longer waited on) and nothing was committed: the package serves
             what it served before. The message
             names the phase the load was in and the setting, and ends
             `[package-load-timeout]`. Do not retry at once in a loop: the same
