@@ -450,13 +450,8 @@ def from_comparison(c: Any, aims: list[str] | None, final: bool = False,
                          "rule reads tries. Fix: compare with compare.pool (box.py compare pools the "
                          "answer instrument).")
     split = {i["qid"]: i.get("split") for i in c.items}
-    # A comparison read back from the record has no fails yet (no stored
-    # column holds them): every try that did not pass is then read as a
-    # fail, the rule as it was before neither existed.
     def side(i: dict[str, Any], k: str) -> Tally:
-        p, n = i[f"{k}_passes"], i[f"{k}_tries"]
-        f = i.get(f"{k}_fails")
-        return p, (n - p) if f is None else f, n
+        return i[f"{k}_passes"], i[f"{k}_fails"], i[f"{k}_tries"]
     base = {i["qid"]: side(i, "base") for i in c.items}
     cand = {i["qid"]: side(i, "candidate") for i in c.items}
     doubted = [i["qid"] for i in c.items if i["candidate_doubted"]]

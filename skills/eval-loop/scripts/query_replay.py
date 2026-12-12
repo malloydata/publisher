@@ -137,7 +137,7 @@ from boxes.measure_replay import (COLD_FORMS, COLD_NONCE, EXTRACT_REASONS,  # no
                                   cold_query, cold_source, extract_refusal, result_cache, rows_sha,
                                   served_by, shape, skipped, table_time, unauthorized, utc_now)
 from boxes import measure_replay  # noqa: E402
-from boxes.score_replay import (ANSWER_HELD, COMPARED, FLOAT_REL_TOL, answer,  # noqa: E402,F401
+from boxes.score_replay import (ANSWER_HELD, COMPARED, FLOAT_REL_TOL, NOT_SET_ASIDE, answer,  # noqa: E402,F401
                                 canon_coarse, complete_rows, data_moved, rows_close, same_sha, timed)
 from boxes.decide_rules import MIN_DELTA_MS, speed  # noqa: E402
 from boxes import compare_rules  # noqa: E402
@@ -690,7 +690,7 @@ def compare(old: list[dict[str, Any]], new: list[dict[str, Any]], band: float,
         kind, rewrote = answer(a, b, moved, touched, rewritten)
         if rewrote:
             out["rewritten"].append(qid)
-        if qid in aside and kind not in ("broke", "fixed", "both_failed", "query_changed"):
+        if qid in aside and kind not in NOT_SET_ASIDE:
             out["set_aside"].append(qid)
             if kind == "data_moved":
                 out["data_moved"].append(qid)

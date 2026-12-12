@@ -59,6 +59,12 @@ CASES = {
         [row("a", 100), row("b", 200, source="users"), row("c", 300, source="users")],
         [row("a", 50, "s2"), row("b", 400, source="users"), row("c", 300, source="users")],
         {"orders": 500, "users": 9}, {"orders": 520, "users": 9}),
+    # a's source moved and its rows held: a is still set aside, so its slower
+    # time is not read (Score marks it data_moved).
+    "data moved under a query whose rows held": (
+        [row("a", 100), row("b", 200, source="users"), row("c", 300, source="users")],
+        [row("a", 400), row("b", 200, source="users"), row("c", 300, source="users")],
+        {"orders": 500, "users": 9}, {"orders": 520, "users": 9}),
 }
 
 
@@ -76,6 +82,7 @@ class Referee(unittest.TestCase):
             "a query now fails": ("answers_changed", "answers_changed"),
             "a query went missing": ("undecided", "undecided"),
             "data moved under one query, and another slower": ("slower", "slower"),
+            "data moved under a query whose rows held": ("confirmed", "confirmed"),
             "undecided: the comparison could not be read": ("undecided", "undecided")})
 
     def test_each_decision_says_why(self):

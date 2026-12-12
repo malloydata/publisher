@@ -147,7 +147,8 @@ def moves(c: values.Comparison, way: str) -> list[str]:
 # and the `settings` every scorecard of the side shares (None, with
 # `settings_differ` naming the keys, when they do not).
 POOLED_FIELDS = ("split", "tags", "base_tries", "base_passes", "base_measured", "base_doubted",
-                 "candidate_tries", "candidate_passes", "candidate_measured", "candidate_doubted")
+                 "candidate_tries", "candidate_passes", "candidate_measured", "candidate_doubted",
+                 "base_fails", "candidate_fails")
 
 
 def side_totals(scs: list[values.Scorecard], best: str, aside: set[str] = frozenset()) -> dict[str, Any]:
@@ -191,7 +192,10 @@ def pool(bases: list[values.Scorecard], cands: list[values.Scorecard]) -> values
         vs = [v for s in scs for v in s.items if v["qid"] == q]
         judged = [v for v in vs if v["status"] in order]
         passes = sum(1 for v in judged if v["status"] == best)
-        return {"tries": len(judged), "passes": passes, "measured": len(vs),
+        # The worst status is a fail; one between best and worst (a near
+        # match, judges not sure) is neither (score_rules.outcome).
+        fails = sum(1 for v in judged if v["status"] == order[-1])
+        return {"tries": len(judged), "passes": passes, "fails": fails, "measured": len(vs),
                 "doubted": any(v.get("doubted") for v in vs),
                 "status": "undecided" if not judged else best if passes == len(judged) else order[-1],
                 "score": passes / len(judged) if judged else None, "first": vs[0] if vs else {}}
@@ -208,16 +212,14 @@ def pool(bases: list[values.Scorecard], cands: list[values.Scorecard]) -> values
         elif not a["tries"] or not b["tries"]:
             way = "same" if not a["tries"] and not b["tries"] else "undecided"
         else:
-            # A pooled item carries no count of fails (no stored column holds
-            # one yet), so every try that did not pass is read as a fail here.
-            way = compare_rules.moved((a["passes"], a["tries"] - a["passes"], a["tries"]),
-                                      (b["passes"], b["tries"] - b["passes"], b["tries"])) or "same"
+            way = compare_rules.moved((a["passes"], a["fails"], a["tries"]),
+                                      (b["passes"], b["fails"], b["tries"])) or "same"
         first = a["first"] or b["first"]
         items.append({"qid": q, "base_status": a["status"], "candidate_status": b["status"],
                       "base_score": a["score"], "candidate_score": b["score"], "moved": way,
                       "split": first.get("split"), "tags": list(first.get("tags") or []),
                       **{f"{side}_{k}": x[k] for side, x in (("base", a), ("candidate", b))
-                         for k in ("tries", "passes", "measured", "doubted")},
+                         for k in ("tries", "passes", "measured", "doubted", "fails")},
                       **({"why": why} if why else {})})
     aside = {i["qid"] for i in items if i["moved"] == "set_aside"}
     return values.Comparison(

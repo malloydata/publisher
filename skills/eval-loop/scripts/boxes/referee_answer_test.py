@@ -199,6 +199,25 @@ class Pool(unittest.TestCase):
                                 items=[{"qid": q, "status": s, "score": None, "split": "dev"} for q, s in items],
                                 totals={"settings": {"judgeModel": "sonnet"}})
 
+    def test_a_comparison_read_back_tells_neither_from_fail(self):
+        # Base: three tries of q, each a pass. Candidate: three near matches,
+        # neither right nor wrong, so q is not lost (compare_rules.moved).
+        root = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root, ignore_errors=True)
+        st = Store(root, "p")
+        tries = lambda sb, st: [dataclasses.replace(self.card(sb, ("q", st)), measurement_id=f"ms{n}")  # noqa: E731
+                                for n in range(3)]
+        c = compare.pool(tries("sb-a", "pass"), tries("sb-b", "near"))
+        (q,) = c.items
+        self.assertEqual((q["base_fails"], q["candidate_fails"], q["candidate_passes"], q["moved"]),
+                         (0, 0, 0, "same"))
+        st.write_comparison(c)
+        back = st.comparison(c.id)
+        self.assertEqual(back.items[0]["candidate_fails"], 0)
+        # The answer rule reads the fails back: three neither is no regression.
+        r = keep_answer.from_comparison(back, ["q"])
+        self.assertEqual(r["regressions"], [])
+
     def test_each_item_carries_n_of_m_tries_a_side(self):
         b = [self.card("sb-a", ("q", "pass"), ("r", "undecided")), self.card("sb-a", ("q", "fail"), ("r", "pass"))]
         k = [self.card("sb-b", ("q", "pass"), ("r", "undecided")), self.card("sb-b", ("q", "pass"))]

@@ -197,7 +197,9 @@ class FakeEval:
                                                 "candidateFailures": 0, "candidateAttempts": 2},
                                                {"qid": "q3", "split": "dev", "role": "regression", "moved": "lost",
                                                 "baseFailures": 0, "baseAttempts": 2,
-                                                "candidateFailures": 2, "candidateAttempts": 2}]}))
+                                                "candidateFailures": 2, "candidateAttempts": 2,
+                                                # one of the two a near match: neither
+                                                "baseFails": 0, "candidateFails": 1}]}))
             return self.accept_rc, self.accept_out
         if words[:2] == ["SCRIPT", "sample_logs.py"]:
             d = pathlib.Path(flag("--out"))
@@ -4560,6 +4562,9 @@ class DecisionTest(Base):
         self.assertEqual((ds[1]["gained"], ds[1]["lost"], ds[1]["net"], ds[1]["regressions"]), ("1", "1", "0", "q3"))
         roles = {(q["round"], q["qid"]): q["role"] for q in self.rows("opt_decision_question__")}
         self.assertEqual(roles[("1", "q3")], "regression")
+        # Every try that did not pass, and the fails alone: a near match is in the first only.
+        q3 = next(q for q in self.rows("opt_decision_question__") if (q["round"], q["qid"]) == ("1", "q3"))
+        self.assertEqual((q3["candidate_failed"], q3["candidate_fails"], q3["base_fails"]), ("2", "1", "0"))
         if not shutil.which("duckdb"):
             return
         parts = {t: [f"read_csv('{f}', all_varchar = true)" for f in sorted(self.out.glob(f"{record.PREFIX}{t}__*.csv"))]

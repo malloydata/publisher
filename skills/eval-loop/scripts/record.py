@@ -779,7 +779,11 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         ("moved", "varchar", DECISION_MOVES), ("flip", "varchar", V),
         # The title of the earlier candidate `flip` names, as it was stored
         # (candidate.title); empty when there is no flip or no stored title.
-        ("flip_title", "varchar", V)]),
+        ("flip_title", "varchar", V),
+        # The tries that failed on each side. base_failed and candidate_failed
+        # count every try that did not pass; a near match or judges not sure
+        # is in those and in neither of these.
+        ("base_fails", "integer", V), ("candidate_fails", "integer", V)]),
     # What a change did to the model's files: a candidate's edit (`edit_id`
     # is its candidate id), or a change the run did not make, such as a flaw
     # planted for a demo (`kind` planted, with the run's caveat). The commit
@@ -1074,7 +1078,11 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         ("candidate_passes", "integer", V), ("candidate_measured", "integer", V),
         ("candidate_doubted", "boolean", V),
         # Why an item is set aside: its item or key changed, each hash before and after.
-        ("why", "varchar", V)]),
+        ("why", "varchar", V),
+        # A pooled comparison: the tries that failed on each side. A try that
+        # neither passed nor failed (a near match, judges not sure) is in
+        # tries and in neither count.
+        ("base_fails", "integer", V), ("candidate_fails", "integer", V)]),
     # Each need of a search check's Scorecard (boxes/score_search.py), keyed
     # by the Scorecard: two Scorecards of one Measurement keep their own.
     # retrieval_need is the answer run's, keyed by run, where they collided.
@@ -6088,7 +6096,8 @@ def write_decision(a, st: State, cid: str, round_: int, result: pathlib.Path,
         "base_failed": q.get("baseFailures"), "base_attempts": q.get("baseAttempts"),
         "candidate_failed": q.get("candidateFailures"), "candidate_attempts": q.get("candidateAttempts"),
         "moved": q.get("moved") if q.get("moved") in DECISION_MOVES else "",
-        "flip": flip_cid(flips.get(q["qid"])), "flip_title": titles.get(flip_cid(flips.get(q["qid"]))) or None}
+        "flip": flip_cid(flips.get(q["qid"])), "flip_title": titles.get(flip_cid(flips.get(q["qid"]))) or None,
+        "base_fails": q.get("baseFails"), "candidate_fails": q.get("candidateFails")}
         for q in r.get("questions") or [] if q.get("qid")])
 
 

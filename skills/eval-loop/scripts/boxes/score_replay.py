@@ -28,7 +28,9 @@ STATUS of an item, best first (STATUSES), and its `score`:
 
   same          the answer is the key's (same, within_float_tolerance)
   unstable      not shown either way, and today's rule lets it pass
-  data_moved    not shown either way: the data moved under it
+  data_moved    set aside: its source's data moved between the replays, so
+                its rows and its time are not compared, whatever its rows did
+                (a failure or a query with no key keeps its own status)
   unverifiable  rows_capped, rows_unverifiable
   changed       rows_changed: a wrong answer
   failed        broke
@@ -57,7 +59,7 @@ import json
 import math
 from typing import Any
 
-from boxes import values
+from boxes import compare_rules, values
 from boxes.measure_replay import rows_sha
 
 import ledger  # noqa: E402
@@ -74,6 +76,9 @@ STATUS_OF = {"same": "same", "within_float_tolerance": "same", "data_moved": "da
 COMPARED = ("rows_capped", "rows_unverifiable", "unstable", "rows_changed", "data_moved",
             "within_float_tolerance", "same")
 ANSWER_HELD = ("data_moved", "within_float_tolerance", "same")
+# The kinds a query keeps even when its source's data moved: a failure, or a
+# query with no key to compare with (query_replay.compare keeps the same).
+NOT_SET_ASIDE = ("broke", "fixed", "both_failed", "query_changed")
 # What a key row keeps of the base replay's row: what `answer` reads.
 KEY_FIELDS = ("qid", "query", "givens", "error", "rows_capped", "served_by", "source", "rows_sha",
               "rows_sha_digits", "rows", "n_rows", "unstable_rows", "source_rows")
@@ -196,6 +201,14 @@ def verdict(row: dict[str, Any] | None, key: dict[str, Any] | None, moved: dict[
         return {**base, "status": UNDECIDED, "score": None, "answer": None,
                 "why": "no key: the base replay did not run this query"}
     kind, _ = answer(key, row, moved, touched)
+    if kind not in NOT_SET_ASIDE and compare_rules.set_aside({qid: row.get("source") or key.get("source")}, moved):
+        # Its source's data moved between the replays: set aside, its rows
+        # and its time read on different data (query_replay.compare does the
+        # same), whatever its rows did.
+        src = row.get("source") or key.get("source")
+        return {**base, "status": "data_moved", "score": None, "answer": "data_moved",
+                "why": f"set aside: {src} held {key.get('source_rows')} rows then and {row.get('source_rows')} "
+                       f"now, so its rows and time are not compared"}
     status = STATUS_OF[kind]
     score = -row["median_ms"] if kind in ANSWER_HELD and timed(row) and row.get("median_ms") is not None \
         else None
