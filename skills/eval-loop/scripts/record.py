@@ -180,6 +180,10 @@ import subprocess
 import sys
 
 sys.dont_write_bytecode = True  # a package draft refuses binary files such as __pycache__
+# A golden's record_json holds its truth rows, uncapped: a long list key goes
+# past csv's default 131,072 characters. Every reader of the record's CSVs
+# (pull_set.py, and history_model.py through it) imports this module.
+csv.field_size_limit(sys.maxsize)
 
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
