@@ -1361,7 +1361,8 @@ source over it with `dimension: big is amount > 100`, a query with `select: id`)
 against the stand-in, so a file holding one still fails the load or publish with that compile error,
 a 424. Isolating each such definition, so it alone is refused, is the inputs design's refusal
 provider and load surfaces ([inputs.md](inputs.md), I7 and I9). Create the table, or fix the query,
-and publish or reload again.
+then reload the package; a published version, which a reload answers unchanged, ships the fix as a
+new version: bump `version` in its `publisher.json` and publish it.
 
 An extract refused alone by a finding about what its origin holds (every origin-state code but
 `extract-origin-unreachable` and `extract-origin-incompatible`) carries that finding as its plan
@@ -1383,9 +1384,12 @@ code `extract-refused`, severity `warn`, `model` its file, `subject` its query (
 `reason` the refusal's code in snake_case (`extract_type_unmapped`), and the message
 `<file>:<line>: [extract-refused] <q> (into="<target>") is refused at load: <code>: <message>`,
 whose message names the column and its type when one is the cause (`orders.geo is GEOGRAPHY on
-bq; no DuckDB type holds it exactly`). One whose bound generation outlasts the finding keeps serving
-it, and carries this warning beside the one naming its finding, since the plan refuses its next
-build.
+bq; no DuckDB type holds it exactly`). An extract with a generation bound warns `extract-refused`
+only when its column prediction refused it (`extract-type-unmapped`, `extract-watermark-unsupported`):
+its plan entry then carries the `refusal`, so its next build is refused, while the bound generation
+keeps serving, beside the warning naming its finding. Any other origin finding on a bound extract
+holds: its plan carries no `refusal` and it gets no `extract-refused` warning, only the one naming
+its finding.
 
 An extract's address is computed from its text and its connections' dataset identities, and a
 connection's dataset identity is read from the environment's configuration of it, never from the
