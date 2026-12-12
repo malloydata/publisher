@@ -3542,8 +3542,8 @@ class EveryQueryReexecuted(unittest.TestCase):
 
         def fake(base, env, pkg, model, q, givens=None):
             self.ran.append(q)
-            return [{"q": q}], None
-        self.patch = unittest.mock.patch.object(rb, "try_query", fake)
+            return [{"q": q}], None, None
+        self.patch = unittest.mock.patch.object(rb, "try_query_cut", fake)
         self.patch.start()
 
     def tearDown(self):
