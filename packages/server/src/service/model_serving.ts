@@ -21,6 +21,8 @@
  * 6. **report**: the caps, the metrics, the access record and the path report.
  */
 
+import { refusalOf, type InputVerdict } from "./inputs/refusal";
+import { recordSourceRefused } from "./inputs/inputs_metrics";
 import { errorCodeOf } from "../error_code";
 import {
    restoreTargetOutputMetadata,
@@ -75,6 +77,7 @@ import {
    IndexSourceUnbuiltError,
    ModelCompilationError,
    PayloadTooLargeError,
+   SourceRefusedError,
 } from "../errors";
 import { logger } from "../logger";
 import {
@@ -354,6 +357,12 @@ export function countingExclusions(pinned: Pinned): Pinned {
 
 /** What the pipeline reads from the model that owns the query. */
 export interface ModelServingHost {
+   /**
+    * The package copy's input verdicts (docs/inputs.md, §5): a query that
+    * reaches a refused handle answers 409 `SOURCE_REFUSED`. Absent, or
+    * undefined, when nothing is refused.
+    */
+   inputVerdicts?(): ReadonlyMap<string, InputVerdict> | undefined;
    /**
     * The package's extract targets, as a query's checks read them
     * (extracts/extract_query_checks.ts); empty, or absent, with none.
@@ -705,6 +714,10 @@ export class ModelServing {
          if (ctx.viewCall && "refused" in ctx.viewCall) {
             throw ctx.viewCall.refused;
          }
+         // After the gates, and before any statement runs: a source whose
+         // input fails its binding check answers 409, and nothing reaches the
+         // warehouse (docs/inputs.md, §5).
+         await this.assertNotRefused(ctx, prepared);
          await this.assertExtractReads(prepared);
          await this.refuseUnbuiltIndexSource(ctx, {
             pinned,
@@ -859,6 +872,42 @@ export class ModelServing {
     * stored zone-dependent truncation (`EXTRACT_TIMEZONE_REFUSED`). Read
     * from the caller's own compile, before any gate is grafted onto it.
     */
+   /**
+    * 409 `SOURCE_REFUSED` when the query reaches an input bound to the
+    * refusal provider: through its source, any source that source extends or
+    * joins, or any source it names (docs/inputs.md, §5). Refusal is
+    * whole-source: a query that reads none of the refused input's columns is
+    * refused too.
+    */
+   private async assertNotRefused(
+      ctx: QueryContext,
+      prepared: Prepared,
+   ): Promise<void> {
+      const verdicts = this.host.inputVerdicts?.();
+      if (!verdicts) return;
+      if (![...verdicts.values()].some((v) => v.verdict === "refused")) return;
+      const compiled = (await prepared.liveRunnable.getPreparedQuery()) as {
+         _query?: { structRef?: unknown };
+         _modelDef?: ModelDef;
+      };
+      const refusal = refusalOf(
+         compiled._query,
+         compiled._modelDef?.contents as Record<string, unknown> | undefined,
+         verdicts,
+      );
+      if (!refusal) return;
+      recordSourceRefused(ctx.request.queryMetadataInput?.queryClass);
+      const ref = compiled._query?.structRef;
+      const sourceName =
+         typeof ref === "string"
+            ? ref
+            : ((ref as { as?: unknown; name?: unknown } | undefined)?.as ??
+              (ref as { name?: unknown } | undefined)?.name ??
+              ctx.request.sourceName ??
+              "query");
+      throw new SourceRefusedError(String(sourceName), refusal.finding);
+   }
+
    private async assertExtractReads(prepared: Prepared): Promise<void> {
       const targets = this.host.extractQueryTargets?.() ?? [];
       if (targets.length === 0) return;

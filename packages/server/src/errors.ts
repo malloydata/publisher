@@ -1,6 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import type { LoadFinding } from "./service/inputs/binding_check";
 import { MalloyError, type LogMessage } from "@malloydata/malloy";
 import { PUBLISHER_CONFIG_NAME } from "./constants";
 import { recordDuckDBRefusal } from "./duckdb_instance_metrics";
@@ -241,6 +242,9 @@ export type ErrorReason =
    // package loaded, or older than its freshness.max=. The same query
    // succeeds once the extract's state changes.
    | ExtractUnavailableReason
+   // 409: a query read a source refused because an input it reads fails its
+   // binding check (docs/inputs.md, §5).
+   | "SOURCE_REFUSED"
    // A build manifest a request named could not be fetched or bound, and
    // nothing of it was applied (ManifestBindFailedError). The status says
    // whose it is: 400 nothing is at the location, 422 what is there does not
@@ -701,6 +705,8 @@ export interface ErrorDetailFields {
    unbuiltReason?: IndexSourceUnbuiltReason;
    /** With an `EXTRACT_*` reason: the extract that refused the query. */
    extract?: ExtractUnavailableDetails;
+   /** With `SOURCE_REFUSED`: the finding that refused the source. */
+   finding?: LoadFinding;
    /** A refused package's `#(extract)` declaration findings. */
    extractFindings?: ExtractDeclarationFinding[];
    /** Query text that does not compile: the compiler's located problems. */
@@ -862,6 +868,8 @@ export function errorDetailFields(
    if (unbuiltReason !== undefined) fields.unbuiltReason = unbuiltReason;
    const extract = row.extract?.(e);
    if (extract !== undefined) fields.extract = extract;
+   const finding = row.finding?.(e);
+   if (finding !== undefined) fields.finding = finding;
    const extractFindings = row.extractFindings?.(e);
    if (extractFindings !== undefined) {
       fields.extractFindings = [...extractFindings];
@@ -2592,6 +2600,32 @@ export class ExtractUnavailableError extends Error {
    }
 }
 
+/**
+ * A query that reaches a source refused because an input it reads fails its
+ * binding check, or past its freshness bound (docs/inputs.md, §5): 409
+ * `SOURCE_REFUSED`, with the finding. Thrown after the access boundary and
+ * the gates, and before any statement runs, so a caller a gate denies hears
+ * the gate's 403, and nothing reaches the warehouse. Not retried on another
+ * replica.
+ */
+export class SourceRefusedError extends Error {
+   get kind(): "source_refused" {
+      return "source_refused";
+   }
+
+   constructor(
+      /** The refused source, as the model names it. */
+      readonly sourceName: string,
+      /** The finding that refused it, in the caller's form (no `detail`). */
+      readonly finding: LoadFinding,
+   ) {
+      super(
+         `Source ${sourceName} is refused: ${finding.message} ${finding.why}`,
+      );
+      this.name = "SourceRefusedError";
+   }
+}
+
 export class MaterializationConflictError extends Error {
    get kind(): "materialization_conflict" {
       return "materialization_conflict";
@@ -3346,6 +3380,7 @@ interface ErrorByKind {
    materialization_conflict: MaterializationConflictError;
    index_source_unbuilt: IndexSourceUnbuiltError;
    extract_unavailable: ExtractUnavailableError;
+   source_refused: SourceRefusedError;
    materialized_table_drop_refused: MaterializedTableDropRefusedError;
    write_conflict: WriteConflictError;
    installed_from_location: InstalledFromLocationError;
@@ -3470,6 +3505,7 @@ const ERROR_CLASSES: {
    materialization_conflict: MaterializationConflictError,
    index_source_unbuilt: IndexSourceUnbuiltError,
    extract_unavailable: ExtractUnavailableError,
+   source_refused: SourceRefusedError,
    materialized_table_drop_refused: MaterializedTableDropRefusedError,
    write_conflict: WriteConflictError,
    installed_from_location: InstalledFromLocationError,
@@ -3581,6 +3617,8 @@ export interface ErrorMapping<E> {
    capType?: (error: E) => QueryCapType | undefined;
    /** The HTTP body's `cause`, beside `reason: QUERY_RESOURCES_EXHAUSTED`. */
    cause?: (error: E) => QueryResourcesExhaustedCause | undefined;
+   /** The HTTP body's `finding`, beside `reason: SOURCE_REFUSED`. */
+   finding?: (error: E) => LoadFinding | undefined;
    /** The HTTP body's `unbuiltReason`, beside `reason: INDEX_SOURCE_UNBUILT`. */
    unbuiltReason?: (error: E) => IndexSourceUnbuiltReason | undefined;
    /** Logged server-side by the HTTP mapping (unless the caller passed `log: false`). */
@@ -4215,6 +4253,20 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
                : error.reason === "EXTRACT_EXPIRED"
                  ? "Its table is older than its freshness.max=; it answers again once a refresh succeeds."
                  : "The extract was refused when the package loaded; the message says why, and it answers once the package or its origin is fixed.",
+         ],
+      },
+   },
+   source_refused: {
+      status: 409,
+      reason: "SOURCE_REFUSED",
+      finding: (error) => error.finding,
+      // Raised as a query runs, never while its model is set up.
+      mcpSetup: "resource",
+      mcp: {
+         advice: "fixed",
+         suggestions: [
+            "The query is fine. Do not rewrite it: a table this source reads no longer matches what the published version was built against, so the source is refused whole, with everything that depends on it.",
+            "It answers again, with no reload, once the table is restored; or republish the package to adopt the change. The rest of the package still answers.",
          ],
       },
    },

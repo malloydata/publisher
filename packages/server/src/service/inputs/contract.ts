@@ -30,6 +30,7 @@ import {
    schemaRefusal,
 } from "./schema_shape";
 import type { InputKind, InputRead } from "../governance/ir/column_reads";
+import type { InputVerdict } from "./refusal";
 
 /** The machine form's format; a stored contract in another is not read. */
 export const CONTRACT_FORMAT_VERSION = 1;
@@ -622,6 +623,11 @@ export interface PackageLoadInputs {
     * nothing, captures none, and reports `load-contract-unreadable`.
     */
    unreadable?: string;
+   /**
+    * The verdicts of the copy this load replaces: a handle whose check does
+    * not finish keeps its verdict (docs/inputs.md, decided 2026-12-12).
+    */
+   previousVerdicts?: ReadonlyMap<string, InputVerdict>;
 }
 
 /**

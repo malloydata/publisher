@@ -1,6 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import { observeRefusedHandles } from "./inputs/inputs_metrics";
 import type { VersionContractStore } from "../storage/DatabaseInterface";
 import { codesOfLines } from "./annotation_reader";
 import { initFailedLine, redactSecrets } from "../redaction";
@@ -707,6 +708,14 @@ export class EnvironmentStore
     */
    constructor(serverRootPath: string, deps: EnvironmentStoreDeps = {}) {
       this.serverRootPath = serverRootPath;
+      // The inputs bound to the refusal provider, read per scrape.
+      observeRefusedHandles(() => {
+         let n = 0;
+         for (const environment of this.environments.values()) {
+            n += environment.refusedInputCount();
+         }
+         return n;
+      });
       this.packageSources = new PackageSources(deps, (location) =>
          this.resolveLocalPath(location),
       );
@@ -2728,6 +2737,17 @@ export class EnvironmentStore
       );
       if (inputFindings.length > 0) {
          status.inputFindings = inputFindings;
+      }
+      // The versions serving with refused sources (docs/inputs.md, §6).
+      // Absent, not empty, when nothing is refused.
+      const degraded = [...this.environments].flatMap(
+         ([environmentName, environment]) =>
+            environment
+               .degradedForStatus()
+               .map((v) => ({ environment: environmentName, ...v })),
+      );
+      if (degraded.length > 0) {
+         status.degraded = degraded;
       }
       // The one place a /status poller learns the server found no config.
       if (this.unconfiguredNotice && status.environments.length === 0) {

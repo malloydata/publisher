@@ -41,6 +41,8 @@ const DESIGN_VARIABLES: Partial<Record<SettingKey, string>> = {
    host: "PUBLISHER_HOST",
    rateLimit: "PUBLISHER_RATE_LIMIT",
    contractLargeColumns: "PUBLISHER_CONTRACT_LARGE_COLUMNS",
+   refuseOnDrift: "PUBLISHER_REFUSE_ON_DRIFT",
+   strictPublish: "PUBLISHER_STRICT_PUBLISH",
    contractLocationRoots: "PUBLISHER_CONTRACT_LOCATION_ROOTS",
    frameAncestors: "PUBLISHER_FRAME_ANCESTORS",
    // Not in the design's tables: a setting added since takes its derived name

@@ -3701,6 +3701,33 @@ export class Environment {
    private boundEnvironmentId: string | null = null;
    /** Where this server keeps its versions' input contracts; none without a store. */
    private contractStore: VersionContractStore | undefined;
+   /** `/status` `degraded` for this environment's loaded versions (docs/inputs.md, §6). */
+   public degradedForStatus(): {
+      package: string;
+      versionId: string;
+      refused: { source: string; code: string; findingId: string }[];
+      hiddenRefused: number;
+      refusedInputs: number;
+   }[] {
+      return (this.versionService?.cache.entries() ?? []).flatMap(
+         ([packageName, versionId, loaded]) => {
+            const degraded = loaded.degradedForStatus();
+            return degraded
+               ? [{ package: packageName, versionId, ...degraded }]
+               : [];
+         },
+      );
+   }
+
+   /** How many inputs of this environment's loaded versions are refused. */
+   public refusedInputCount(): number {
+      let n = 0;
+      for (const [, , loaded] of this.versionService?.cache.entries() ?? []) {
+         n += loaded.refusedInputCount();
+      }
+      return n;
+   }
+
    /** `/status` `inputFindings` for this environment's loaded versions. */
    public inputFindingsForStatus(): {
       package: string;
@@ -4274,7 +4301,14 @@ export class Environment {
                   () => undefined,
                ),
                ...(refreshSchemas ? { refreshSchemas } : {}),
-               inputs: inputs.load,
+               inputs: {
+                  ...inputs.load,
+                  // A check that does not finish keeps the verdicts of the
+                  // copy this load replaces.
+                  previousVerdicts: this.versionService?.cache
+                     .peek(packageName, version.versionId)
+                     ?.getInputVerdicts(),
+               },
             },
          );
          loaded.setLoadedContractLocation(inputs.location);

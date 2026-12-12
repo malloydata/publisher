@@ -1,6 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import type { InputVerdict } from "./inputs/refusal";
 import { parseSourceID } from "./source_identity";
 import {
    EMPTY_BUILD_MANIFEST,
@@ -447,6 +448,18 @@ export class Model {
            }[];
         } | void>)
       | undefined;
+
+   /** The package copy's input verdicts (docs/inputs.md, §5), read as each query runs. */
+   private inputRefusals:
+      | (() => ReadonlyMap<string, InputVerdict> | undefined)
+      | undefined;
+
+   /** Read the package copy's input verdicts through `reader`. */
+   public setInputRefusals(
+      reader: () => ReadonlyMap<string, InputVerdict> | undefined,
+   ): void {
+      this.inputRefusals = reader;
+   }
 
    /** Set what {@link recordScopeFactsOver} records through. */
    public setScopeFactsRecorder(
@@ -3872,6 +3885,7 @@ export class Model {
       return {
          extractQueryTargets: () =>
             extractBinderOf(this.servedCopyContext?.[1])?.queryTargets() ?? [],
+         inputVerdicts: () => this.inputRefusals?.(),
          packageName: this.packageName,
          modelPath: this.modelPath,
          governor: this.governor,

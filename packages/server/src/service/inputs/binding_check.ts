@@ -16,11 +16,12 @@
  * Only contract columns are compared; the check reads the catalog, not the
  * data. Each finding (Appendix A) names the source that reads the input.
  *
- * **Observe mode.** {@link INPUT_CHECK_MODE} is `observe`: findings are
- * reported (on `/status` and on the load's answer) and nothing is refused,
- * nothing changes what is served. The refusal provider flips it.
+ * **Enforce and observe.** Under `enforce` (the `refuseOnDrift` setting,
+ * on by default), an error finding binds its input to the refusal provider
+ * (refusal.ts). Under `observe` findings are only reported.
  */
 
+import { settings } from "../../settings";
 import { createHash } from "crypto";
 import type { components } from "../../api";
 import type {
@@ -36,19 +37,29 @@ import { byColumnName, contractColumnOf, nativeTypeOf } from "./contract";
 
 /**
  * Whether a failed binding check refuses what it breaks (`enforce`) or is
- * only reported (`observe`). `observe` in this release: the switch the
- * refusal provider (inputs.md, I7) flips. Not a setting.
+ * only reported (`observe`, 0.25's behaviour): the `refuseOnDrift` setting,
+ * on by default (docs/inputs.md, §8).
  */
-export const INPUT_CHECK_MODE: "observe" | "enforce" = "observe";
+export function inputCheckModeSetting(): "observe" | "enforce" {
+   return settings.get("refuseOnDrift") ? "enforce" : "observe";
+}
+
+/**
+ * Whether a publish loads strictly, refusing on an error finding (the
+ * `strictPublish` setting, on by default); a request's `strict` overrides it.
+ */
+export function strictPublishDefault(): boolean {
+   return settings.get("strictPublish");
+}
 
 let modeForTests: "observe" | "enforce" | undefined;
 
-/** The mode a load runs the check in: {@link INPUT_CHECK_MODE}, unless a spec set another. */
+/** The mode a load runs the check in: `refuseOnDrift`'s, unless a spec set another. */
 export function inputCheckMode(): "observe" | "enforce" {
-   return modeForTests ?? INPUT_CHECK_MODE;
+   return modeForTests ?? inputCheckModeSetting();
 }
 
-/** For specs: run loads under `mode` (undefined restores {@link INPUT_CHECK_MODE}). */
+/** For specs: run loads under `mode` (undefined restores the setting's). */
 export function setInputCheckModeForTests(
    mode: "observe" | "enforce" | undefined,
 ): void {

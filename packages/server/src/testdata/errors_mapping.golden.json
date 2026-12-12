@@ -3957,6 +3957,79 @@
       ]
     }
   },
+  "SourceRefusedError": {
+    "class": "SourceRefusedError",
+    "http": {
+      "status": 409,
+      "json": {
+        "code": 409,
+        "message": "Source orders is refused: Source a source reads a column its input no longer has. A column in the version's contract is absent from the table it is bound to.",
+        "reason": "SOURCE_REFUSED",
+        "finding": {
+          "id": "3f8966d3fcfcbad3",
+          "scope": "source",
+          "cause": "origin",
+          "code": "load-type-field-missing",
+          "severity": "error",
+          "message": "Source a source reads a column its input no longer has.",
+          "why": "A column in the version's contract is absent from the table it is bound to.",
+          "phase": "load",
+          "detectedAt": "2026-12-12T00:00:00.000Z"
+        }
+      },
+      "logged": false,
+      "logs": []
+    },
+    "mcp": {
+      "message": "Source orders is refused: Source a source reads a column its input no longer has. A column in the version's contract is absent from the table it is bound to.",
+      "suggestions": [
+        "The query is fine. Do not rewrite it: a table this source reads no longer matches what the published version was built against, so the source is refused whole, with everything that depends on it.",
+        "It answers again, with no reload, once the table is restored; or republish the package to adopt the change. The rest of the package still answers."
+      ],
+      "reason": "SOURCE_REFUSED",
+      "details": {
+        "finding": {
+          "id": "3f8966d3fcfcbad3",
+          "scope": "source",
+          "cause": "origin",
+          "code": "load-type-field-missing",
+          "severity": "error",
+          "message": "Source a source reads a column its input no longer has.",
+          "why": "A column in the version's contract is absent from the table it is bound to.",
+          "phase": "load",
+          "detectedAt": "2026-12-12T00:00:00.000Z"
+        }
+      },
+      "logs": []
+    },
+    "mcpSetup": {
+      "message": "Source orders is refused: Source a source reads a column its input no longer has. A column in the version's contract is absent from the table it is bound to.",
+      "suggestions": [
+        "The query is fine. Do not rewrite it: a table this source reads no longer matches what the published version was built against, so the source is refused whole, with everything that depends on it.",
+        "It answers again, with no reload, once the table is restored; or republish the package to adopt the change. The rest of the package still answers."
+      ],
+      "reason": "SOURCE_REFUSED",
+      "details": {
+        "finding": {
+          "id": "3f8966d3fcfcbad3",
+          "scope": "source",
+          "cause": "origin",
+          "code": "load-type-field-missing",
+          "severity": "error",
+          "message": "Source a source reads a column its input no longer has.",
+          "why": "A column in the version's contract is absent from the table it is bound to.",
+          "phase": "load",
+          "detectedAt": "2026-12-12T00:00:00.000Z"
+        }
+      },
+      "logs": [
+        [
+          "warn",
+          "[MCP Tool executeQuery] model setup refused"
+        ]
+      ]
+    }
+  },
   "ExtractRefinementRefusedError": {
     "class": "ExtractRefinementRefusedError",
     "http": {

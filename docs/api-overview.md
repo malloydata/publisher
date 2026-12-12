@@ -252,6 +252,7 @@ read a value you do not know as the status's generic case. Every value the serve
 | `EXTRACT_AWAITING_BUILD`          | 409                | The extract the query read is not built here yet. |
 | `EXTRACT_REFUSED`                 | 409                | The extract the query read was refused when the package loaded. |
 | `EXTRACT_EXPIRED`                 | 409                | The extract the query read is older than its `freshness.max=`. |
+| `SOURCE_REFUSED`                  | 409                | An input the queried source reads fails its binding check ([inputs](inputs.md#5-serving-and-refusal)); `finding` says which. The rest of the package serves. |
 | `EXTRACT_TARGET_REFUSED`          | 400                | A package-scoped read of a table the package declares an extract target. |
 | `EXTRACT_REFINEMENT_REFUSED`      | 400                | A refinement of an extract's target that its stored copy cannot answer. |
 | `EXTRACT_TIMEZONE_REFUSED`        | 400                | A `timezone:` query reads a stored zone-dependent truncation of an extract. |

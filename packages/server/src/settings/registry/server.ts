@@ -72,6 +72,22 @@ export const server = [
       aliases: { env: ["PUBLISHER_RATE_LIMIT"] },
    }),
    setting({
+      key: "refuseOnDrift",
+      type: boolean(),
+      default: true,
+      description:
+         "Refuse the sources of a published version whose inputs fail their binding check.",
+      notes: "A published version compiles against its stored input contract and holds each table it reads to it on every load (docs/inputs.md). On, an input whose check fails is bound to the refusal provider: the sources that read it, and everything that depends on them, answer 409 `SOURCE_REFUSED`, and the rest of the version serves; the source answers again, with no reload, once the check passes. Off is the observe mode of 0.25: every load compiles against the live tables, as before contracts, and the check only reports (`/status` `inputFindings`). It is the switch that turns drift refusal off if it misbehaves.",
+   }),
+   setting({
+      key: "strictPublish",
+      type: boolean(),
+      default: true,
+      description:
+         "Refuse a publish whose load finds an error, with every finding; a warning never refuses.",
+      notes: "A strict load (docs/inputs.md, §4) refuses only on a finding with severity `error`: a publish whose package text is wrong answers 400, and one whose inputs fail their binding check answers 424, each with every finding. A warning (`load-type-field-precision`, `load-contract-large`, and the package warnings a load reports) is returned with the answer and never refuses. A publish request's `strict` query parameter overrides this for that request.",
+   }),
+   setting({
       key: "contractLargeColumns",
       type: integer({ min: 1 }),
       default: 5000,

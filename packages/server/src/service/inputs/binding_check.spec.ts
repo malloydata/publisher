@@ -19,7 +19,7 @@ import {
    checkIncomplete,
    checkInferred,
    declaredDrafts,
-   INPUT_CHECK_MODE,
+   inputCheckMode,
    loadFindingId,
    setInputCheckModeForTests,
    nativeChange,
@@ -27,6 +27,7 @@ import {
 } from "./binding_check";
 import type { PackageLoadInputs, VersionContract } from "./contract";
 import { typeDeclaration } from "../materialization";
+import { withSettings } from "../../test_helpers/settings_env";
 
 usePackageLoadPool();
 
@@ -95,8 +96,21 @@ afterAll(async () => {
 });
 
 describe("the binding check, observe mode", () => {
-   it("is in observe mode", () => {
-      expect(INPUT_CHECK_MODE).toBe("observe");
+   beforeAll(() => setInputCheckModeForTests("observe"));
+   afterAll(() => setInputCheckModeForTests(undefined));
+
+   it("enforces by default, and observes with refuseOnDrift off", () => {
+      setInputCheckModeForTests(undefined);
+      try {
+         expect(inputCheckMode()).toBe("enforce");
+         expect(
+            withSettings({ env: { PUBLISHER_REFUSE_ON_DRIFT: "false" } }, () =>
+               inputCheckMode(),
+            ),
+         ).toBe("observe");
+      } finally {
+         setInputCheckModeForTests("observe");
+      }
    });
 
    it("finds nothing when the inputs match their contract", async () => {

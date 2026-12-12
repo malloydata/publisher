@@ -5009,6 +5009,12 @@ components:
             answers once the package or its origin is fixed.
           * EXTRACT_EXPIRED: a query read an extract whose table is older than
             its `freshness.max=`. It answers once a refresh succeeds.
+          * SOURCE_REFUSED: a query read a source of a published version whose
+            input (a table it reads, or one a source it extends or joins
+            reads) fails its binding check (docs/inputs.md, §5): `finding`
+            says which, and why. Checked after the gates and before anything
+            runs. It answers again, with no reload, once the check passes;
+            the rest of the version serves meanwhile.
           * SIMULATION_ACTIVE: the server runs simulated materialization, and
             the request is a materialization write (see `SimulationActive`).
       content:
@@ -5524,14 +5530,59 @@ components:
             before it answers at all. A package or
             environment that fails to load is reported under loadErrors
             instead. Fix the cause and restart.
+        degraded:
+          type: array
+          description: >-
+            Each loaded published version serving with refused sources
+            (docs/inputs.md, §5 and §6): an input it reads fails its binding
+            check, so the sources that read it, and everything that depends
+            on them, answer 409 SOURCE_REFUSED while the rest of the version
+            serves. A source is named only when a caller may query it; one a
+            curated package hides is counted in `hiddenRefused`. Absent when
+            nothing is refused. Behind a host, the host records a replica's
+            refusal and sends it to every replica.
+          items:
+            type: object
+            required: [environment, package, versionId, refused, hiddenRefused, refusedInputs]
+            properties:
+              environment:
+                type: string
+              package:
+                type: string
+              versionId:
+                type: string
+              refused:
+                type: array
+                items:
+                  type: object
+                  required: [source, code, findingId]
+                  properties:
+                    source:
+                      type: string
+                      description: The refused source or named query, as the model names it.
+                    code:
+                      type: string
+                      description: >-
+                        The refusing finding's code; `load-dependency-refused`
+                        for a source refused only through one it depends on.
+                    findingId:
+                      type: string
+                      description: The `id` of the finding in `inputFindings` that refused it.
+              hiddenRefused:
+                type: integer
+                description: Refused sources off the published surface, counted only.
+              refusedInputs:
+                type: integer
+                description: The version's inputs bound to the refusal provider.
         inputFindings:
           type: array
           description: >-
             The binding check's findings (docs/inputs.md, §4) for each loaded
             published version whose inputs do not match their contract: a
             table or column gone, a type changed or widened, a declared number
-            over a column wider than it reads exactly. Reported only, in this
-            release: nothing is refused and nothing changes what is served.
+            over a column wider than it reads exactly. An error refuses the
+            sources that read the input (see `degraded`); a warning refuses
+            nothing.
             Each finding is the caller's form: no operator `detail`, no
             `location`, and no model or table names in `message` or `why`
             (the operator's detail is in the server log). Absent when every
@@ -12325,6 +12376,12 @@ components:
             On a 400 refusing a package whose `#(extract)` declarations cannot
             be bound (a publish, its dry run, a reload): each finding the
             message lists, in its order. Absent otherwise.
+        finding:
+          $ref: "#/components/schemas/LoadFinding"
+          description: >-
+            With `reason: SOURCE_REFUSED` (a 409): the binding-check finding
+            that refused the source, in the caller's form (no operator
+            `detail`). Absent otherwise.
         extract:
           $ref: "#/components/schemas/ExtractUnavailableDetails"
           description: >-
@@ -12728,7 +12785,7 @@ components:
             CONNECTION_POOL_EXHAUSTED, QUERY_RESOURCES_EXHAUSTED, DATABASE_BUSY, ACCESS_DENIED,
             INHERITED_FILTER_UNVERIFIED, INDEX_SOURCE_UNBUILT,
             EXTRACT_AWAITING_BUILD, EXTRACT_REFUSED, EXTRACT_EXPIRED,
-            EXTRACT_REFINEMENT_REFUSED, EXTRACT_TIMEZONE_REFUSED,
+            SOURCE_REFUSED, EXTRACT_REFINEMENT_REFUSED, EXTRACT_TIMEZONE_REFUSED,
             EXTRACT_TARGET_REFUSED, EXTRACT_DESCRIBE_ORIGIN_REFUSED,
             MATERIALIZATION_REFUSED, TABLE_OWNED_ELSEWHERE,
             TABLE_OWNERSHIP_UNVERIFIED, TABLE_IN_USE, BUILD_INSTRUCTIONS_INVALID,
