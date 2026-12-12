@@ -1,0 +1,188 @@
+{
+ "numbers": {
+  "churn_lost_per_net": 1,
+  "explanation_min_chars": 20,
+  "judge_mixed_max": 0.1,
+  "latency_band": 0.2,
+  "max_candidates": 3,
+  "max_rerun_rounds": 2,
+  "min_delta_ms": 10.0,
+  "min_tries": 3,
+  "min_tries_one_target": 5,
+  "regression_fails": 2,
+  "regression_tries": 6,
+  "reruns": 3,
+  "stable_base_tries": 3,
+  "timed_repeats": 3,
+  "void_share_limit": 0.5
+ },
+ "outcomes": {
+  "dropped": "tried, not kept",
+  "kept": "kept",
+  "undecided": "undecided"
+ },
+ "reasons": {
+  "aborted": {
+   "result": "undecided",
+   "words": "its After replay failed on every call"
+  },
+  "answerer_unknown": {
+   "result": "undecided",
+   "words": "the server did not say what answered the calls it was aimed at"
+  },
+  "answers_unchecked": {
+   "result": "undecided",
+   "words": "an answer could not be checked: a call was missing or cut off or hashed at another precision"
+  },
+  "both_splits": {
+   "result": "dropped",
+   "words": "the runs did not answer both working and holdout questions"
+  },
+  "cannot_check": {
+   "result": "undecided",
+   "words": "the acceptance check could not read its runs"
+  },
+  "check_invalid": {
+   "result": "undecided",
+   "words": "a measurement it was decided on was not valid"
+  },
+  "compare_unreadable": {
+   "result": "undecided",
+   "words": "its comparison with the baseline (summary.json) could not be read"
+  },
+  "constraint": {
+   "result": "dropped",
+   "words": "it broke a constraint"
+  },
+  "data_moved": {
+   "result": "undecided",
+   "words": "the data under a call it was aimed at moved since the baseline"
+  },
+  "doubted_golden": {
+   "result": "undecided",
+   "words": "the judge doubted the answer key of a question the decision hinges on: a person must check that key before the candidate can be decided"
+  },
+  "doubted_key": {
+   "result": "undecided",
+   "words": "the judge doubted the answer key of a question the decision hinges on: a person must check that key before the candidate can be decided"
+  },
+  "holdout_held": {
+   "result": "dropped",
+   "words": "a holdout question that passed every try before failed with it"
+  },
+  "key_read": {
+   "result": "undecided",
+   "words": "not measured: an agent of the run read a held-out answer key"
+  },
+  "more_runs": {
+   "result": "undecided",
+   "words": "more tries are needed before the keep rule can say"
+  },
+  "needs_reason": {
+   "result": "undecided",
+   "words": "a trigger asked for a written reason and nobody was there to write it"
+  },
+  "no_regression": {
+   "result": "dropped",
+   "words": "a question that passed on the base failed on the candidate"
+  },
+  "no_table_serves": {
+   "result": "dropped",
+   "words": "no table serves the calls"
+  },
+  "none_from_storage": {
+   "result": "undecided",
+   "words": "no stored table answered the calls it was aimed at"
+  },
+  "nothing_compared": {
+   "result": "undecided",
+   "words": "no call ran in both replays with the same text"
+  },
+  "one_change": {
+   "result": "dropped",
+   "words": "something besides the model changed between the runs"
+  },
+  "other": {
+   "result": "dropped",
+   "words": "another reason (see the pull request or notes)"
+  },
+  "query_failed": {
+   "result": "dropped",
+   "words": "a call that answered before failed with its tables"
+  },
+  "regressions": {
+   "result": "undecided",
+   "words": "a question that passed every try before was not measured enough to tell"
+  },
+  "reruns_not_served": {
+   "result": "undecided",
+   "words": "nobody could serve each model for its reruns: set [optimize] serve or [model] repo in eval.toml"
+  },
+  "rows_changed": {
+   "result": "dropped",
+   "words": "a call returned other rows with its tables"
+  },
+  "rows_held": {
+   "result": "dropped",
+   "words": "the replay returned different rows"
+  },
+  "score_rises": {
+   "result": "dropped",
+   "words": "the working questions did not pass more often with it: net was 0 or less"
+  },
+  "serving_rule": {
+   "result": "dropped",
+   "words": "it stores a table where the [performance] serving setting does not allow"
+  },
+  "simulated": {
+   "result": "undecided",
+   "words": "its After replay ran under simulated materialization which builds no table"
+  },
+  "slower": {
+   "result": "dropped",
+   "words": "a call was slower with its tables by more than the band"
+  },
+  "targets_fixed": {
+   "result": "dropped",
+   "words": "its targets did not pass more often with it"
+  },
+  "targets_tried": {
+   "result": "undecided",
+   "words": "its targets had too few tries"
+  },
+  "trade": {
+   "result": "dropped",
+   "words": "the agent running the loop judged that it only traded which questions pass"
+  },
+  "twice": {
+   "result": "dropped",
+   "words": "fewer than two runs of the candidate"
+  },
+  "worse_than_predicted": {
+   "result": "dropped",
+   "words": "the replay was slower than predicted"
+  }
+ },
+ "stored": {
+  "answers_changed": "dropped",
+  "confirmed": "kept",
+  "dropped": "dropped",
+  "inconclusive": "undecided",
+  "kept": "kept",
+  "key_read": "undecided",
+  "merged": "kept",
+  "more_runs": "undecided",
+  "pr_opened": "kept",
+  "published": "kept",
+  "rejected": "dropped",
+  "slower": "dropped",
+  "undecided": "undecided"
+ },
+ "triggers": {
+  "critical_lost": "it lost a question tagged critical",
+  "easy_lost": "it lost a question that passed every try before",
+  "easy_neither": "a question that passed every try before was neither right nor wrong on two or more tries with it",
+  "flip": "it undoes an earlier kept change",
+  "movement": "a lot of movement: it lost at least as many questions as its net"
+ }
+}
