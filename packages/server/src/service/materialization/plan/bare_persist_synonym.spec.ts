@@ -13,8 +13,9 @@
  * the release's migration note:
  *
  *  - looser: a table-shaped source (a filtered pass-through, a table with
- *    added fields, an inline join) builds, where it failed the load as
- *    `persist-not-materializable`.
+ *    added fields, a source with a reference join) builds, where it failed
+ *    the load as `persist-not-materializable`. (`inline=` is a key only
+ *    `#(materialize)` reads; on `#@ persist` it fails the load.)
  *
  * A persisted view or a rollup over a source that joins two stored sources
  * still builds over both tables, and one over a stored source declared in
@@ -216,7 +217,7 @@ const SHAPES: [string, string][] = [
       `${T}{A}\nsource: s is t extend { where: a > 0 }\n`,
    ],
    [
-      "an inline join",
+      "a source with a reference join",
       `${T}{A}\nsource: s is t extend { join_one: j is t on j.a = a }\n`,
    ],
 ];

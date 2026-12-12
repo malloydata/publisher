@@ -338,9 +338,15 @@ function authorModelOfGenerated(label: string | undefined): string | undefined {
    for (const suffix of GENERATED_SUFFIXES) {
       if (!label.endsWith(suffix)) continue;
       const stem = label.slice(0, -suffix.length);
-      // The author's model is the first `.malloy` file name in the stem: a
-      // copy beside another generated file (`m.malloy.down.malloy.1`)
-      // still names `m.malloy`.
+      // A numbered copy (a level or build file, a chain copy) names its
+      // author first and may name another model after it
+      // (`m.malloy.down.malloy.1`): the first `.malloy` name. A direct
+      // companion's stem is the author's file name whole, dots and all
+      // (`sales.malloy.daily.malloy`).
+      if (!/\.\d+$/.test(stem)) {
+         if (stem.endsWith(".malloy")) return stem;
+         continue;
+      }
       const author = /^(.*?\.malloy)(?:\..*)?$/.exec(stem)?.[1];
       if (author !== undefined) return author;
    }

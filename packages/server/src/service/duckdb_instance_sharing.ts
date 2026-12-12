@@ -143,6 +143,8 @@ interface DuckDBConnectionInternals {
    setupOnce(): Promise<void>;
    applyFinalBaseline(): Promise<void>;
    runDuckDBQuery(sql: string): Promise<unknown>;
+   // MALLOY-GAP(unfiled): a public DuckDBConnection read of whether its setup has run (and a way to have it run again), in place of this private field
+   /** `@malloydata/db-duckdb`'s private flag: its setupSQL has run on this connection, so a shareable connection's idle re-attach skips it. */
    connectionSetupRan?: boolean;
 }
 
@@ -624,6 +626,7 @@ export function installDuckDBInstanceSharing(): void {
       // Malloy's baseline and the operator's setupSQL, before any caller
       // statement: not held to the one-statement rule (duckdb_lockdown.ts).
       // Malloy's own rule: a shareable connection's idle re-attach runs no setupSQL, so there is nothing to check, and a transaction open then is the caller's.
+      // MALLOY-GAP(unfiled): a public DuckDBConnection read of whether its setup has run, in place of the private connectionSetupRan
       const reattachOnly =
          this.normalized.effectiveShareable === true &&
          this.connectionSetupRan === true;
@@ -635,6 +638,7 @@ export function installDuckDBInstanceSharing(): void {
             markInstanceLocked(this);
          await refuseOpenSetupTransaction(this).catch((error: unknown) => {
             // Malloy marked the setup as run; a refused one has not, so the setup after an idle() runs it, and refuses it, again.
+            // MALLOY-GAP(unfiled): a public DuckDBConnection way to have its setup run again, in place of writing the private connectionSetupRan
             this.connectionSetupRan = false;
             throw error;
          });

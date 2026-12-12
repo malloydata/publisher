@@ -7705,11 +7705,12 @@ components:
             message names where it reads the clock and how to answer as
             of each query instead (one per table, `subject` the source,
             the view as `<source> -> <view>`, or the query; `warn`).
-            `materialize-reads-current-time`: the same, for a
-            `#(materialize)` source whose query (outside its own
-            `where:`) reads the current time, or a view or named query
-            declared with `#(materialize)` (`subject` the source, the
-            view as `<source> -> <view>`, or the query; `warn`).
+            `materialize-reads-current-time`: the same, for a source
+            declared with `#(materialize)` or `#@ persist` whose query
+            (outside its own `where:`) reads the current time, or a view
+            or named query declared with `#(materialize)` (`subject` the
+            source, the view as `<source> -> <view>`, or the query;
+            `warn`).
             `incremental-shared-address`: sources that compile to
             the same SQL on one connection, so they share one table and
             one boundary, where at least one is incremental (one per
@@ -12008,6 +12009,20 @@ components:
             EXTRACT_EXPIRED (each a 409), or EXTRACT_REFINEMENT_REFUSED (a 400): the extract that refused the query,
             and, by reason, its refusing finding's code or its generation,
             `dataAsOf` and `freshness.max`. Absent otherwise.
+        cause:
+          type: string
+          enum: [memory, spill_refused]
+          description: >-
+            With `reason: QUERY_RESOURCES_EXHAUSTED`: why the query did not
+            fit, a stable set. `memory`: DuckDB ran out of the memory
+            available to the query. The limit is per instance and shared by
+            the queries running on it, so a query that fits alone can get
+            this while others hold memory; it is also the value when a spill
+            outgrew the space DuckDB may spill to. `spill_refused`: the query
+            ran in a package's sandboxed DuckDB, which may not spill (it
+            cannot write the encrypted temp file a spill needs), and it
+            needed to spill to fit; the server's warning log for it says
+            `spillRefused: true`. Absent otherwise.
         reason:
           type: string
           description: |
@@ -12096,7 +12111,8 @@ components:
             the query, or raise the limit the message names:
             PUBLISHER_DUCKDB_MEMORY_LIMIT, or
             PUBLISHER_DUCKDB_DESTINATION_MEMORY_LIMIT for a stored table's
-            reads when it is set.
+            reads when it is set. The body's `cause` says which:
+            `memory` or `spill_refused`.
 
             DATABASE_BUSY, on a 503 with `Retry-After: 5`, means a package
             load's schema read found one connection's database itself out of
@@ -16017,9 +16033,20 @@ components:
               instead (`ExtractFindingCode`). With a generation bound at its
               current address in the manifest bound at (re)load, an extract
               carrying a finding from the origin's state stays `bound` and keeps serving that generation, with
-              `finding` set and a package warning naming it, and the next
-              build fails without changing what serves. Such an extract is
-              not a `refusedSources` entry.
+              `finding` set and a package warning naming it. Its next build
+              is not attempted when the finding is its load's column
+              prediction's (the build plan marks it refused), and fails when
+              its origin still cannot be reached or described. Under a host's
+              run, whose manifest keeps naming that generation, neither
+              changes what serves; a standalone run of every source that
+              does not build it (it skips it, or its build fails) writes no
+              entry for it, so once that manifest binds it is `refused` while
+              a load still finds the finding, while a standalone run of named
+              sources carries its entry forward unless the run attempts to
+              build it (a build of it that fails drops the entry too). Such an
+              extract is a
+              `refusedSources` entry only when its column prediction refused
+              it, since the build plan then never builds it.
             * `expired`: the bound generation's `dataAsOf` is older than
               `freshnessMaxSeconds`. Readers fail 409 `EXTRACT_EXPIRED` until
               a newer generation binds.

@@ -41,8 +41,9 @@ means: its own `#@` lines read together (a later `-key` clears an earlier key), 
 `materialize`), the refusals and warnings (`materialize-not-built`, `materialize-invalid` and the
 rest), the readable table name, freshness, `query_metadata`, the served copy and the schedule. A
 keyed line still warns `deprecated-persist-keys`, and does not fail the load. A source that carries
-both `#@ persist` and `#(materialize)` still fails the load (`materialize-invalid`). `#@ persist` on
-a view or a named query is unchanged.
+both `#@ persist` and `#(materialize)` still fails the load (`materialize-invalid`). A `#@ persist`
+with `storage=` is not read this way: it is rewritten at load into an extract, answered only from
+its copy, never live. `#@ persist` on a view or a named query is unchanged.
 
 **Nothing rebuilds.** A query-shaped `#@ persist` source stores its query's output, as its table
 always held it, and the dimensions its `extend` block adds are computed when it is read. Its build is
@@ -89,7 +90,9 @@ the model with a name list (`import { a } from "a.malloy"`).
 - **A `#(materialize)` source over a `#@ persist` source with a given-reading `where:` of its own,
   or one that needs its hidden fields:** a build copy no longer declares the upstream a second time,
   so the term is left out of the build and applied at read, as over a `#(materialize)` upstream. A
-  `#@ persist` extension of another is its own build from the warehouse, as before.
+  query-shaped `#@ persist` extension of another is its own build from the warehouse, as before; a
+  table-shaped one (an extension of a stored `t extend { … }` source, with its own `#@ persist`) is
+  read as `#(materialize)` and built over its parent's stored table, so a refresh reads that snapshot.
 - **A `#(materialize)` source in a file under a dot-directory** (`.shared/base.malloy`) that a model
   imports now plans, as a `#@ persist` one always did.
 - **A `#(materialize)` query over a `#@ persist` source** reads that source's table (unless that
@@ -105,23 +108,30 @@ the model with a name list (`import { a } from "a.malloy"`).
 
 **What builds the same:** a query over a `#@ persist` source (`monthly is daily -> { … }`) reads
 `daily`'s table, as before, whichever annotation `monthly` carries: `daily`'s table is its own
-query output, so its build is the source itself and its address does not move. The one exception
+query output, so its build is the source itself and its address does not move. One exception
 is a `daily` whose `where:` holds a current-time upper bound its build leaves out (such a source was
 refused before 0.25.0): `monthly` would consume rows that bound excludes, so it is built from the
-warehouse. So is a query over a refinement written in the query's own statement
+warehouse. A `daily` whose `where:` reads a given is not read either: one shared table cannot serve
+every caller, so `monthly` is refused (`reads_given`) and answered live. A source between them that
+opts out with `#@ -persist`, and everything built on it, is built from the warehouse. So is a query over a refinement written in the query's own statement
 (`monthly is daily extend { join_one: … } -> { … }`): it names no source over `daily`, so it reads
 none of the stored tables its statement reaches and recomputes them (on 0.24.x it read them). Name
 the refinement as a source (`source: daily_x is daily extend { … }`, then
 `monthly is daily_x -> { … }`) for the query to read `daily`'s table. A persisted view,
 named query or rollup over stored sources, joined or in another file, reads their tables when the
 downstream's model imports each stored source's declaring file itself. A base reached only through
-another file's import (`m.malloy` imports `b.malloy`, which extends `orders` from `a.malloy`) is not
-substituted: the downstream is refused (`upstream_table_unusable`) and answered live, never
-recomputed from the warehouse. To read the table, have the downstream read the stored source through
-its own model's import of the source's file: declare the refinement it reads in that model
-(`import { orders } from "a.malloy"`, then `source: s is orders extend { … }`). Adding a direct
-import beside a refinement another file defines does not rebind that refinement, so the downstream
-is still refused.
+another file's import (`m.malloy` imports `b.malloy`, which extends `orders` from `a.malloy`) is
+planned as on 0.24.x: over a `#@ persist` `orders` the downstream still reads its table, through the
+files between, when there are at most seven of them (with more, it is refused,
+`upstream_table_unusable`, and answered live, where 0.24.x read its table); over a
+`#(materialize)` `orders` it is refused (`upstream_table_unusable`) and answered live however many
+files are between, never recomputed from the warehouse. A rollup is the exception there, unchanged
+from 0.24.x: over a `#(materialize)` base reached only through another file's import it is built
+from its base's definition. To read a `#(materialize)` base's table, have
+the downstream read the stored source through its own model's import of the source's file: declare
+the refinement it reads in that model (`import { orders } from "a.malloy"`, then
+`source: s is orders extend { … }`). Adding a direct import beside a refinement another file
+defines does not rebind that refinement, so the downstream is still refused.
 An extension that writes its own `#@` line inherits its base's keys, as before.
 
 ## What is deprecated, and when

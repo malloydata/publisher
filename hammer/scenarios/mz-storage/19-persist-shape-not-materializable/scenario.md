@@ -11,9 +11,9 @@ SPDX-License-Identifier: MIT
 # A table-shaped `#@ persist` source builds, as `#(materialize)` does
 
 Malloy's `getBuildTargets()` does not plan a filtered pass-through source
-(`X is <table> extend { where … }`). Before 0.24.0 Publisher failed the load
+(`X is <table> extend { where … }`). Before 0.25.0 Publisher failed the load
 for a `#@ persist` on one (`persist-not-materializable`) rather than serve it
-live silently. Since 0.24.0 `#@ persist` on a source is a synonym of
+live silently. Since 0.25.0 `#@ persist` on a source is a synonym of
 `#(materialize)`, which stores a source as written, so the filtered
 pass-through is built and served from its table, and the code is removed.
 The "never a silent fallback" invariant holds: the source is built.
