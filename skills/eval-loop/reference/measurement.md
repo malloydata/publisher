@@ -144,17 +144,18 @@ The order `R` applies, first match wins:
    rubric, then `R judge-check --again`.
 4. `run_failed`: a timeout or an error. It says nothing about the model;
    "Voided answers" below says how it is answered again.
-5. `model_ambiguous` or `question_or_rubric`, or any class whose reading is
-   period, population, measure or grain: the model is ambiguous. Hand it to
-   diagnose as a target.
-6. `answerer_slip` on another reading (rounding, tie order, unit): diagnose
-   both runs (`eval.py diagnose --both-arms`) before you call it noise.
+5. Any other class: diagnose both runs (`eval.py diagnose --both-arms`). The
+   class says where to look first, and names an owner from diagnose's one
+   list (`model_ambiguous`: model; `question_or_rubric`: dataset;
+   `answerer_slip`: agent-skill). The owner the diagnosis finds decides
+   whether the question is a target, not the class and not its reading.
 
 Triage often says `answerer_slip` when the two answers took different
 populations or measures. The FeederWatch baseline of 2026-12-10 had two:
 a site count that could use either of two measures, and a species count that
 counted an empty species level as a species. Both were the model's to settle,
-so rule 5 sends a slip on a reading to diagnose.
+and diagnose, reading both answers and the model, found that: a doc line would
+have prevented the wrong query, so the owner is `model`.
 
 ### The judge grades it inconsistently
 

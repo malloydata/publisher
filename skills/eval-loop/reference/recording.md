@@ -99,7 +99,10 @@ Storage holds two kinds of rows:
     called and got back), a long block in pieces of 32,000 characters to
     join in order. Nothing is cut off.
   - Per diagnosed issue: its kind (`code`, one of eval-diagnose's codes, or
-    `OTHER`) and `issue_key`, which names the same gap in every run.
+    `OTHER`) and `issue_key`, which names the same gap in every run: a hash
+    of its target, its cause (code and component) and what it is about (the
+    field, term or source), so two gaps of one code about different fields
+    get two keys.
   - Per keep-rule round: its decision, gains and losses, each question's
     tallies, and `--explain` (2,000) (`decision`, `decision_question`).
   - Per candidate: `R candidate`'s `--title` (200) and `--what` (2,000).

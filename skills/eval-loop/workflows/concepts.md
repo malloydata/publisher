@@ -258,13 +258,17 @@ and the model does not say which is right, the flip is `model_ambiguous`. An
 `answerer_slip` needs a quoted model line that the wrong answer ignored; with
 no quote it is not a slip.
 
-| Class | What happened | Who fixes it |
+| Class | What happened | Owner |
 | --- | --- | --- |
-| `model_ambiguous` | The model allows two readings (period, population, measure, grain) and the two answers took different ones | the model: a doc line or a default. The only class an improve loop acts on |
-| `question_or_rubric` | The question itself is open, or the rubric is too strict or vague | a person, in the set |
-| `key_wrong` | The golden is wrong | a person, in the set |
-| `run_failed` | Timeout, error, turn limit or contamination | the harness |
-| `answerer_slip` | The model says which reading is right, and one answer ignored that line | nobody: noise |
+| `model_ambiguous` | The model allows two readings (period, population, measure, grain) and the two answers took different ones | model |
+| `question_or_rubric` | The question itself is open, or the rubric is too strict or vague | dataset: a person, in the set |
+| `key_wrong` | The golden is wrong | dataset: a person, in the set |
+| `run_failed` | Timeout, error, turn limit or contamination | none: the measurement failed, so it is not a finding |
+| `answerer_slip` | The model says which reading is right, and one answer ignored that line | agent-skill |
+
+The owner is from eval-diagnose's one list. It is where to look first: a
+flipped question is diagnosed like any other, and the owner the diagnosis
+finds decides whether an improve loop acts on it.
 
 ## What counts as scored
 

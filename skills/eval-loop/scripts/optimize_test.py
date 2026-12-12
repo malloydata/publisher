@@ -216,9 +216,10 @@ class OptimizeTest(OptimizeBase):
         self.read_held_out = True
         self.assertEqual(self.optimize(), optimize.EXIT_SAFETY, self.err)
         st = self.state()
-        self.assertEqual(st["candidates"]["1"]["last"], "key_read")
-        [ev] = [r for r in self.rows("opt_candidate_event__") if r["event"] == "key_read"]
-        self.assertIn("sealed held-out keys", ev["reason"])
+        # The read is caught when the conductor's edit is put forward
+        # (propose_rules.check_candidate, in R candidate): no candidate opens.
+        self.assertEqual(st.get("candidates") or {}, {})
+        self.assertIn("the candidate's author read a sealed key", self.err)
         [ended] = [r for r in self.rows("opt_step__") if r["event"] == "ended" and r["command"] != "True" and r["seq"] == "1"]
         self.assertEqual((ended["status"], ended["reason"]), ("stopped", "key_read"))
         self.assertNotIn("kept", [r["result"] for r in self.rows("opt_decision__")])

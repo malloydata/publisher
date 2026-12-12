@@ -22,6 +22,7 @@ from unittest import mock
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import diagnose  # noqa: E402
+from boxes import diagnose_rules  # noqa: E402
 
 CLUSTER_REPLY = {
     "clusters": [{
@@ -60,9 +61,10 @@ class SalvageClusterShape(unittest.TestCase):
         out = diagnose.salvage_cluster_shape(CLUSTER_REPLY)
         self.assertEqual(out["sufficiency"], "unknown")
 
-    def test_a_salvaged_object_still_fails_validation_on_probes(self):
-        # Salvage must not launder a diagnosis into looking probed. The
-        # vocabulary checks pass; "no probes recorded" must still fire.
+    def test_a_salvaged_object_is_valid_and_unprobed(self):
+        # Salvage must not launder a diagnosis into looking probed. Its
+        # vocabulary passes, so it is grouped; with no probe, its sufficiency
+        # is `unknown` whatever it said.
         #
         # The codes come from the skill's own table rather than being typed
         # here. A typed code made a rename fail this test for the wrong reason,
@@ -72,11 +74,8 @@ class SalvageClusterShape(unittest.TestCase):
         reply = {**CLUSTER_REPLY, "clusters": [
             {**CLUSTER_REPLY["clusters"][0], "codes": [primary, contributing]}]}
         out = diagnose.salvage_cluster_shape(reply)
-        bad = diagnose.validate(out, codes)
-        self.assertEqual(bad, ["no probes recorded"],
-                         "the vocabulary fields should all pass after salvage, "
-                         "and the missing probe record should be the only "
-                         "finding left")
+        self.assertEqual(diagnose.validate(out), [])
+        self.assertEqual(diagnose_rules.unprobed({**out, "sufficiency": "sufficient"})["sufficiency"], "unknown")
 
     def test_says_it_was_salvaged(self):
         out = diagnose.salvage_cluster_shape(CLUSTER_REPLY)

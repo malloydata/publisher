@@ -532,6 +532,7 @@ class Speed(Base):
               {"kind": "issue", "issue_id": "perf-events", "qids": ["c"], "owner": "model",
                "component": "performance", "primary_code": "TABLE-NOT-BUILT",
                "evidence": {"source": "events"}}]
+        ev += [{"kind": "issue_status", "issue_id": e["issue_id"], "status": "open"} for e in list(ev)]
         (self.run / "events.jsonl").write_text("".join(json.dumps(e) + "\n" for e in ev))
         (self.run / "summary.json").write_text(json.dumps({"by_source": {
             "orders": {"weighted_ms": 400.0, "total_ms": 10.0},

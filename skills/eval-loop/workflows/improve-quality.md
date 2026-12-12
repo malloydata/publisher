@@ -125,7 +125,13 @@ of the candidates and what became of each: usually up to 3 (`R candidate
       3 tries on each side, 5 with a single target, and a check gives 2, so
       expect `R decide` to answer **more runs needed** and rerun the targets.
    2. **Open the candidate:** `R candidate --targets <qids> --title "..."
-      --what "..."`.
+      --what "..."`. It runs Propose's checks (eval-loop's
+      `scripts/boxes/propose_rules.py`): a target in no open finding owned by
+      `model` or `package-skill` is left out unless `--target-ok <qid> --why
+      "..."` keeps it; an edit that states a key, or repeats a rejected edit,
+      needs `--why` (a held-out key never passes); a read of a sealed key
+      voids it. It checks the edit as it stands, so the leak and repeat
+      checks see only what you have edited so far.
    3. **Edit,** in an editable copy of the target, starting from the base:
       the published model plus every edit kept in this workflow run. Undo an
       edit that was not kept before the next one. Make the smallest edit that

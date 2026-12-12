@@ -45,6 +45,7 @@ import config  # noqa: E402
 from ledger import read_jsonl  # noqa: E402
 import ledger  # noqa: E402
 import rules  # noqa: E402
+from boxes import propose_rules  # noqa: E402
 
 IDENTITY = ("-c", "user.name=eval-loop", "-c", "user.email=eval-loop@localhost")
 
@@ -66,10 +67,8 @@ def open_issues(run: pathlib.Path) -> list[dict[str, Any]]:
     """The clusters an edit to the model's repository can close, largest first.
     Speed issues are the other routine's."""
     events = read_jsonl(run / "events.jsonl") if (run / "events.jsonl").is_file() else []
-    status = {e["issue_id"]: e.get("status") for e in events if e.get("kind") == "issue_status"}
-    got = [e for e in events if e.get("kind") == "issue"
-           and e.get("owner") in ("model", "package-skill")
-           and e.get("component") != "performance" and status.get(e["issue_id"]) == "open"]
+    # Which findings are open, and which an edit may act on: Propose's rule.
+    got = propose_rules.open_findings(events, kind="quality")
     return sorted(got, key=lambda i: (-len(i.get("qids") or []), i["issue_id"]))
 
 
@@ -427,9 +426,8 @@ def one_edit(R: Any, repo: pathlib.Path, issue: dict[str, Any], k: int,
 
 # ------------------------------------------------------------------- speed
 
-# PERSIST-NOT-BUILT is TABLE-NOT-BUILT's old name, kept for a run diagnosed
-# before the rename.
-NO_EDIT_CODES = ("TABLE-NOT-BUILT", "PERSIST-NOT-BUILT", "LIVE-FALLBACK")
+# Speed codes no edit closes: Propose's (boxes/propose_rules.py).
+NO_EDIT_CODES = propose_rules.NO_EDIT_CODES
 
 
 def speed_issues(run: pathlib.Path) -> list[dict[str, Any]]:
@@ -440,7 +438,6 @@ def speed_issues(run: pathlib.Path) -> list[dict[str, Any]]:
     `LIVE-FALLBACK` need a build or a look at the server, not an edit.
     """
     events = read_jsonl(run / "events.jsonl") if (run / "events.jsonl").is_file() else []
-    status = {e["issue_id"]: e.get("status") for e in events if e.get("kind") == "issue_status"}
     try:
         by_source = json.loads((run / "summary.json").read_text()).get("by_source") or {}
     except (OSError, ValueError):
@@ -449,9 +446,7 @@ def speed_issues(run: pathlib.Path) -> list[dict[str, Any]]:
     def cost(i: dict[str, Any]) -> float:
         s = by_source.get((i.get("evidence") or {}).get("source")) or {}
         return s.get("weighted_ms") or s.get("total_ms") or 0.0
-    got = [e for e in events if e.get("kind") == "issue" and e.get("component") == "performance"
-           and e.get("owner") == "model" and e.get("primary_code") not in NO_EDIT_CODES
-           and status.get(e["issue_id"], "open") == "open"]
+    got = propose_rules.open_findings(events, kind="performance", owners=("model",))
     return sorted(got, key=lambda i: (-cost(i), i["issue_id"]))
 
 

@@ -17,10 +17,13 @@ into a prompt and then restated its rules in Python around it; the two copies
 drift, and the Python copy wins by accident because it is the one that runs.
 
 So the split is: Python assembles evidence and writes events, the skill decides.
-The one exception is `validate()`, which checks the agent stayed inside the
-skill's vocabulary -- and even that parses the codes out of `SKILL.md` rather
-than hardcoding them, so the skill stays the single source of truth and editing
-it cannot silently invalidate the checker.
+The exceptions are Diagnose's rules, which live in
+`eval-loop/scripts/boxes/diagnose_rules.py` and are asked here, never
+restated: `validate()`, which checks a reply stayed inside the skill's
+vocabulary (the codes parsed out of `SKILL.md`, so the skill stays the single
+source of truth), and `check_groups()`, which makes the grouping hold its two
+rules (each question in exactly one group; a group's owner one its members
+hold). A reply that breaks the vocabulary is not grouped.
 
 TWO TIERS, AND WHY NOT ONE
 
@@ -39,7 +42,9 @@ nothing, so the same isolation would only blind it. It gets Read over the model
 directory and the Publisher MCP tools because the skill requires probing --
 "search a distinctive phrase from the entity's own doc", "probe the claim before
 writing the issue" -- and a diagnosis that cannot run a query is guessing at
-exactly the point the skill says not to. It still may not edit.
+exactly the point the skill says not to. It still may not edit, and it may not
+read the set's folder (`set_denied`): a set usually sits under the model
+package, and every other case's key is in it.
 """
 from __future__ import annotations
 import sys as _sys; _sys.dont_write_bytecode = True  # a host may mount this package read-only
@@ -68,6 +73,7 @@ import ledger  # noqa: E402
 import slices  # noqa: E402
 import cluster_failures  # noqa: E402
 import golden_rows  # noqa: E402
+from boxes import diagnose_rules  # noqa: E402
 import score_retrieval  # noqa: E402
 from ledger import read_jsonl  # noqa: E402
 
@@ -90,49 +96,32 @@ def hosted_diagnose_tools(server: str) -> tuple[str, ...]:
 # `Bash` granted only looks like a fence.
 READ_ONLY = (*NO_EDITS, *NO_SHELL)
 
-# Codes are written in the skill's tables as a backticked SHOUTY-KEBAB token in
-# the first column. Parsed, never copied: a hardcoded list silently stops
-# matching the day someone edits the skill, and then the checker passes
-# vocabulary the skill no longer defines.
-# `A-Z_-`: RULE_UNWRITTEN carries an underscore, and a class of code the
-# regex cannot see is a code the validator silently rejects.
-CODE_IN_TABLE = re.compile(r"^\|\s*`([A-Z][A-Z_-]+)`\s*\|", re.M)
-COMPONENTS = ("dataset", "agent-call", "get_context/model",
-              "get_context/retrieval", "construction", "model-definition")
-OWNERS = ("model", "package-skill", "retrieval", "agent-skill", "dataset")
-SUFFICIENCY = ("sufficient", "insufficient", "unknown")
-SEVERITY = ("low", "medium", "high")
-
-
-def worst(values: Iterable[str | None], vocab: tuple[str, ...],
-          fallback: str) -> str:
-    """The last-listed value present, with anything off-vocabulary read as
-    `fallback`.
-
-    `validate()` says outright that these fields can come back wrong -- it
-    appends them to `bad` -- but `bad` only sets `_invalid`, and the clustering
-    input is filtered on `error`, so an off-vocabulary value reaches the
-    aggregate. A bare `[...].index` then raises, after every per-case call AND
-    the clustering call have been paid for and before a single event is
-    written, so one agent typing "partial" costs the whole diagnose run.
-
-    The fallback is per field rather than "treat it as the worst". An
-    unreadable `sufficiency` must not read as probed, and `unknown` is that.
-    An unreadable `severity` is not evidence of a high one, so it takes the
-    same `low` the missing-value default already takes.
-    """
-    ranked = [v if v in vocab else fallback for v in values]
-    return max(ranked, key=vocab.index) if ranked else fallback
+# Diagnose's vocabulary and its checks, asked from their one home. `worst`
+# survives an off-list value (one agent typing "partial" must not cost the
+# whole run after every call is paid for).
+COMPONENTS = diagnose_rules.COMPONENTS
+OWNERS = diagnose_rules.OWNERS
+SUFFICIENCY = diagnose_rules.SUFFICIENCY
+SEVERITY = diagnose_rules.SEVERITY
+worst = diagnose_rules.worst
 
 
 def skill_codes() -> set[str]:
-    text = (SKILLS_ROOT / "eval-diagnose" / "SKILL.md").read_text()
-    codes = set(CODE_IN_TABLE.findall(text))
-    if not codes:
-        raise SystemExit("parsed zero cause codes from eval-diagnose/SKILL.md; "
-                         "the table format changed and the checker would "
-                         "silently accept anything")
-    return codes
+    """The codes a quality case may carry (the skill's tables, outside
+    `### performance`)."""
+    return {c for c, kind in diagnose_rules.CODES.items() if kind == "quality"}
+
+
+def set_denied(set_dir: pathlib.Path | None) -> tuple[str, ...]:
+    """Permission rules that keep an agent out of the set's folder, where
+    every case's key is. A set usually sits under the model package, the
+    diagnosing agent's working directory, so Read over the model would
+    otherwise reach them. `//` marks an absolute path in a Claude Code
+    permission rule, and the CLI applies a Read rule to Grep and Glob too
+    (its own best effort, not checked here)."""
+    if set_dir is None:
+        return ()
+    return (f"Read(/{pathlib.Path(set_dir).resolve()}/**)",)
 
 
 def evidence_for(qid: str, case: dict[str, Any],
@@ -261,10 +250,9 @@ queries usually names the cause outright. Read `finalQuery` there against
 each query ran under (`finalGivens` there and here) are part of the query: the
 same text under different givens is a different query.
 
-A case that flips is not noise to be averaged away. It is a case where the
-agent found two paths and the model did not make one of them obviously right,
-which is a MODEL-quality finding: the fix is usually a doc or a name that
-makes the wrong path unattractive, not a change to the agent. On one real set
+A case that flips is not noise to be averaged away: the agent found two
+paths. Say what differs between them, then pick the owner by the skill's one
+question like any other case; a flip has no owner of its own. On one real set
 five flips over 28 cases read as an 18% churn rate and turned out to be one
 question asked two ways, where the wrong idiom returned 2 rows against the
 right one's 443. If both arms ran the SAME query, the flip is downstream of it
@@ -354,7 +342,7 @@ def diagnose_one(qid: str, case: dict[str, Any], events: list[dict[str, Any]],
         mcp_url=a.mcp_url,
         tools=hosted_diagnose_tools(a.hosted_mcp_server) if platform
         else DIAGNOSE_TOOLS,
-        blocked=READ_ONLY,
+        blocked=(*READ_ONLY, *set_denied(a.set_dir)),
         cwd=a.model_dir, turns=a.max_turns, timeout=a.timeout,
         retries=a.retries, save_transcript=d / "diagnosis.jsonl",
         mcp_server=a.hosted_mcp_server if platform else "publisher")
@@ -389,18 +377,13 @@ def salvage_cluster_shape(obj: dict[str, Any]) -> dict[str, Any] | None:
     to satisfy the validator, because a fabricated field turns a shape error
     into a false claim. `probes` is the field that must never be fabricated:
     it is the record that something was checked, and the clustering shape has
-    no structured probe records. So it stays empty, `sufficiency` reads
-    `unknown`, and `validate` still reports "no probes recorded".
+    no structured probe records. So it stays empty and `sufficiency` reads
+    `unknown` (diagnose_rules.unprobed).
 
-    Be precise about what that buys, because it is easy to overstate.
-    `sufficiency: unknown` is a WARNING carried forward, not a gate: nothing
-    refuses to act on it. `good` in main() filters on `error`, not on
-    `_invalid`, so a salvaged diagnosis still reaches clustering -- which is
-    the point, since without salvage it reached clustering with no owner, no
-    component and no code, and grouped on nothing. From there the cluster's
-    `sufficiency` is aggregated worst-case and travels to the improve step,
-    whose prompt tells the agent to probe a claim itself before editing on it.
-    Enforcement lives there, in an instruction, not in this function.
+    A salvaged reply whose owner, component and code are on the lists is
+    grouped like any other, with sufficiency `unknown`, which the cluster
+    carries worst-case to the improve step. One whose vocabulary is off the
+    lists is not grouped at all (main()).
 
     Returns None when the reply is not cluster-shaped, so a genuinely
     unparseable or empty reply is left exactly as it was.
@@ -435,20 +418,7 @@ def salvage_cluster_shape(obj: dict[str, Any]) -> dict[str, Any] | None:
     return out
 
 
-def validate(obj: dict[str, Any], codes: set[str]) -> list[str]:
-    """Did the agent stay in the skill's vocabulary? Not whether it was right."""
-    bad = []
-    if obj.get("component") not in COMPONENTS:
-        bad.append(f"component={obj.get('component')!r}")
-    if obj.get("owner") not in OWNERS:
-        bad.append(f"owner={obj.get('owner')!r}")
-    if obj.get("sufficiency") not in SUFFICIENCY:
-        bad.append(f"sufficiency={obj.get('sufficiency')!r}")
-    if obj.get("primary_code") not in codes:
-        bad.append(f"primary_code={obj.get('primary_code')!r}")
-    if not obj.get("probes"):
-        bad.append("no probes recorded")
-    return bad
+validate = diagnose_rules.validate
 
 
 def retrieval_finding(case: dict[str, Any], events: list[dict[str, Any]],
@@ -604,7 +574,7 @@ def cluster(issues: list[dict[str, Any]], a: argparse.Namespace,
             controls: list[dict[str, Any]] | None = None,
             cases: list[dict[str, Any]] | None = None) -> dict[str, Any]:
     keep = ("qid", "component", "primary_code", "contributing_codes", "owner",
-            "sufficiency", "severity", "diagnosis", "sharedWith")
+            "sufficiency", "severity", "diagnosis", "subject", "sharedWith")
     compact = [{k: v for k, v in i.items() if k in keep} for i in issues]
     r = spawn_agent(
         CLUSTER_PROMPT.format(issues=json.dumps(compact, indent=2),
@@ -617,7 +587,7 @@ def cluster(issues: list[dict[str, Any]], a: argparse.Namespace,
         # output contract now." -- text, so no retry fired, and the run
         # recorded zero clusters. A turn budget tuned for a pasted prompt is
         # too tight the moment the prompt stops carrying everything.
-        mcp_url=None, blocked=READ_ONLY, turns=14, timeout=a.timeout,
+        mcp_url=None, blocked=(*READ_ONLY, *set_denied(a.set_dir)), turns=14, timeout=a.timeout,
         retries=a.retries, save_transcript=out / "clustering.jsonl")
     (out / "clustering.md").write_text(redacted(r.text or "", cases or [], a.set_dir))
     res = redacted(r.json or {"clusters": [], "reasoning": r.error or "unparseable"}, cases or [], a.set_dir)
@@ -804,12 +774,14 @@ def gap_issues(events: list[dict[str, Any]], cases: dict[str, dict[str, Any]],
                run_name: str) -> list[dict[str, Any]]:
     """One `UNDEFINED-TERM` issue per term the judge named in `model_gap`.
 
-    Mechanical, with no agent: the judge already named the term and the source,
-    and the fix is always the model's, to define it. Written whatever the
-    verdict, because an answer that said "the model does not define summer"
-    passes and still leaves the gap. Dev cases only, and never a contaminated
-    attempt, for the reasons `select_cases` gives. The diagnosis quotes the
-    judge's few words and nothing from the golden, so the conductor can read it.
+    Mechanical, with no agent: the judge named the term, and the owner is the
+    model's. No probe checked it, so its sufficiency is `unknown`, like any
+    other finding with no probe. Written whatever the verdict, because an
+    answer that said "the model does not define summer" passes and still
+    leaves the gap. Dev cases only, and never a contaminated attempt, for the
+    reasons `select_cases` gives. The diagnosis quotes the judge's few words
+    and nothing from the golden, so the conductor can read it. It names the
+    cause, not a fix.
     """
     by_term: dict[str, dict[str, Any]] = {}
     for e in events:
@@ -832,10 +804,9 @@ def gap_issues(events: list[dict[str, Any]], cases: dict[str, dict[str, Any]],
             "issue", issue_id=issue_id, qids=item["qids"],
             primary_code="UNDEFINED-TERM", contributing_codes=["UNDEFINED-TERM"],
             component="get_context/model", owner="model", severity="medium",
-            confidence="high", sufficiency="sufficient", traceIds=[],
-            diagnosis=(f"The model does not define \"{item['term']}\", or defines it in "
-                       f"competing versions, and the answer depended on it. Define it: a "
-                       f"dimension, a filter, or a doc that names the default."),
+            confidence="high", sufficiency="unknown", traceIds=[], subject=item["term"],
+            diagnosis=(f"The judge named \"{item['term']}\" as a term the answer depended on "
+                       f"and the model does not define as one thing."),
             evidence=[f"the judge named this gap on {len(item['qids'])} answer(s)"],
             diagnosedBy="judge model_gap"))
         out.append(ledger.event("issue_status", issue_id=issue_id,
@@ -1169,7 +1140,9 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"  [{i}/{len(to_diagnose)}] ! {q} {obj['error']}",
                       flush=True)
             else:
-                obj["_invalid"] = validate(obj, codes)
+                obj["_invalid"] = validate(obj)
+                if not obj["_invalid"]:
+                    obj.update(diagnose_rules.unprobed(obj))
                 tag = "=" if obj.get("_cached") else ("!" if obj["_invalid"] else ".")
                 mark = (" (answered correctly)" if q in retrieval_only
                         else " (right, far more effort)" if q in effort else "")
@@ -1179,7 +1152,12 @@ def main(argv: list[str] | None = None) -> int:
                       + (f"  [{'; '.join(obj['_invalid'])}]"
                          if obj["_invalid"] else ""), flush=True)
 
-    good = [i for i in issues if not i.get("error")]
+    # A reply off the skill's vocabulary is not grouped: its owner, component
+    # or code is not one the skill defines, so a group built on it would carry
+    # a cause nobody stated. It stays in the coverage account below, as
+    # selected and not diagnosed.
+    good = [i for i in issues if not i.get("error") and not i.get("_invalid")]
+    invalid = [i for i in issues if not i.get("error") and i.get("_invalid")]
     clusters: dict[str, Any] = {"clusters": []}
     if good and not a.no_cluster:
         # The control group. Diagnosis only ever reads failures, so any
@@ -1202,6 +1180,11 @@ def main(argv: list[str] | None = None) -> int:
               f"{a.cluster_model} ({how})")
         clusters = cluster(good, a, a.run, controls=controls,
                            cases=[cases[i["qid"]] for i in good if i.get("qid") in cases])
+        # Each diagnosed question in exactly one group, and each group's
+        # owner one its members hold (diagnose_rules.check_groups).
+        clusters["clusters"], grouping = diagnose_rules.check_groups(clusters.get("clusters") or [], good)
+        for line in grouping:
+            print(f"  ! grouping: {line}")
         # Count, id and owner only. A root cause is written by an agent that
         # held the keys, and a figure-only redaction let one through (a key's
         # date window) on this line. The conductor reads this console.
@@ -1225,6 +1208,10 @@ def main(argv: list[str] | None = None) -> int:
         issue_id = f"{a.run.name}:{c.get('cluster_id') or f'cluster-{n}'}"
         new.append(ledger.event(
             "issue", issue_id=issue_id, qids=qids,
+            # What the cause is about (a field, a term, a source): with the
+            # code, it names the same finding in every run
+            # (diagnose_rules.finding_key).
+            subject=c.get("subject") or c.get("cluster_id") or f"cluster-{n}",
             primary_code=max(set(codes_seen), key=codes_seen.count),
             contributing_codes=sorted(
                 {x for m in members
@@ -1290,7 +1277,6 @@ def main(argv: list[str] | None = None) -> int:
             }) + "\n")
     ev_path = a.run / "events.jsonl"
 
-    invalid = [i for i in good if i.get("_invalid")]
     spend = sum(i.get("cost_usd") or 0 for i in issues) + \
         (clusters.get("_cost_usd") or 0)
     ledger.update_run(a.run, diagnoseCostUsd=round(spend, 4))
@@ -1329,7 +1315,8 @@ def main(argv: list[str] | None = None) -> int:
         undiagnosed = len(failed) - len(good_failures)
         if undiagnosed:
             print(f"  {undiagnosed:>3} selected but not diagnosed (the "
-                  f"diagnoser errored or its reply did not parse)")
+                  f"diagnoser errored, its reply did not parse, or it broke the "
+                  f"skill's vocabulary)")
     # Below the coverage block and never inside its denominator: these PASSED.
     # Reported all the same, because "2 passing cases carried a retrieval miss
     # and you told me not to look at them" is a thing a reader should see.
@@ -1337,12 +1324,12 @@ def main(argv: list[str] | None = None) -> int:
         print(f"\n{len(qids)} passing case(s) kept out of diagnosis -- {why}: "
               f"{', '.join(sorted(qids))}")
     if invalid:
-        print(f"{len(invalid)} broke the skill's vocabulary "
+        print(f"{len(invalid)} broke the skill's vocabulary and were not grouped "
               f"(see `_invalid` in diagnoses.jsonl)")
-    # Both owners are fixable in the model repo, so both are what improve may
-    # touch. Counted separately because they license different edits and the
-    # acceptance check treats them differently.
-    fixable = ("model", "package-skill")
+    # The owners an edit in the model repo may act on (Propose's rule).
+    # Counted separately because they license different edits.
+    from boxes import propose_rules
+    fixable = propose_rules.ACTIONABLE_OWNERS
     actionable = sum(len(c.get("qids", []))
                      for c in clusters.get("clusters", [])
                      if c.get("owner") in fixable)
