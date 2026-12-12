@@ -18,7 +18,7 @@ Every annotation that carries a freshness or a schedule:
 | `#(extract)` | `freshness.window` (a signal that a refresh is due), `freshness.max` (the hard expiry) | [extracts](extracts.md#the-build-plan) |
 | `#(index)` | `freshness.window`, `freshness.fallback` in its index policy | [API overview](api-overview.md#key-endpoints) (`indexPolicy`) |
 | `publisher.json` `materialization` | `freshness.*` as the package layer; `schedule` (a cron) and `scope` | [materialization](materialization.md#the-persistence-policy-the-publish-gate) |
-| `#(ingest)` (proposed) | `freshness.window`, as the ingest design sketches it | [dbt roadmap](dbt-roadmap.md#who-fills-a-shape) |
+| `#(ingest)` (proposed) | `freshness.window`, as the [ingest design](ingest-design.md) sketches it | [ingest](ingest-design.md#2-declaring-an-ingest) |
 | `#(dbt)` (proposed) | nothing yet; refresh follows dbt runs through S6 | [dbt roadmap](dbt-roadmap.md#the-open-source-primitives) |
 
 For each, this pass settles the key names, what each key means to a reader (tolerance), what makes a
@@ -65,7 +65,7 @@ Read the cited sections for the rules. In brief:
   default. There is no fallback, since an extract is never live.
 - **dbt** ([dbt roadmap S6 and S7](dbt-roadmap.md#the-open-source-primitives)). A finished dbt run
   is the "new data arrived" event, and its dependents rebuild; the run-start signal is open.
-  `#(ingest) freshness.window` is the ingest design's author cadence, pending this pass
+  `#(ingest) freshness.window` is the [ingest design](ingest-design.md)'s author cadence, pending this pass
   ([who fills a shape](dbt-roadmap.md#who-fills-a-shape)).
 
 **The host's half.** When a host drives builds, how it fires a refresh, retries and backs off is
@@ -147,7 +147,7 @@ whoever runs dbt;
 reads;
 (c) leave it to each host's refresh stream, with nothing in the package.
 
-**Decision 3 (open, for the maintainers): ingest cadence.** The ingest (dlt) design proposes
+**Decision 3 (open, for the maintainers): ingest cadence.** The [ingest](ingest-design.md) design proposes
 `#(ingest) freshness.window` as the author's cadence
 ([dbt roadmap](dbt-roadmap.md#who-fills-a-shape)). Options:
 (a) `freshness.window` is both tolerance and cadence, as the ingest design proposes;

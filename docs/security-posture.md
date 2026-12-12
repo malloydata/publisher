@@ -470,6 +470,13 @@ is what makes them reviewable in a pull request and agent-authorable. Keeping th
 deliberate property, not an accident of scope. It is not absolute today: gap 3 below is where a
 declarative artifact still carries author-controlled HTML.
 
+**Ingest's dlt sources (proposed, not shipped; [ingest](ingest-design.md#8-execution-and-security)).** Once ingest lands,
+a dlt child runs Python, but never a package's: a sync names its source as `builtin:<name>`, inside the `-dlt`
+image, or as a file inside `sync.sourcesDir`, a launch setting the operator sets by environment variable or flag,
+never by the config file, REST or a push. A path is refused when the sync is written, and with the setting unset
+only built-in sources run. So publishing a package never runs code on the server. Standalone, the child runs as
+Publisher's own user and is not a sandbox: install only sources you trust.
+
 **Process backstop.** An unhandled promise rejection, whether from a connection driver (a fire-and-forget cancel, for one) or from Publisher's own code, is logged at error and counted on `publisher_unhandled_rejection_total`, and the server keeps running, including a rejection inside a package-load worker. An uncaught synchronous exception still ends the process, because it can leave state half-written.
 
 ## Known gaps
