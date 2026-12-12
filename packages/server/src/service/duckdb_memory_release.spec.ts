@@ -18,8 +18,10 @@ import {
    runInternalSQL,
    sandboxedDuckDBOptions,
 } from "./duckdb_lockdown";
+import { heldDuckDBInstanceCaps } from "./duckdb_instance_caps";
 import {
    allocatorFlusher,
+   openJanitorForTesting,
    flushDuckDBAllocator,
    isLockedConfigurationError,
    openSqueezeTargets,
@@ -525,6 +527,33 @@ describe("a squeeze and a lockdown of the same instance", () => {
       }
    });
 
+   it("runs a step nested in the same lane at once, where waiting would deadlock", async () => {
+      // A DuckLake attach holds the lane and its session setup sets the limit
+      // in the same lane.
+      const key = {};
+      const order: string[] = [];
+      await runExclusiveOnNativeInstance(key, async () => {
+         order.push("outer");
+         await runExclusiveOnNativeInstance(key, async () => {
+            order.push("inner");
+         });
+      });
+      // A step from another chain still waits for the lane.
+      let release: () => void = () => {};
+      const holding = runExclusiveOnNativeInstance(
+         key,
+         () => new Promise<void>((resolve) => (release = resolve)),
+      );
+      const waiting = runExclusiveOnNativeInstance(key, async () => {
+         order.push("after");
+      });
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      order.push("released");
+      release();
+      await Promise.all([holding, waiting]);
+      expect(order).toEqual(["outer", "inner", "released", "after"]);
+   });
+
    it("reads a package sandbox as locked, so it is never squeezed", async () => {
       installDuckDBInstanceSharing();
       installDuckDBHardClose();
@@ -577,6 +606,29 @@ describe("the allocator flush", () => {
       await expect(flush()).rejects.toThrow("no instance");
       await flush();
       expect(opens).toBe(2);
+   });
+
+   it("closes a janitor whose connection failed, and does not hold it", async () => {
+      const closed: string[] = [];
+      const create = spyOn(DuckDBInstance, "create").mockImplementation(
+         async () =>
+            ({
+               connect: async () => {
+                  throw new Error("no connection");
+               },
+               closeSync: () => closed.push("closed"),
+            }) as unknown as DuckDBInstance,
+      );
+      const held = heldDuckDBInstanceCaps().length;
+      try {
+         const flush = allocatorFlusher(openJanitorForTesting);
+         await expect(flush()).rejects.toThrow("no connection");
+         await expect(flush()).rejects.toThrow("no connection");
+      } finally {
+         create.mockRestore();
+      }
+      expect(closed).toEqual(["closed", "closed"]);
+      expect(heldDuckDBInstanceCaps().length).toBe(held);
    });
 
    it("runs against a real DuckDB", async () => {

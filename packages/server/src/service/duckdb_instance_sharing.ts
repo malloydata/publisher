@@ -57,6 +57,7 @@ import {
    DuckDBInstanceReplacingError,
    DuckDBInstanceUnrecoverableError,
 } from "../errors";
+import { errorCodeOf } from "../error_code";
 import { logger } from "../logger";
 import { fatalErrorType } from "./duckdb_fatal";
 import {
@@ -126,6 +127,8 @@ async function rollingBackFailedSetup(
    }
 }
 
+let setupCapReadFailureLogged = false;
+
 const SETUP_MEMORY_LIMIT_SQL =
    "SELECT current_setting('memory_limit') AS memory_limit";
 
@@ -154,8 +157,16 @@ async function recordSetupMemoryLimit(
             limit,
          );
       }
-   } catch {
-      // The sum keeps the instance's own default.
+   } catch (error) {
+      // The sum keeps the instance's own default. Said once a process: every
+      // setup that reads it fails the same way.
+      if (!setupCapReadFailureLogged) {
+         setupCapReadFailureLogged = true;
+         logger.warn(
+            "Could not read the memory_limit a connection's setupSQL set; the memory sum counts its instance at the default, and this is not logged again",
+            { connection: connection.name, errorCode: errorCodeOf(error) },
+         );
+      }
    }
 }
 
@@ -1216,6 +1227,12 @@ export function openDuckDBInstances(): {
    } catch {
       return [];
    }
+}
+
+/** The owner of the isolation scope `activeDB` was opened for, out of the cache or not (`unscoped` for none). */
+export function duckDBInstanceOwner(activeDB: DuckDBActiveInstance): string {
+   const scope = instanceScopes.get(activeDB);
+   return scope === undefined ? UNSCOPED : describeScope(scope).owner;
 }
 
 /**

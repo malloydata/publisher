@@ -185,6 +185,9 @@ export class PackageMemoryGovernor {
    ): void {
       this.releaser = releaser;
       this.releaseNow = now;
+      // Attached while back-pressure already holds (a start above the
+      // high-water mark): the first pass runs now, not a sample later.
+      this.maybeRelease();
    }
 
    /** The release pass running now, if any; for tests and shutdown. */

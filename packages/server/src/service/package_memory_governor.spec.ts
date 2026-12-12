@@ -472,6 +472,18 @@ describe("PackageMemoryGovernor releases memory under pressure", () => {
       }
    });
 
+   it("runs a pass at once when a releaser is attached while back-pressure holds", async () => {
+      const rss = new FakeRssSampler(0.9 * ONE_GB);
+      const gov = new PackageMemoryGovernor(makeConfig(), rss.sampler);
+      gov.tick(); // back-pressured before any releaser, as a start above high water is
+      let passes = 0;
+      gov.setReleaser(async () => {
+         passes++;
+      });
+      await gov.whenReleased();
+      expect(passes).toBe(1);
+   });
+
    it("survives a failing pass", async () => {
       const rss = new FakeRssSampler(0.9 * ONE_GB);
       const gov = new PackageMemoryGovernor(makeConfig(), rss.sampler);

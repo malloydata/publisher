@@ -395,8 +395,15 @@ async function openJanitor(): Promise<JanitorConnection> {
       autoload_known_extensions: "false",
       ...openTimeLockdownOptions(true),
    });
+   let connection: NativeConnection;
+   try {
+      connection = await instance.connect();
+   } catch (error) {
+      // Not held: the next flush opens another, and this one must not stay.
+      instance.closeSync();
+      throw error;
+   }
    registerHeldDuckDBInstance(instance, JANITOR_MEMORY_LIMIT);
-   const connection: NativeConnection = await instance.connect();
    return { run: (sql) => connection.run(sql) };
 }
 
@@ -426,6 +433,9 @@ export function allocatorFlusher(
       );
    };
 }
+
+/** The real janitor opener, for specs that stub the native instance. */
+export const openJanitorForTesting = openJanitor;
 
 /** Flush the process's allocator through the janitor ({@link allocatorFlusher}). */
 export const flushDuckDBAllocator = allocatorFlusher(openJanitor);

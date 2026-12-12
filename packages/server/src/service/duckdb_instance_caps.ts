@@ -14,10 +14,24 @@ import { detectedMemoryBytes, duckDBByteSize } from "../config";
 
 const instanceOwnCaps = new WeakMap<object, number>();
 
-/** No instance can hold more than the memory DuckDB detects; an unlimited one (`-1`) is counted at that. */
+/**
+ * DuckDB's unlimited `-1` reads back as 16383.9 PiB: anything from 1 PiB up
+ * is taken as that sentinel. No finite limit near it is meaningful.
+ */
+const UNLIMITED_FROM_BYTES = 2 ** 50;
+
+/**
+ * The cap an instance is summed at: its limit as DuckDB holds it, which may
+ * exceed the memory it detects (DuckDB takes `100TiB`); the unlimited
+ * sentinel counts as all the memory DuckDB detects.
+ */
+function effectiveCap(bytes: number): number {
+   return bytes >= UNLIMITED_FROM_BYTES ? detectedMemoryBytes() : bytes;
+}
+
 function record(instance: object | undefined, bytes: number): void {
    if (!instance || !Number.isFinite(bytes) || bytes <= 0) return;
-   instanceOwnCaps.set(instance, Math.min(bytes, detectedMemoryBytes()));
+   instanceOwnCaps.set(instance, effectiveCap(bytes));
 }
 
 /**
@@ -86,10 +100,7 @@ export function registerHeldDuckDBInstance(
    memoryLimit: string,
 ): void {
    try {
-      heldInstances.set(
-         instance,
-         Math.min(duckDBByteSize(memoryLimit), detectedMemoryBytes()),
-      );
+      heldInstances.set(instance, effectiveCap(duckDBByteSize(memoryLimit)));
    } catch {
       // Not a size: counted at nothing rather than guessed.
    }
