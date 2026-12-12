@@ -107,10 +107,12 @@ the model with a name list (`import { a } from "a.malloy"`).
 
 **What builds the same:** a query over a `#@ persist` source (`monthly is daily -> { … }`) reads
 `daily`'s table, as before, whichever annotation `monthly` carries: `daily`'s table is its own
-query output, so its build is the source itself and its address does not move. The one exception
+query output, so its build is the source itself and its address does not move. One exception
 is a `daily` whose `where:` holds a current-time upper bound its build leaves out (such a source was
 refused before 0.25.0): `monthly` would consume rows that bound excludes, so it is built from the
-warehouse. So is a query over a refinement written in the query's own statement
+warehouse. A `daily` whose `where:` reads a given is not read either: one shared table cannot serve
+every caller, so `monthly` is refused (`reads_given`) and answered live. A source between them that
+opts out with `#@ -persist`, and everything built on it, is built from the warehouse. So is a query over a refinement written in the query's own statement
 (`monthly is daily extend { join_one: … } -> { … }`): it names no source over `daily`, so it reads
 none of the stored tables its statement reaches and recomputes them (on 0.24.x it read them). Name
 the refinement as a source (`source: daily_x is daily extend { … }`, then
