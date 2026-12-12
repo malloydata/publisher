@@ -72,6 +72,34 @@ export function recordRenderedDuckDBInstanceMemoryLimit(
    if (bytes !== undefined) record(instance, bytes);
 }
 
+/**
+ * Native instances Publisher holds outside db-duckdb's cache, so outside the
+ * open-instance counts (the SQL parser, the memory janitor), with the
+ * `memory_limit` each opened with. Held until the process ends: neither is
+ * ever closed, a parser replaced after a fatal error included.
+ */
+const heldInstances = new Map<object, number>();
+
+/** Record that Publisher holds the native `instance`, opened with `memoryLimit`. */
+export function registerHeldDuckDBInstance(
+   instance: object,
+   memoryLimit: string,
+): void {
+   try {
+      heldInstances.set(
+         instance,
+         Math.min(duckDBByteSize(memoryLimit), detectedMemoryBytes()),
+      );
+   } catch {
+      // Not a size: counted at nothing rather than guessed.
+   }
+}
+
+/** The caps of the native instances Publisher holds outside db-duckdb's cache. */
+export function heldDuckDBInstanceCaps(): number[] {
+   return [...heldInstances.values()];
+}
+
 /** The cap recorded for the native `instance`, if any. */
 export function duckDBInstanceOwnCap(instance: object): number | undefined {
    return instanceOwnCaps.get(instance);

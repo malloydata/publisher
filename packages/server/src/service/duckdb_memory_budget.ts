@@ -25,7 +25,11 @@ import {
    type MemoryCeilingSource,
 } from "../config";
 import { logger } from "../logger";
-import { duckDBInstanceOwnCap } from "./duckdb_instance_caps";
+import { abandonedDuckDBInstanceCount } from "./duckdb_hard_close";
+import {
+   duckDBInstanceOwnCap,
+   heldDuckDBInstanceCaps,
+} from "./duckdb_instance_caps";
 import {
    openDuckDBInstances,
    openDuckDBInstancesByOwner,
@@ -63,6 +67,16 @@ export interface DuckDBMemoryCommitmentInput {
     * `instancesByOwner` too: counted at its own cap instead of its owner's.
     */
    ownCaps?: readonly { owner: string; bytes: number }[];
+   /**
+    * Native instances Publisher holds outside db-duckdb's cache (the SQL
+    * parser, the memory janitor), by their caps (duckdb_instance_caps.ts).
+    */
+   heldCaps?: readonly number[];
+   /**
+    * Instances a fatal error invalidated and that are kept for good: out of
+    * the cache, never closed, so each keeps up to the general cap.
+    */
+   abandoned?: number;
 }
 
 /** The sum of the caps, over the instances expected now. */
@@ -103,14 +117,24 @@ export function duckDBMemoryCommitment(
    const sandboxes = (byOwner.get("package") ?? 0) + input.unopenedSandboxes;
    const metadataStore = 1;
    const ownCapped = input.ownCaps?.length ?? 0;
+   const held = input.heldCaps ?? [];
+   // Gone from the cache but never closed: each keeps up to the general cap.
+   const abandoned = input.abandoned ?? 0;
    const instances =
-      destinations + others + sandboxes + metadataStore + ownCapped;
+      destinations +
+      others +
+      sandboxes +
+      metadataStore +
+      ownCapped +
+      held.length +
+      abandoned;
    return {
       instances,
       committedBytes:
          destinations * destinationCap +
-         (others + sandboxes + metadataStore) * instanceCap +
-         ownCapBytes,
+         (others + sandboxes + metadataStore + abandoned) * instanceCap +
+         ownCapBytes +
+         held.reduce((sum, bytes) => sum + bytes, 0),
    };
 }
 
@@ -151,14 +175,25 @@ function openOwnCaps(): { owner: string; bytes: number }[] {
  */
 export function duckDBMemoryOvercommit(
    unopenedSandboxes: number,
-   instancesByOwner: ReadonlyMap<string, number> = openDuckDBInstancesByOwner(),
-   ownCaps: readonly { owner: string; bytes: number }[] = openOwnCaps(),
+   {
+      instancesByOwner = openDuckDBInstancesByOwner(),
+      ownCaps = openOwnCaps(),
+      heldCaps = heldDuckDBInstanceCaps(),
+      abandoned = abandonedDuckDBInstanceCount(),
+   }: Partial<
+      Pick<
+         DuckDBMemoryCommitmentInput,
+         "instancesByOwner" | "ownCaps" | "heldCaps" | "abandoned"
+      >
+   > = {},
 ): DuckDBMemoryOvercommit | undefined {
    const ceiling = memoryCeiling();
    const memoryLimit = getDuckDBMemoryLimit();
    const { instances, committedBytes } = duckDBMemoryCommitment({
       instancesByOwner,
       unopenedSandboxes,
+      heldCaps,
+      abandoned,
       instanceLimitBytes: bytesOf(memoryLimit),
       destinationLimitBytes: bytesOf(getDuckDBDestinationMemoryLimit()),
       ceilingBytes: ceiling.bytes,

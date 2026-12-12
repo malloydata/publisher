@@ -267,16 +267,23 @@ describe("a cap an operator's setupSQL sets", () => {
             const instance = DuckDBConnection.activeDBs[shareKey].instance;
             // DuckDB reads it back as `3.0 GiB`: counted at the next tenth up.
             const cap = duckDBInstanceOwnCap(instance)!;
-            expect(cap).toBeGreaterThanOrEqual(3 * GiB);
-            expect(cap).toBe(Math.ceil(3.1 * GiB));
+            // Clamped to what DuckDB detects, on a host smaller than 3.1 GiB.
+            expect(cap).toBe(
+               Math.min(Math.ceil(3.1 * GiB), detectedMemoryBytes()),
+            );
             // Three such connections alone exceed 8 GiB; at the derived 512MiB
             // they would not.
             expect(
-               duckDBMemoryOvercommit(0, new Map([["environment", 3]]), [
-                  { owner: "environment", bytes: 3 * GiB },
-                  { owner: "environment", bytes: 3 * GiB },
-                  { owner: "environment", bytes: 3 * GiB },
-               ]),
+               duckDBMemoryOvercommit(0, {
+                  instancesByOwner: new Map([["environment", 3]]),
+                  ownCaps: [
+                     { owner: "environment", bytes: 3 * GiB },
+                     { owner: "environment", bytes: 3 * GiB },
+                     { owner: "environment", bytes: 3 * GiB },
+                  ],
+                  heldCaps: [],
+                  abandoned: 0,
+               }),
             ).toMatchObject({ committedBytes: 9 * GiB + 512 * MiB });
          } finally {
             await connection.close();
@@ -302,7 +309,13 @@ describe("a cap read back from DuckDB", () => {
       installEnv({ PUBLISHER_MEMORY_MAX_BYTES: String(8 * GiB) });
       installDuckDBInstanceSharing();
       for (const [limit, check] of [
-         ["3GB", (cap: number) => expect(cap).toBeGreaterThanOrEqual(3e9)],
+         [
+            "3GB",
+            (cap: number) =>
+               expect(cap).toBeGreaterThanOrEqual(
+                  Math.min(3e9, detectedMemoryBytes()),
+               ),
+         ],
          ["-1", (cap: number) => expect(cap).toBe(detectedMemoryBytes())],
       ] as const) {
          const connection = new DuckDBConnection({
@@ -338,7 +351,9 @@ describe("a cap read back from DuckDB", () => {
          const shareKey = (connection as unknown as { shareKey: string })
             .shareKey;
          const instance = DuckDBConnection.activeDBs[shareKey].instance;
-         expect(duckDBInstanceOwnCap(instance)).toBeGreaterThan(3 * GiB - 1);
+         expect(duckDBInstanceOwnCap(instance)).toBe(
+            Math.min(Math.ceil(3.1 * GiB), detectedMemoryBytes()),
+         );
          // An attached connection's lookup runs the funnel next.
          await applySessionResourceLimits(connection);
          expect(duckDBInstanceOwnCap(instance)).toBe(512 * MiB);
@@ -408,12 +423,26 @@ describe("duckDBMemoryOvercommit", () => {
    it("is absent while the caps fit under the ceiling", () => {
       installEnv({ PUBLISHER_MEMORY_MAX_BYTES: String(8 * GiB) });
       // 4 sandboxes and the metadata store at 512MiB each.
-      expect(duckDBMemoryOvercommit(4, new Map())).toBeUndefined();
+      expect(
+         duckDBMemoryOvercommit(4, {
+            instancesByOwner: new Map(),
+            ownCaps: [],
+            heldCaps: [],
+            abandoned: 0,
+         }),
+      ).toBeUndefined();
    });
 
    it("reports the sum, the limit and where each came from once they do not", () => {
       installEnv({ PUBLISHER_MEMORY_MAX_BYTES: String(8 * GiB) });
-      expect(duckDBMemoryOvercommit(110, new Map())).toEqual({
+      expect(
+         duckDBMemoryOvercommit(110, {
+            instancesByOwner: new Map(),
+            ownCaps: [],
+            heldCaps: [],
+            abandoned: 0,
+         }),
+      ).toEqual({
          memoryLimit: "512MiB",
          memoryLimitSource: "derived",
          instances: 111,
@@ -431,16 +460,18 @@ describe("duckDBMemoryOvercommit", () => {
          PUBLISHER_DUCKDB_MEMORY_LIMIT: "768MB",
       });
       expect(
-         duckDBMemoryOvercommit(
-            0,
-            new Map([
+         duckDBMemoryOvercommit(0, {
+            instancesByOwner: new Map([
                ["environment", 3],
                ["destination", 1],
                ["package", 105],
                ["session", 0],
                ["unscoped", 0],
             ]),
-         ),
+            ownCaps: [],
+            heldCaps: [],
+            abandoned: 0,
+         }),
       ).toEqual({
          memoryLimit: "768MB",
          memoryLimitSource: "configured",
@@ -456,11 +487,21 @@ describe("duckDBMemoryOvercommit", () => {
       // an admin load's session at its default 1.5GB takes the sum past 8 GiB.
       installEnv({ PUBLISHER_MEMORY_MAX_BYTES: String(8 * GiB) });
       const owners = new Map([["session", 1]]);
-      expect(duckDBMemoryOvercommit(13, owners, [])).toBeUndefined();
       expect(
-         duckDBMemoryOvercommit(13, owners, [
-            { owner: "session", bytes: 1.5e9 },
-         ]),
+         duckDBMemoryOvercommit(13, {
+            instancesByOwner: owners,
+            ownCaps: [],
+            heldCaps: [],
+            abandoned: 0,
+         }),
+      ).toBeUndefined();
+      expect(
+         duckDBMemoryOvercommit(13, {
+            instancesByOwner: owners,
+            ownCaps: [{ owner: "session", bytes: 1.5e9 }],
+            heldCaps: [],
+            abandoned: 0,
+         }),
       ).toMatchObject({
          instances: 15,
          committedBytes: 14 * 512 * MiB + 1.5e9,
@@ -476,13 +517,45 @@ describe("duckDBMemoryOvercommit", () => {
       });
       try {
          await applyLoadSessionSettings(session);
-         const owners = new Map([["unscoped", 1]]);
-         expect(duckDBMemoryOvercommit(13, owners)).toMatchObject({
-            committedBytes: 14 * 512 * MiB + 1.5e9,
-         });
+         const shareKey = (session as unknown as { shareKey: string }).shareKey;
+         const instance = DuckDBConnection.activeDBs[shareKey].instance;
+         // Only this session's own cap: other specs' instances may be open.
+         expect(duckDBInstanceOwnCap(instance)).toBe(
+            Math.min(1.5e9, detectedMemoryBytes()),
+         );
+         expect(
+            duckDBMemoryOvercommit(13, {
+               instancesByOwner: new Map([["unscoped", 1]]),
+               ownCaps: [
+                  { owner: "unscoped", bytes: duckDBInstanceOwnCap(instance)! },
+               ],
+               heldCaps: [],
+               abandoned: 0,
+            }),
+         ).toMatchObject({ committedBytes: 14 * 512 * MiB + 1.5e9 });
       } finally {
          await session.close();
       }
+   });
+
+   it("counts the native instances Publisher holds, and the abandoned ones", () => {
+      installEnv({ PUBLISHER_MEMORY_MAX_BYTES: String(8 * GiB) });
+      // 15 instances and the metadata store at 512MiB fill 8 GiB exactly.
+      const full = {
+         instancesByOwner: new Map([["package", 15]]),
+         ownCaps: [],
+         heldCaps: [],
+         abandoned: 0,
+      };
+      expect(duckDBMemoryOvercommit(0, full)).toBeUndefined();
+      // The janitor, once a pass opened it, tips it over.
+      expect(
+         duckDBMemoryOvercommit(0, { ...full, heldCaps: [32e6] }),
+      ).toMatchObject({ instances: 17, committedBytes: 8 * GiB + 32e6 });
+      // So does an instance a fatal error left abandoned, at the general cap.
+      expect(
+         duckDBMemoryOvercommit(0, { ...full, abandoned: 1 }),
+      ).toMatchObject({ instances: 17, committedBytes: 8.5 * GiB });
    });
 
    it("names an operator's limit as configured", () => {
@@ -490,7 +563,14 @@ describe("duckDBMemoryOvercommit", () => {
          PUBLISHER_MEMORY_MAX_BYTES: String(4 * GiB),
          PUBLISHER_DUCKDB_MEMORY_LIMIT: "1GiB",
       });
-      expect(duckDBMemoryOvercommit(4, new Map())).toMatchObject({
+      expect(
+         duckDBMemoryOvercommit(4, {
+            instancesByOwner: new Map(),
+            ownCaps: [],
+            heldCaps: [],
+            abandoned: 0,
+         }),
+      ).toMatchObject({
          memoryLimit: "1GiB",
          memoryLimitSource: "configured",
          committedBytes: 5 * GiB,

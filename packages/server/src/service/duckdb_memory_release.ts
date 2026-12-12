@@ -60,8 +60,10 @@ import {
 } from "./duckdb_instance_sharing";
 import {
    isNativeInstanceLocked,
+   openTimeLockdownOptions,
    runExclusiveOnNativeInstance,
 } from "./duckdb_lockdown";
+import { registerHeldDuckDBInstance } from "./duckdb_instance_caps";
 import { escapeSQL, runSQLRows } from "./duckdb_session_setup";
 
 /** The `memory_limit` an idle instance is squeezed to, before its own is restored. */
@@ -79,6 +81,13 @@ const releases = lazyCounter(
    "Memory releases the memory governor made under pressure. Label: action ('flush': the process's allocator flushed, once a pass; 'squeeze': an idle unlocked DuckDB instance's memory_limit lowered and restored; 'unload': a least recently used package version unloaded).",
 );
 
+/** DuckDB's own accounting before and after a squeeze; `partial` when it could not reach its target. */
+export interface SqueezeResult {
+   beforeBytes: number;
+   afterBytes: number;
+   partial?: boolean;
+}
+
 /** One DuckDB instance a squeeze may reach. */
 export interface SqueezeTarget {
    /** The instance's number in logs. */
@@ -88,11 +97,13 @@ export interface SqueezeTarget {
    /** A statement is in flight or queued on one of its connections. */
    busy(): boolean;
    /** Lower and restore its limit; DuckDB's own accounting before and after. */
-   squeeze(): Promise<{ beforeBytes: number; afterBytes: number }>;
+   squeeze(): Promise<SqueezeResult>;
 }
 
 export interface SqueezeOutcome {
    squeezed: number;
+   /** Of those squeezed, the ones DuckDB could not bring down to the target. */
+   partial: number;
    skippedBusy: number;
    skippedLocked: number;
    failed: number;
@@ -118,6 +129,7 @@ export async function squeezeIdleInstances(
 ): Promise<SqueezeOutcome & { lastAttempted?: number }> {
    const outcome: SqueezeOutcome & { lastAttempted?: number } = {
       squeezed: 0,
+      partial: 0,
       skippedBusy: 0,
       skippedLocked: 0,
       failed: 0,
@@ -138,8 +150,9 @@ export async function squeezeIdleInstances(
       attempts++;
       outcome.lastAttempted = target.id;
       try {
-         const { beforeBytes, afterBytes } = await target.squeeze();
+         const { beforeBytes, afterBytes, partial } = await target.squeeze();
          outcome.squeezed++;
+         if (partial) outcome.partial++;
          outcome.freedBytes += Math.max(0, beforeBytes - afterBytes);
       } catch (error) {
          if (isLockedConfigurationError(error)) {
@@ -192,7 +205,7 @@ const restoredLimits = new WeakMap<
 export async function squeezeNativeInstance(
    instance: DuckDBInstance,
    busy: () => boolean,
-): Promise<{ beforeBytes: number; afterBytes: number }> {
+): Promise<SqueezeResult> {
    const connection = await instance.connect();
    try {
       return await squeezeOn(connection, instance, busy);
@@ -206,7 +219,7 @@ async function squeezeOn(
    connection: NativeConnection,
    key: object,
    busy: () => boolean,
-): Promise<{ beforeBytes: number; afterBytes: number }> {
+): Promise<SqueezeResult> {
    const [settings] = runSQLRows(
       (
          await connection.runAndReadAll(
@@ -229,6 +242,7 @@ async function squeezeOn(
    const limit = last && last.readsAs === read ? last.restored : read;
    const beforeBytes = await usedBytes(connection);
    if (busy()) throw new InstanceBecameBusyError();
+   let partial = false;
    try {
       await connection.run(
          `SET GLOBAL memory_limit = '${escapeSQL(SQUEEZE_MEMORY_LIMIT)}'`,
@@ -236,8 +250,13 @@ async function squeezeOn(
    } catch (error) {
       // A locked configuration refuses this and the restore alike.
       if (isLockedConfigurationError(error)) throw error;
-      // Otherwise DuckDB could not evict down to the target: it evicted what
-      // it could and kept the old limit.
+      // Otherwise DuckDB could not evict down to the target (blocks still
+      // pinned): it evicted what it could and kept the old limit. Restored
+      // below as any squeeze is, and reported as partial.
+      partial = true;
+      logger.info("A DuckDB instance could not be squeezed to its target", {
+         errorCode: errorCodeOf(error),
+      });
    }
    await connection.run(`SET GLOBAL memory_limit = '${escapeSQL(limit)}'`);
    const [restoredAs] = runSQLRows(
@@ -251,7 +270,7 @@ async function squeezeOn(
       restored: limit,
       readsAs: String(restoredAs?.memory_limit ?? ""),
    });
-   return { beforeBytes, afterBytes: await usedBytes(connection) };
+   return { beforeBytes, afterBytes: await usedBytes(connection), partial };
 }
 
 /** Who holds an instance open while it is squeezed (holdDuckDBInstanceOpen). */
@@ -334,13 +353,11 @@ function opensLocked(activeDB: DuckDBActiveInstance): boolean {
 async function squeezeActiveInstance(
    activeDB: DuckDBActiveInstance,
    busy: () => boolean,
-): Promise<{ beforeBytes: number; afterBytes: number }> {
+): Promise<SqueezeResult> {
    const release = holdDuckDBInstanceOpen(activeDB, SQUEEZER);
    // Closing: nothing is left to squeeze.
    if (!release) throw new InstanceBecameBusyError();
-   let outcome:
-      | { value: { beforeBytes: number; afterBytes: number } }
-      | { error: unknown };
+   let outcome: { value: SqueezeResult } | { error: unknown };
    try {
       outcome = await runExclusiveOnNativeInstance(activeDB.instance, () =>
          duckDBInstanceCarriesCatalog(activeDB) || opensLocked(activeDB)
@@ -374,10 +391,11 @@ async function openJanitor(): Promise<JanitorConnection> {
       threads: "1",
       memory_limit: JANITOR_MEMORY_LIMIT,
       enable_external_access: "false",
-      allow_persistent_secrets: "false",
       autoinstall_known_extensions: "false",
       autoload_known_extensions: "false",
+      ...openTimeLockdownOptions(true),
    });
+   registerHeldDuckDBInstance(instance, JANITOR_MEMORY_LIMIT);
    const connection: NativeConnection = await instance.connect();
    return { run: (sql) => connection.run(sql) };
 }
@@ -554,6 +572,7 @@ export async function releaseDuckDBMemory(
    logger.info("Released memory under pressure", {
       flushed,
       squeezedInstances: squeeze.squeezed,
+      partiallySqueezedInstances: squeeze.partial,
       skippedBusyInstances: squeeze.skippedBusy,
       skippedLockedInstances: squeeze.skippedLocked,
       failedInstances: squeeze.failed,

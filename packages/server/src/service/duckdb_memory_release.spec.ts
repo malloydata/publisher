@@ -58,6 +58,7 @@ describe("squeezeIdleInstances", () => {
       const b = target({ freed: 12 });
       expect(await squeezeIdleInstances([a, b])).toEqual({
          squeezed: 2,
+         partial: 0,
          skippedBusy: 0,
          skippedLocked: 0,
          failed: 0,
@@ -91,6 +92,20 @@ describe("squeezeIdleInstances", () => {
       const outcome = await squeezeIdleInstances([first, second]);
       expect(outcome).toMatchObject({ squeezed: 1, skippedBusy: 1 });
       expect(second.squeezes).toBe(0);
+   });
+
+   it("counts a squeeze DuckDB could not bring to its target as partial", async () => {
+      const outcome = await squeezeIdleInstances([
+         target({
+            squeeze: async () => ({
+               beforeBytes: 9,
+               afterBytes: 4,
+               partial: true,
+            }),
+         }),
+         target(),
+      ]);
+      expect(outcome).toMatchObject({ squeezed: 2, partial: 1, freedBytes: 5 });
    });
 
    it("counts DuckDB's lock refusal as locked, and any other failure as failed", async () => {
@@ -349,6 +364,39 @@ describe("squeezeNativeInstance, against a real DuckDB", () => {
          expect(await db.limit()).toBe(restored);
       } finally {
          db.dispose();
+      }
+   });
+
+   it("reports a squeeze DuckDB cannot bring to its target as partial, and restores the limit", async () => {
+      // No spill directory: the in-memory table cannot be evicted.
+      const instance = await DuckDBInstance.create(":memory:", {
+         memory_limit: "1GB",
+         threads: "2",
+         temp_directory: "",
+      });
+      const connection = await instance.connect();
+      try {
+         await connection.run(
+            "CREATE TABLE t AS SELECT range AS id, md5(range::VARCHAR) AS s FROM range(2000000)",
+         );
+         const limit = async () =>
+            String(
+               (
+                  await connection.runAndReadAll(
+                     "SELECT current_setting('memory_limit') AS v",
+                  )
+               ).getRowObjects()[0]?.v,
+            );
+         const before = await limit();
+         const result = await squeezeNativeInstance(instance, () => false);
+         expect(result.partial).toBe(true);
+         // Restored, within DuckDB's rendering of it.
+         expect(
+            Math.abs(parseFloat(await limit()) - parseFloat(before)),
+         ).toBeLessThan(0.2);
+      } finally {
+         connection.disconnectSync();
+         instance.closeSync();
       }
    });
 
