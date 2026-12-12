@@ -4274,6 +4274,10 @@ def replay_compare(run: pathlib.Path) -> tuple[dict, str | None]:
         cmp_ = json.loads((run / "summary.json").read_text()).get("compare") or {}
     except (OSError, ValueError, AttributeError) as exc:
         return {}, f"{run / 'summary.json'} could not be read: {exc}"
+    if not isinstance(cmp_, dict):
+        # query_replay.py writes an object; anything else is read as none, so
+        # the measurement is still recorded and a confirm stays undecided.
+        return {}, f"{run / 'summary.json'} could not be read: its compare is not an object"
     return cmp_, None if cmp_ else f"{run / 'summary.json'} holds no comparison with the baseline"
 
 

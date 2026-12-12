@@ -6033,6 +6033,13 @@ class MeasurementRecordTest(Base):
         (m,) = self.measurements().values()
         self.assertEqual((m["latency_band"], m["min_delta_ms"]), ("0.3", "25.0"))
 
+    def test_a_compare_that_is_not_an_object_is_no_comparison(self):
+        self.fake.replay_summary = {"compare": [1]}
+        self.R("begin", "--task", "measure-latency", "--target", TARGET)
+        self.assertEqual(self.R("measure")[0], 0)
+        (m,) = self.measurements().values()
+        self.assertEqual((m["latency_band"], m["min_delta_ms"]), ("", ""))
+
     def test_a_confirm_whose_comparison_cannot_be_read_is_undecided(self):
         """An error is not evidence: no summary.json is no confirm."""
         self.R("begin", "--task", "improve-latency", "--target", TARGET)
