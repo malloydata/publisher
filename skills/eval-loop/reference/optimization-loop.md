@@ -250,8 +250,10 @@ A version holds only questions judging keyed, one per question group:
 
 The workload is every production query that succeeded, counted.
 
-Improve mode stops after `--max-rejected` edits in a row are not accepted
-(default 3), and writes the pull request body beside the routine record
+Improve mode decides each edit as `R decide` does (`keep-rule.md`), and stops
+by the loop's stop rules (`../scripts/boxes/loop_rules.py`): after
+`--max-rejected` edits in a row are dropped (an undecided edit is not a
+drop), at `--max-cost-usd`, or at `--max-edits`. It writes the pull request body beside the routine record
 (`<workdir>/routines/<label>.pr.md`): the production failures the edit closes
 with how often each was asked, the edit, before and after on the targets and the
 controls, the run ids, and what a person must settle (unverified keys,
@@ -395,7 +397,7 @@ environment first (your host's own skill or CLI covers getting one); it is
 sent as a bearer token and never printed. On dev, a status rollup made four of five queries about ten times
 faster with every answer unchanged. A query no table answers stays live, and a
 live hosted query moved up to 27% between two replays of an unchanged package,
-more than the default 20% band: measure the band with two replays of the
+more than the default band (`latency-concepts.md`): measure the band with two replays of the
 baseline before reading "slower" on a live query.
 
 **Keeping the history in a managed database.** A managed database takes a

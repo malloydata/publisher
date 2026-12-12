@@ -31,19 +31,24 @@ class Account(unittest.TestCase):
                                    "+0 items, 0 lost; the bar is +5 points and +2 items with none lost), so report "
                                    "what is still missed for a person")
 
-    def test_a_kept_gain_over_the_bar_goes_to_the_answer_check_once_the_loop_ends(self):
+    def test_a_kept_gain_over_the_bar_goes_to_the_answer_check_at_once(self):
         base, kept = card(5, "base"), card(7, "kept")
         steps = [step(base, kept, "kept", "cd-k")]
-        # Later candidates are compared with the kept one; an undecided one is tried, not dropped.
-        steps += [step(kept, card(7, "u"), "undecided", "cd-u")]
-        steps += [step(kept, card(7, f"d{n}"), "dropped", f"cd-{n}") for n in range(2)]
+        # The gain is reached by the first kept candidate: the loop goes to
+        # the paid answer check now, not at the end of its budget.
+        a = search_loop.account(base, steps, {kept.id: kept}, WORK)
+        self.assertEqual((a["tried"], a["kept"], a["next"]), (1, 1, "answer_check"))
+        self.assertEqual(a["why"], "the gain reached the bar (found share +20.0 points, +2 items, 0 lost; the bar "
+                                   "is +5 points and +2 items with none lost)")
+        # Later candidates are compared with the kept one; an undecided one is
+        # tried, not dropped, and does not break a run of drops either.
+        steps += [step(kept, card(7, "d0"), "dropped", "cd-0"), step(kept, card(7, "u"), "undecided", "cd-u"),
+                  step(kept, card(7, "d1"), "dropped", "cd-1")]
         a = search_loop.account(base, steps, {kept.id: kept}, WORK)
         self.assertEqual((a["tried"], a["kept"], a["undecided"], a["dropped_in_a_row"], a["next"]),
-                         (4, 1, 1, 2, "go_on"))
-        self.assertEqual(a["why"], "try candidate 5 of up to 10; 2 dropped in a row (stop at 3)")
+                         (4, 1, 1, 2, "answer_check"))
         self.assertEqual((a["gained"], a["rise_points"], a["gain_reached"]), (["q5", "q6"], 20.0, True))
         a = search_loop.account(base, steps, {kept.id: kept}, WORK, {"max_candidates": 4})
-        self.assertEqual(a["next"], "answer_check")
         self.assertTrue(a["why"].startswith("4 candidates tried, the budget; the gain reached the bar"))
 
     def test_a_gain_that_lost_a_found_item_or_rose_by_one_item_is_not_reached(self):

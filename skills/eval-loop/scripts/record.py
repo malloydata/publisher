@@ -189,6 +189,7 @@ HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE.parent.parent / "eval-answer" / "scripts"))
 from boxes import diagnose_rules, propose_rules  # noqa: E402
+from boxes import decide_rules  # noqa: E402  (the keep rules, their numbers and words)
 EVAL_PY = HERE / "eval.py"
 
 PREFIX = "opt_"
@@ -233,23 +234,20 @@ OUTCOMES = ("confirmed", "answers_changed", "slower", "undecided", "key_read")
 EVENT_CODE = {"open": "op", "kept": "kp", "rejected": "rj", "inconclusive": "ic", "predicted": "pd", "pr_opened": "pr",
               "merged": "mg", "published": "pb", "confirmed": "cf", "answers_changed": "ac", "slower": "sw", "undecided": "ud",
               "key_read": "kr", "reopened": "ro"}
-# Why a confirm replay left its candidate undecided (the event's `reason`).
-# No label says "query": a managed database refuses that word in SQL text.
-UNDECIDED_LABEL = {"aborted": "most calls of its After replay failed",
-                   "none_from_storage": "no stored table answered its After replay",
-                   "simulated": "its After replay ran under simulated materialization, which builds no table",
-                   "data_moved": "the data of its sources moved since the baseline, so some answers could not be compared",
-                   "compare_unreadable": "its comparison with the baseline (summary.json) could not be read"}
+# Why a candidate was left undecided (the event's `reason`), in words: Decide's
+# (boxes/decide_rules.py REASONS). No label says "query": a managed database
+# refuses that word in SQL text.
+UNDECIDED_LABEL = {k: w for k, (r, w) in decide_rules.REASONS.items() if r == "undecided"}
 CODE_EVENT = {v: k for k, v in EVENT_CODE.items()}
 STATUS_LABEL = {"done": "done", "stopped": "stopped", "skipped": "skipped", "running": "running",
                 # A command that failed and then passed when it was run again
                 # (history_model.py decides it; R never stores it).
                 "retried": "failed once, then passed when it was run again",
                 "lost": "no end recorded", "open": "open", "kept": "kept", "rejected": "tried, not kept", "reopened": "reopened",
-                "inconclusive": "inconclusive", "predicted": "proposed, with its prediction",
+                "inconclusive": "undecided", "predicted": "proposed, with its prediction",
                 "pr_opened": "PR open", "merged": "merged",
-                "published": "published", "confirmed": "kept, built and checked",
-                "answers_changed": "tried, not kept: an answer changed with its tables",
+                "published": "published", "confirmed": "kept: built and checked",
+                "answers_changed": "tried, not kept: an answer changed or a call failed with its tables",
                 "slower": "tried, not kept: a call ran slower with its tables",
                 "undecided": "undecided",
                 "key_read": "not measured: the run was voided, because an agent of it read a held-out answer key"}
@@ -275,24 +273,9 @@ REJECT_REASONS = ("no_table_serves", "worse_than_predicted", "serving_rule", "co
 # rejection stored before the score decided still reads.
 ACCEPT_RULES = ("twice", "score_rises", "holdout_held", "targets_tried", "regressions", "no_regression",
                 "targets_fixed", "both_splits", "one_change", "rows_held", "doubted_golden")
-# Why a candidate was not kept, in words: accept.py's rules and R reject's reasons.
-REASON_LABEL = {"twice": "fewer than two runs of the candidate",
-                "no_regression": "a question that passed on the base failed on the candidate",
-                "targets_fixed": "its targets did not pass more often with it",
-                "score_rises": "the dev questions did not pass more often with it: net was 0 or less",
-                "holdout_held": "a holdout question that passed every try before failed with it",
-                "targets_tried": "its targets had too few tries",
-                "regressions": "a question that passed every try before could not be measured",
-                "both_splits": "the runs did not answer both dev and holdout questions",
-                "one_change": "something besides the model changed between the runs",
-                "rows_held": "the replay returned different rows",
-                # No comma in a label here: words_sql reads a comma as the gap between two codes.
-                "doubted_golden": "the judge thought the answer key of a question it was scored on might be wrong: a person must check that key before the candidate can be judged",
-                "no_table_serves": "no table serves the queries",
-                "worse_than_predicted": "the replay was slower than predicted",
-                "serving_rule": "it stores a table where the [performance] serving setting does not allow",
-                "constraint": "it broke a constraint",
-                "trade": "the conductor judged that it only traded which questions pass", "other": "another reason (see the pull request or notes)"}
+# Why a candidate was not kept, or left undecided, in words: Decide's
+# (boxes/decide_rules.py REASONS), the one place these words live.
+REASON_LABEL = dict(decide_rules.REASON_WORDS)
 # Why a flip happened, and who owns each class: Diagnose's (boxes/diagnose_rules.py).
 FLIP_CLASSES = diagnose_rules.FLIP_CLASSES
 FLIP_OWNER = diagnose_rules.FLIP_OWNER
@@ -314,7 +297,9 @@ RECOVERABLE_TESTS = ("unscored", "run_failed", "voided")
 # check is INVALID only for the harness's faults; the flip share is reported
 # with its range and never gated, because flips are often the model's gaps.
 from boxes.score_rules import JUDGE_MIXED_MAX, MAX_DOUBTED, MAX_UNSCORED_SHARE  # noqa: E402
-MAX_TRIES = 3
+# Candidates in one workflow run before R candidate asks for --why: a loop
+# limit, the loop's (boxes/loop_rules.py).
+from boxes.loop_rules import MAX_CANDIDATES as MAX_TRIES  # noqa: E402
 # The gates the conductor may go past with a written reason (`--why`), which
 # is stored on the row: R candidate's, on the candidate row; R repair's, in
 # the repair note of the key it writes. Each is advice, not an honesty guard.
@@ -333,10 +318,10 @@ GATE_WORDS = {"no_judge_check": "no judge check of this set version",
               "max_repairs": "more than 2 repairs in one workflow run",
               "repeat_repair": "a second repair of the same question in one workflow run"}
 # Reruns (concepts.md, "The keep rule"): each round reruns the asked
-# questions this many times on each model it names, and a candidate gets at
-# most this many rounds before it is decided on what is there.
-RERUNS = 3
-MAX_RERUN_ROUNDS = 2
+# questions at most RERUNS times on each model it names, and a candidate gets
+# at most MAX_RERUN_ROUNDS rounds before it is decided on what is there.
+# Decide's numbers (boxes/decide_rules.py), as improve mode reads them.
+from boxes.decide_rules import MAX_RERUN_ROUNDS, RERUNS  # noqa: E402
 # Selection (concepts.md, "Selection"): which questions one measurement
 # answers. `all` is every question in the set; `focus` is a candidate's
 # targets, every holdout question that passed both runs of the baseline check,
@@ -417,7 +402,7 @@ DECISION_RULE = "dev_pass_rate_rises"
 DECISION_MOVES = ("gained", "lost", "same", "")
 # The triggers that make R decide ask the conductor for an explanation
 # before it keeps an edit: accept.py's, and the flip R decide finds.
-EXPLAIN_TRIGGERS = ("movement", "easy_lost", "critical_lost", "flip")
+EXPLAIN_TRIGGERS = ("movement", "easy_lost", "critical_lost", "flip", "easy_neither")
 # The kinds of gap a diagnosis names: eval-diagnose's codes, read once from
 # its SKILL.md tables by Diagnose's rules, with the renamed old codes a run
 # recorded before the rename still holds, and OTHER for a code no list knows.
@@ -1797,7 +1782,8 @@ def waiting_for(st: State) -> list[str]:
         n, c = oc
         nxt = next_rerun(c)
         if nxt:
-            return [f"{c['id']}: rerun {nxt[1]} of {RERUNS} on the {'candidate' if nxt[0] == 'candidate' else 'base'}, "
+            return [f"{c['id']}: rerun {nxt[1]} of {rerun_count(c['plan'], nxt[0])} on the "
+                    f"{'candidate' if nxt[0] == 'candidate' else 'base'}, "
                     f"round {c['plan']['round']} (R decide runs them itself when it can serve each model)"]
         if not c.get("check"):
             return [f"{c['id']}: its check (R measure, R measure, R check)"]
@@ -4059,9 +4045,22 @@ def next_rerun(c: dict) -> tuple[str, int] | None:
     every candidate rerun first (it is the model being served), then the base."""
     plan = c.get("plan") or {}
     for side in ("candidate", "baseline"):
-        if plan.get(side) and plan["done"][side] < RERUNS:
+        if plan.get(side) and plan["done"][side] < rerun_count(plan, side):
             return side, plan["done"][side] + 1
     return None
+
+
+def rerun_count(plan: dict, side: str) -> int:
+    """How many reruns a round holds on a side: decide_rules.rerun_plan's,
+    or RERUNS for a plan made before it was stored."""
+    tries = (plan.get("tries") or {}).get(side)
+    return len(tries) if tries is not None else RERUNS
+
+
+def rerun_questions(plan: dict, side: str, i: int) -> list[str]:
+    """The questions rerun i of a round reruns on a side."""
+    tries = (plan.get("tries") or {}).get(side)
+    return list(tries[i - 1]) if tries else list(plan[side])
 
 
 def measure_rerun(a, st: State, extra: list[str]) -> int:
@@ -4085,19 +4084,20 @@ def measure_rerun(a, st: State, extra: list[str]) -> int:
              "the base: the published model, without any edit of this workflow run (the keep rule compares "
              "this candidate with the baseline check)" if c.get("base_candidate") and base_is_origin(st, n) else
              "the base: the model this candidate started from, without its edit")
-    print(f"# rerun {i} of {RERUNS}, round {plan['round']}, on {model}. Serve it before this run.",
+    qs = rerun_questions(plan, side, i)
+    print(f"# rerun {i} of {rerun_count(plan, side)}, round {plan['round']}, on {model}. Serve it before this run.",
           file=sys.stderr)
-    budget_refusal(a, st, len(plan[side]) * answer_cost(a), f"rerun {i} on the {side}")
+    budget_refusal(a, st, len(qs) * answer_cost(a), f"rerun {i} on the {side}")
     words = with_cap(a, [*eval_run(a, label), "--skip-golden-check",
-                         "--no-coverage", "--parallel", "5", "--recover", "--only", ",".join(plan[side]), *extra],
-                     len(plan[side]))
+                         "--no-coverage", "--parallel", "5", "--recover", "--only", ",".join(qs), *extra],
+                     len(qs))
     rc = 0
     task = st.task()
     set_aside_unfinished(a, run)
     if not (run / "run.json").is_file():
         seq = st.next_seq()
         st.save()
-        words_ = (f"Rerun {i} of {RERUNS} for candidate {n}, round {plan['round']}, on "
+        words_ = (f"Rerun {i} of {rerun_count(plan, side)} for candidate {n}, round {plan['round']}, on "
                   + ("the candidate" if side == "candidate" else "its base"))
         write_step(a, st, seq, "started", task, command=True, run_id=label, label=words_)
         rc, _ = call(words, a.env_file)
@@ -4114,7 +4114,7 @@ def measure_rerun(a, st: State, extra: list[str]) -> int:
     else:
         seq = st.next_seq()
     s = record_measurement(a, st, run, seq, "quality", side, n, c["id"], rerun=plan["round"],
-                           selection="rerun", params={"requested": "rerun", "members": len(plan[side])})
+                           selection="rerun", params={"requested": "rerun", "members": len(qs)})
     if s["status"] != "complete":
         st.save()
         print(f"# {label} is {s['status']!r}, not complete: it does not count. R measure --rerun runs it "
@@ -4124,7 +4124,7 @@ def measure_rerun(a, st: State, extra: list[str]) -> int:
     plan["done"][side] += 1
     after = next_rerun(c)
     print("# reruns of round {} done. Next: R decide".format(plan["round"]) if not after else
-          f"# next: R measure --rerun ({after[0]} {after[1]} of {RERUNS})", file=sys.stderr)
+          f"# next: R measure --rerun ({after[0]} {after[1]} of {rerun_count(plan, after[0])})", file=sys.stderr)
     st.save()
     return 0
 
@@ -4268,16 +4268,21 @@ def measure_latency(a, st: State, role: str, cand: int | None, cid: str, extra: 
         st.save()
         return 1
     if role == "confirm":
-        stored, told = storage_answered(run)
-        if told and not stored:
+        # The one latency keep rule (boxes/decide_rules.latency_keep): kept
+        # only when a stored table answered the queries the candidate was
+        # aimed at, no answer changed, every answer was checked, and no
+        # query is slower beyond the band.
+        c_ = st.cands().get(str(cand)) or {}
+        result, reason = confirm_decision(run, cmp_ if not cmp_error else {}, c_.get("targets") or [])
+        if reason == "none_from_storage":
             # The replay ran on the live tables only, so it measured the model
             # as it was: its answers and times say nothing about the candidate.
             try:
                 ext = json.loads((run / "summary.json").read_text()).get("as_of_extended") or []
             except (OSError, ValueError):
                 ext = []
-            print(f"# candidate {cid} is undecided: none of its tables answered a query in its confirm "
-                  f"replay {label}, so it measured the model as it was, not the candidate. Likely causes: "
+            print(f"# candidate {cid} is undecided: none of its tables answered a query it was aimed at in its "
+                  f"confirm replay {label}, so it measured the model as it was, not the candidate. Likely causes: "
                   f"the build has not finished yet; --as-of extended a query's source, which no stored table "
                   f"can answer (summary.json as_of_extended" + (f" ({', '.join(ext[:8])})" if ext else "")
                   + f"); or the router refused the tables (each row's path in results.jsonl says why). "
@@ -4285,25 +4290,22 @@ def measure_latency(a, st: State, role: str, cand: int | None, cid: str, extra: 
             undecided(a, st, cand, cid, "none_from_storage")
             st.save()
             return rc or 1
-        if not told:
-            print(f"# could not tell whether any of its tables answered a query in confirm replay {label}: "
-                  f"the host reported neither servedFrom nor a path for any query. The verdict below rests "
-                  f"on the answers alone; check the host's own query log before trusting the times.",
-                  file=sys.stderr)
-        # Same answers is a hard rule: a confirm replay that changed any
-        # query's rows, or broke one, refuses the candidate however fast it
-        # is. Rows that differ only because the source's data moved since
-        # the baseline are not that (query_replay.compare, `data_moved`).
-        ev = confirm_outcome(cmp_)
+        ev = decide_rules.latency_event(result, reason)
         if cmp_error:
-            # An error carries no evidence, so it is never read as confirmed.
+            # An error carries no evidence, so it is never read as kept.
             print(f"# candidate {cid} is undecided: {cmp_error}. Replay it again (R measure --confirm {cid}).",
                   file=sys.stderr)
             notes(a, cid, f"Undecided: {cmp_error}.")
-        if ev == "undecided":
-            undecided(a, st, cand, cid, "compare_unreadable" if cmp_error else "data_moved")
+        if result == "undecided":
+            undecided(a, st, cand, cid, reason)
+            if reason == "answerer_unknown":
+                print(f"# candidate {cid} is undecided: the host reported neither servedFrom nor a path for the "
+                      f"queries it was aimed at in confirm replay {label}, so nothing shows a table answered them. "
+                      f"Replay on a host that reports what answered.", file=sys.stderr)
+            elif reason not in ("compare_unreadable", "data_moved"):
+                print(f"# candidate {cid} is undecided: {decide_rules.REASON_WORDS[reason]}.", file=sys.stderr)
         else:
-            event(a, st, cid, ev, target=st.get("target"))
+            event(a, st, cid, ev, target=st.get("target"), **({"reason": reason} if reason else {}))
             if str(cand) in st.cands() and cid.startswith(st.wf):
                 st.cands()[str(cand)]["last"] = ev
         if cmp_.get("rewritten"):
@@ -4313,14 +4315,16 @@ def measure_latency(a, st: State, role: str, cand: int | None, cid: str, extra: 
             print(f"# {len(cmp_['query_changed'])} queries changed text and were not compared "
                   f"({_qids(cmp_['query_changed'])}): replay the baseline's workload, or, for callers the "
                   f"candidate rewrote on purpose, name them with --rewritten", file=sys.stderr)
-        if ev == "answers_changed":
+        if ev == "answers_changed" or reason == "answers_unchecked":
             print(refusal_message(cid, run, cmp_), file=sys.stderr)
         elif ev == "slower":
             print(slower_message(cid, cmp_), file=sys.stderr)
-        elif cmp_.get("data_moved"):
-            print(f"# {len(cmp_['data_moved'])} queries returned other rows because their source's data moved "
-                  f"since the baseline: undecided, not refused. Replay the baseline and the candidate at the "
-                  f"same time, right after a refresh, to settle them.", file=sys.stderr)
+        if cmp_.get("set_aside"):
+            print(f"# {len(cmp_['set_aside'])} queries were set aside because their source's data moved since the "
+                  f"baseline ({_qids(cmp_['set_aside'])}): not compared and not timed"
+                  + ("; the candidate was aimed at one, so it is undecided" if reason == "data_moved" else "")
+                  + ". Replay the baseline and the candidate at the same time, right after a refresh, to settle "
+                    "them.", file=sys.stderr)
     st.save()
     return rc
 
@@ -4454,23 +4458,38 @@ def replay_compare(run: pathlib.Path) -> tuple[dict, str | None]:
     return cmp_, None if cmp_ else f"{run / 'summary.json'} holds no comparison with the baseline"
 
 
-def confirm_outcome(cmp_: dict) -> str:
-    """A confirm replay's outcome from its comparison with the baseline. Same
-    answers comes first: changed rows refuse the candidate however fast it is
-    (`answers_changed`). Then time: a latency edit is kept only when no query is
-    slower beyond the band (acceptance-check.md), so one that is refuses it too
-    (`slower`), whatever it made faster. Rows that differ only because the
-    source's data moved since the baseline settle nothing (`undecided`), and
-    so does no comparison at all (summary.json unread, or holding none)."""
-    if not cmp_:
-        return "undecided"
-    if cmp_.get("blocked"):
-        return "answers_changed"
-    if cmp_.get("data_moved"):
-        return "undecided"
-    if cmp_.get("slower"):
-        return "slower"
-    return "confirmed"
+def confirm_outcome(cmp_: dict, aimed: list[str] | tuple = (), answered: dict | None = None) -> str:
+    """A confirm replay's stored event (confirmed, answers_changed, slower,
+    undecided) from the one latency keep rule, decide_rules.latency_keep:
+    the comparison with the baseline (empty when there is none), the queries
+    the candidate was aimed at, and what answered each query (None: not read)."""
+    return decide_rules.latency_event(*decide_rules.latency_keep(cmp_, answered=answered, aimed=aimed))
+
+
+def answered_by(run: pathlib.Path) -> dict[str, str | None]:
+    """What answered each query of a replay that did not error: "table",
+    "live", or None when the host reported neither servedFrom nor a path."""
+    out: dict[str, str | None] = {}
+    try:
+        lines = (run / "results.jsonl").read_text().splitlines()
+    except OSError:
+        return out
+    for line in lines:
+        if not line.strip():
+            continue
+        r = json.loads(line)
+        if r.get("error") or not r.get("qid"):
+            continue
+        kind = (r.get("served_by") or {}).get("kind")
+        froms = [f for f in r.get("served_from") or [] if f not in (None, "none")]
+        table = kind not in (None, "live") or any(f in ("storage", "extract", "database") for f in froms)
+        out[r["qid"]] = "table" if table else "live" if (kind is not None or froms) else None
+    return out
+
+
+def confirm_decision(run: pathlib.Path, cmp_: dict, aimed: list[str]) -> tuple[str, str | None]:
+    """The latency keep rule over one confirm replay: (result, reason)."""
+    return decide_rules.latency_keep(cmp_, answered=answered_by(run), aimed=aimed)
 
 
 def slower_message(cid: str, cmp_: dict) -> str:
@@ -4506,27 +4525,9 @@ def without_flags(words: list[str], flags: tuple[str, ...]) -> list[str]:
 
 def storage_answered(run: pathlib.Path) -> tuple[int, bool]:
     """How many queries of a replay a stored table answered, and whether the
-    host said what answered any of them. A row says so in `served_from`
-    (servedFrom: `database`, `extract`, or `storage` on an older server) or in
-    `served_by` (the path report's kind); a
-    host that reports neither leaves both empty."""
-    stored, told = 0, False
-    try:
-        lines = (run / "results.jsonl").read_text().splitlines()
-    except OSError:
-        return 0, False
-    for line in lines:
-        if not line.strip():
-            continue
-        r = json.loads(line)
-        if r.get("error"):
-            continue
-        kind = (r.get("served_by") or {}).get("kind")
-        froms = [f for f in r.get("served_from") or [] if f not in (None, "none")]
-        told = told or kind is not None or bool(froms)
-        stored += bool(kind not in (None, "live") or any(f in ("storage", "extract", "database")
-                                                          for f in froms))
-    return stored, told
+    host said what answered any of them (answered_by, per query)."""
+    got = answered_by(run)
+    return sum(k == "table" for k in got.values()), any(k is not None for k in got.values())
 
 
 def side_by_side_baseline(a, st: State, label: str, workload: pathlib.Path, extra: list[str]) -> str | None:
@@ -5422,7 +5423,8 @@ def rejected_edits(a) -> list[dict]:
     for e in sorted(stored_rows(a, "candidate_event"), key=lambda e: str(e.get("at") or "")):
         last[e.get("candidate_id")] = e.get("event")
     rejected = {c for c, ev in last.items() if ev == "rejected"}
-    rows = [{"at": r.get("at"), "what": r.get("candidate_id"), "outcome": "rejected",
+    # "dropped": attempts.same_edit's word for an edit not kept.
+    rows = [{"at": r.get("at"), "what": r.get("candidate_id"), "outcome": "dropped",
              "patchSha": attempts.patch_sha(r.get("diff"))}
             for r in stored_rows(a, "model_edit") if r.get("candidate_id") in rejected]
     return attempts.read(a.set_dir) + rows
@@ -5477,18 +5479,6 @@ def candidate_checks(a, st: State, targets: list[str], base_runs: list[str]) -> 
     return kept, sorted(set(gates))
 
 
-def accept_reasons(out: str) -> list[str]:
-    got = []
-    for line in out.splitlines():
-        m = re.match(r"\s*FAIL\s+(.+?)\s{2,}", line + "  ")
-        if m:
-            r = slug(m[1])
-            got.append(r if r in ACCEPT_RULES else "other")
-        if "HALT: the judge doubts" in line:
-            got.append("doubted_golden")
-    return sorted(set(got)) or ["other"]
-
-
 def cmd_decide(a) -> int:
     st = State.load(a.out)
     st.wf
@@ -5519,7 +5509,8 @@ def cmd_decide(a) -> int:
                       ": it has none") + ".", "R measure, R measure, R check on the candidate, or R reject it")
     if next_rerun(c):
         side, i = next_rerun(c)
-        raise Refused(f"round {c['plan']['round']} of reruns is not done ({side} {i} of {RERUNS} is next).",
+        raise Refused(f"round {c['plan']['round']} of reruns is not done ({side} {i} of "
+                      f"{rerun_count(c['plan'], side)} is next).",
                       "R measure --rerun")
     targets = a.targets or ",".join(c.get("targets") or [])
     if not targets:
@@ -5541,33 +5532,41 @@ def cmd_decide(a) -> int:
              *(w for d in base_dirs for w in ("--baseline", d)), "--aa", "none", "--targets", targets,
              "--no-record", "--result", str(result), *(["--final"] if final else [])]
     rc, out = call(words, a.env_file, capture=True)
-    explain: dict[str, list[str]] = {}
-    flips: dict[str, str] = {}
+    if rc not in (0, 1, 4, 5):
+        raise Refused(f"eval.py accept could not check (exit {rc}); nothing recorded.",
+                      "read its message above; usually a run to measure again, or a rerun served "
+                      "the wrong model")
+    r = read_result(result)
+    # The one quality decision (decide_rules.decide_quality), as improve mode
+    # makes it too: the checks, the rule, the triggers and the flip trigger.
+    flips = flip_questions(a, st, c, r) if r.get("decision") == "kept" else {}
+    d = decide_rules.decide_quality(r, checks=(("the baseline check", bck["verdict"]),
+                                               ("the candidate's check", cck["verdict"])),
+                                    flips=flips, explanation=(a.explain or "").strip() or None)
+    explain = d["explain"] if r.get("decision") == "kept" else {}
+    if d["reason"] == "needs_reason":
+        sc = r.get("score") or {}
+        told = "; ".join(f"{decide_rules.TRIGGER_WORDS[k]}: {', '.join(v[:20])}"
+                         + (f" and {len(v) - 20} more" if len(v) > 20 else "") for k, v in explain.items())
+        told += "".join(f"; {q} was {how}" for q, how in flips.items())
+        short = (a.explain or "").strip()
+        raise Refused(f"the keep rule would keep {c['id']} (gained {len(sc.get('gained') or [])}, lost "
+                      f"{len(sc.get('lost') or [])}, net {sc.get('net', 0):+d}), but it asks for your judgement "
+                      f"first. {told}." + (f" Your reason is {len(short)} characters; it needs "
+                                           f"{decide_rules.EXPLANATION_MIN_CHARS}." if short else "")
+                      + " Nothing is recorded.",
+                      "read a sample of the lost questions' answers, then either R decide --explain "
+                      "\"<what changed in behaviour, and why the gains outweigh the losses>\", or R reject "
+                      "--reason trade when it only reshuffles which questions pass")
     if rc in (0, 1, 5):
         siblings(a, st, c)
-    if rc == 0:
-        r = read_result(result)
-        flips = flip_questions(a, st, c, r)
-        explain = {**(r.get("explain") or {}), **({"flip": sorted(flips)} if flips else {})}
-        if explain and not (a.explain or "").strip():
-            sc = r.get("score") or {}
-            told = "; ".join(f"{EXPLAIN_WORDS[k]}: {', '.join(v[:20])}" + (f" and {len(v) - 20} more" if len(v) > 20 else "")
-                             for k, v in explain.items())
-            told += "".join(f"; {q} was {how}" for q, how in flips.items())
-            raise Refused(f"the keep rule would keep {c['id']} (gained {len(sc.get('gained') or [])}, lost "
-                          f"{len(sc.get('lost') or [])}, net {sc.get('net', 0):+d}), but it asks for your judgement "
-                          f"first. {told}. Nothing is recorded.",
-                          "read a sample of the lost questions' answers, then either R decide --explain "
-                          "\"<what changed in behaviour, and why the gains outweigh the losses>\", or R reject "
-                          "--reason trade when it only reshuffles which questions pass")
-    if rc in (0, 1, 4, 5):
-        write_decision(a, st, c["id"], rounds, result, explain=explain, flips=flips,
-                       explanation=(a.explain or "").strip() if rc == 0 else "")
-        # What decided it, so R candidate --reopen can tell when that changed.
-        c["rule_version"] = int(read_result(result).get("ruleVersion") or 1)
-    if rc in (0, 1, 5):
+    write_decision(a, st, c["id"], rounds, result, explain=explain, flips=flips,
+                   explanation=(a.explain or "").strip() if d["result"] == "kept" else "")
+    # What decided it, so R candidate --reopen can tell when that changed.
+    c["rule_version"] = int(r.get("ruleVersion") or 1)
+    if d["result"] != "undecided" or d["stored"] == "inconclusive":
         record_change(a, st, c)
-    if rc == 0:
+    if d["result"] == "kept":
         event(a, st, c["id"], "kept")
         c["last"] = "kept"
         notes(a, c["id"], "Kept by the keep rule." + (
@@ -5577,21 +5576,25 @@ def cmd_decide(a) -> int:
         st["baseline_check"] = c["check"]
         st["base_labels"] = cand
         st["base_candidate"] = c["id"]
-    elif rc == 1:
-        reasons = accept_reasons(out)
+    elif d["result"] == "dropped":
+        failed = [decide_rules.rule_code(k) for k, v in (r.get("rules") or {}).items()
+                  if isinstance(v, dict) and v.get("ok") is False]
+        reasons = sorted({x if x in ACCEPT_RULES else "other" for x in failed}) or ["other"]
         event(a, st, c["id"], "rejected", reason=",".join(reasons))
         c["last"] = "rejected"
         notes(a, c["id"], f"Rejected by the keep rule: {', '.join(reasons)}.")
-    elif rc == 4:
-        try:
-            want = json.loads(result.read_text()).get("rerun") or {}
-        except (OSError, ValueError):
+    elif d["stored"] == "more_runs":
+        want = r.get("rerun")
+        if want is None:
             raise Refused(f"eval.py accept asked for more runs but wrote no result to {result}.",
                           "R decide again")
         c["rounds"] = rounds + 1
+        tries = r.get("rerunTries") or {}
         c["plan"] = {"round": rounds + 1, "baseline": want.get("baseline") or [],
-                     "candidate": want.get("candidate") or [], "done": {"baseline": 0, "candidate": 0}}
-        runs = RERUNS * (bool(c["plan"]["baseline"]) + bool(c["plan"]["candidate"]))
+                     "candidate": want.get("candidate") or [], "done": {"baseline": 0, "candidate": 0},
+                     "tries": {side: decide_rules.rerun_plan(tries.get(side) or {q: RERUNS for q in want.get(side) or []})
+                               for side in ("baseline", "candidate")}}
+        runs = sum(rerun_count(c["plan"], side) for side in ("baseline", "candidate") if c["plan"][side])
         st.save()
         print(f"# {c['id']}: more runs needed (round {rounds + 1} of {last_round}).", file=sys.stderr)
         if not getattr(a, "no_auto", False) and fill_reruns(a, st, n, c):
@@ -5599,15 +5602,11 @@ def cmd_decide(a) -> int:
         print(f"# Next: R measure --rerun, {runs} times, serving the model each names, then R decide.",
               file=sys.stderr)
         return 0
-    elif rc == 5:
-        event(a, st, c["id"], "inconclusive")
-        c["last"] = "inconclusive"
-        notes(a, c["id"], "Inconclusive: the targets never failed on the candidate, but the runs allowed "
-                          "could not show it. Not a rejection.")
     else:
-        raise Refused(f"eval.py accept could not check (exit {rc}); nothing recorded.",
-                      "read its message above; usually a run to measure again, or a rerun served "
-                      "the wrong model")
+        event(a, st, c["id"], "inconclusive", reason=d["reason"])
+        c["last"] = "inconclusive"
+        notes(a, c["id"], f"Undecided, not rejected: {decide_rules.REASON_WORDS.get(d['reason'], d['reason'])} "
+                          f"({d['detail']}).")
     st.save()
     print(f"# {c['id']}: {c['last']}", file=sys.stderr)
     if c.get("served_by_r"):
@@ -5792,7 +5791,8 @@ def fill_reruns(a, st: State, n: int, c: dict) -> bool:
     the run's budget. False when R cannot serve a model itself: the conductor
     then runs them."""
     plan = c.get("plan") or {}
-    est = RERUNS * (len(plan.get("candidate") or []) + len(plan.get("baseline") or [])) * answer_cost(a)
+    est = sum(len(qs) for side in ("candidate", "baseline") if plan.get(side)
+              for qs in ((plan.get("tries") or {}).get(side) or [plan[side]] * RERUNS)) * answer_cost(a)
     budget_refusal(a, st, est, f"the {c['id']} reruns the keep rule asks for")
     while True:
         nxt = next_rerun(c)
@@ -5945,11 +5945,6 @@ def auto_repair(a, st: State, qid: str, why: str) -> str:
     return "nothing"
 
 
-EXPLAIN_WORDS = {"movement": "a lot of movement, lost at least as many as net", "easy_lost": "lost a question "
-                 "that passed every try before", "critical_lost": "lost a question tagged critical",
-                 "flip": "undoes an earlier kept edit"}
-
-
 def read_result(result: pathlib.Path) -> dict:
     try:
         return json.loads(result.read_text())
@@ -5958,13 +5953,11 @@ def read_result(result: pathlib.Path) -> dict:
 
 
 def flip_questions(a, st: State, c: dict, r: dict) -> dict[str, str]:
-    """The questions on which this candidate undoes an earlier kept edit of
-    the same target: one an earlier kept edit gained that this candidate
-    fails 2 or more tries of, or one an earlier kept edit lost (or
-    regressed) that this candidate passes every try of. Read from the stored
-    decision rows: this run's in <out>, and with local storage every earlier
-    run's. An edit rejected after it was kept (at a confirm check) does not
-    count. Returns {qid: words naming the earlier candidate}."""
+    """The flip trigger (keep_answer.flips) over the earlier kept edits of
+    the same target, read from the stored decision rows: this run's in
+    <out>, and with local storage every earlier run's. An edit rejected
+    after it was kept (at a confirm check) does not count. Returns {qid:
+    words naming the earlier candidate}."""
     cid, target = c["id"], st.get("target")
     rejected = {e.get("candidate_id") for e in stored_rows(a, "candidate_event") if e.get("event") == "rejected"}
     kept = {(d.get("candidate_id"), str(d.get("round"))) for d in stored_rows(a, "decision")
@@ -5989,14 +5982,8 @@ def flip_questions(a, st: State, c: dict, r: dict) -> dict[str, str]:
             fixed[q["qid"]] = q["candidate_id"]
         elif moved == "lost" or q.get("role") == "regression":
             broke[q["qid"]] = q["candidate_id"]
-    out: dict[str, str] = {}
-    for q in r.get("questions") or []:
-        qid, cf, ca = q.get("qid"), q.get("candidateFailures") or 0, q.get("candidateAttempts") or 0
-        if qid in fixed and cf >= 2:
-            out[qid] = f"gained by the earlier kept {fixed[qid]}, and fails {cf} of {ca} tries with this one"
-        elif qid in broke and ca >= 2 and not cf:
-            out[qid] = f"lost by the earlier kept {broke[qid]}, and passes every try with this one"
-    return out
+    from boxes import keep_answer
+    return keep_answer.flips(fixed, broke, r.get("questions") or [])
 
 
 def siblings(a, st: State, c: dict) -> None:
@@ -6059,12 +6046,12 @@ def flip_cid(words: str | None) -> str:
 
 
 def decide_confirm(a, st: State, cf: dict) -> int:
-    """The confirm check of the kept edits, decided: the regression rule on
-    every question, against the baseline check (concepts.md, "Confirm
-    check"). Accept runs with --final, so a question that failed once is
-    noise and one that failed both runs is a regression. A regression
-    rejects every kept candidate: their edits stack, so no one of them can
-    be kept alone."""
+    """The confirm check of the kept edits, decided: the score and the
+    holdout rule on every question, against the baseline check (concepts.md,
+    "Confirm check"). Accept runs with --final, so what it cannot read is
+    read as it stands. A failed rule drops every kept candidate: their edits
+    stack, so no one of them can be kept alone. `cf["decided"]` is the
+    result, kept or dropped."""
     if cf.get("verdict") != "VALID":
         raise Refused(f"the confirm check (check {cf['check']}) is {cf.get('verdict')}, so it decides nothing.",
                       "measure it again (R measure, R measure, R check), or stop and report it")
@@ -6099,11 +6086,11 @@ def decide_confirm(a, st: State, cf: dict) -> int:
             c["last"] = "rejected"
             notes(a, c["id"], f"Rejected at the confirm check (check {cf['check']}): with every kept edit, "
                               f"measured on every question against the baseline check, {rule['detail']}.")
-        cf["decided"] = "regressed"
+        cf["decided"] = "dropped"
         print(f"# confirm check {cf['check']}: the kept edits together fail the keep rule ({rule['detail']}); "
               f"every kept candidate is rejected and there is nothing to put in a pull request.", file=sys.stderr)
     else:
-        cf["decided"] = "confirmed"
+        cf["decided"] = "kept"
         print(f"# confirm check {cf['check']}: the kept edits together hold the keep rule on every question "
               f"against the baseline check (gained {len(sc.get('gained') or [])}, lost {len(sc.get('lost') or [])}, "
               f"net {sc.get('net', 0):+d}). "
@@ -6125,6 +6112,19 @@ def cmd_predict(a) -> int:
     record_change(a, st, oc[1])
     st.save()
     return 0
+
+
+def leave_undecided(a, st: State, c: dict, reason: str) -> None:
+    """Record candidate c as undecided for `reason` (decide_rules.REASONS):
+    an `inconclusive` event with the reason, not a rejection, so it is not
+    counted as dropped and can be decided again."""
+    words = decide_rules.REASON_WORDS[reason]
+    event(a, st, c["id"], "inconclusive", reason=reason)
+    c["last"] = "inconclusive"
+    record_change(a, st, c)
+    notes(a, c["id"], f"Undecided, not rejected: {words}.")
+    st.save()
+    print(f"# {c['id']}: undecided: {words}", file=sys.stderr)
 
 
 def cmd_reject(a) -> int:

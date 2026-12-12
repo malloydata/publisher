@@ -201,14 +201,13 @@ effect is measured by a confirm replay over the built tables.
       `malloy-pub materialize --url <model server> --environment <env>
       --package <target> --wait`. It prints each table as `built; served
       from its table`, or why not. Then `R measure --confirm <candidate>`
-      replays the workload over them and records one outcome
-      (`concepts.md`, "Candidate states"): `answers_changed` when a query's
-      rows changed, it failed, it is missing or its result was cut off;
-      `slower` when any one query is slower beyond the band; `undecided`
-      when the replay measured nothing it can trust, or its comparison
-      could not be read; otherwise `confirmed`. Nothing requires a query
-      to get faster: a change that speeds up nothing beyond the band is
-      confirmed too. A dry
+      replays the workload over them and decides it by the latency keep
+      rule (`../reference/latency-concepts.md`, "The keep rule"): kept,
+      dropped (a query's rows changed, it now fails, or it is slower beyond
+      the band) or undecided (an answer could not be checked, an aimed
+      query's data moved, no table answered, or the host did not say what
+      answered), with the reason. Nothing requires a query to get faster.
+      A dry
       run does not run the workload over a bound table, so only this replay
       finds a query the router refuses once the table exists. Each build's
       time is in the replay's summary.
@@ -220,7 +219,7 @@ effect is measured by a confirm replay over the built tables.
         same-answers verdict holds across sessions, but quote speed against
         the base replayed on the same server right after: check out the base,
         `R measure`, and compare the two replays.
-      - `answers_changed`: name each query and its error or changed rows,
+      - Dropped for changed rows or a failed query: name each query and its error or changed rows,
         and whether the edit or Publisher owns it. A query that failed is
         not a wrong answer: read its error first; `R` names the cause. A 403
         with `reason: INHERITED_FILTER_UNVERIFIED` and
@@ -230,7 +229,7 @@ effect is measured by a confirm replay over the built tables.
         drop the tables for it. Its other reasons (`redefined_field`,
         `unrecorded_join` and the rest) are not fixed by an import: report
         them as Publisher's (`malloy-source-unreachable`).
-      - `confirmed`: write up the measured numbers beside the forecast. Then
+      - Kept: write up the measured numbers beside the forecast. Then
         calibrate the simulator from this replay, so the next forecast uses
         this machine's read speeds: `R exec -- EVAL simulate --set <set>
         --check <the simulation> --against <this confirm replay>` writes

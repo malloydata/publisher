@@ -8,8 +8,10 @@ check, diagnose, each candidate with its reruns and repairs, the confirm
 check, `R end`, `R push`, and the history app when `--package` names one.
 It calls the conductor agent only for judgement: which targets and what
 edit, and the written explanation the keep rule sometimes asks for. It
-stops only when the budget would run out or on a safety breach: a held-out
-key read before a decision, or another conductor holding the lock. The rest
+stops trying candidates by the loop's stop rules (`optimize.py` lists them),
+and stops the run early only when the budget would run out or on a safety
+breach: a held-out key read before a decision, or another conductor holding
+the lock. The rest
 of this file is what it does, for running it step by step.
 
 **Read the run through `R show`.** It prints each check's scores for each
@@ -156,11 +158,11 @@ of the candidates and what became of each: usually up to 3 (`R candidate
       answers, then `R decide --explain "<what changed in behaviour, and why
       the gains outweigh the losses>"`, or `R reject --reason trade`. When
       candidates tried the same targets, prefer the best net, all else
-      equal. It answers one of four:
+      equal. It answers kept, dropped or undecided, with a reason:
       - **kept**: the next candidate builds on it. Back to 1.
-      - **rejected**: write in its note what the next attempt should know.
-        Back to 1.
-      - **more runs needed**: when `R` can serve each model itself
+      - **dropped** (stored as rejected): write in its note what the next
+        attempt should know. Back to 1.
+      - **undecided, more runs needed**: when `R` can serve each model itself
         (`../reference/keep-rule.md`, "When it cannot decide yet"), `R
         decide` runs the reruns and decides, and you never see this answer.
         Otherwise run `R measure --rerun` as many times as it
@@ -169,14 +171,16 @@ of the candidates and what became of each: usually up to 3 (`R candidate
         a kept candidate screened on `focus`, the base for the keep rule is
         the published model, without any edit of this workflow run. Then
         `R decide` again.
-      - **inconclusive**: say so in its note. Back to 1. It is not a reason
-        to avoid that edit later.
+      - **undecided** for any other reason (stored as inconclusive, with
+        its reason: a doubted key that decides it, too few tries after the
+        last round, reruns nobody could serve): say so in its note. Back to
+        1. It is not a reason to avoid that edit later.
 
-      A rejected candidate can be decided again when the keep rule changed
+      A dropped or undecided candidate can be decided again when the keep rule changed
       or a key it read was repaired after the decision: `R candidate
       --reopen <candidate> --why "..."`, then serve its edit and `R decide`.
       It reuses the candidate's runs and reruns only the missing tries
-      (`../reference/keep-rule.md`, "Reopening a rejected candidate").
+      (`../reference/keep-rule.md`, "Reopening a decided candidate").
 
       When it says a question is **held for repair**, the judge doubted its
       key, before this edit or only with it, and the decision did not hinge
@@ -184,8 +188,9 @@ of the candidates and what became of each: usually up to 3 (`R candidate
       agent and stored what it settled; then reopen the candidate if it
       says so. Otherwise start the repair agent for it
       (`../reference/repair-agent.md`) if no one has. A held question is not a reason
-      to stop. When it says **HALT**, the decision hinges on a doubted key:
-      repair the key before you decide.
+      to stop. When it leaves the candidate **undecided** with the reason
+      `doubted_key`, the decision hinges on a doubted key: repair the key,
+      then reopen and decide it.
 
       When it **refuses because an agent read a held-out answer key**, the run is
       void. Only a read made before a decision counts: one made after the
@@ -248,6 +253,6 @@ the next step for the set's owner.
 **Reply:** first, this run's page in the history app. Then each candidate:
 what it targeted and why, what it answered (`focus`, `all`, or `focus` that
 fell back, with the reason), its gained, lost and net, and kept (with your
-explanation, when one was asked for), rejected (with the failed rules) or
-inconclusive; the confirm check; and the pull request, or the kept edits
+explanation, when one was asked for), dropped (with the failed rules) or
+undecided (with its reason); the confirm check; and the pull request, or the kept edits
 left in the editable copy for a person to publish.

@@ -45,9 +45,9 @@ import { GLOSSARY, when, clock, day, dur, secs, secsRange, secsChange, pairWords
   searchModeLine, lexicalWarning, auditWords, OWNER, noWorkingWords, fasterBy, timesShown, sameShown, notKeptSentence, BEFORE_LINE, recordingLine,
   servedFromWords, queryShort, timeShares, topShareLine, moreShareLine, isTile, latencyResult, resultLine, savedWords, UNCHANGED_LIVE, unchangedWords, lostWords, liveNow, slowReasons, slowReasonLine, firstSentence, DETAIL_PAGES, crumbText, backText, backFromGlossary,
   workloadCard, replaysCard, optionsCard, tablesCard, queriesCard, slowCard, questionsCard, scoreCard, failuresCard, candidatesCard,
-  repairMarks, placeRepairs, TERMS, plainOf, STORY, QUALITY_LOOP, LATENCY_LOOP, RING_HINT, ringShown,
+  repairMarks, placeRepairs, TERMS, STORY, QUALITY_LOOP, LATENCY_LOOP, RING_HINT, ringShown,
   avgText, triesOf, triesWords, firstAndLatest, qualityHeadWords, qualityTriesLine, splitLine, latencyHeadWords, slowestLine, chartTimes, timeTick, qualityPointTip, latencyPointTip, runChange, runTries,
-  measurementTitle, voidedWords, hitUnmatched, verdictParts, verdictKey, verdictText, humanWhy, NEAR_MATCH, NEEDS_HUMAN, notRightReason, HOLDOUT_WORDS, issueWords, GAP_WORDS, neededRows, neededHeadline, readableValue, measurementTries, firstMeasurement, latestMeasurement, measurementOfTry, tryPlace, numberWord, workedOutLine, mdBlocks, mdInline, runLead, LATENCY_KEEP_RULE, movedBy, askedSplit, averageOfTries, changeLead, storedWords, plainReason, optionTitle, optionWords, originWords, leftLive } from './words.js'
+  measurementTitle, voidedWords, hitUnmatched, verdictParts, verdictKey, verdictText, humanWhy, NEAR_MATCH, NEEDS_HUMAN, notRightReason, HOLDOUT_WORDS, issueWords, GAP_WORDS, neededRows, neededHeadline, readableValue, measurementTries, firstMeasurement, latestMeasurement, measurementOfTry, tryPlace, numberWord, workedOutLine, mdBlocks, mdInline, runLead, latencyKeepRule, setRules, rule, plainOf, movedBy, askedSplit, averageOfTries, changeLead, storedWords, plainReason, optionTitle, optionWords, originWords, leftLive } from './words.js'
 import { GUIDES, pickQuestion, missedField, usedAddition, pickSlowQuery, allSameRows, annotationFor, qualitySteps, latencySteps, createGuide, guideChoices, navButton } from './guide.js'
 
 const MODEL = 'history.malloy'
@@ -1724,10 +1724,10 @@ function candidateWhy(c, st) {
   if (c.status === 'open') return 'Its run is still measuring it.'
   if (c.status === 'predicted') return 'Proposed, with the simulator’s prediction. Its annotations are in the package’s draft (or its pull request) for a person to publish; a replay measures it once it is published.'
   if (c.status === 'answers_changed') return 'Not kept: with the new tables, a query failed or returned different rows, or the replay could not check an answer (a query missing, a result cut off, or nothing compared). A faster wrong answer is never kept.'
-  if (c.status === 'slower') return `Not kept: with the new tables, at least one query was slower than before. ${LATENCY_KEEP_RULE}`
+  if (c.status === 'slower') return `Not kept: with the new tables, at least one query was slower than before. ${latencyKeepRule()}`
   if (c.status === 'undecided') return `${cap(c.status_label)}. Its latest replay with the change settled nothing, so it is neither kept nor refused until a replay that a stored table answers.`
   if (c.kind === 'quality' && isKept(c)) return keptWhy(st)
-  if (c.kind === 'latency' && isKept(c)) return `Kept: every answer stayed the same, and no query got slower with its tables. ${LATENCY_KEEP_RULE}`
+  if (c.kind === 'latency' && isKept(c)) return `Kept: every answer stayed the same, and no query got slower with its tables. ${latencyKeepRule()}`
   // Any other end (void, say) is said in the model's words, never as kept.
   return c.status_label ? `${cap(c.status_label)}.` : ''
 }
@@ -2410,7 +2410,7 @@ function queryTimes(id, { hideEmpty = false } = {}) {
   const KICKER = 'Where the time goes, query by query'
   return block({
     kicker: KICKER, period: false, allowEmpty: true, reserve: 420, queries: () => (id === LATEST ? [Q.latestTimings] : id ? [Q.timings(id)] : []),
-    what: `Each workload query, replayed cold (no result cache), one at a time, three times. Its time is the median of the three; the noise band is the fastest to the slowest of them, and a difference smaller than the band is noise. Share of time is the query’s time, multiplied by how often the workload runs it, out of the replay’s total. Bytes read, when the database reports it, is what it read to answer the query once and over a day of the workload. Answered by names the stored table that answered it, or says it ran live (raw data). Open a query for its text, its time in every replay and whether it can get faster.`,
+    what: `Each workload query, replayed cold (no result cache), one at a time, ${rule('timed_repeats')} times. Its time is the median of those; the range is the fastest to the slowest of them. ${plainOf('Noise band')} Share of time is the query’s time, multiplied by how often the workload runs it, out of the replay’s total. Bytes read, when the database reports it, is what it read to answer the query once and over a day of the workload. Answered by names the stored table that answered it, or says it ran live (raw data). Open a query for its text, its time in every replay and whether it can get faster.`,
     headline: (rs) => {
       const rows = rs[0] || []
       if (!rows.length) return null
@@ -2804,4 +2804,11 @@ function drawTheRest() {
   new MutationObserver(later).observe(main, { childList: true })
   later()
 }
-start()
+// The rule numbers and outcome words every page shows come from rules.json (written by the history model from the
+// rules' homes); nothing is drawn before it is read.
+fetch(new URL('rules.json', import.meta.url)).then((r) => {
+  if (!r.ok) throw new Error(`rules.json: HTTP ${r.status}`)
+  return r.json()
+}).then((rules) => { setRules(rules); start() }, (e) => {
+  document.body.textContent = `The app could not read its rules (rules.json): ${e.message}. Build the history package again.`
+})

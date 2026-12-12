@@ -162,6 +162,38 @@ class Main(unittest.TestCase):
         b = write_run(self.tmp, "aa-2", s)
         self.assertEqual(self.run_main("--a", str(a), "--b", str(b)), 0)
 
+    def test_two_query_replays_set_aside_a_query_whose_data_moved_as_the_replay_does(self):
+        from query_replay_test import result
+
+        def replay(name, rows, counts, compare=None):
+            d = self.tmp / name
+            d.mkdir()
+            (d / "run.json").write_text(json.dumps({"phase": "query-replay", "latencyBand": 0.2}))
+            (d / "results.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+            (d / "summary.json").write_text(json.dumps({"source_rows": counts,
+                                                         **({"compare": compare} if compare else {})}))
+            return d
+        a = replay("p-1", [result("q1", 100, "s1", source="orders"), result("q2", 100, "s1", source="users")],
+                   {"orders": 500, "users": 9})
+        b = replay("p-2", [result("q1", 100, "s2", source="orders"), result("q2", 100, "s1", source="users")],
+                   {"orders": 520, "users": 9})
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            rc = self.run_main("--a", str(a), "--b", str(b))
+        # orders moved, so q1's other rows are set aside, not a changed answer.
+        self.assertEqual(rc, 0, out.getvalue())
+        self.assertIn("source's data moved between the two replays", out.getvalue())
+        # A replay compared with this one as it ran: its recorded comparison is the one shown.
+        c = replay("p-3", [], {}, compare={"baseline": "p-1", "compared": 0, "rows_changed": [], "broke": [],
+                                           "unstable": [], "query_changed": [], "faster": [], "slower": [],
+                                           "within_band": 0, "band": 0.2, "min_delta_ms": 10.0,
+                                           "blocked": True})
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            rc = self.run_main("--a", str(a), "--b", str(c))
+        self.assertEqual(rc, 1)
+        self.assertIn("the comparison recorded when the newer replay ran", out.getvalue())
+
     def test_a_retrieval_mismatch_exits_two(self):
         s = {"q1": "match"}
         a = write_run(self.tmp, "r-1", s)

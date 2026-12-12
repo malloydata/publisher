@@ -1,6 +1,10 @@
 // node --test words.test.mjs : the app's number formats and words. Not copied into a package.
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { setRules, rule } from './words.js'
+// The rules the app shows, as the history model writes them (rules.json, from eval-loop/scripts/boxes/decide_rules.py).
+setRules(JSON.parse(readFileSync(new URL('./rules.json', import.meta.url), 'utf8')))
 import { GLOSSARY, when, dur, secs, secsRange, secsChange, count, bytes, tokenWords, pct, of, range, between, plural, effectText, effectWithTokens, tokenChangeText, answerKey, outcomeText, changeLine, stabilityLine, errorText, sourceWords, queryLine, histogram, notScored, delta, selectionText, recentLine, rangesOverlap, MIN_HEADLINE, qualityHeadline, requestSummary, runOutcome, stoppedEarly, rejectedWhy, keptWhy, groupTries, tryWords, wasCut, withoutMoney, searchLine, searchHead, entitiesFound, SEARCH_GROUPS, SEARCH_WORDS, pairWords, CALL_ROLE, passedOver, MISS_REASON, SEARCH_MODE, targetLine, gateWords, listedOf, trafficLine, qualityNow, latencyNow, markWords, PLANTED_MARK, overviewQualityLine, overviewLatencyLine, keptWhat, keptQualityWords, keptLatencyWords, measuredOnQuality, measuredOnLatency, whyNotTitle, missWords, qualityPointWhat, qualityPointCounts, pointTimes, RETIRED_WORDS, tableAnnotations, builtTableWords, caveatHead, isScored, repairedLine, showInTable, leadChange, refusedShort, keptAfter, keptQualityLine, keptLatencyLine, marksOn, qualityRules, latencyRules, workloadLine, cadenceWords, hoursWords, bytesKnown, noBytesNote, SOME_BYTES_NOTE, bytesCell, diffFiles, editCount, editCut, shortCommit, webUrl, undoneTitle, plantedTitle, aimedAtLine, repeatedRound, latencyPairs, unpairedReplays, exampleTarget, beforeAfter, docChange, linesOnlyIn, freshnessWords,
   SERVED_FROM, servedFromWords, queryShort, timeShares, topShareLine, moreShareLine, isTile, latencyResult, resultLine, savedWords, unchangedWords, UNCHANGED_LIVE, reasonCode, slowReasons, slowReasonLine, SLOW_REASON, firstSentence,
   DETAIL_PAGES, crumbText, backText, backFromGlossary, workloadCard, replaysCard, optionsCard, tablesCard, queriesCard, slowCard, questionsCard, scoreCard, failuresCard, candidatesCard,
@@ -184,7 +188,7 @@ test('what a run was asked is one line: the workflow, the target and its limits'
 test('what a run found is one plain sentence', () => {
   const kinds = (...ks) => ks.map(([kind, status, reason_label]) => ({ kind, kind_label: kind.replace('_', ' '), status, status_label: status, reason_label }))
   assert.equal(runOutcome({ kinds: kinds(['improve_quality', 'done']), checks_total: 2, measurements_taken: 4, baseline_low: 18, baseline_high: 19, baseline_out_of: 20, baseline_valid: 1,
-    candidates: [{ candidate_id: 'c1', kind: 'quality', status: 'rejected' }] }), 'Nothing kept: before its change: 18.5 of 20 right on average (two tries: 18 and 19); one change not kept.')
+    candidates: [{ candidate_id: 'c1', kind: 'quality', status: 'rejected' }] }), 'Nothing kept: before its change: 18.5 of 20 right on average (two tries: 18 and 19); one change tried, not kept.')
   assert.equal(runOutcome({ kinds: kinds(['improve_latency', 'done']), measurements_taken: 1, latency_p50_ms: 1082, latency_p95_ms: 4167, options_scored: 6, options_faster: 0, candidates: [] }),
     'Nothing kept: typical query 1.08 s, slowest 5% 4.17 s; none of the 6 sets of tables scored was predicted to make a query faster.')
   assert.equal(runOutcome({ kinds: kinds(['improve_latency', 'done']), measurements_taken: 1, latency_p50_ms: 1082, latency_p95_ms: 4167, options_scored: 6, options_faster: 3,
@@ -1457,7 +1461,8 @@ test('a measurement is all its tries, and a link to it opens its first try', asy
 })
 
 test('a kept latency change leads with what got better, then what stayed the same; the keep rule is the loop’s', async () => {
-  const { latencyMoves, movedBy, LATENCY_KEEP_RULE, latencyResult } = await import('./words.js')
+  const { latencyMoves, movedBy, latencyKeepRule, latencyResult } = await import('./words.js')
+  const LATENCY_KEEP_RULE = latencyKeepRule()
   // Latency change 3 of the recording: typical 25 → 26 ms, slowest 5% 2.02 s → 823 ms.
   const c = { kind: 'latency', status: 'confirmed', baseline_p50_ms: 25, confirm_p50_ms: 26, baseline_p95_ms: 2020, confirm_p95_ms: 823 }
   const r = latencyResult([{ query_id: 'a', base_ms: 4940, candidate_ms: 15 }, { query_id: 'b', base_ms: 19, candidate_ms: 19 }], new Set(['a', 'b']), new Set(), new Set(['b']))
@@ -1466,9 +1471,9 @@ test('a kept latency change leads with what got better, then what stayed the sam
   assert.equal(movedBy(100, 115), 'same') // 15%: inside the band
   assert.equal(movedBy(100, 125), 'slower')
   assert.equal(movedBy(2020, 823), 'faster')
-  assert.match(LATENCY_KEEP_RULE, /more than 20% and by more than 10 ms/)
-  assert.match(LATENCY_KEEP_RULE, /^A latency change is kept unless an answer changes, a query gets slower with it, or the replay could not compare the two sides\./)
-  assert.match(LATENCY_KEEP_RULE, /Nothing requires a query to get faster\./)
+  assert.match(LATENCY_KEEP_RULE, /slower by more than 20% and 10 ms/)
+  assert.match(LATENCY_KEEP_RULE, /^A latency change is kept only when a stored table answered the queries it was aimed at/)
+  assert.match(LATENCY_KEEP_RULE, /nothing requires a query to get faster\./)
   assert.doesNotMatch(LATENCY_KEEP_RULE, /written reason/)
 })
 
@@ -1528,4 +1533,21 @@ test('mdBlocks always ends, whatever a code fence looks like', async () => {
   assert.deepEqual(mdBlocks('~~~ a b\nx\n~~~').map((x) => x.t), ['code'])
   // Inline triple backticks on one line are text, not a fence, and still end.
   assert.deepEqual(mdBlocks('```code``` then words').map((x) => x.t), ['p'])
+})
+
+test('the app retypes no rule number: each comes from rules.json', async () => {
+  // A number the keep rule owns is read through rule(), never written into words.js again.
+  const src = readFileSync(new URL('./words.js', import.meta.url), 'utf8')
+  for (const [name, re] of [['the band', /\b0\.2\b|\b20%/], ['the floor', /\b10 ms\b/], ['timed repeats', /\bTIMED_RUNS\b|three timed|timed 3 times/],
+    ['the judge-check limit', /\b10%/], ['the band constant', /\bLATENCY_BAND\b|\bMIN_DELTA_MS\b|\bMOVED_RATIO\b/]]) {
+    assert.doesNotMatch(src, re, `words.js retypes ${name}`)
+  }
+  assert.equal(rule('latency_band'), 0.2)
+  const { GLOSSARY } = await import('./words.js')
+  const band = GLOSSARY.find((g) => g.term === 'Noise band').plain
+  assert.match(band, new RegExp(`${Math.round(rule('latency_band') * 100)}% of its old time and by more than ${rule('min_delta_ms')} ms`))
+  // Changing the data changes the words: nothing is retyped.
+  setRules({ ...JSON.parse(readFileSync(new URL('./rules.json', import.meta.url), 'utf8')), numbers: { ...JSON.parse(readFileSync(new URL('./rules.json', import.meta.url), 'utf8')).numbers, latency_band: 0.3 } })
+  assert.match(GLOSSARY.find((g) => g.term === 'Noise band').plain, /30% of its old time/)
+  setRules(JSON.parse(readFileSync(new URL('./rules.json', import.meta.url), 'utf8')))
 })

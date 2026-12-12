@@ -5,7 +5,7 @@ import tempfile
 import unittest
 
 import boxes  # noqa: F401
-from boxes import compare, decide, measure_replay, score_replay, values
+from boxes import compare, decide, decide_rules, measure_replay, score_replay, values
 from boxes.store import Store
 
 import query_replay as qr  # noqa: E402
@@ -33,10 +33,9 @@ def boxes_outcome(old, new, before=None, after=None, readable=True):
     k = score_replay.keys(base if readable else None, w.id)
     c = compare.compare(score_replay.score(base, k, w), score_replay.score(cand, k, w))
     d = decide.decide(c, decide.replay_rule(BAND, FLOOR), [], "cd-1")
-    failed = next((x["name"] for x in d.conditions if x["held"] is not True), None)
-    word = {"kept": "confirmed", "undecided": "undecided"}.get(d.result) or (
-        "slower" if failed == "no_query_slower" else "answers_changed")
-    return word, d
+    detail = d.conditions[0]["detail"]
+    reason = next((k for k, w in decide_rules.REASON_WORDS.items() if detail.startswith(w)), None)
+    return decide_rules.latency_event(d.result, reason), d
 
 
 def today(old, new, before=None, after=None, readable=True):
@@ -54,8 +53,12 @@ CASES = {
     "a query now fails": (BASE, [row("a", None, None, error="HTTP 500"), row("b", 200),
                                  row("c", 300, source="users")], None, None),
     "a query went missing": (BASE, [row("a", 100), row("b", 200)], None, None),
-    "undecided: data moved, and slower": (BASE, [row("a", 50, "s2"), row("b", 400), row("c", 300, source="users")],
-                                          {"orders": 500, "users": 9}, {"orders": 520, "users": 9}),
+    # a's source moved: a is set aside, and b, on a source that did not
+    # move, is still found slower.
+    "data moved under one query, and another slower": (
+        [row("a", 100), row("b", 200, source="users"), row("c", 300, source="users")],
+        [row("a", 50, "s2"), row("b", 400, source="users"), row("c", 300, source="users")],
+        {"orders": 500, "users": 9}, {"orders": 520, "users": 9}),
 }
 
 
@@ -71,21 +74,22 @@ class Referee(unittest.TestCase):
             "slower": ("slower", "slower"),
             "answers changed, and slower": ("answers_changed", "answers_changed"),
             "a query now fails": ("answers_changed", "answers_changed"),
-            "a query went missing": ("answers_changed", "answers_changed"),
-            "undecided: data moved, and slower": ("undecided", "undecided"),
+            "a query went missing": ("undecided", "undecided"),
+            "data moved under one query, and another slower": ("slower", "slower"),
             "undecided: the comparison could not be read": ("undecided", "undecided")})
 
     def test_each_decision_says_why(self):
         reasons = {name: boxes_outcome(*case)[1].reason for name, case in CASES.items()}
         self.assertEqual(reasons["slower"],
-                         "dropped: 1 item(s) slower by more than 20% and 10 ms: b 200 -> 400 ms; items lost (1): b")
+                         "dropped: a call was slower with its tables by more than the band (20% and 10 ms): "
+                         "b 200 -> 400 ms; items lost (1): b")
         self.assertEqual(reasons["answers changed, and slower"],
-                         "dropped: 1 item(s) changed or failed or missing or unverifiable on the candidate: a; "
-                         "items lost (2): a, b")
-        self.assertEqual(reasons["undecided: data moved, and slower"],
-                         "undecided: 1 item(s) data_moved on the candidate: a")
+                         "dropped: a call returned other rows with its tables: a; items lost (2): a, b")
+        self.assertEqual(reasons["a query went missing"],
+                         "undecided: an answer could not be checked: a call was missing or cut off or hashed at "
+                         "another precision: c")
         self.assertEqual(boxes_outcome(BASE, BASE, readable=False)[1].reason,
-                         "undecided: compared is missing on the candidate")
+                         "undecided: its comparison with the baseline (summary.json) could not be read")
 
 
 class Verdicts(unittest.TestCase):

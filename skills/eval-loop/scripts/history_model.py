@@ -118,7 +118,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from record import (EVENTS, OUTCOMES, UNDECIDED_LABEL, KEYED_SCHEMA, KIND_LABEL, KINDS, KINDS_NO_COLUMN, PREFIX,  # noqa: E402
                     FALLBACK_LABEL, FLIP_LABEL, REASON_LABEL, SCHEMA, SELECTION_LABEL, STATUS_LABEL, STEP_REASON_LABEL, TASK_LABEL,
                     TEST_LABEL, WILSON_Z)
-from accept import REGRESSION_ATTEMPTS  # noqa: E402
+from boxes.compare_rules import REGRESSION_TRIES as REGRESSION_ATTEMPTS  # noqa: E402
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent.parent / "eval-answer" / "scripts"))
 from score_retrieval import NOT_CHECKABLE, NOT_SCORED, SPLIT  # noqa: E402
 from ledger import HELD_OUT_SPLITS  # noqa: E402
@@ -1317,7 +1317,7 @@ CANDIDATE_EVIDENCE = """select d.*, d.candidate_id || '|' || d.qid as evidence_k
       d.role = 'target' as is_target, d.role = 'regression' as regression, d.moved = 'lost' as lost,
       -- the question by question comparison: fixed (failed every try before,
       -- passed every try with it, or an unstable target that passed every one
-      -- of at least accept.REGRESSION_ATTEMPTS tries with it), regressed (the
+      -- of at least compare_rules.REGRESSION_TRIES tries with it), regressed (the
       -- keep rule's regression), unstable (passed some tries and failed
       -- others, on either side), or same
       case when d.role = 'regression' then 'regressed'
@@ -3742,6 +3742,10 @@ def place_app(copy: pathlib.Path, run: str | None, target: str | None = None, re
     for f in TEMPLATE.iterdir():
         if f.is_file() and not f.name.endswith(".test.mjs"):
             shutil.copyfile(f, public / f.name)
+    # The rule numbers and outcome words the app shows, as the rules' homes
+    # say them now (boxes/decide_rules.py app_rules): the app retypes none.
+    from boxes import decide_rules
+    (public / decide_rules.APP_RULES_FILE).write_text(decide_rules.app_rules_text())
     shutil.rmtree(public / "kit", ignore_errors=True)  # a file an older kit had and this one lacks goes
     shutil.copytree(KIT, public / "kit")
     (public / "run.html").unlink(missing_ok=True)  # what an older version of this script wrote

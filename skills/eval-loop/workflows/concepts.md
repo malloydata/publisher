@@ -113,7 +113,11 @@ Two things about a target can be optimized:
 - **flip**: a question that passed in one run of a check and failed in the
   other. A `near_match` is neither a pass nor a fail, so a move to or from it
   is not a flip; a missing verdict is counted as no verdict, not as a flip.
-- **stable pass**: a question that passed in both runs of a check.
+- **stable pass**: a question that passed every try of the base, with at
+  least three tries (`compare_rules.stable_pass`). A near match or an unsure
+  judge on a try is not a pass. A **regression** is a stable pass that FAILS
+  two or more of the candidate's tries (`compare_rules.regression`); a near
+  match is not a fail, so it is no regression.
 - **candidate**: one attempt in an improve loop: a set of edits to the target,
   in an editable copy. An **option** is one table set the latency simulator
   scored; you write one option, or a mix, as a candidate.
@@ -298,8 +302,8 @@ question. One run makes every question stable, so the count of unstable
 questions means something only after two or more runs of one model.
 
 Stability is a goal: `improve-quality` makes unstable questions stable before
-it tries a stable failure, and a candidate that turns one into a stable pass
-counts as a fix.
+it tries a question that failed every try, and a candidate that makes one
+pass every try counts as a fix.
 
 A baseline check (two runs of one model, nothing changed) is the set's
 **measured noise**: how many questions changed verdict between the runs. The
@@ -404,8 +408,9 @@ asked figures only by whether their ranges overlap.
 > there is a ton of movement, or bad failures or losses on easy or critical
 > questions, then use judgement.
 
-`R decide` applies it: net above 0, no holdout drop, and your explanation
-when it asks for judgement. Read `../reference/keep-rule.md` before your first
+`R decide` applies it, and the nightly routine applies the same rule:
+net above 0, no holdout drop, and your explanation when it asks for
+judgement (with nobody there to write one, the candidate is undecided). Read `../reference/keep-rule.md` before your first
 `R decide`.
 
 **Before the first candidate, check the judge.** `R judge-check` judges every
@@ -426,38 +431,38 @@ The latency goal, its two limits and the same-answers rule are in
 
 ## Candidate states
 
-Quality: `open` → `kept`, `rejected` or `inconclusive`; `kept` → `pr_opened`
-→ `merged` → `published`. Inconclusive is not a rejection: it says the runs
-were too few, not that the edit was wrong.
+Every candidate ends **kept**, **dropped** (tried, not kept) or
+**undecided**, with a reason (`../scripts/boxes/decide_rules.py`, `REASONS`).
+Undecided is the one word for "no decision yet": more tries are needed, a
+measurement could not be trusted, or a person must act first (a doubted
+key, a written reason). It is never a drop, and it can be decided again.
 
-Latency: `open` → `predicted` or `rejected`. A `predicted` candidate is
-**proposed**: its annotations are written, with its prediction, and a person
-decides. Then `pr_opened` → `merged` → `published`, or straight to
-`published` where a person publishes the draft. Then a confirm replay over
-the built tables records one of four outcomes:
+Quality: `open` → kept, dropped or undecided (`../reference/keep-rule.md`);
+kept → `pr_opened` → `merged` → `published`.
 
-- `answers_changed`, refused: on the same data, a query returned other
-  rows or failed with the tables, a query is missing from the replay, a
-  result was cut off so its rows cannot be checked, or nothing was compared.
-- `slower`, refused too: the same rows, but at least one query slower by
-  more than the band (20%) and more than 10 ms.
-- `undecided`, neither kept nor refused: the replay failed on every call,
-  ran under simulated materialization, no stored table answered it, its
-  sources' data moved, or its comparison file could not be read.
-- `confirmed`, kept: none of the above. Nothing requires a query to get
-  faster: a change that makes no query faster by more than the band is
-  confirmed too, with no reason asked for.
+Latency: `open` → `predicted` (proposed: its annotations are written, with
+its prediction, and a person decides) or dropped. Then `pr_opened` →
+`merged` → `published`, or straight to `published` where a person publishes
+the draft. Then a confirm replay over the built tables decides it by the
+one latency keep rule (`../reference/latency-concepts.md`, "The keep
+rule"): kept, dropped (an answer changed, a query that answered before now
+fails, or a query got slower beyond the band) or undecided (an answer could
+not be checked, a query it was aimed at had its data move, nothing was left
+to compare, no stored table answered, or the host did not say what
+answered). The latest confirm replay's result is the candidate's status. On
+a direct connection a local server builds the candidate's tables, so its
+confirm replay can run before anyone publishes it (`improve-latency.md`,
+step 3.7); over a proxy to a host it is measured only after it is
+published.
 
-The latest confirm replay's outcome is the candidate's status. On a direct connection a local server builds the
-candidate's tables, so its confirm replay can run before anyone publishes
-it (`improve-latency.md`, step 3.7); over a proxy to a host it is measured only
-after it is published.
-
-An improve loop usually tries at most 3 candidates; a fourth needs
-`--max-tries` and `--why`. A kept candidate is the base of
-the next one. Before each, read the rejected candidates for this target in
-the history, and do not repeat one unless you can say what is different. An
-inconclusive one is no reason to avoid an edit.
+An improve loop stops trying candidates by the loop's stop rules
+(`../scripts/boxes/loop_rules.py`): the most candidates it may try (3 in an
+attended run; a fourth needs `--max-tries` and `--why`), drops in a row,
+the budget, or no open finding the model owns. An undecided candidate counts
+as tried, never as a drop. A kept candidate is the base of the next one.
+Before each, read the dropped candidates for this target in the history, and
+do not repeat one unless you can say what is different. An undecided one is
+no reason to avoid an edit.
 
 ## Set states
 
@@ -479,7 +484,7 @@ person (or an agent a person asks) retires one.
 
 | Stuck on | How you know | What you do | Give up when |
 | --- | --- | --- | --- |
-| The judge doubts a key | `R check` lists a doubted golden; `R decide` says "held for repair" or HALT | Start the repair agent (`../reference/repair-agent.md`) with the question id, the check and runs it was in, and the verdicts `R` printed. It reads the judge's reason and the answers itself, from the run's files, which hold every split's keys, so you do not open them. A held question no longer stops the loop: carry on with the others. Turn each model finding it replies with into a candidate | the repair agent holds it for a person (`R end` then says "Incomplete: needs a person"): list it, with its evidence, in your reply |
+| The judge doubts a key | `R check` lists a doubted golden; `R decide` says "held for repair", or leaves the candidate undecided (`doubted_key`) | Start the repair agent (`../reference/repair-agent.md`) with the question id, the check and runs it was in, and the verdicts `R` printed. It reads the judge's reason and the answers itself, from the run's files, which hold every split's keys, so you do not open them. A held question no longer stops the loop: carry on with the others. Turn each model finding it replies with into a candidate | the repair agent holds it for a person (`R end` then says "Incomplete: needs a person"): list it, with its evidence, in your reply |
 | A question passes on one run and fails on the next, with the model unchanged | `R check` lists it as a flip in the baseline | Try a model fix first (`improve-quality.md`, step 2.1): an unstable question usually has two fair readings, or a doc the data contradicts, and a doc that picks the default or corrects the line makes it stable. A question that reads two ways stays as it is: the model names a default, or, with no default, a right answer gives each version labelled and asks which was meant. Start the repair agent when the key or rubric may be wrong, such as a rubric that accepts only one of the model's versions. Not when diagnose names `agent-skill` as its owner: the answering agent's shared skill is at fault, which the repair agent never fixes and a model edit rarely does. Target it only if you can say how the model misled the agent; otherwise list it in your reply with diagnose's evidence and confidence | as above; for `agent-skill`, usually never: report it |
 | A question fails on every candidate, whatever the edit | the same target is rejected twice, and diagnose's owner is not the model | Ask diagnose whether the question can be answered from the model at all. If the key or rubric may be wrong, start the repair agent. If the question reads two ways, that is a model fix | the repair agent holds it |
 | The model does not define a term the answers depend on | diagnose writes an `UNDEFINED-TERM` issue from the judge's `model_gap`, whatever the verdict | A model fix: a candidate that defines the term (a dimension, a filter, or a doc that names the default). Once the model defines it, the question has one reading | never: it is ordinary improve work |

@@ -155,6 +155,7 @@ Set it in `eval.toml`. It is not part of the set, so it does not move
 budget_ms    = 2000   # a query slower than this is marked slow; unset, nothing is
 repeats      = 3      # timed calls per query, after one warm-up (scripts/boxes/measure_rules.py reads it)
 latency_band = 0.2    # a change under 20% is noise
+min_delta_ms = 10     # and so is a change under 10 ms
 serving      = "lake"       # where stored tables live: "lake" or "warehouse"
 freshness_hours = 24  # how old any domain's data may be
 tail_ms      = 1000   # how slow any domain's slowest runs, tiles and reports may be
@@ -239,8 +240,10 @@ the difference would be the setting, not the edit.
 Then speed, only over queries whose rows held. A query no call timed is listed
 as not timed, never faster or slower: one the result cache answered on every
 call, on either side, or a table timed on live under simulation. A query is faster or slower when
-its median moved by more than the band AND by more than `--min-delta-ms`
-(default 10 ms). Below that floor, a 2 ms query doubling is jitter.
+its median moved by more than the band AND by more than the floor
+(`min_delta_ms`, `--min-delta-ms`). Below that floor, a 2 ms query doubling is
+jitter. A query whose source's data moved between the two replays is set aside:
+not compared and not timed.
 
 **Measure the band before trusting a small speedup.** Two replays of one
 version, with nothing changed, show how far timings move on their own. The same
@@ -447,15 +450,11 @@ Acceptance for a speed edit (`acceptance-check.md`):
    confirm the build it reports made the source and did not refuse it.
 2. Query replay, `--from` the stored replay, over **every** stored query that
    reads the changed source, not only the slow ones. Every row stays the same.
-3. No query is slower by more than the band (and 10 ms): one that is refuses
-   the edit (`slower`). `R` keeps an edit unless a query got slower that
-   way, an answer changed, or the comparison could not be made (the
-   outcomes in `concepts.md`, "Candidate states"). Nothing requires a query
-   to get faster: check that the queries it was made for did, before you
-   propose it.
-4. The path report shows each targeted query answered by the new table, in
-   every replay. Faster on the clock is not proof: the band can pass a change
-   whose table never answered.
+3. The latency keep rule decides it (`latency-concepts.md`, "The keep
+   rule"): kept only when a stored table answered the queries it was aimed
+   at, no answer changed, every answer was checked, and no query got slower
+   beyond the band and the floor. Nothing requires a query to get faster:
+   check that the queries it was made for did, before you propose it.
 
 A `#(rollup)`, a `#(materialize)`, a `#@ persist` on a view or query, and an
 `#(extract)` on a view or named query change no name and no doc, so what the
@@ -483,15 +482,16 @@ or a look at the server, not an edit.
 2. The edit is committed on a new branch, `eval/<label>`, then served and
    built as an experiment beside the main package.
 3. The night's own replay is replayed against it twice.
-4. It is accepted only if both replays say the same: no stored answer's rows
-   changed, none now errors, no query is slower, at least one is faster, and
-   the total is faster by more than the band, and every targeted query is
-   answered by a table. Two replays, because one replay's total moves by
-   itself. When the first replay shows no targeted query answered by a table,
-   the second is not run, and the server's reason is recorded: the table's
-   serve verdict, or the skip that kept it from the first targeted query.
-5. An accepted edit stays on the branch, with the time saved and the build it
-   costs on each refresh in its commit message. A rejected one is taken off.
+4. The latency keep rule (`latency-concepts.md`, "The keep rule") decides
+   each replay, the same rule `R` uses. The edit is kept only when both
+   replays keep it, dropped when either drops it, and undecided otherwise.
+   Two replays, because one replay's total moves by itself. When the first
+   replay shows no targeted query answered by a table, the second is not
+   run, the edit is undecided, and the server's reason is recorded: the
+   table's serve verdict, or the skip that kept it from the first targeted
+   query.
+5. A kept edit stays on the branch, with the time saved and the build it
+   costs on each refresh in its commit message. A dropped or undecided one is taken off.
    Either way the attempt is a line in `attempts.jsonl` on that branch.
 
 The approval the attended flow asks for up front still happens. It is the

@@ -63,7 +63,7 @@ class CheckCandidate(unittest.TestCase):
         held = {**pr.HELD_OUT_LEAK, "line": "// 48213"}
         got = pr.check_candidate(targets=["q1"], splits=self.SPLITS, findings=[issue("a")], diff=diff,
                                  leaks_of=lambda d: [working, held],
-                                 rejected=[{"outcome": "rejected", "patchSha": pr.attempts.patch_sha(diff),
+                                 rejected=[{"outcome": "dropped", "patchSha": pr.attempts.patch_sha(diff),
                                             "at": "2026-12-01", "what": "same line"}])
         self.assertEqual([(r["check"], r["passable"]) for r in got],
                          [("leaked_key", True), ("leaked_key", False), ("repeated_edit", True)])

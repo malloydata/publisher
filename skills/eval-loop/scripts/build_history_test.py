@@ -54,7 +54,7 @@ class History(unittest.TestCase):
         (out / "sets" / "v1").mkdir(parents=True)
         (out / "sets" / "v1" / "cases.jsonl").write_text('{"qid": "c", "question": "C?", "tags": ["failure"]}\n')
         answer_run(self.root / "w" / "runs" / "r3", "1.1.0", {"c": "match"})
-        row = {"at": "2026-11-28T09:00:00+00:00", "what": "Doc on x", "outcome": "accepted",
+        row = {"at": "2026-11-28T09:00:00+00:00", "what": "Doc on x", "outcome": "kept",
                "issueIds": ["r1:x-unwritten"], "targets": ["b"], "candidates": ["c1", "c2"],
                "failedRules": {}, "effect": {"targetsFixed": 1, "regressions": []},
                "patch": "--- a\n+++ b\n-old\n+new\n"}
@@ -96,8 +96,8 @@ class History(unittest.TestCase):
             "exit": 0, "reason": "9 of 12 passed. 2 of 2 accepted", "run": "q1",
             "number": {"passed": 9, "decided": 12, "costUsd": {"answerer": 1.0, "judge": 0.5,
                                                               "diagnose": None}},
-            "improve": {"branch": "eval/q1", "costUsd": 2.0, "edits": [{"outcome": "accepted"},
-                                                       {"outcome": "rejected"}]}}))
+            "improve": {"branch": "eval/q1", "costUsd": 2.0, "edits": [{"outcome": "kept"},
+                                                       {"outcome": "dropped"}]}}))
         (rd / "s1.json").write_text(json.dumps({
             "label": "s1", "kind": "speed", "mode": "run", "started": "2026-11-01T07:00:00",
             "exit": 4, "reason": "1 query errored", "number": {"totalMs": 4180}}))

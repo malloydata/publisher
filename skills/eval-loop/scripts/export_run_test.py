@@ -77,9 +77,9 @@ class Export(unittest.TestCase):
 
     def improve_night(self):
         """A routine record for Base-01 with three edits, and the set's attempts file."""
-        edits = [{"issue": "Base-01:a", "targets": ["q1"], "what": "doc a", "outcome": "accepted",
+        edits = [{"issue": "Base-01:a", "targets": ["q1"], "what": "doc a", "outcome": "kept",
                   "runs": ["Base-01-c1-1", "Base-01-c1-2"], "commit": "c0ffee", "costUsd": 1.5},
-                 {"issue": "Base-01:b", "targets": ["q2"], "what": "doc b", "outcome": "rejected",
+                 {"issue": "Base-01:b", "targets": ["q2"], "what": "doc b", "outcome": "dropped",
                   "runs": ["Base-01-c2-1", "Base-01-c2-2"], "why": "regressions: q1",
                   "costUsd": 1.25},
                  {"issue": "Base-01:c", "targets": ["q2"], "what": "doc c", "outcome": "skipped",
@@ -88,17 +88,17 @@ class Export(unittest.TestCase):
         routines.mkdir()
         (routines / "night.json").write_text(json.dumps({
             "label": "night", "run": "Base-01", "mode": "improve",
-            "improve": {"branch": "eval/night", "base": "abc", "edits": edits, "accepted": 1}}))
+            "improve": {"branch": "eval/night", "base": "abc", "edits": edits, "kept": 1}}))
         (routines / "other.json").write_text(json.dumps({
-            "run": "Base-02", "improve": {"edits": [{"issue": "x", "outcome": "accepted"}]}}))
+            "run": "Base-02", "improve": {"edits": [{"issue": "x", "outcome": "kept"}]}}))
         lines = [{"baseline": "Base-01", "candidates": ["Base-01-c1-1", "Base-01-c1-2"],
-                  "outcome": "accepted", "effect": {"targetsFixed": 1}, "failedRules": {},
+                  "outcome": "kept", "effect": {"targetsFixed": 1}, "failedRules": {},
                   "lesson": "net sales exclude returns", "patchSha": "p1", "at": "t1"},
                  {"baseline": "Base-01", "candidates": ["Base-01-c2-1", "Base-01-c2-2"],
-                  "outcome": "rejected", "effect": {"regressions": ["q1"]},
+                  "outcome": "dropped", "effect": {"regressions": ["q1"]},
                   "failedRules": {"no_regressions": "q1"}, "patchSha": "p2", "at": "t2"},
                  {"baseline": "Base-00", "candidates": ["Base-01-c1-1", "Base-01-c1-2"],
-                  "outcome": "accepted", "lesson": "from another night"}]
+                  "outcome": "kept", "lesson": "from another night"}]
         text = "".join(json.dumps(l) + "\n" for l in lines)
         (self.set / "attempts.jsonl").write_text(text)
         return text.splitlines()
@@ -111,8 +111,8 @@ class Export(unittest.TestCase):
         self.assertEqual(m["tables"]["eval_improve_attempts"]["rows"], 3)
         self.assertEqual([(r["edit_index"], r["issue"], r["outcome"], r["cost_usd"], r["branch"])
                           for r in rows],
-                         [("1", "Base-01:a", "accepted", "1.5", "eval/night"),
-                          ("2", "Base-01:b", "rejected", "1.25", "eval/night"),
+                         [("1", "Base-01:a", "kept", "1.5", "eval/night"),
+                          ("2", "Base-01:b", "dropped", "1.25", "eval/night"),
                           ("3", "Base-01:c", "skipped", "0.5", "eval/night")])
         a, b, c = rows
         self.assertEqual((a["lesson"], a["commit"], a["patch_sha"], a["attempt"]),

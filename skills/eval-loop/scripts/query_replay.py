@@ -58,8 +58,10 @@ status 1, because a speed edit must not change an answer. A baseline replayed
 with another --cold or --as-of is refused. A query the result cache answered
 on every call, on either side, is not timed, so it is neither faster nor
 slower. Then each query is faster,
-slower, or within the band (`latency_band` in eval.toml, default 20%; a change
-under `--min-delta-ms` is noise however large its ratio). `flip_table.py` prints
+slower, or within the band (`latency_band` and `min_delta_ms` in eval.toml,
+boxes/decide_rules.py: a change inside either is noise). A query whose
+source's data moved between the two replays is set aside: not compared and
+not timed. `flip_table.py` prints
 the same comparison for any two replays.
 
 THE MATERIALIZATION STATE is read before the queries run and kept in run.json
@@ -137,14 +139,14 @@ from boxes.measure_replay import (COLD_FORMS, COLD_NONCE, EXTRACT_REASONS,  # no
 from boxes import measure_replay  # noqa: E402
 from boxes.score_replay import (ANSWER_HELD, COMPARED, FLOAT_REL_TOL, answer,  # noqa: E402,F401
                                 canon_coarse, complete_rows, data_moved, rows_close, same_sha, timed)
-from boxes.decide import speed  # noqa: E402
+from boxes.decide_rules import MIN_DELTA_MS, speed  # noqa: E402
+from boxes import compare_rules  # noqa: E402
 from boxes.pin_replay import workload_sha  # noqa: E402
 # Ready and not stale, and the run's pins, are Pin's; the typical time, the
 # repeats and whether the replay finished are Measure's.
 from boxes import measure_rules, pin_rules  # noqa: E402
 
 PHASE = "query-replay"
-DEFAULT_MIN_DELTA_MS = 10.0
 
 
 # --------------------------------------------------------------------------- queries
@@ -629,7 +631,7 @@ def count_query(src: str, field: str | None = None, ts: str | None = None) -> st
 
 
 def compare(old: list[dict[str, Any]], new: list[dict[str, Any]], band: float,
-            min_delta_ms: float = DEFAULT_MIN_DELTA_MS,
+            min_delta_ms: float = MIN_DELTA_MS,
             moved: dict[str, list[int]] | None = None,
             expected: set[str] | None = None,
             touched: set[str] | None = None,
@@ -654,10 +656,13 @@ def compare(old: list[dict[str, Any]], new: list[dict[str, Any]], band: float,
     call, on either side) is `not_timed`.
 
     `moved` names the sources whose data differs between the two replays
-    (data_moved). A stored table holds its source as of its build, so on such
-    a source different rows say the data moved, not that the answer changed:
-    the query is listed under `data_moved`, does not block, and is still
-    timed. It is undecided, not passed: replay both on the same data to settle.
+    (data_moved). A query on such a source is SET ASIDE (`set_aside`,
+    compare_rules.set_aside): its rows and its time were read on different
+    data, so neither is evidence. It is not compared and not timed, and the
+    rest are judged without it. One whose rows differ is also listed under
+    `data_moved`. A query that now errors still counts as broke. Whether a
+    set-aside query leaves the candidate undecided is the keep rule's
+    (decide_rules.latency_keep): only when it was aimed at, or nothing is left.
 
     A result the server's default row limit cut off, on either side, cannot
     show its answer held. It blocks (`rows_capped`) when its source is one of
@@ -673,15 +678,23 @@ def compare(old: list[dict[str, Any]], new: list[dict[str, Any]], band: float,
                            "missing": sorted(q for q in set(A) - set(B) if expected is None or q in expected),
                            "added": sorted(set(B) - set(A)), "rows_unverifiable": [],
                            "query_changed": [], "rewritten": [], "unstable": [], "not_timed": [],
-                           "data_moved": [], "moved_sources": moved, "within_float_tolerance": [], "faster": [],
+                           "data_moved": [], "moved_sources": moved, "set_aside": [],
+                           "within_float_tolerance": [], "faster": [],
                            "slower": [],
                            "within_band": 0, "band": band, "min_delta_ms": min_delta_ms}
     tot_a = tot_b = 0.0
-    for qid in sorted(set(A) & set(B)):
+    both = sorted(set(A) & set(B))
+    aside = set(compare_rules.set_aside({q: B[q].get("source") or A[q].get("source") for q in both}, moved))
+    for qid in both:
         a, b = A[qid], B[qid]
         kind, rewrote = answer(a, b, moved, touched, rewritten)
         if rewrote:
             out["rewritten"].append(qid)
+        if qid in aside and kind not in ("broke", "fixed", "both_failed", "query_changed"):
+            out["set_aside"].append(qid)
+            if kind == "data_moved":
+                out["data_moved"].append(qid)
+            continue
         if kind in COMPARED:
             out["compared"] += 1
         if kind == "rows_capped":
@@ -781,6 +794,10 @@ def fmt_compare(c: dict[str, Any], before: str, after: str) -> list[str]:
                      f"the two replays ({said}): not a changed answer, and not a confirmed one. A stored "
                      f"table holds its source as of its build. To settle, replay the baseline and this "
                      f"model at the same time, right after a refresh: {', '.join(c['data_moved'])}")
+    held_aside = [q for q in c.get("set_aside") or [] if q not in (c.get("data_moved") or [])]
+    if held_aside:
+        lines.append(f"  set aside, not compared or timed: their source's data moved between the two "
+                     f"replays: {', '.join(held_aside[:12])}")
     if c.get("rewritten"):
         lines.append(f"  compared across a rewrite of the caller (rows must match the old text's): "
                      f"{', '.join(c['rewritten'])}")
@@ -817,6 +834,7 @@ def resolve(a: argparse.Namespace) -> config.Config:
     a.publisher = a.publisher or cfg.model_publisher()
     a.repeats = a.repeats or measure_rules.repeats(cfg)
     a.band = a.latency_band or cfg.get("performance", "latency_band")
+    a.min_delta_ms = a.min_delta_ms if a.min_delta_ms is not None else cfg.get("performance", "min_delta_ms")
     a.budget_ms = a.budget_ms or cfg.get("performance", "budget_ms")
     runs = cfg.workdir() / "runs"
     if bool(a.from_run) == bool(a.queries):
@@ -1215,9 +1233,10 @@ def main(argv: list[str] | None = None) -> int:
                     help="mark a query slower than this; default [performance] budget_ms")
     ap.add_argument("--latency-band", type=float, default=None,
                     help="a change under this fraction is noise; default [performance] "
-                         "latency_band, 0.2")
-    ap.add_argument("--min-delta-ms", type=float, default=DEFAULT_MIN_DELTA_MS,
-                    help="a change under this many ms is noise whatever its ratio")
+                         "latency_band")
+    ap.add_argument("--min-delta-ms", type=float, default=None,
+                    help="a change under this many ms is noise whatever its ratio; default "
+                         "[performance] min_delta_ms")
     ap.add_argument("--only", action="append", default=None, metavar="QID")
     slices.add_arguments(ap)
     ap.add_argument("--timeout", type=int, default=measure_rules.QUERY_TIMEOUT_S, help="seconds per query call")

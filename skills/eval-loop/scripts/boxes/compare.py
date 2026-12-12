@@ -33,7 +33,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from boxes import values
+from boxes import compare_rules, values
 
 MATCHED = (("workload_version", "workload version"), ("instrument", "instrument"),
            ("search_mode", "search mode"), ("statuses", "status order"))
@@ -208,7 +208,10 @@ def pool(bases: list[values.Scorecard], cands: list[values.Scorecard]) -> values
         elif not a["tries"] or not b["tries"]:
             way = "same" if not a["tries"] and not b["tries"] else "undecided"
         else:
-            way = "gained" if b["score"] > a["score"] else "lost" if b["score"] < a["score"] else "same"
+            # A pooled item carries no count of fails (no stored column holds
+            # one yet), so every try that did not pass is read as a fail here.
+            way = compare_rules.moved((a["passes"], a["tries"] - a["passes"], a["tries"]),
+                                      (b["passes"], b["tries"] - b["passes"], b["tries"])) or "same"
         first = a["first"] or b["first"]
         items.append({"qid": q, "base_status": a["status"], "candidate_status": b["status"],
                       "base_score": a["score"], "candidate_score": b["score"], "moved": way,

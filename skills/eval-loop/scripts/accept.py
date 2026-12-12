@@ -4,78 +4,43 @@
   python3 eval.py accept --set <set-dir> --run tip-01 --run tip-02 \
       [--baseline record [--baseline more-01 ...]] [--targets q1,q2] [--replay accept-01] [--final]
 
-It checks what reference/acceptance-check.md states as rules and a script can
-decide, over the cases the candidate runs answered. Evidence is POOLED: every
-baseline run (`--baseline`, repeated, plus `--aa`) is one side, every candidate
-run (`--run`, repeated) the other, and a case counts once per run that scored it.
+It checks the quality keep rule (reference/keep-rule.md, one table in the
+order the code tests it; the code is boxes/keep_answer.py, its numbers
+boxes/decide_rules.py, its tallies boxes/compare_rules.py) over the cases the
+candidate runs answered. Evidence is POOLED: every baseline run
+(`--baseline`, repeated, plus `--aa`) is one side, every candidate run
+(`--run`, repeated) the other, and a case counts once per run that scored it.
+A near match or an unsure judge is neither a pass nor a fail.
 
-  twice          at least two different candidate runs of one model (the same
-                 run named twice, the baseline named as a candidate, or
-                 candidates whose model content differs, is refused)
-  score rises    the decision. Over every dev question both sides scored,
-                 targets included, the pass rate pooled over tries on each
-                 side is higher on the candidate, and net is above 0. A
-                 question is GAINED when it passes a larger share of its
-                 tries with the candidate, LOST when a smaller one; net is
-                 gained minus lost. A drop rejects, whatever the targets did
-  holdout held   no holdout question that passed every one of 3 or more
-                 baseline tries fails 2 or more candidate tries
-  targets tried  each target has 3 tries on each side (5 when it is the
-                 edit's only target); until then the check asks for reruns.
-                 Their pooled pass rate is reported and decides nothing by
-                 itself. A target that passed every candidate try is solved;
-                 one that passed some (2 of 3) is still open. Default
-                 targets: the cases a baseline run did not pass. Only dev
-                 cases (or cases with no split) can be targets
-  regressions    a stable pass (it passed every one of 3 or more baseline
-                 tries) regresses when it fails 2 or more of its candidate
-                 attempts. A failure is any verdict that is not a pass,
-                 near_match included. A case voided on every candidate try
-                 is rerun; with --final it makes the check inconclusive. One
-                 that failed once (2 of 3) is rerun on the candidate until it
-                 has 6 tries; failing once in those is noise. A case short of
-                 3 baseline tries is rerun on the baseline first; one that
-                 fails on the baseline too is unstable on both, never a
-                 regression. A dev regression does not reject: it is listed,
-                 and it makes the conductor explain the edit
-  both splits    the candidates answered holdout cases as well as dev, when the
-                 set has holdout. A case with no split is a dev case
-  one change     the runs differ from the baseline only in the model: same
-                 judge, judge prompt, answerer, turn cap and effort
-  rows held      a query replay of the edit changed no stored answer (--replay)
-
-EXPLAIN. The result's `explain` names each trigger that fired and its
-questions: `movement` (lost is at least CHURN_LOST_PER_NET times net),
-`easy_lost` (a dev regression), `critical_lost` (a lost case tagged
-`critical`). `R decide` adds `flip` and refuses to record "kept" while any
-fired, until the conductor writes one explanation of the trade.
+The result's `rules` hold each rule's verdict, `explain` each trigger that
+asks for a written reason (`R decide` adds the flip trigger and refuses to
+keep without the reason), and `decision` one of kept, rejected, more_runs
+or inconclusive (boxes/decide_rules.py maps these onto kept, dropped and
+undecided).
 
 MORE RUNS NEEDED. When a target has fewer tries than it needs on a side, or a
 case that passed before failed with the candidate and has not had its reruns,
 the check cannot say yet. It exits 4 and names what to rerun on each model
-(`rerun` in the result). Rerun those cases, then check again with every run
-named. With `--final` nothing is pending: a pass rate that rose on too few
-tries makes the edit INCONCLUSIVE (exit 5), which is not a rejection, and a
-case that failed once stays noise.
+(`rerun` in the result), unless the edit has already lost: when even every
+pending try going its way would not raise the score, it is rejected now.
+With `--final` nothing is pending: what is still short of tries makes the
+edit INCONCLUSIVE (exit 5), which is not a rejection.
 
 A case whose question or key changed since the baseline is SET ASIDE: it is
 in no rule, and as a target it is dropped and listed, so a key correction
-alone never reads as a fix.
+alone never reads as a fix. A case on the `test` split is left out of every
+rule: it is the number that is reported.
 
-A case on the `test` split is left out of every rule. It is the number that is
-reported, so no decision may be made on it.
+A key the judge doubted is cleared when a candidate run matched it, and held
+for repair when the judge doubted it on a baseline run too (it then blocks
+only itself). One doubted only on the candidate counts as the edit's loss
+where it was lost; when the decision hinges on it, the edit is
+INCONCLUSIVE (exit 5) until a person repairs the key.
 
-Every check that decides (kept, rejected or inconclusive) is appended to
-<set>/attempts.jsonl (attempts.py): what was tried, on which cases, and how it
+Every check that decides is appended to <set>/attempts.jsonl (attempts.py),
+its outcome kept, dropped or undecided: what was tried, on which cases, and how it
 went. That file is what the next edit reads.
 
-It decides nothing a rule cannot: a judge's verdict is taken as given, and a
-suspect golden (read `doubtedGoldens` in run.json) is cleared when a
-candidate run matched it exactly, and held for repair when the judge doubted
-it on a baseline run too (it then blocks only itself). One doubted only on
-the candidate counts as the edit's loss where it was lost: the edit is kept
-if it passes anyway, with the question held for repair, and the check halts
-only when the decision hinges on it.
 Exit 0 kept, 1 rejected, 3 could not check (a run that is not there or did
 not finish, the same run named twice, candidates that served different
 models), 4 more runs needed, 5 inconclusive. The result is written to
@@ -225,19 +190,19 @@ def unstable_cases(B: dict[str, dict[str, Any]], A2: dict[str, dict[str, Any]]) 
 
 
 # The keep rule itself lives in boxes/keep_answer.py, so accept.py and the
-# boxes' Decide run one copy. Its version and numbers are named here too.
-from boxes import keep_answer  # noqa: E402
-from boxes.keep_answer import (CHURN_LOST_PER_NET, CRITICAL_TAG, KEEP_RULE_VERSION,  # noqa: E402,F401
-                               MIN_ATTEMPTS, MIN_ATTEMPTS_ONE_TARGET, NO_HOLDOUT, REGRESSION_ATTEMPTS,
-                               REGRESSION_FAILS)
+# boxes' Decide run one copy; its numbers are Decide's (boxes/decide_rules.py)
+# and its tallies Compare's (boxes/compare_rules.py).
+from boxes import compare_rules, decide_rules, keep_answer  # noqa: E402
+from boxes.keep_answer import CRITICAL_TAG, KEEP_RULE_VERSION  # noqa: E402,F401
 
 
-def tally(runs: dict[str, dict[str, dict[str, Any]]], q: str) -> tuple[int, int]:
-    """(failures, attempts) of a case over runs. An attempt is any verdict; a
-    failure is any verdict that is not a pass, near_match included, as a
-    target must pass outright."""
-    att = [v[q] for v in runs.values() if q in v and v[q].get("verdict") is not None]
-    return sum(x["passed"] is not True for x in att), len(att)
+def tally(runs: dict[str, dict[str, dict[str, Any]]], q: str) -> compare_rules.Tally:
+    """(passes, fails, tries) of a case over runs (compare_rules.tally). A
+    try is any verdict; a near match or an unsure judge is neither a pass
+    nor a fail."""
+    return compare_rules.tally(v[q]["outcome"] if "outcome" in v[q] else
+                               {True: "pass", False: "fail"}.get(v[q].get("passed"), "neither")
+                               for v in runs.values() if q in v and v[q].get("verdict") is not None)
 
 
 # The order of check()'s result, as it was before the rules moved.
@@ -428,7 +393,7 @@ def main(argv: list[str] | None = None) -> int:
         if r["setAsideTargets"]:
             print(f"    not counted as targets (set aside): {', '.join(r['setAsideTargets'])}")
     if r["doubtedGoldens"]:
-        print(f"  HALT: the judge doubts the key on {', '.join(r['doubtedGoldens'])}, and the decision "
+        print(f"  UNDECIDED: the judge doubts the key on {', '.join(r['doubtedGoldens'])}, and the decision "
               f"hinges on it: {r['haltWhy']}. Settle each through the golden side door first "
               f"(golden-side-door.md).")
     before = [q for q in r["heldForRepair"] if q not in r["doubtedWithEdit"]]
@@ -442,7 +407,7 @@ def main(argv: list[str] | None = None) -> int:
         if r["heldTargets"]:
             print(f"    not counted as targets (held): {', '.join(r['heldTargets'])}")
     for q, m in r["doubtedButMatched"].items():
-        print(f"  {q}: doubted, but matched in run {', '.join(m)}. Not a halt: the key was "
+        print(f"  {q}: doubted, but matched in run {', '.join(m)}. Not undecided: the key was "
               f"reachable, so the case counts by its results")
     out = cfg.workdir() / "acceptances"
     out.mkdir(parents=True, exist_ok=True)
@@ -460,7 +425,7 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"  ! --patch {a.patch} could not be read ({e}); the attempt is "
                       f"recorded without its edit", file=sys.stderr)
         where = attempts.append(cfg.set_dir, attempts.row(
-            what=a.what, outcome="accepted" if r["accepted"] else r["decision"],
+            what=a.what, outcome=decide_rules.RULE_RESULT[r["decision"]],
             baseline=r["baseline"], aa=r["aa"], candidates=r["candidates"],
             targets=r["targets"] + r["setAsideTargets"] + r["heldTargets"] + r["notDevTargets"],
             issue_ids=a.issue,
@@ -487,8 +452,10 @@ def main(argv: list[str] | None = None) -> int:
               + (f" {times(tc)} on the candidate" if tc else "")
               + ", then check again naming every run.")
     elif r["decision"] == "inconclusive":
-        print("\ninconclusive: the score rose, but there are too few runs of the targets or of a "
-              "question that passed before to say. Not a rejection.")
+        unread = [f"{k} ({v['detail']})" for k, v in r["rules"].items() if v["ok"] is None]
+        print("\ninconclusive, not a rejection: "
+              + ("a doubted key decides it" if r["doubtedGoldens"] else "; ".join(unread) or "a rule could not be read")
+              + ".")
     else:
         print("\nnot accepted: fix the failing rule, or revert the edit.")
     return EXIT[r["decision"]]

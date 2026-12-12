@@ -335,10 +335,10 @@ class Kinds(unittest.TestCase):
         self.assertEqual((code, ran[-1]), (routine.STEP_FAILED, "verify"))
 
     def test_the_improve_sentence_names_the_edits_cost_and_the_cap(self):
-        said = routine.improve_said({"branch": "eval/n", "accepted": 1, "measured": 1,
-                                     "edits": [{"outcome": "accepted"}], "costUsd": 3.25,
+        said = routine.improve_said({"branch": "eval/n", "kept": 1, "measured": 1,
+                                     "edits": [{"outcome": "kept"}], "costUsd": 3.25,
                                      "capped": "stopped before edit 2 of 2: $9.00 spent"})
-        self.assertEqual(said, "1 of 1 edit(s) accepted, on the branch eval/n. Nothing is pushed "
+        self.assertEqual(said, "1 of 1 edit(s) kept, on the branch eval/n. Nothing is pushed "
                                "or published: open a pull request from it. The edits cost $3.25. "
                                "Stopped before edit 2 of 2: $9.00 spent")
         self.assertEqual(routine.improve_said({"edits": [], "capped": "stopped before edit 1 of 1"}),
@@ -388,13 +388,13 @@ class Secondary(unittest.TestCase):
 class ImproveBlocked(unittest.TestCase):
     def test_an_edit_stopped_before_measuring_needs_a_person(self):
         self.assertTrue(routine.improve_blocked({"edits": [{"why": "key check failed"}], "measured": 0}))
-        self.assertFalse(routine.improve_blocked({"edits": [{"outcome": "rejected"}], "measured": 1}))
+        self.assertFalse(routine.improve_blocked({"edits": [{"outcome": "dropped"}], "measured": 1}))
         # Every edit inconclusive: the check could not decide, so a person looks.
         self.assertTrue(routine.improve_blocked(
-            {"edits": [{"outcome": "inconclusive", "why": "the acceptance check could not check"}],
-             "measured": 1, "accepted": 0}))
+            {"edits": [{"outcome": "undecided", "why": "the acceptance check could not check"}],
+             "measured": 1, "kept": 0}))
         self.assertFalse(routine.improve_blocked(
-            {"edits": [{"outcome": "inconclusive"}, {"outcome": "rejected"}], "measured": 2}))
+            {"edits": [{"outcome": "undecided"}, {"outcome": "dropped"}], "measured": 2}))
         self.assertFalse(routine.improve_blocked({"edits": []}))
         self.assertFalse(routine.improve_blocked(None))
         # The agent looked and declined: a correct no-op, not a page.

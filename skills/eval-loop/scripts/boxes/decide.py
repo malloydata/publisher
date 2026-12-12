@@ -50,11 +50,11 @@ Three checks read what the latency instruments need:
                own test). A score is minus a time in ms. With `aimed: true`
                only the aimed items count (every item when none is aimed).
 
+  latency_keep the one latency keep rule (boxes/decide_rules.py), over a
+               replay Comparison: the replay's rule is this one condition.
+
 A rule with `in_order: true` reads its conditions in order, and the first
-that does not hold decides: failed is dropped, unread is undecided. The
-replay's rule is one, because today's confirm outcome is (record.py,
-`confirm_outcome`): changed answers refuse a candidate before moved data
-makes it undecided, and moved data comes before a slower query.
+that does not hold decides: failed is dropped, unread is undecided.
 """
 from __future__ import annotations
 
@@ -63,7 +63,8 @@ from typing import Any
 
 from boxes import values
 from boxes.compare import moves
-from boxes import keep_answer
+from boxes import decide_rules, keep_answer
+from boxes.decide_rules import speed  # noqa: F401  (the one speed test; query_replay used to import it here)
 
 SEARCH_RULE: dict[str, Any] = {
     "name": "search_check_keep",
@@ -184,9 +185,11 @@ def evaluate(cond: dict[str, Any], c: values.Comparison, aims: list[str]) -> tup
         # A set-aside question is in no rule, as accept.check sets one aside:
         # the rule reads the comparison without it (and `aims` without it, above).
         return keep_answer.condition(cond, dataclasses.replace(c, items=judged(c)), aims)
+    if check == "latency_keep":
+        return latency_condition(cond, c, aims)
     raise ValueError(f"Invalid keep rule condition {cond.get('name')!r}: unknown check {check!r}. "
                      f"Fix: use all_judged, aimed_gained, aimed_scores, no_move, total, total_above, no_status, "
-                     f"no_slower or answer_keep.")
+                     f"no_slower, answer_keep or latency_keep.")
 
 
 def decide(c: values.Comparison, rule: dict[str, Any], aims: list[str] | None = None,
@@ -229,29 +232,43 @@ def decide(c: values.Comparison, rule: dict[str, Any], aims: list[str] | None = 
                            aims=aims, conditions=conds, lost=lost, reason=reason, at=at)
 
 
-def speed(before_ms: float, after_ms: float, band: float, min_delta_ms: float) -> str:
-    """`faster`, `slower` or `within`: a query's typical time moved by more
-    than `band` of the old time AND more than `min_delta_ms`. A zero old
-    time cannot be compared and is within. query_replay.compare uses this."""
-    delta = after_ms - before_ms
-    ratio = after_ms / before_ms if before_ms else None
-    if abs(delta) <= min_delta_ms or ratio is None or abs(ratio - 1) <= band:
-        return "within"
-    return "faster" if delta < 0 else "slower"
+def replay_rule(band: float = decide_rules.LATENCY_BAND,
+                min_delta_ms: float = decide_rules.MIN_DELTA_MS) -> dict[str, Any]:
+    """The replay's keep rule: decide_rules.latency_keep, the one latency rule
+    (record.confirm_outcome and improve mode read it too), with the run's own
+    band and floor ([performance] latency_band and min_delta_ms)."""
+    return {"name": "replay_keep", "instrument": "replay", "conditions": [
+        {"name": "latency_keep", "check": "latency_keep", "band": band, "min_delta_ms": min_delta_ms}]}
 
 
-def replay_rule(band: float, min_delta_ms: float) -> dict[str, Any]:
-    """The replay's keep rule (record.confirm_outcome over query_replay.compare),
-    with the run's own band and floor ([performance] latency_band, --min-delta-ms)."""
-    return {"name": "replay_keep", "instrument": "replay", "in_order": True, "conditions": [
-        # No key read is no comparison: undecided. Nothing compared is no
-        # evidence the answers held: dropped, as `blocked` is today.
-        {"name": "answers_compared", "check": "total_above", "total": "compared", "above": 0},
-        {"name": "no_answer_changed", "check": "no_status",
-         "statuses": ["changed", "failed", "missing", "unverifiable"]},
-        {"name": "no_data_moved", "check": "no_status", "statuses": ["data_moved"], "found": "unread"},
-        {"name": "no_query_slower", "check": "no_slower", "band": band, "min_delta_ms": min_delta_ms},
-    ]}
+def latency_condition(cond: dict[str, Any], c: values.Comparison, aims: list[str]) -> tuple[bool | None, str]:
+    """decide_rules.latency_keep over a replay Comparison: each item's
+    candidate status says what query_replay.compare lists it under. An item
+    whose data moved is set aside, and is not timed. The Comparison does not
+    say what answered each query, so the stored-table check is not read
+    here (the measurement's rows hold it)."""
+    def by(*statuses: str) -> list[str]:
+        return [i["qid"] for i in c.items if i["candidate_status"] in statuses]
+    aside = by("data_moved")
+    slow = [f"{i['qid']} {fmt(-i['base_score'])} -> {fmt(-i['candidate_score'])} ms" for i in c.items
+            if i["qid"] not in aside and i["base_score"] is not None and i["candidate_score"] is not None
+            and speed(-i["base_score"], -i["candidate_score"], cond["band"], cond["min_delta_ms"]) == "slower"]
+    compared = c.candidate_totals.get("compared")
+    cmp_ = None if compared is None else {
+        "rows_changed": by("changed"), "broke": by("failed"), "missing": by("missing"),
+        "rows_unverifiable": by("unverifiable"), "set_aside": aside, "slower": slow,
+        "compared": compared - len(aside)}
+    result, reason = decide_rules.latency_keep(cmp_, aimed=aims)
+    named = {"rows_changed": cmp_ and cmp_["rows_changed"], "query_failed": cmp_ and cmp_["broke"],
+             "slower": slow, "answers_unchecked": cmp_ and cmp_["missing"] + cmp_["rows_unverifiable"],
+             "data_moved": [q for q in aside if q in aims]}.get(reason or "") or []
+    bound = f"{cond['band']:.0%} and {cond['min_delta_ms']:g} ms"
+    if result == "kept":
+        return True, (f"no answer changed, every answer checked, no query slower by more than {bound}"
+                      + (f"; set aside, data moved: {', '.join(aside)}" if aside else ""))
+    return ({"dropped": False, "undecided": None}[result],
+            decide_rules.REASON_WORDS[reason] + (f" ({bound})" if reason == "slower" else "")
+            + (f": {', '.join(named)}" if named else ""))
 
 
 def simulation_rule(band: float, min_delta_ms: float) -> dict[str, Any]:
@@ -270,8 +287,8 @@ def simulation_rule(band: float, min_delta_ms: float) -> dict[str, Any]:
     ]}
 
 
-SIMULATION_RULE = simulation_rule(0.2, 10.0)
-RULES["replay"] = replay_rule(0.2, 10.0)
+SIMULATION_RULE = simulation_rule(decide_rules.LATENCY_BAND, decide_rules.MIN_DELTA_MS)
+RULES["replay"] = replay_rule()
 RULES["simulation"] = SIMULATION_RULE
 
 
@@ -282,7 +299,7 @@ def answer_rule(final: bool = False, explanation: str = "") -> dict[str, Any]:
     of tries is undecided for good). `explanation` is the written reason a
     trigger asks for (accept's `explain`); without it, a candidate that
     fired one is undecided, not kept."""
-    params = {"final": final, "explanation": explanation, "numbers": dict(keep_answer.NUMBERS)}
+    params = {"final": final, "explanation": explanation, "numbers": dict(decide_rules.QUALITY_NUMBERS)}
     return {"name": "answer_run_keep", "instrument": "answer", "version": keep_answer.KEEP_RULE_VERSION,
             "conditions": [{"name": n, "check": "answer_keep", "rule": r, "params": params}
                            for n, r in keep_answer.RULE_NAMES]}

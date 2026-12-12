@@ -319,7 +319,7 @@ class Timeline(unittest.TestCase):
             {"candidate_id": f"{wf}_c1", "workflow_run_id": wf, "at": "2026-12-10T16:23:29+00:00", "event": "slower"}])
         out = run_sql(d, "timeline", "select status, status_label from {x} where what = 'candidate' order by \"at\"")
         self.assertEqual(out.splitlines(), ["confirmed,\"kept at first, then set aside\"",
-                                            "confirmed,\"kept, built and checked\"",
+                                            "confirmed,kept: built and checked",
                                             "slower,\"set aside, not kept\""])
         out = run_sql(d, "timeline", "select label from {x} where status = 'confirmed' order by \"at\" limit 1")
         self.assertIn("kept at first, built and checked by a replay; set aside at 16:23 when a later check found a "

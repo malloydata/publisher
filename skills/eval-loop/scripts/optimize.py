@@ -25,10 +25,18 @@ agent is $R_AGENT, else `optimize.py agent`
 reads every conductor call's transcript: a read of a held-out key before a
 decision voids the run.
 
-It stops for two reasons only: the budget (`--budget-usd`, checked before
-every step that spends), or a safety breach (a held-out key read, another
+It stops trying candidates when the first of these holds (the loop's stop
+rules, boxes/loop_rules.py): `--max-candidates` were tried; every working
+question passes; no open failure cluster is owned by the model or a package
+skill; or the conductor says nothing is worth trying. It stops the whole run
+early for two reasons: the budget (`--budget-usd`, checked before every
+step that spends), or a safety breach (a held-out key read, another
 conductor holding the lock). Either way the run is ended and its rows are
 pushed, so the history shows why it stopped.
+
+A candidate ends kept, dropped or undecided (boxes/decide_rules.py). It is
+undecided, never dropped, when the keep rule asks for reruns that R cannot
+serve itself (no [optimize] serve, $R_SERVE or [model] repo).
 
 Exit 0 when the run reached its end, 1 on a safety breach, 2 when the
 budget stopped it, 3 when it could not start, 4 when R refused a step this
@@ -49,6 +57,7 @@ sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE.parent.parent / "eval-answer" / "scripts"))
 
 import record  # noqa: E402
+from boxes import loop_rules  # noqa: E402
 
 SAFETY = ("read a held-out answer key", "another conductor holds", "key audit could not run")
 JUDGEMENT = "asks for your judgement"
@@ -190,10 +199,16 @@ def decide(run: Run, cid: str) -> str:
         refused = run.try_R("decide")
         st = run.st()
         c = next(x for x in st.cands().values() if x["id"] == cid)
+        if not refused and c.get("last") == "open" and record.next_rerun(c):
+            # R decide asked for reruns and could not serve each model to run
+            # them ([optimize] serve, $R_SERVE or [model] repo): nobody here
+            # can, so the candidate is undecided, never rejected for it.
+            record.leave_undecided(run.ns, st, c, "reruns_not_served")
+            return "inconclusive"
         if refused and JUDGEMENT in refused:
             got = run.conductor("explain", {"candidate": cid, "message": refused, "show": record.show_report(run.ns, st)},
                                 f"{cid}-explain")
-            if got.get("explain") and len(str(got["explain"])) >= 20:
+            if len(str(got.get("explain") or "").strip()) >= record.decide_rules.EXPLANATION_MIN_CHARS:
                 run.R("decide", "--explain", str(got["explain"]))
             else:
                 run.R("reject", "--reason", "trade", "--note", str(got.get("why") or "the conductor judged it a trade"))
@@ -222,6 +237,10 @@ def candidates(run: Run, why_gate: list[str]) -> None:
         rep = record.show_report(run.ns, st)
         if not any(o != "pass" for by in rep["working"].values() for outs in by.values() for o in outs):
             run.say("every working question passed: nothing left to fix")
+            return
+        if rep.get("clusters") and "nothing_left" in loop_rules.stops(
+                tried=tried, findings=[{"owner": i.get("owner")} for i in rep["clusters"] if i.get("working")]):
+            run.say(f"stop: {loop_rules.STOP_WORDS['nothing_left']}")
             return
         run.afford(set_size(a), 2, f"candidate {tried + 1}'s check")
         base_tree = record.snapshot_tree(run.ns)
@@ -377,7 +396,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--workdir", type=pathlib.Path, default=None)
     ap.add_argument("--env-file", type=pathlib.Path, default=pathlib.Path("/tmp/eval-env.sh"))
     ap.add_argument("--target", default=None, help="default eval.toml's [model] package")
-    ap.add_argument("--max-candidates", type=int, default=record.MAX_TRIES)
+    ap.add_argument("--max-candidates", type=int, default=loop_rules.MAX_CANDIDATES)
     ap.add_argument("--package", type=pathlib.Path, default=None,
                     help="the history package's editable copy: R publish-recording builds the app there")
     ap.add_argument("--recording", action="store_true", help="build the app as a recording")
