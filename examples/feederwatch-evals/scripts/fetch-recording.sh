@@ -16,9 +16,9 @@
 # and SHA256 below to that file, the gist revision's raw URL and its checksum.
 set -euo pipefail
 
-NAME="feederwatch-recording-8.tar.gz"
-URL="https://gist.githubusercontent.com/jswir/075b2fd3604a4573fa1cf8307c805a87/raw/4d5dca8f8073b68977a116ad6d004cc1add25022/$NAME"
-SHA256="800fd2d6a62cad10c97ef91e3f226958265e58101df28fa4cdd406bed18598aa"
+NAME="feederwatch-recording-9.tar.gz"
+URL="https://gist.githubusercontent.com/jswir/075b2fd3604a4573fa1cf8307c805a87/raw/cbd6482cad554547d152932de8f6a6ed890cd55f/$NAME"
+SHA256="1a647a23df71f20952f5dd24545b576b8c90437d32814b89618894f7bee21d71"
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 DEST="$HERE/recorded-run"
@@ -32,7 +32,7 @@ fi
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 
-echo "Downloading the recorded app ($NAME, about 1.6 MB)..."
+echo "Downloading the recorded app ($NAME, about 1.8 MB)..."
 curl -fsSL --retry 3 -o "$TMP/$NAME" "$URL"
 
 if command -v sha256sum >/dev/null 2>&1; then
