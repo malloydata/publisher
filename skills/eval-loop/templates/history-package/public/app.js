@@ -949,12 +949,12 @@ const resultParts = (r, { openLive = false, first = 10 } = {}) => [
   already.length ? h('details', { class: 'more' }, h('summary', { text: `Answered by an earlier change’s stored table, before and with it (${plural(already.length, 'query', 'queries')})` }), pairBars(already, r.max, storedWords, { first: Infinity })) : null])(r.stored.filter((p) => !p.already), r.stored.filter((p) => p.already)),
   r.lost.length ? part(`Answered live, from a stored table before (${plural(r.lost.length, 'query', 'queries')})`, pairBars(r.lost, r.max, lostWords, { first: Infinity })) : null,
   r.live.length ? h('details', { class: 'more', open: openLive }, h('summary', { text: `Still answered live (${plural(r.live.length, 'query', 'queries')}): unchanged` }), pairBars(r.live, r.max, unchangedWords, { first: Infinity })) : null]
-/** What a set of tables left slow, one line a reason, from the simulator's why_not for each live query. */
+/** What a set of tables left slow, one line a reason, from the simulator's reason (missed_because) for each live query. */
 function slowPart(c, r, opts, into) {
   const o = tablesOf(opts, c)
   if (!o || !liveNow(r).length) return
   return kitQuery(Q.optionQueries(o.key)).then((rows) => {
-    const why = new Map(arr(rows).map((x) => [x.query_id, x.why_not]))
+    const why = new Map(arr(rows).map((x) => [x.query_id, x.missed_because]))
     const reasons = slowReasons(liveNow(r), why)
     if (reasons.length) put(into, part('What it left slow, and why', h('ul', { class: 'story' }, reasons.map((g) => h('li', { text: slowReasonLine(g) })))))
   }, () => {})
@@ -1116,7 +1116,7 @@ function latencyCards() {
       const r = resultOf(c, pairs, tabled, tags)
       const o = tablesOf(opts, c)
       if (!r || !o) return slowCard(r, [])
-      return kitQuery(Q.optionQueries(o.key)).then((rows) => slowCard(r, slowReasons(liveNow(r), new Map(arr(rows).map((x) => [x.query_id, x.why_not])))))
+      return kitQuery(Q.optionQueries(o.key)).then((rows) => slowCard(r, slowReasons(liveNow(r), new Map(arr(rows).map((x) => [x.query_id, x.missed_because])))))
     } },
   ]
 }
@@ -1181,7 +1181,7 @@ function leftSlowBlock() {
       const o = tablesOf(opts, c)
       if (!r || !o) return put(body, state(NO_REPLAY))
       return kitQuery(Q.optionQueries(o.key)).then((rows) => {
-        const reasons = slowReasons(liveNow(r), new Map(arr(rows).map((x) => [x.query_id, x.why_not])))
+        const reasons = slowReasons(liveNow(r), new Map(arr(rows).map((x) => [x.query_id, x.missed_because])))
         if (!reasons.length) return put(body, state('Every query is answered from a stored table.'))
         const byId = new Map(liveNow(r).map((p) => [p.query_id, p]))
         // A query that lost its stored table keeps its real change; one live before and after reads unchanged.
@@ -2382,7 +2382,7 @@ function replayBytes(m) {
 /** What became of a simulated option, and why it was or was not chosen. */
 function optionOutcome(o) {
   if (isTrue(o.chosen)) return `Chosen by a change: ${o.candidate_status_label || 'a change wrote it'}.`
-  if (o.why_not) return `Not chosen: ${plainReason(o.why_not).replace(/^./, (c) => c.toLowerCase())}.`
+  if (o.infeasible_because) return `Not chosen: ${plainReason(o.infeasible_because).replace(/^./, (c) => c.toLowerCase())}.`
   if (o.feasible === 'false' || o.feasible === 'no') return 'Not chosen: it could not be built.'
   if (o.option === 'baseline') return 'The model as it is, with no table: what every set of tables is compared with.'
   if (o.faster_queries === 0) return 'Not chosen: it is not predicted to make any query faster by more than the noise.'
@@ -2455,7 +2455,7 @@ function queryTimes(id, { hideEmpty = false } = {}) {
   })
 }
 // Why no table of an option answers a query, in a few words.
-const notCovered = (o) => o.why_not || 'its tables are over another source, or keep other fields than this query reads'
+const notCovered = (o) => o.missed_because || 'its tables are over another source, or keep other fields than this query reads'
 // A change's short name, "Latency change 1", for a set of tables it chose.
 const shortChange = (id) => candidateName(id).split(':')[0]
 const queryTitles = new Map()
@@ -2528,7 +2528,7 @@ function queryPage(s) {
               { label: 'Typical query of the workload (p50), before → after', cell: (o) => o.p50 }, { label: 'Build time, against the budget', cell: (o) => o.build }, { label: 'Refreshed', cell: (o) => o.refreshed }, { label: 'Chosen or not, and why', cell: (o) => o.outcome }], { open: (o) => ['option', o.key], limit: 10 }))))
           }
           const mark = (o) => (isTrue(o.chosen) && o.candidate_id ? [`${shortChange(o.candidate_id)}’s tables`, ' ', tone('✓ chosen', 'good')] : h('span', { title: o.option, text: optionWords(o.option) }))
-          const outcome = (o) => optionOutcome({ ...o, why_not: o.option_why_not })
+          const outcome = (o) => optionOutcome({ ...o, infeasible_because: o.option_infeasible_because })
           const covering = mine.filter((o) => isTrue(o.covered)).sort((a, z) => a.predicted_ms - z.predicted_ms)
           const not = mine.filter((o) => !isTrue(o.covered))
           const builds = (o) => `${spaced(o.option_kind)}${o.option_source ? ` over ${spaced(o.option_source)}` : ''}`
@@ -2610,7 +2610,7 @@ function optionPage(s) {
 const freshWords = (r) => `at most ${r.freshness_hours} hours; ${r.staleness_hours == null ? 'answered live, so always current' : `up to ${r.staleness_hours} hours (refreshed ${cadenceWords(r.refreshes_per_day) || `every ${r.staleness_hours} hours`})`}`
 const tailWords = (r) => `${secs(r.p95_ms) ?? 'no runs'} (${r.p95_basis === 'measured' ? 'measured' : 'forecast'}), target ${secs(r.tail_ms)}`
 const reportWords = (r) => (r.slowest_report ? `${r.slowest_report}: ${r.report_tiles} tiles, about ${secs(r.report_load_ms)} to load; slowest tile ${secs(r.slowest_tile_ms)}` : 'No report')
-const meetsWords = (r) => (isTrue(r.meets) ? tone('Yes', 'good') : [tone('No', 'bad'), `: ${r.why_not || 'no reason recorded'}`])
+const meetsWords = (r) => (isTrue(r.meets) ? tone('Yes', 'good') : [tone('No', 'bad'), `: ${r.target_missed_because || 'no reason recorded'}`])
 // After the build, a replay measured the domain again: it meets, it misses where the forecast said it would meet
 // (the forecast was wrong), or it still misses as forecast.
 const measuredVerdict = (r) => (isTrue(r.measured_meets) ? tone('Meets', 'good') : isTrue(r.meets) ? tone('Forecast wrong', 'bad') : tone('Still misses', 'bad'))

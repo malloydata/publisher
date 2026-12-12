@@ -2114,7 +2114,7 @@ class LatencyTest(Base):
         self.assertEqual((c["domain"], c["recorded_from"], c["p95_ms"], c["report_load_ms"], c["meets"],
                           c["chosen"], c["simulation_id"]),
                          ("orders", "forecast", "62.0", "250.0", "true", "true", "sim-d"))
-        self.assertEqual((b["meets"], b["why_not"], b["report_load_ms"]), ("false", "domain orders: slow", ""))
+        self.assertEqual((b["meets"], b["target_missed_because"], b["report_load_ms"]), ("false", "domain orders: slow", ""))
 
     def test_served_from_is_a_set_and_never_writes_the_retired_name(self):
         self.assertEqual(record.served('["none", "database", "none"]'), "none,database")
@@ -2138,7 +2138,7 @@ class LatencyTest(Base):
         (sim / "predictions.csv").write_text(
             "option,qid,source,count,bytes,before_ms,predicted_ms,covered,table,why_not\n"
             "o1,wl-1,orders,4,0,1200.0,300.0,yes,orders_stored,\n"
-            "o1,wl-2,users,1,52000,800.0,800.0,no,,another source\n")
+            "o1,wl-2,users,1,52000,800.0,800.0,no,,OTHER_SOURCE: another source\n")
         self.R("options", "--simulation", str(sim))
         (o,) = self.rows("opt_option__")
         self.assertEqual((o["run_id"], o["usd_per_day"]), (f"l-{wf}-1", "1.5"))
@@ -2149,8 +2149,8 @@ class LatencyTest(Base):
         self.assertEqual((covered["simulation_id"], covered["option"], covered["query_id"], covered["covered"],
                           covered["before_ms"], covered["predicted_ms"], covered["stored_table"], covered["times_run"]),
                          ("sim1", "o1", "wl-1", "true", "1200.0", "300.0", "orders_stored", "4"))
-        self.assertEqual((not_covered["covered"], not_covered["why_not"], not_covered["bytes"]),
-                         ("false", "another source", "52000"))
+        self.assertEqual((not_covered["covered"], not_covered["missed_because"], not_covered["missed_code"],
+                          not_covered["bytes"]), ("false", "OTHER_SOURCE: another source", "OTHER_SOURCE", "52000"))
         self.assertIn("names the simulated option", self.refused("candidate", "--title", "t"))
         # An option the stored simulation never scored is refused, naming the ones it did.
         self.assertIn("--option o9 is not an option of this workflow run's stored simulation (sim1: o1)",

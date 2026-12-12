@@ -1606,11 +1606,11 @@ export const SLOW_REASON = {
   GRAIN_TOO_COARSE: 'A field the rollup does not keep.',
   NOT_A_VIEW: 'A query written out in full. A stored view answers only a call of that view by name, never the same query written out.',
 }
-/** The code at the start of a simulator's why_not ("DISTINCT_NOT_IN_GRAIN: a distinct count needs …"), or null. */
+/** The code at the start of a simulator's reason ("DISTINCT_NOT_IN_GRAIN: a distinct count needs …"), or null. */
 export const reasonCode = (why) => /^([A-Z][A-Z_]+):/.exec(String(why || ''))?.[1] || null
 /**
  * Why the queries still answered live stayed slow: one line per reason, the one costing the most time first.
- * `live` are latencyResult's live rows; `whyNot` maps a query id to the simulator's why_not for the chosen tables.
+ * `live` are latencyResult's live rows; `whyNot` maps a query id to the simulator's reason (missed_because) for the chosen tables.
  * Each: { code, words, n, ms } where ms is their time before, added up.
  */
 export function slowReasons(live, whyNot) {
@@ -2052,7 +2052,7 @@ export const optionTitle = (o, changeName = null) => (changeName ? `The tables $
 /** The queries a set of tables leaves live, grouped by reason, the largest group first: [{ reason, n }]. */
 export function leftLive(rows) {
   const by = new Map()
-  for (const r of rows || []) { const k = plainReason(r.why_not) || 'No reason was recorded'; by.set(k, (by.get(k) || 0) + 1) }
+  for (const r of rows || []) { const k = plainReason(r.missed_because) || 'No reason was recorded'; by.set(k, (by.get(k) || 0) + 1) }
   return [...by].map(([reason, n]) => ({ reason, n })).sort((x, y) => y.n - x.n)
 }
 

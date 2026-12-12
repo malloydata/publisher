@@ -33,6 +33,7 @@ import attempts  # noqa: E402
 import golden_leak  # noqa: E402
 import golden_rows  # noqa: E402
 import ledger  # noqa: E402
+from boxes import diagnose_rules  # noqa: E402
 
 # The owners an edit in the model's repository can act on: the model's own
 # files, and the guides the package ships in its default skill set. Every
@@ -73,7 +74,7 @@ def open_findings(events: list[dict[str, Any]], *, kind: str | None = None,
     for e in events:
         if e.get("kind") != "issue" or e.get("owner") not in owners or not is_open(e, status):
             continue
-        perf = e.get("component") == "performance"
+        perf = diagnose_rules.kind_of(e) == "performance"
         if kind == "quality" and perf or kind == "performance" and not perf:
             continue
         if perf and e.get("primary_code") in NO_EDIT_CODES:

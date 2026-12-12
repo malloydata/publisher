@@ -209,6 +209,11 @@ def finding_key(target: str, code: str | None, component: str | None, subject: s
     return hashlib.sha256(f"{target}|{code or ''}|{component or ''}|{subj}".encode()).hexdigest()[:16]
 
 
+def kind_of(issue: dict[str, Any]) -> str:
+    """`performance` for a speed finding (component performance), else `quality`."""
+    return "performance" if issue.get("component") == "performance" else "quality"
+
+
 def subject_of(issue: dict[str, Any]) -> str:
     """What an issue event is about: its `subject`, which every writer sets
     (diagnose.py, its judge-gap issues, perf_findings.py)."""

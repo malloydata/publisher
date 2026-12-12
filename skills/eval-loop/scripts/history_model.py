@@ -120,6 +120,7 @@ from record import (EVENTS, OUTCOMES, RELEASE_EVENTS, KEYED_SCHEMA, KIND_LABEL, 
                     TEST_LABEL, WILSON_Z)
 from boxes.compare_rules import REGRESSION_TRIES as REGRESSION_ATTEMPTS  # noqa: E402
 from boxes.decide_rules import REASON_WORDS  # noqa: E402
+from boxes.diagnose_rules import FLIP_OWNER as FLIP_OWNER_OF  # noqa: E402
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent.parent / "eval-answer" / "scripts"))
 from score_retrieval import NOT_CHECKABLE, NOT_SCORED, SPLIT  # noqa: E402
 from ledger import HELD_OUT_SPLITS  # noqa: E402
@@ -929,7 +930,7 @@ QUESTION_STABILITY = """with m as (
 # its check disagreed on it.
 ANSWER_DETAIL = """select a.* exclude (outcome), a.outcome as outcome_code, c.question, m.label as measurement_label, m.started_at as measured_at,
       m.role as measurement_role, m.rerun as measurement_rerun, m.candidate_id as measurement_candidate, m.check_n, m.base_version, m.draft,
-      f.cause as flip_cause, f.owner as flip_owner, {cause_label} as flip_cause_label,
+      f.cause as flip_cause, {flip_owner} as flip_owner, {cause_label} as flip_cause_label,
       -- `unsure` (`needs_human`): neither right nor wrong. The judges disagreed, or were not sure
       -- enough, and left it to a person. judge_agree says which; it is null for one vote, and then
       -- neither is said.
@@ -942,8 +943,8 @@ ANSWER_DETAIL = """select a.* exclude (outcome), a.outcome as outcome_code, c.qu
     from ({answer_retrieval}) a
     left join ({case}) c on c.target = a.target and c.qid = a.qid
     left join ({measurement_labelled}) m on m.run_id = a.run_id
-    left join (select qid, run_id, max(cause) as cause, max(owner) as owner
-               from (select qid, unnest(string_split(run_a || ',' || run_b, ',')) as run_id, cause, owner
+    left join (select qid, run_id, max(cause) as cause
+               from (select qid, unnest(string_split(run_a || ',' || run_b, ',')) as run_id, cause
                      from ({flip}))
                group by qid, run_id) f on f.qid = a.qid and f.run_id = a.run_id"""
 
@@ -1550,7 +1551,8 @@ CANDIDATE_WITH_TARGETS = """select c.*, t.target_qids, w.run_caveat from ({candi
 CHECK_LABELLED = """select k.*, {test_words} as failed_test_words, coalesce(m.selection, 'all') as selection
     from ({check}) k
     left join (select run_id, selection from ({measurement_labelled})) m on m.run_id = k.first_run"""
-FLIP_LABELLED = """select f.*, {cause_label} as cause_label from ({flip}) f"""
+# A flip's owner follows from its cause (diagnose_rules.FLIP_OWNER).
+FLIP_LABELLED = """select f.*, {cause_label} as cause_label, {owner} as owner from ({flip}) f"""
 
 # One row per replayed query, with where the time goes: `weighted_ms` is its
 # median time by how often the workload says it runs (once, when a replay
@@ -1641,7 +1643,7 @@ QUERY_PAIRS = """with bl as (select candidate_id, max(run_id) as run_id from ({c
 FORECAST_MEASURED = """select o.target, o.candidate_id, o.simulation_id, o."option", o.query_id, o.source_name,
       o.before_ms as forecast_before_ms, o.predicted_ms as forecast_ms,
       o.before_ms - o.predicted_ms as forecast_saves_ms, o.covered as forecast_covered,
-      o.stored_table as forecast_table, o.why_not as forecast_why_not,
+      o.stored_table as forecast_table, o.missed_because as forecast_missed_because,
       p.candidate_run_id, p.base_run_id, p.base_kind, p.base_ms, p.candidate_ms, p.saved_ms as measured_saves_ms,
       p.candidate_ms - o.predicted_ms as miss_ms, p.candidate_table_id is not null as answered_by_table,
       p.candidate_tier, p.candidate_skipped, p.same_rows, p.bands_overlap,
@@ -1809,7 +1811,7 @@ PRICES = """with card as (select * from ({price_card})
 # `saves_ms` is the time the option is forecast to take off one run of it.
 OPTION_ROWS = """select p.*, p.before_ms - p.predicted_ms as saves_ms,
       o."key" as option_key, o.kind as option_kind, o."source" as option_source, o.grain as option_grain,
-      o.chosen, o.candidate_id, o.candidate_status_label, o.feasible, o.why_not as option_why_not,
+      o.chosen, o.candidate_id, o.candidate_status_label, o.feasible, o.infeasible_because as option_infeasible_because,
       o.build_ms, o.build_ms_per_day, o.max_build_ms_per_day, o.refreshes_per_day, o.build_bytes,
       o.stored_bytes, o.simulated_at
     from ({option_query}) p
@@ -2374,7 +2376,7 @@ source: forecast_measured is {db}.sql(\"\"\"{forecast_measured}\"\"\") extend {{
   view: by_query is {{
     select: candidate_id, simulation_id, `option`, candidate_run_id, query_id, source_name, times_run,
       forecast_before_ms, forecast_ms, forecast_saves_ms, base_ms, candidate_ms, measured_saves_ms, miss_ms,
-      forecast_covered, answered_by_table, forecast_table, forecast_why_not, candidate_tier, candidate_skipped,
+      forecast_covered, answered_by_table, forecast_table, forecast_missed_because, candidate_tier, candidate_skipped,
       same_rows, bands_overlap, query_text
     order_by: miss_ms desc
     limit: 5000
@@ -2884,7 +2886,7 @@ source: options is {db}.sql(\"\"\"{option_chosen}\"\"\") extend {{
       objective_before, objective_after, p50_before_ms, p50_after_ms, p95_before_ms, p95_after_ms,
       slow_share_before, slow_share_after, slow_query_ms, faster_queries,
       build_ms, refreshes_per_day, build_ms_per_day, max_build_ms_per_day, stored_bytes, build_bytes,
-      warehouse_bytes_per_day, warehouse_ms_per_day, feasible, why_not, chosen,
+      warehouse_bytes_per_day, warehouse_ms_per_day, feasible, infeasible_because, chosen,
       candidate_id, candidate_status, candidate_status_label, candidates, candidates_words, simulated_at, `key`
     order_by: simulated_at desc, chosen desc, slow_share_after, p95_after_ms, objective_after
     limit: 2000
@@ -2899,8 +2901,8 @@ source: option_rows is {db}.sql(\"\"\"{option_rows}\"\"\") extend {{
   // newest simulation first, the option a candidate wrote first in it.
   view: for_row is {{
     select: workflow_run_id, simulation_id, simulated_at, `option`, option_key, option_kind, option_source,
-      option_grain, before_ms, predicted_ms, saves_ms, covered, stored_table, why_not, `bytes`, chosen,
-      candidate_id, candidate_status_label, feasible, option_why_not, build_ms, build_ms_per_day,
+      option_grain, before_ms, predicted_ms, saves_ms, covered, stored_table, missed_because, missed_code, `bytes`,
+      chosen, candidate_id, candidate_status_label, feasible, option_infeasible_because, build_ms, build_ms_per_day,
       max_build_ms_per_day, refreshes_per_day, build_bytes, stored_bytes
     order_by: simulated_at desc, simulation_id desc, chosen desc, predicted_ms
     limit: 2000
@@ -2908,7 +2910,7 @@ source: option_rows is {db}.sql(\"\"\"{option_rows}\"\"\") extend {{
   // One option's forecast for every replayed row, filtered by option_key.
   view: for_option is {{
     select: query_id, source_name, times_run, before_ms, predicted_ms, saves_ms, covered, stored_table,
-      why_not, `bytes`
+      missed_because, missed_code, `bytes`
     order_by: saves_ms desc, before_ms desc
     limit: 5000
   }}
@@ -3008,7 +3010,7 @@ source: domain_results is {db}.sql(\"\"\"{domain_results}\"\"\") extend {{
     select: `domain`, serving, `option`, closest, freshness_hours, staleness_hours, refreshes_per_day,
       tail_ms, p95_ms, p95_basis, slowest_tile, slowest_tile_ms, slowest_report, report_load_ms, report_tiles,
       report_load_basis, build_ms_per_day, warehouse_bytes_per_day, warehouse_ms_per_day, stored_bytes,
-      meets, why_not, measured_p95_ms,
+      meets, target_missed_because, measured_p95_ms,
       measured_report_load_ms, measured_meets, measured_run_id, simulation_id, simulated_at
     order_by: meets, `domain`
     limit: 2000
@@ -3017,7 +3019,7 @@ source: domain_results is {db}.sql(\"\"\"{domain_results}\"\"\") extend {{
   view: by_option is {{
     where: newest
     select: `option`, `domain`, serving, chosen, closest, p95_ms, report_load_ms, staleness_hours,
-      build_ms_per_day, warehouse_bytes_per_day, meets, why_not
+      build_ms_per_day, warehouse_bytes_per_day, meets, target_missed_because
     order_by: `domain`, chosen desc, `option`
     limit: 5000
   }}
@@ -3514,13 +3516,14 @@ def sources(batches: dict[str, list[str]], target: str | None = None) -> dict[st
     part("answer_retrieval", ANSWER_RETRIEVAL, "answer", not_scored=NOT_SCORED,
          not_checkable=NOT_CHECKABLE)
     part("answer_detail", ANSWER_DETAIL, "answer_retrieval case flip measurement_labelled",
-         cause_label=label("f.cause", FLIP_LABEL))
+         cause_label=label("f.cause", FLIP_LABEL), flip_owner=label("f.cause", FLIP_OWNER_OF))
     part("retrieval_points", RETRIEVAL_POINTS, "measurement_labelled answer_retrieval candidate_status",
          not_scored=NOT_SCORED, not_checkable=NOT_CHECKABLE, groups=", ".join(f"'{g}'" for g in SPLIT),
          in_use_m=in_use("m"))
     part("check_labelled", CHECK_LABELLED, "check measurement_labelled",
          test_words=words_sql("k.failed_test", TEST_LABEL))
-    part("flip_labelled", FLIP_LABELLED, "flip", cause_label=label("f.cause", FLIP_LABEL))
+    part("flip_labelled", FLIP_LABELLED, "flip", cause_label=label("f.cause", FLIP_LABEL),
+         owner=label("f.cause", FLIP_OWNER_OF))
     part("measurement_splits", MEASUREMENT_SPLITS, "answer", low=low, high=high)
     kept_words = ", ".join(f"'{k}'" for k in KEPT)
     part("kept_changes", KEPT_CHANGES, "candidate_event measurement_counted candidate candidate_status",

@@ -1241,7 +1241,7 @@ test('a set of tables is named by its change, and its reasons lose their codes',
   assert.equal(plainReason(null), '')
   assert.equal(optionTitle({ option: 'fastest' }, 'Latency change 1'), 'The tables Latency change 1 chose')
   assert.equal(optionTitle({ option: 'all' }), 'A set of tables the simulator scored: Every table it could build')
-  assert.deepEqual(leftLive([{ why_not: 'AB: x' }, { why_not: 'AB: x' }, { why_not: null }]), [{ reason: 'X', n: 2 }, { reason: 'No reason was recorded', n: 1 }])
+  assert.deepEqual(leftLive([{ missed_because: 'AB: x' }, { missed_because: 'AB: x' }, { missed_because: null }]), [{ reason: 'X', n: 2 }, { reason: 'No reason was recorded', n: 1 }])
 })
 
 // ---- First and latest (history.malloy quality_history / latency_history), said one way on every page ----

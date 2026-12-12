@@ -262,9 +262,8 @@ STEP_REASON_LABEL = {"logs_unreadable": "the logs could not be read",
 STEP_REASON = re.compile(r"exit \d+|[a-z][a-z0-9_]{1,39}")
 # The reasons `R reject` takes (decide_rules.REASONS, each a drop).
 REJECT_REASONS = ("no_table_serves", "worse_than_predicted", "serving_rule", "constraint", "trade", "other")
-# Why a flip happened, and who owns each class: Diagnose's (boxes/diagnose_rules.py).
+# Why a flip happened: Diagnose's classes (boxes/diagnose_rules.py), which also say who owns each.
 FLIP_CLASSES = diagnose_rules.FLIP_CLASSES
-FLIP_OWNER = diagnose_rules.FLIP_OWNER
 FLIP_LABEL = {"model_ambiguous": "the model allows two readings", "question_or_rubric": "the question or rubric is open",
               "key_wrong": "the key is wrong", "run_failed": "a run failed",
               "answerer_slip": "the answerer ignored what the model says"}
@@ -393,6 +392,9 @@ EXPLAIN_TRIGGERS = ("movement", "easy_lost", "critical_lost", "flip", "easy_neit
 # its SKILL.md tables by Diagnose's rules, with the renamed old codes a run
 # recorded before the rename still holds, and OTHER for a code no list knows.
 ISSUE_CODES = diagnose_rules.STORED_CODES
+# A finding's statuses (ledger.ISSUE_STATUSES, its issue_status events).
+from ledger import ISSUE_STATUSES as _ISSUE_STATUSES  # noqa: E402
+ISSUE_STATUSES = tuple(sorted(_ISSUE_STATUSES))
 
 
 def answer_outcome(verdict: str | None, counts: bool = True) -> str:
@@ -639,10 +641,7 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         ("run_id", "varchar", V), ("workflow_run_id", "varchar", V), ("target", "varchar", V),
         ("qid", "varchar", V), ("attempt", "integer", V), ("need", "varchar", V), ("kind", "varchar", V),
         ("found", "boolean", V), ("delivery", "varchar", ("exact", "alias", "in_docs", "missing", "")),
-        ("miss_reason", "varchar", search_rows.MISS_REASONS), ("unmeasured", "boolean", V),
-        # The boxes' Scorecard this need was scored in (`scorecard`); empty
-        # on a row an answer run wrote.
-        ("scorecard_id", "varchar", V)]),
+        ("miss_reason", "varchar", search_rows.MISS_REASONS), ("unmeasured", "boolean", V)]),
     # The builds a hosted package ran, from the replay folder's host_builds.json
     # (host_build_rows.py): one row per build run, and one per source or index
     # it named. `overlaps_replay`: it ran while the replay did.
@@ -667,17 +666,24 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         ("qid", "varchar", V), ("attempt", "integer", V), ("seq", "integer", V), ("part", "integer", V),
         ("parts", "integer", V), ("role", "varchar", V), ("kind", "varchar", message_rows.KINDS),
         ("tool", "varchar", V), ("tool_use_id", "varchar", V), ("is_error", "boolean", V), ("text", "varchar", V)]),
+    # A finding, one row per question it names (the run's findings.jsonl).
     # `issue_id` is the diagnosis's own id, new each run. `issue_key` names
-    # the same gap from run to run (diagnose_rules.finding_key: target, cause, subject).
+    # the same gap from run to run (diagnose_rules.finding_key: target, cause,
+    # subject). `subject` is what it is about (a field, a term or a source),
+    # `kind` quality or performance, and `status` its latest issue_status.
     "issue": (("run_id", "issue_id", "qid"), [
         ("run_id", "varchar", V), ("workflow_run_id", "varchar", V), ("target", "varchar", V),
         ("issue_id", "varchar", V), ("qid", "varchar", V), ("code", "varchar", ISSUE_CODES),
-        ("owner", "varchar", V), ("component", "varchar", V), ("issue_key", "varchar", V)]),
+        ("owner", "varchar", (*diagnose_rules.OWNERS, "")), ("component", "varchar", V),
+        ("issue_key", "varchar", V), ("subject", "varchar", V), ("kind", "varchar", diagnose_rules.KINDS),
+        ("status", "varchar", ISSUE_STATUSES)]),
+    # A flip's owner is not stored: it follows from its cause
+    # (diagnose_rules.FLIP_OWNER), and the history model reads it from there.
     "flip": (("run_a", "run_b", "qid"), [
         ("workflow_run_id", "varchar", V), ("target", "varchar", V), ("check_n", "integer", V),
         ("run_a", "varchar", V), ("run_b", "varchar", V), ("qid", "varchar", V),
         ("split", "varchar", V), ("verdict_a", "varchar", V), ("verdict_b", "varchar", V),
-        ("cause", "varchar", FLIP_CLASSES), ("dimension", "varchar", V), ("owner", "varchar", V)]),
+        ("cause", "varchar", FLIP_CLASSES), ("dimension", "varchar", V)]),
     "check": (("workflow_run_id", "check_n"), [
         ("workflow_run_id", "varchar", V), ("target", "varchar", V), ("check_n", "integer", V),
         ("role", "varchar", (*ROLES, "")), ("candidate_id", "varchar", V),
@@ -832,7 +838,8 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         # Where its warehouse prices came from (costmodel.with_list_prices).
         ("price_basis", "varchar", (*costmodel.PRICE_BASES, "")),
         ("storage_usd_per_day", "double", V), ("feasible", "varchar", V),
-        ("why_not", "varchar", V),
+        # Why it does not fit the limits (simulate's `why_not`); empty when it does.
+        ("infeasible_because", "varchar", V),
         # What the option costs the warehouse, in bytes and time: the bytes
         # one refresh of its tables reads, and a day of the workload with it
         # (its runs and its builds), in bytes read and in time.
@@ -840,13 +847,16 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         ("warehouse_ms_per_day", "double", V)]),
     # One simulated option's forecast for one workload row: its time before
     # and with the option, whether a table of the option answers it
-    # (`covered`), which one (`stored_table`), and why not when none does.
+    # (`covered`), which one (`stored_table`), and when none does why
+    # (`missed_because`), with the code it starts with (`missed_code`,
+    # diagnose_rules.table_miss).
     "option_query": (("simulation_id", "option", "query_id"), [
         ("workflow_run_id", "varchar", V), ("target", "varchar", V), ("run_id", "varchar", V),
         ("simulation_id", "varchar", V), ("option", "varchar", V), ("query_id", "varchar", V),
         ("source_name", "varchar", V), ("times_run", "double", V),
         ("before_ms", "double", V), ("predicted_ms", "double", V),
-        ("covered", "boolean", V), ("stored_table", "varchar", V), ("why_not", "varchar", V),
+        ("covered", "boolean", V), ("stored_table", "varchar", V), ("missed_because", "varchar", V),
+        ("missed_code", "varchar", V),
         # The bytes the warehouse reads for it with the option (0 when a table answers).
         ("bytes", "double", V)]),
     # One option's result for one analytical domain (simulate.py's
@@ -868,7 +878,8 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         ("slowest_report", "varchar", V), ("report_load_ms", "double", V), ("report_tiles", "integer", V),
         ("report_load_basis", "varchar", ("estimate", "")),
         ("option_usd_per_day", "double", V), ("price_basis", "varchar", (*costmodel.PRICE_BASES, "")),
-        ("meets", "boolean", V), ("why_not", "varchar", V), ("closest", "boolean", V),
+        # `target_missed_because`: each target it misses, naming the domain and the tile, report or query.
+        ("meets", "boolean", V), ("target_missed_because", "varchar", V), ("closest", "boolean", V),
         ("chosen", "boolean", V)]),
     # One table built: by a package when a replay read it (`replay`, from
     # the newest materialization's manifest), by the host (`production`), or
@@ -3343,11 +3354,14 @@ def write_issues(a, st: State, run: pathlib.Path, batch: str) -> None:
     """The run's findings (its findings.jsonl) as issue rows."""
     import ledger
     events = ledger.read_findings(run)
+    status = propose_rules.statuses(events)
     write(a.out, "issue", batch, [{
         **base_row(st), "run_id": run.name, "issue_id": e.get("issue_id"), "qid": q,
         "code": diagnose_rules.stored_code(e.get("primary_code")),
-        "owner": e.get("owner"), "component": e.get("component"),
-        "issue_key": issue_key(st["target"], e)}
+        "owner": e.get("owner") if e.get("owner") in diagnose_rules.OWNERS else "",
+        "component": e.get("component"), "issue_key": issue_key(st["target"], e),
+        "subject": diagnose_rules.subject_of(e), "kind": diagnose_rules.kind_of(e),
+        "status": status.get(e.get("issue_id")) or "open"}
         for e in events if e.get("kind") == "issue" for q in (e.get("qids") or [])])
 
 
@@ -4616,8 +4630,7 @@ def cmd_check(a) -> int:
             write(a.out, "flip", f"{st.wf}_{p['n']}_fl" + (f"_{ra['slice']}" if ra.get("slice") else ""), [{
                 **base_row(st), "check_n": p["n"], "run_a": r["run_a"], "run_b": r["run_b"], "qid": r["qid"],
                 "split": r.get("split"), "verdict_a": r.get("verdict_a"), "verdict_b": r.get("verdict_b"),
-                "cause": r.get("class") or "", "dimension": r.get("dimension") or "",
-                "owner": FLIP_OWNER.get(r.get("class") or "", "")} for r in rows])
+                "cause": r.get("class") or "", "dimension": r.get("dimension") or ""} for r in rows])
     va = {q: v for r in p["a"] for q, v in r["verdicts"].items()}
     vb = {q: v for r in p["b"] for q, v in r["verdicts"].items()}
     compared = sorted(set(va) & set(vb))
@@ -5447,11 +5460,11 @@ def base_findings(a, labels: list[str]) -> list[dict] | None:
                 diagnosed = True
                 by_id.setdefault(r.get("issue_id"), {"kind": "issue", "issue_id": r.get("issue_id"),
                                                      "owner": r.get("owner"), "component": r.get("component"),
-                                                     "primary_code": r.get("code"), "qids": []})["qids"].append(r.get("qid"))
-        # A stored issue row keeps no status: the run's findings are read as written, open.
+                                                     "primary_code": r.get("code"), "subject": r.get("subject"),
+                                                     "status": r.get("status"), "qids": []})["qids"].append(r.get("qid"))
         found += propose_rules.open_findings(
-            [*by_id.values(), *({"kind": "issue_status", "issue_id": i, "status": "open"} for i in by_id)],
-            kind="quality")
+            [*by_id.values(), *({"kind": "issue_status", "issue_id": i, "status": x["status"]}
+                                for i, x in by_id.items())], kind="quality")
     return found if diagnosed else None
 
 
@@ -7765,6 +7778,12 @@ def model_setting(set_dir: pathlib.Path, key: str) -> str:
     return str(r) if r else ""
 
 
+def miss_code(why: str | None) -> str | None:
+    """The code a simulator's reason starts with ("JOIN_NOT_STORED: ..."), or None."""
+    m = re.match(r"([A-Z][A-Z_]+):", str(why or ""))
+    return m[1] if m else None
+
+
 def cmd_options(a) -> int:
     st = State.load(a.out)
     st.wf
@@ -7788,7 +7807,7 @@ def cmd_options(a) -> int:
               or st.get("baseline_replay") or "")
     keep = [c for c, _, _ in SCHEMA["option"][1]]
     write(a.out, "option", f"{st.wf}_o{st['option_n']}{resumed_tag(st)}", [{
-        **{k: r.get(k) for k in keep}, **base_row(st), "run_id": replay,
+        **{k: r.get(k) for k in keep}, "infeasible_because": r.get("why_not"), **base_row(st), "run_id": replay,
         "simulation_id": a.simulation.name} for r in rows])
     # Each option's forecast for each workload row, when the simulation wrote
     # it: what the app's page of one replayed row reads.
@@ -7801,7 +7820,8 @@ def cmd_options(a) -> int:
                 "source_name": p.get("source"), "times_run": p.get("count") or None,
                 "before_ms": p.get("before_ms") or None, "predicted_ms": p.get("predicted_ms") or None,
                 "covered": {"yes": True, "no": False}.get(p.get("covered")),
-                "stored_table": p.get("table") or None, "why_not": p.get("why_not") or None,
+                "stored_table": p.get("table") or None, "missed_because": p.get("why_not") or None,
+                "missed_code": miss_code(p.get("why_not")),
                 "bytes": p.get("bytes") if p.get("bytes") not in (None, "") else None}
                 for p in csv.DictReader(f) if p.get("option") and p.get("qid")])
     # Each option's result per domain (domains.py), when the simulation
@@ -7818,8 +7838,8 @@ def cmd_options(a) -> int:
                                               "staleness_hours", "refreshes_per_day", "p95_ms", "p95_basis",
                                               "queries", "runs_per_day", "slowest_tile", "slowest_tile_ms",
                                               "slowest_report", "report_load_ms", "report_tiles",
-                                              "report_load_basis", "option_usd_per_day", "price_basis",
-                                              "why_not")},
+                                              "report_load_basis", "option_usd_per_day", "price_basis")},
+                "target_missed_because": num(d.get("why_not")),
                 **{c: yes.get(d.get(c)) for c in ("meets", "closest", "chosen")}}
                 for d in csv.DictReader(f) if d.get("option") and d.get("domain")])
     write(a.out, "source_size", f"{st.wf}_ss{st['option_n']}{resumed_tag(st)}", simulation_sizes(a, st))
