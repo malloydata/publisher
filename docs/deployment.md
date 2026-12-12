@@ -219,15 +219,16 @@ text. Each such reload reruns the read, so it can crash the instance again.
 
 #### A connection Publisher cannot recover
 
-Some dead instances cannot be freed, so Publisher keeps them (abandons them) for the life of the process:
+A dead instance whose native state is unknown cannot be freed safely, so Publisher keeps it (abandons it) for
+the life of the process: one whose handle failed to disconnect (or a fresh connection Publisher opened on it to
+probe or read it), or whose own close failed.
 
-- one that attached a catalog: DuckLake, Postgres, BigQuery, Snowflake, any `ATTACH` in `setupSQL`, or a
-  MotherDuck open. DuckDB 1.5.5 never frees an instance that died in a statement on a DuckLake it attached, and
-  closing one with a transaction open aborts the process (a DuckLake's always, a Postgres's once its server
-  connection has died). Publisher cannot tell which statement touched a catalog, so it abandons every such death;
-- one whose handle failed to disconnect, or whose own close failed.
-
-A plain `duckdb` file with no catalog recovers in-process, even with a transaction open. An abandoned instance
+Every other dead instance is closed and its connection recovers in-process, even with a transaction open: a plain
+`duckdb` file reopens with its committed rows, and an instance that attached a catalog (DuckLake, Postgres,
+BigQuery, Snowflake, any `ATTACH` in `setupSQL`, or a MotherDuck open) is closed too, its catalog's transaction
+rolled back as it disconnects. Before 0.26.0 (DuckDB 1.5) Publisher abandoned every death of an instance that
+attached a catalog, because DuckDB 1.5.5 never freed one that died in a statement on a DuckLake and closing one
+with a transaction open aborted the process; DuckDB 2.0 fixed both (duckdb/duckdb#26869). An abandoned instance
 costs its connection, never the process:
 
 - A file-backed `duckdb` connection whose instance was abandoned is down: its file is never opened twice.
@@ -258,9 +259,8 @@ reverting an edit lists it again. An entry held only because its dead instance w
 instance closes. The entry clears at the connection's
 first lookup after the edit, not at the edit itself: until then it stays listed and the strict probe keeps failing.
 
-Two consequences follow. A file `duckdb` connection with any `ATTACH` is one fatal query from down on a server.
-And the cap is process-wide and counts every abandon, a file's included: past it, any in-memory catalog
-connection whose instance dies stays down. Past the cap with no connection held down (a late failed close, say),
+The cap is process-wide and counts every abandon, a file's included: past it, an in-memory connection whose
+instance is abandoned at its death stays down. Past the cap with no connection held down (a late failed close, say),
 nothing is listed and no probe fails; `publisher_duckdb_abandoned_instances` shows the leak. The same holds for a
 scope nothing live owns (a deleted environment, a connection or destination the config no longer names, a package
 version that is no longer loaded until it loads again, a connection test, a build session's work directory, a
@@ -268,9 +268,7 @@ connection built outside any scope): it is in neither the list nor the probe, th
 and the gauge counts its memory.
 
 The cap holds connections down; it does not bound memory. An abandoned instance is never closed, so DuckDB never
-frees its buffer pool: each keeps up to its `memory_limit` until a restart. The in-memory catalog instances measured
-held about 50 MiB of buffer pool each when they died; file-backed and pooled-destination instances were not
-measured. The worst case is the abandoned count times `memory_limit`, on top of the live instances, and the count
+frees its buffer pool: each keeps up to its `memory_limit` until a restart. The worst case is the abandoned count times `memory_limit`, on top of the live instances, and the count
 keeps rising past the cap. Left unset, `memory_limit` is about 80% of the container's memory for each instance, so
 set `PUBLISHER_DUCKDB_MEMORY_LIMIT`, and alert on any non-zero `publisher_duckdb_abandoned_instances`: each one is
 kept until a restart.
@@ -313,7 +311,7 @@ and never carry a DuckDB message:
 | Code | Meaning |
 | --- | --- |
 | `duckdb_instance_invalidated` | A fatal error invalidated a shared instance (`fatalType`: `INTERNAL` or `FATAL`). |
-| `duckdb_instance_abandoned` | An invalidated instance was kept for good, with its `cause`: `catalog` (it attached a catalog or opened as one), `failed_disconnect` or `failed_close`. |
+| `duckdb_instance_abandoned` | An invalidated instance was kept for good, with its `cause`: `failed_disconnect` or `failed_close`. |
 | `store_unrecoverable` | Both probes now fail, once: `publisher.db` could not be reopened or closed (`source: store`, `scope: process`). A connection that is down is `duckdb_instance_unrecoverable` instead. |
 | `duckdb_instance_unrecoverable` | A connection is down, once per lost instance: its `source` (`abandoned_cap`: past four abandoned instances; `file_instance`: a file's instance was abandoned; `drain_overdue`: a dead file instance still draining after two lookup waits, which its close ends), and the `owner`, `root`, `connection` and `kind` that say which connection to fix. `/status` `unrecoverable` lists it by name when a live environment, destination or package owns it; any other scope appears only here. |
 | `duckdb_connection_setup_crashed` | A connection's own setup step (an attached database, its `setupSQL`, a DuckLake attach, a package sandbox's session setup) crashed DuckDB (`fatalType`, and the `owner`, `root`, `connection` and `kind` that say which connection to fix), once per config: it answers `424` `CONNECTION_SETUP_CRASHED` until that connection is edited or the server restarts. Not in `/status` `unrecoverable`; a restart usually reruns it. |

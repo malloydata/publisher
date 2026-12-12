@@ -8,7 +8,11 @@
 // so the fresh connection a probe opens answers the invalidated text too.
 import { DuckDBConnection } from "@malloydata/db-duckdb";
 import { expect } from "bun:test";
-import { instanceOfHandle } from "../service/duckdb_hard_close";
+import {
+   type DuckDBActiveInstance,
+   instanceOfHandle,
+   withFreshDuckDBConnection,
+} from "../service/duckdb_hard_close";
 import { rawSQL } from "./ducklake_fake";
 
 export const INTERNAL_ERROR =
@@ -21,6 +25,27 @@ export type FatalFakeHandle = {
    run(sql: string): Promise<unknown>;
    stream?(sql: string): Promise<unknown>;
 };
+
+/**
+ * Strand a fresh connection of the hard close's on `activeDB`: its disconnect
+ * fails, so the instance's native state is unknown and its death abandons it
+ * at once, as a death of an instance that attached a catalog did before
+ * DuckDB 2.0. Returns the connection's real disconnect, for a spec whose
+ * invalidation was not real.
+ */
+export async function strandInstance(
+   activeDB: DuckDBActiveInstance,
+): Promise<() => void> {
+   let real!: () => void;
+   await withFreshDuckDBConnection(activeDB, async (fresh) => {
+      const native = fresh as unknown as { disconnectSync(): void };
+      real = native.disconnectSync.bind(native);
+      native.disconnectSync = () => {
+         throw new Error("disconnect failed");
+      };
+   });
+   return real;
+}
 
 /** `connection`'s native handle. */
 export const handleOf = (connection: DuckDBConnection): FatalFakeHandle =>

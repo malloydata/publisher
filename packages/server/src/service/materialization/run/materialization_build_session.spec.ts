@@ -869,7 +869,7 @@ describe("IsolatedSessionConnection", () => {
          (e: unknown) => e as Error,
       );
 
-   it("opens its instance with invalidation off, keeping the thread cap and lockdown Publisher adds", async () => {
+   it("opens its instance with invalidation on, keeping the thread cap and lockdown Publisher adds", async () => {
       installDuckDBInstanceSharing();
       const { session, dispose } = createIsolatedBuildSession("isolated_opts");
       try {
@@ -883,7 +883,7 @@ describe("IsolatedSessionConnection", () => {
                   ).rows[0] as { v: unknown }
                ).v,
             );
-         expect(await setting("disable_database_invalidation")).toBe("true");
+         expect(await setting("disable_database_invalidation")).toBe("false");
          // The cap the spec preload (duckdb_test_threads.ts) puts on every instance.
          expect(await setting("threads")).toBe(
             process.env.PUBLISHER_TEST_DUCKDB_THREADS ?? "2",
@@ -911,7 +911,7 @@ describe("IsolatedSessionConnection", () => {
             timeout: 120_000,
          },
       );
-      // Exit 134 is the abort of DuckDB 1.5's destructor, which the session contains.
+      // Exit 134 would be an abort in DuckDB's destructor (DuckDB 1.5, duckdb#26132).
       expect({ status: child.status, stderr: child.stderr }).toMatchObject({
          status: 0,
       });
@@ -922,7 +922,7 @@ describe("IsolatedSessionConnection", () => {
          triggerError: string;
          transaction: string;
          insertAfterFatal?: string;
-         later: { message: string | null; causeIsInternal: boolean };
+         later: { message: string | null };
          disposed: boolean;
          walKept: boolean;
       };
@@ -938,13 +938,13 @@ describe("IsolatedSessionConnection", () => {
          "The fixture's trigger no longer raises: DuckDB fixed duckdb#27726, so point this containment test at another fatal trigger",
       ).toContain("INTERNAL Error");
       expect(propagated.transaction).toContain("INTERNAL Error");
-      expect(propagated.later.message).toContain("fatal DuckDB error");
-      expect(propagated.later.causeIsInternal).toBe(true);
+      // The instance is invalidated: every later statement is refused as retryable.
+      expect(propagated.later.message).toContain("temporarily unavailable");
       expect(propagated.disposed).toBe(true);
-      // The catalog is a DuckDB file: a fatal error turns the checkpoint on close off, so its write-ahead log stays.
+      // The catalog is a DuckDB file: an invalidated instance does not checkpoint on close, so its write-ahead log stays.
       expect(propagated.walKept).toBe(true);
-      expect(swallowed.insertAfterFatal).toContain("fatal DuckDB error");
-      expect(swallowed.transaction).toContain("fatal DuckDB error");
+      expect(swallowed.insertAfterFatal).toContain("temporarily unavailable");
+      expect(swallowed.transaction).toContain("temporarily unavailable");
       expect(swallowed.disposed).toBe(true);
       expect(swallowed.walKept).toBe(true);
       // Neither run's insert committed.
@@ -963,8 +963,10 @@ describe("IsolatedSessionConnection", () => {
             }),
          );
          expect(error?.message).toContain("transaction was aborted");
-         expect(error?.cause).toBeInstanceOf(Error);
-         expect((error!.cause as Error).message).toContain("NOT NULL");
+         // DuckDB's own answer: it would have taken the COMMIT for a rollback.
+         expect((error?.cause as Error | undefined)?.message).toContain(
+            "Current transaction is aborted",
+         );
          expect(await count(session)).toBe(3);
       } finally {
          await dispose();
@@ -1015,7 +1017,7 @@ describe("IsolatedSessionConnection", () => {
       }
    });
 
-   it("latches on a BEGIN inside a transaction, until a rollback", async () => {
+   it("is aborted by a BEGIN inside a transaction, until a rollback", async () => {
       const { session, dispose } = await seededLake();
       try {
          await session.runSQL("BEGIN TRANSACTION");
@@ -1025,7 +1027,7 @@ describe("IsolatedSessionConnection", () => {
          expect(
             (await errorOf(session.runSQL("INSERT INTO lake.t VALUES (4)")))
                ?.message,
-         ).toContain("transaction was aborted");
+         ).toContain("Current transaction is aborted");
          await session.runSQL("ROLLBACK");
          await session.runSQL("INSERT INTO lake.t VALUES (4)");
          expect(await count(session)).toBe(4);
@@ -1033,36 +1035,6 @@ describe("IsolatedSessionConnection", () => {
          await dispose();
       }
    });
-
-   it.each([
-      // Not a rollback to the session: refused like any statement.
-      ["ROLLBACK WORK WORK", "transaction was aborted"],
-      ["ROLLBACK TRANSACTION WORK", "transaction was aborted"],
-      ["ROLLBACK; ROLLBACK", "transaction was aborted"],
-      // Shaped like one, but DuckDB refuses to parse it, so nothing rolled back.
-      ["ROLLBACK /* unterminated", "Parser Error"],
-   ])(
-      "keeps an aborted transaction latched through %j",
-      async (sql, message) => {
-         const { dir, session, dispose } = await seededLake();
-         try {
-            await session.runSQL("BEGIN TRANSACTION");
-            await session.runSQL("INSERT INTO lake.t VALUES (4)");
-            await errorOf(session.runSQL("INSERT INTO lake.t VALUES (NULL)"));
-            expect((await errorOf(session.runSQL(sql)))?.message).toContain(
-               message,
-            );
-            expect(
-               (await errorOf(session.runSQL("COMMIT")))?.message,
-            ).toContain("transaction was aborted");
-            await session.runSQL("ROLLBACK");
-            expect(await count(session)).toBe(3);
-         } finally {
-            await dispose();
-         }
-         expect(await countInFreshSession(dir)).toBe(3);
-      },
-   );
 
    it("runs the statements queued behind one that was interrupted, and one issued after them", async () => {
       const { session, dispose } = createIsolatedBuildSession("late_row");
@@ -1109,43 +1081,6 @@ describe("IsolatedSessionConnection", () => {
       expect(await countInFreshSession(dir)).toBe(3);
    });
 
-   it("is not interrupted while it asks DuckDB whether a transaction is open", async () => {
-      const { session, dispose } = await seededLake();
-      try {
-         // Counted on the native handle: an interrupt this early lands before DuckDB starts the probe, so the outcome alone can't tell.
-         const native = (
-            session as unknown as { connection: { interrupt(): void } }
-         ).connection;
-         const nativeInterrupt = native.interrupt;
-         let interrupts = 0;
-         native.interrupt = function (this: unknown) {
-            interrupts++;
-            return nativeInterrupt.call(this);
-         };
-         const probe = Object.getPrototypeOf(session) as {
-            transactionIsOpen(): Promise<boolean>;
-         };
-         const original = probe.transactionIsOpen;
-         probe.transactionIsOpen = function (this: typeof session) {
-            const asked = original.call(this);
-            // An abandoned statement's abort lands while the probe runs.
-            this.interrupt();
-            return asked;
-         };
-         try {
-            await errorOf(session.runSQL("INSERT INTO lake.t VALUES (NULL)"));
-         } finally {
-            probe.transactionIsOpen = original;
-            native.interrupt = nativeInterrupt;
-         }
-         expect(interrupts).toBe(0);
-         await session.runSQL("INSERT INTO lake.t VALUES (4)");
-         expect(await count(session)).toBe(4);
-      } finally {
-         await dispose();
-      }
-   });
-
    /** Runs `fn` with the base connection's statement runner replaced by `replace`, which sees each statement and may answer it. */
    async function withBaseRunner<T>(
       replace: (
@@ -1171,38 +1106,19 @@ describe("IsolatedSessionConnection", () => {
       }
    }
 
-   it("latches a fatal error the transaction probe itself raises, and refuses everything but a rollback after it", async () => {
-      const { session, dispose } = createIsolatedBuildSession("probe_fatal");
-      try {
-         await withBaseRunner(
-            (sql) =>
-               sql === "BEGIN; ROLLBACK"
-                  ? Promise.reject(new Error("INTERNAL Error: x"))
-                  : undefined,
-            () => errorOf(session.runSQL("SELECT CAST('x' AS INTEGER)")),
-         );
-         expect(session.fatal?.message).toContain("INTERNAL Error: x");
-         expect((await errorOf(session.runSQL("SELECT 1")))?.message).toContain(
-            "fatal DuckDB error",
-         );
-         // A rollback still runs; DuckDB answers it as there is nothing to roll back.
-         expect((await errorOf(session.runSQL("ROLLBACK")))?.message).toContain(
-            "no transaction is active",
-         );
-      } finally {
-         await dispose();
-      }
-   });
-
-   it("asks its transaction probe as Publisher's own statement, which a locked instance admits", async () => {
+   it("refuses the COMMIT of an aborted transaction on a locked instance too, whose check the lockdown admits", async () => {
       const { session, dispose } = createIsolatedBuildSession("probe_locked");
       try {
          await lockDownDuckDBSession(session);
+         await session.runSQL("BEGIN TRANSACTION");
          expect(
             (await errorOf(session.runSQL("SELECT CAST('x' AS INTEGER)")))
                ?.message,
          ).toContain("Conversion Error");
-         // Refused as open if the lockdown had refused the probe's two statements.
+         expect((await errorOf(session.runSQL("COMMIT")))?.message).toContain(
+            "transaction was aborted",
+         );
+         await session.runSQL("ROLLBACK");
          expect((await session.runSQL("SELECT 1 AS one")).rows).toEqual([
             { one: 1 },
          ]);
@@ -1264,7 +1180,6 @@ describe("IsolatedSessionConnection", () => {
       try {
          const error = await errorOf(session.runSQL(sql));
          expect(error?.message).toContain("INTERNAL Error: x");
-         expect(session.fatal).toBeUndefined();
          expect((await session.runSQL("SELECT 1 AS one")).rows).toEqual([
             { one: 1 },
          ]);
@@ -1287,9 +1202,9 @@ describe("IsolatedSessionConnection", () => {
          try {
             await session.runSQL("BEGIN TRANSACTION");
             await errorOf(session.runSQL("INSERT INTO lake.t VALUES (NULL)"));
-            for (const sql of ["SELECT 1", "COMMIT", "ROLLBACK TO x"]) {
-               expect((await errorOf(session.runSQL(sql)))?.message).toContain(
-                  "transaction was aborted",
+            for (const sql of ["SELECT 1", "COMMIT"]) {
+               expect((await errorOf(session.runSQL(sql)))?.message).toMatch(
+                  /transaction (was|is) aborted/,
                );
             }
             await session.runSQL(rollback);
@@ -1300,21 +1215,25 @@ describe("IsolatedSessionConnection", () => {
       },
    );
 
-   it("keeps an error DuckDB does not abort a transaction on, as a Catalog Error, from aborting it", async () => {
+   // DuckDB 1.5 left a transaction open after a Catalog Error; 2.0 aborts it, so a body that tolerates one cannot commit.
+   it("is aborted by a Catalog Error inside a transaction, so its COMMIT is refused and nothing is written", async () => {
       const { dir, session, dispose } = await seededLake();
       try {
-         await inTransaction(session, "lake.t", async () => {
-            const probe = await errorOf(
-               session.runSQL("SELECT * FROM lake.missing"),
-            );
-            expect(probe?.message).toMatch(/^Catalog Error:/);
-            await session.runSQL("INSERT INTO lake.t VALUES (4)");
-         });
-         expect(await count(session)).toBe(4);
+         const error = await errorOf(
+            inTransaction(session, "lake.t", async () => {
+               await session.runSQL("INSERT INTO lake.t VALUES (4)");
+               const probe = await errorOf(
+                  session.runSQL("SELECT * FROM lake.missing"),
+               );
+               expect(probe?.message).toMatch(/^Catalog Error:/);
+            }),
+         );
+         expect(error?.message).toContain("transaction was aborted");
+         expect(await count(session)).toBe(3);
       } finally {
          await dispose();
       }
-      expect(await countInFreshSession(dir)).toBe(4);
+      expect(await countInFreshSession(dir)).toBe(3);
    });
 
    it("leaves a transaction its owner left open to the dispose's disconnect, which rolls it back", async () => {
