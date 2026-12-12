@@ -179,3 +179,55 @@ def score(m: values.Measurement, k: values.Key, workload: values.Workload,
         workload_version=workload.version, subject_id=m.subject_id, search_mode=m.search_mode,
         statuses=list(STATUSES), items=values.stamp(verdicts, workload), totals=totals(verdicts), at=ledger.now(),
         scorer_id=by.id, items_version=workload.items_version, keys_version=workload.keys_version)
+
+
+# ------------------------------------------------------------ the instrument
+def measure_cli(a: Any, w: values.Workload, s: values.Subject) -> values.Measurement:
+    from boxes import measure_search
+    import run_baseline as rb  # noqa: E402
+    send = lambda args: rb.mcp_call(s.mcp_url, "get_context", args, timeout=a.timeout)  # noqa: E731
+    return measure_search.measure(w.items, s, w.id, send, settings={"timeout": a.timeout})
+
+
+def workload_now(a: Any, st: Any, w: values.Workload) -> tuple[values.Workload, str]:
+    from boxes import pin
+    return pin.workload_now(a, st, w)
+
+
+def score_cli(st: Any, m: values.Measurement, w: values.Workload, by: values.Scorer,
+              ctx: dict[str, Any]) -> values.Scorecard:
+    return score(m, keys(pathlib.Path(ctx["set"]), w.id), w, by)
+
+
+def line(sc: values.Scorecard) -> str:
+    """What `box.py score` prints for this instrument."""
+    t = sc.totals
+    rec = "-" if t["recall_exact"] is None else f"{t['recall_exact']:.3f}"
+    return (f"scored {sc.id}: exact recall {rec}; ready {t['ready']}, shaky {t['shaky']}, "
+            f"miss {t['miss']}, undecided {t['undecided']} of {t['items']}")
+
+
+def need_rows(sc: values.Scorecard) -> dict[str, list[dict[str, Any]]]:
+    """The needs, keyed by the Scorecard, so two Scorecards of one Measurement
+    keep their own. retrieval_need, keyed by run, is the answer run's."""
+    return {"search_need": [{"scorecard_id": sc.id, "measurement_id": sc.measurement_id, "qid": v["qid"], **n}
+                            for v in sc.items for n in v["need_rows"]]}
+
+
+def keep_rule(a: Any) -> dict[str, Any]:
+    from boxes import decide
+    return decide.SEARCH_RULE
+
+
+def _spec():
+    from boxes.instruments import Instrument
+    return Instrument(
+        name=INSTRUMENT, loop="quality", statuses=tuple(STATUSES), measure=measure_cli, live=True,
+        workload_now=workload_now, scorer=lambda a, st, m, w: scorer(a.credits.split(",")),
+        context=lambda a: {"set": str(a.set) if a.set else None},
+        context_of=lambda sc, w: {"set": w.set_dir}, score=score_cli, line=line,
+        headline=("exact recall", "recall_exact"), keep_rule=keep_rule,
+        rest_totals=lambda vs, t: totals(vs), extra_rows=need_rows, diagnose="boxes.diagnose_search")
+
+
+SPEC = _spec()

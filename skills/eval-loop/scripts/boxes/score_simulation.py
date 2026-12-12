@@ -133,3 +133,50 @@ def score(base: values.Measurement, workload: values.Workload, obj: dict[str, An
         search_mode=base.search_mode, statuses=list(STATUSES), items=values.stamp(verdicts, workload), totals=totals,
         at=ledger.now(), scorer_id=made_by.id, items_version=workload.items_version,
         keys_version=workload.keys_version)
+
+
+# ------------------------------------------------------------ the instrument
+def workload_now(a: Any, st: Any, w: values.Workload) -> tuple[values.Workload, str]:
+    from boxes import pin_replay
+    return pin_replay.workload_now(a, st, w)
+
+
+def objective(a: Any, w: values.Workload) -> dict[str, Any]:
+    """The run's [performance] settings: the set's eval.toml, by default the
+    one beside the query set (its defaults when there is none)."""
+    import pathlib
+    import config  # noqa: E402
+    return simulate.objective(config.load(getattr(a, "set", None) or pathlib.Path(w.set_dir).parent))
+
+
+def score_cli(st: Any, m: values.Measurement, w: values.Workload, by: values.Scorer,
+              ctx: dict[str, Any]) -> values.Scorecard:
+    """The forecast on the constants the Scorer names, so a Scorer with other
+    constants makes another Scorecard of the same Measurement."""
+    cand = st.candidate(ctx["candidate"]) if ctx.get("candidate") else None
+    return score(m, w, by.settings["objective"], cand, by)
+
+
+def line(sc: values.Scorecard) -> str:
+    t = sc.totals
+    return (f"scored {sc.id}: simulation of {sc.candidate_id or 'the baseline'}; stored {t['stored']}, "
+            f"live {t['live']}, fails {t['fails']}, undecided {t['undecided']} of {t['items']}; "
+            f"builds within budget {t['build_within_budget']}, cost within budget {t['cost_within_budget']}")
+
+
+def keep_rule(a: Any) -> dict[str, Any]:
+    from boxes import decide
+    return decide.simulation_rule(a.latency_band, a.min_delta_ms)
+
+
+def _spec():
+    from boxes.instruments import Instrument
+    return Instrument(
+        name=INSTRUMENT, loop="latency", statuses=tuple(STATUSES), measure=None, live=False,
+        workload_now=workload_now, scorer=lambda a, st, m, w: scorer(objective(a, w)),
+        context=lambda a: {"candidate": a.candidate},
+        context_of=lambda sc, w: {"candidate": sc.candidate_id or None}, score=score_cli, line=line,
+        headline=("predicted p95 ms", "p95_after_ms"), keep_rule=keep_rule)
+
+
+SPEC = _spec()

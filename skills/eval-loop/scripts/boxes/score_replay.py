@@ -292,3 +292,52 @@ def score(m: values.Measurement, k: values.Key, workload: values.Workload,
         workload_version=workload.version, subject_id=m.subject_id, search_mode=m.search_mode,
         statuses=list(STATUSES), items=values.stamp(verdicts, workload), totals=t, at=ledger.now(), scorer_id=by.id,
         items_version=workload.items_version, keys_version=workload.keys_version)
+
+
+# ------------------------------------------------------------ the instrument
+def measure_cli(a: Any, w: values.Workload, s: values.Subject) -> values.Measurement:
+    from boxes import measure_replay
+    return measure_replay.measure(w.items, s, w.id, repeats=a.repeats, cold=a.cold, timeout=a.timeout)
+
+
+def workload_now(a: Any, st: Any, w: values.Workload) -> tuple[values.Workload, str]:
+    from boxes import pin_replay
+    return pin_replay.workload_now(a, st, w)
+
+
+def context(a: Any) -> dict[str, Any]:
+    if not a.keys_from:
+        raise SystemExit("Refused: a replay is scored against the rows of a base replay: pass --keys-from "
+                         "<base measurement id> (the base's own id to score the base).")
+    return {"keys_from": a.keys_from}
+
+
+def score_cli(st: Any, m: values.Measurement, w: values.Workload, by: values.Scorer,
+              ctx: dict[str, Any]) -> values.Scorecard:
+    return score(m, keys(st.measurement(ctx["keys_from"]), w.id), w, by=by)
+
+
+def line(sc: values.Scorecard) -> str:
+    t = sc.totals
+    ms = "-" if t["weighted_ms"] is None else (f"{t['weighted_ms']:.3f}" if isinstance(t["weighted_ms"], float)
+                                              else str(t["weighted_ms"]))
+    return (f"scored {sc.id}: weighted {ms} ms; same {t['same']}, changed {t['changed']}, "
+            f"failed {t['failed']}, missing {t['missing']}, data moved {t['data_moved']}, unverifiable "
+            f"{t['unverifiable']}, undecided {t['undecided']} of {t['items']}")
+
+
+def keep_rule(a: Any) -> dict[str, Any]:
+    from boxes import decide
+    return decide.replay_rule(a.latency_band, a.min_delta_ms)
+
+
+def _spec():
+    from boxes.instruments import Instrument
+    return Instrument(
+        name=INSTRUMENT, loop="latency", statuses=tuple(STATUSES), measure=measure_cli, live=True,
+        workload_now=workload_now, scorer=lambda a, st, m, w: scorer(), context=context,
+        context_of=lambda sc, w: {"keys_from": sc.totals.get("keys_from")}, score=score_cli, line=line,
+        headline=("weighted ms", "weighted_ms"), keep_rule=keep_rule)
+
+
+SPEC = _spec()

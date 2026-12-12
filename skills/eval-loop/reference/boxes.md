@@ -279,21 +279,38 @@ python3 box.py score     --instrument simulation --record <dir> --measurement <b
 
 ## Adding an instrument
 
-1. Write `boxes/measure_<name>.py` with a `measure(items, subject, ...)` that
-   returns a Measurement. Call the existing engine; do not copy it.
-2. Write `boxes/score_<name>.py` with `keys(...)`, `score(...)` and its
-   `STATUSES`, best first. Every verdict has a `status` and a `score` (higher
-   is better, or None).
-3. Add its keep rule to `decide.RULES`, using the checks Decide has
+An instrument is declared once, as `SPEC` at the end of its Score module.
+`boxes/instruments.py` reads it from there (`instruments.get(name)`).
+`box.py`, the store, Compare and Decide look the instrument up and branch on
+nothing else. It takes:
+
+1. `boxes/measure_<name>.py` with a `measure(items, subject, ...)` that
+   returns a Measurement with its `settings`. Call the existing engine; do
+   not copy it. An instrument with no Measure of its own leaves `measure`
+   out, as the simulation does.
+2. `boxes/score_<name>.py` with `keys(...)`, `scorer(...)`, `score(...)` and
+   its `STATUSES`, best first. Every verdict has a `status` and a `score`
+   (higher is better, or None). `score` takes the Scorer, stamps each
+   verdict with its item's hashes (`values.stamp`) and names the Scorer and
+   the two versions on the Scorecard.
+3. A keep rule in `boxes/decide.py`, using the checks Decide has
    (`all_judged`, `aimed_gained`, `aimed_scores`, `no_move`, `total`,
    `total_above`, `no_status`, `no_slower`, `answer_keep`). Add a check only
    when no rule can be written without one.
-4. Register it in `box.py` (`MEASURES`, `SCORERS`), and add to
-   `record.BOX_INSTRUMENTS`. Store its verdicts the way the replay's are
-   (`box_verdict`, the verdict whole) unless it needs columns of its own.
-5. Give the history model a source for any table it adds; record_test fails
-   until every stored column reaches the model. Leave its rows out of the
-   quality and latency pages until it replaces R's rows for its loop.
+4. `SPEC = instruments.Instrument(...)` in the Score module: its name, its
+   loop (`quality` or `latency`), its statuses, `measure` and whether it
+   asks the server (`live`), `workload_now` (Pin's check of the set or query
+   file), `scorer`, `context` and `context_of` (what Score needs beyond the
+   Measurement, from the command or from a stored Scorecard), `score`,
+   `line` and `headline` (what `box.py` prints), `keep_rule`, and where it
+   applies: `pooled`, `rest_totals`, `extra_rows`, `diagnose`, and
+   `detail_out` and `detail_in` (how a verdict is written to
+   `verdict.detail_json` and read back; the verdict whole by default).
+5. Its name in `instruments.NAMES` and in `record.BOX_INSTRUMENTS`. Its
+   verdicts go to the one `verdict` table. Give the history model a source
+   for any other table it adds; record_test fails until every stored column
+   reaches the model. Leave its rows out of the quality and latency pages
+   until it replaces R's rows for its loop.
 
 ## What is built, and what is still the old code
 

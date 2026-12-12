@@ -64,3 +64,12 @@ def subject(publisher: str, environment: str, package: str, model_path: str = ""
     version = publisher_rest.package_version(publisher, environment, package).get("id")
     return values.Subject(content_hash=content, environment=environment, package=package, model_path=model_path,
                           mcp_url="", publisher=publisher, search_mode="", gate="", version_id=version)
+
+
+def workload_now(a: argparse.Namespace, st: object, w: values.Workload) -> tuple[values.Workload, str]:
+    """The Workload to score with: `w`, when its query file has not moved since it was pinned."""
+    same, now = rehash(w)
+    if not same:
+        raise SystemExit(f"Refused: {w.set_dir} is at version {now[:12]}, and the workload measured was "
+                         f"{w.version[:12]}.\nFix: pin and measure the query set as it is now.")
+    return w, ""

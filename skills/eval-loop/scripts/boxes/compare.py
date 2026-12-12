@@ -75,20 +75,11 @@ def rest_totals(sc: values.Scorecard, aside: set[str]) -> dict[str, Any]:
     if not aside:
         return dict(sc.totals)
     rest = [v for v in sc.items if v["qid"] not in aside]
-    make = totals_maker(sc.instrument)
+    from boxes import instruments
+    make = instruments.get(sc.instrument).rest_totals
     if make is None:
         return {**sc.totals, "set_aside": len(aside), "totals_over": "every item"}
     return {**make(rest, sc.totals), "set_aside": len(aside), "totals_over": "the rest"}
-
-
-def totals_maker(instrument: str):
-    if instrument == "search":
-        from boxes import score_search
-        return lambda vs, t: score_search.totals(vs)
-    if instrument == "answer":
-        from boxes import score_answer
-        return lambda vs, t: score_answer.totals(vs, t.get("settings"))
-    return None
 
 
 def moved(a: dict[str, Any] | None, b: dict[str, Any] | None, order: list[str]) -> str:

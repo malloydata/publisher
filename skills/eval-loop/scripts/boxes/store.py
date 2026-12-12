@@ -20,7 +20,7 @@ import json
 import pathlib
 from typing import Any
 
-from boxes import values
+from boxes import instruments, values
 from boxes.compare import POOLED_FIELDS
 
 import record  # noqa: E402
@@ -28,8 +28,6 @@ import search_rows  # noqa: E402
 
 # The boxes' Decision words, and the decision table's.
 RESULT_TO_ROW = {"kept": "kept", "dropped": "rejected", "undecided": "inconclusive"}
-# Instruments whose Measurement is a `latency` measurement row.
-LATENCY_INSTRUMENTS = ("replay", "simulation")
 # A verdict's flags: each a field that is True on it (the answer run's doubted key).
 FLAGS = ("doubted",)
 # A verdict's fields with a column of their own; the rest is its `detail_json`.
@@ -124,7 +122,7 @@ class Store:
     def write_measurement(self, m: values.Measurement, s: values.Subject, w: values.Workload) -> str:
         self.put("measurement", m.id, [{
             "run_id": m.id, "target": self.target,
-            "kind": "latency" if m.instrument in LATENCY_INSTRUMENTS else "quality", "content_hash": s.content_hash,
+            "kind": instruments.get(m.instrument).loop, "content_hash": s.content_hash,
             "set_sha": w.version, "retrieval_mode": m.search_mode, "started_at": m.started_at,
             "ended_at": m.ended_at, "status": "complete" if m.finished else "incomplete",
             "package": s.package, "environment": s.environment, "host": record.host_of(s.publisher),
@@ -152,6 +150,7 @@ class Store:
         return m.id
 
     def write_scorecard(self, sc: values.Scorecard) -> str:
+        inst = instruments.get(sc.instrument)
         t = sc.totals
         self.put("scorecard", sc.id, [{
             "scorecard_id": sc.id, "target": self.target, "measurement_id": sc.measurement_id,
@@ -166,14 +165,11 @@ class Store:
             "scorecard_id": sc.id, "measurement_id": sc.measurement_id, "target": self.target,
             "instrument": sc.instrument, "qid": v["qid"], "seq": n, "status": v["status"], "score": v["score"],
             "flags": ",".join(f for f in FLAGS if v.get(f)), "item_sha": v.get("item_sha"),
-            "key_sha": v.get("key_sha"), "detail_json": j({k: x for k, x in v.items() if k not in VERDICT_COLUMNS})}
+            "key_sha": v.get("key_sha"),
+            "detail_json": j({k: x for k, x in inst.detail_out(v).items() if k not in VERDICT_COLUMNS})}
             for n, v in enumerate(sc.items, 1)])
-        if sc.instrument == "search":
-            # Keyed by the Scorecard, so two Scorecards of one Measurement keep
-            # their own needs. retrieval_need, keyed by run, is the answer run's.
-            self.put("search_need", sc.id, [{
-                "scorecard_id": sc.id, "measurement_id": sc.measurement_id, "target": self.target,
-                "qid": v["qid"], **n} for v in sc.items for n in v["need_rows"]])
+        for table, rows in inst.extra_rows(sc).items():
+            self.put(table, sc.id, [{**r, "target": self.target} for r in rows])
         return sc.id
 
     def write_scorer(self, s: values.Scorer) -> str:
@@ -280,7 +276,9 @@ class Store:
 
     def scorecard(self, sid: str) -> values.Scorecard:
         r = self.one("scorecard", "scorecard", scorecard_id=sid)
-        items = [{"qid": v["qid"], "status": v["status"], "score": v["score"], **json.loads(v["detail_json"]),
+        inst = instruments.get(r["instrument"])
+        items = [{"qid": v["qid"], "status": v["status"], "score": v["score"],
+                  **inst.detail_in(json.loads(v["detail_json"])),
                   **({"item_sha": v["item_sha"], "key_sha": v["key_sha"]} if v.get("item_sha") else {})}
                  for v in self.rows("verdict", scorecard_id=sid)]
         return values.Scorecard(

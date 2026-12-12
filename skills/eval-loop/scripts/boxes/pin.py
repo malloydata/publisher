@@ -157,3 +157,25 @@ def subject(server: argparse.Namespace, stall_window: float = rb.STALL_WINDOW_SE
                           model_path=server.model_path, mcp_url=ledger.public_url(server.mcp_url) or "",
                           publisher=server.publisher, search_mode=mode or "lexical", gate=gate,
                           version_id=version)
+
+
+def workload_now(a: argparse.Namespace, st: Any, w: values.Workload) -> tuple[values.Workload, str]:
+    """The Workload to score a Measurement of `w` with: the set as it is now
+    (`a.set`). A Measurement reads the items only, so a key repair since it was
+    measured is scored with the keys as they are now (that Workload is
+    stored, and the note names the keys). Refuses when an item changed: that
+    needs measuring again."""
+    if not a.set:
+        raise SystemExit("Refused: Score reads the keys from the set: pass --set.")
+    same, now = rehash(w, a.set)
+    w_now = workload(a.set)
+    mv = moved(w, w_now)
+    if mv["items"] or (not same and not w.shas) or (w.shas and w_now.id != w.id):
+        raise SystemExit(f"Refused: {a.set} is at version {now[:12]}, and the workload measured was "
+                         f"{w.version[:12]}" + (f"; items changed: {', '.join(mv['items'][:10])}" if mv["items"] else "")
+                         + ", so it was not measured on the set as it is now.\n"
+                           "Fix: pin and measure the set as it is now.")
+    if not mv["keys"]:
+        return w, ""
+    st.write_workload(w_now)
+    return w_now, f"keys changed since it was pinned, scored as they are now: {', '.join(mv['keys'][:10])}"

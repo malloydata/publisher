@@ -49,6 +49,7 @@ from __future__ import annotations
 import sys as _sys; _sys.dont_write_bytecode = True  # a host may mount this package read-only
 
 import argparse
+import importlib
 import json
 import pathlib
 import sys
@@ -57,23 +58,12 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 
 from boxes import compare as compare_box  # noqa: E402
 from boxes import decide as decide_box  # noqa: E402
-from boxes import measure_search, pin, score_search, values  # noqa: E402
-from boxes import measure_replay, pin_replay, score_replay, score_simulation  # noqa: E402
-from boxes import diagnose_search, search_loop  # noqa: E402
-from boxes import measure_answer, score_answer  # noqa: E402
+from boxes import instruments, pin, values  # noqa: E402
+from boxes import pin_replay, score_answer, score_search, score_simulation  # noqa: E402
+from boxes import search_loop  # noqa: E402
 from boxes.store import Store  # noqa: E402
 
 import ledger  # noqa: E402
-import run_baseline as rb  # noqa: E402
-
-MEASURES = {"search": measure_search, "answer": measure_answer}
-SCORERS = {"search": score_search, "answer": score_answer}
-MEASURES["replay"] = measure_replay
-SCORERS["replay"] = score_replay
-SCORERS["simulation"] = score_simulation
-DIAGNOSES = {"search": diagnose_search}
-# Instruments tried several times a side: their scorecards are pooled (compare.pool).
-POOLED = {"answer"}
 
 
 def short(x: str | None) -> str:
@@ -142,8 +132,7 @@ def cmd_measure(a: argparse.Namespace) -> int:
     st = store_for(a)
     w, s = st.workload(a.workload), st.subject(a.subject)
     st.target = s.package
-    if a.instrument == "answer":
-        return measure_finished_run(a, st, w, s)
+    inst = instruments.get(a.instrument)
     server = argparse.Namespace(publisher=s.publisher, environment=s.environment, package=s.package)
 
     def served_check(when: str) -> None:
@@ -153,35 +142,16 @@ def cmd_measure(a: argparse.Namespace) -> int:
                              f"not the subject's {short(s.content_hash)}.\nFix: pin again and measure the "
                              f"new subject.")
 
-    served_check("before")
-    if a.instrument == "replay":
-        m = measure_replay.measure(w.items, s, w.id, repeats=a.repeats, cold=a.cold, timeout=a.timeout)
-    else:
-        send = lambda args: rb.mcp_call(s.mcp_url, "get_context", args, timeout=a.timeout)  # noqa: E731
-        m = MEASURES[a.instrument].measure(w.items, s, w.id, send, settings={"timeout": a.timeout})
-    served_check("after")
+    # An instrument that reads a finished run asks no server: the run says what it answered from.
+    if inst.live:
+        served_check("before")
+    m = inst.measure(a, w, s)
+    if inst.live:
+        served_check("after")
     st.write_measurement(m, s, w)
     errors = sum(1 for i in m.items if i["error"])
-    print(f"measured {m.id}: {a.instrument} on subject {s.id}, {len(m.items)} items, {errors} errors"
-          + ("" if m.finished else " (not finished)"))
-    return 0
-
-
-def measure_finished_run(a: argparse.Namespace, st: Store, w: values.Workload, s: values.Subject) -> int:
-    """The answer run: read a finished run's saved transcripts. No server is
-    asked: the run says which model it answered from, and Measure refuses one
-    that is not the subject's."""
-    if not a.run:
-        print("Refused: the answer instrument reads a finished run.\nFix: pass --run <run folder>.")
-        return 1
-    try:
-        m = measure_answer.measure_run(a.run, w.items, s, w.id, pathlib.Path(w.set_dir))
-    except ValueError as e:
-        print(e)
-        return 1
-    st.write_measurement(m, s, w)
-    errors = sum(1 for i in m.items if i["error"])
-    print(f"measured {m.id}: answer run {a.run.name} on subject {s.id}, {len(m.items)} items, {errors} errors"
+    what = f"answer run {a.run.name}" if a.run else a.instrument
+    print(f"measured {m.id}: {what} on subject {s.id}, {len(m.items)} items, {errors} errors"
           + ("" if m.finished else " (not finished)"))
     return 0
 
@@ -191,75 +161,13 @@ def cmd_score(a: argparse.Namespace) -> int:
     m = st.measurement(a.measurement)
     w = st.workload(m.workload_id)
     st.target = st.subject(m.subject_id).package
-    if (a.instrument or m.instrument) in ("replay", "simulation"):
-        return score_latency(a, st, m, w)
-    if not a.set:
-        raise SystemExit("Refused: the search check reads its keys from the set: pass --set.")
-    same, now = pin.rehash(w, a.set)
-    w_now = pin.workload(a.set)
-    mv = pin.moved(w, w_now)
-    # A Measurement reads the items only: a key repair since it was measured is
-    # scored with the keys as they are now. An item that changed needs measuring again.
-    if mv["items"] or (not same and not w.shas) or (w.shas and w_now.id != w.id):
-        print(f"Refused: {a.set} is at version {short(now)}, and the workload measured was "
-              f"{short(w.version)}" + (f"; items changed: {', '.join(mv['items'][:10])}" if mv["items"] else "")
-              + ", so it was not measured on the set as it is now.\n"
-              f"Fix: pin and measure the set as it is now.")
-        return 1
-    if mv["keys"]:
-        st.write_workload(w_now)
-        w = w_now
-    scorer = SCORERS[m.instrument]
-    by = (score_search.scorer(a.credits.split(",")) if m.instrument == "search"
-          else score_answer.scorer(m, tally=a.tally, veto=not a.no_veto))
-    sc = scorer.score(m, scorer.keys(a.set, w.id), w, by)
+    inst = instruments.get(a.instrument or m.instrument)
+    w, note = inst.workload_now(a, st, w)
+    by = inst.scorer(a, st, m, w)
+    sc = inst.score(st, m, w, by, inst.context(a))
     st.write_scorer(by)
     st.write_scorecard(sc)
-    keys_note = (f"\nkeys changed since it was pinned, scored as they are now: {', '.join(mv['keys'][:10])}"
-                 if mv["keys"] else "")
-    if hasattr(scorer, "line"):
-        print(scorer.line(sc) + keys_note)
-        return 0
-    t = sc.totals
-    print(f"scored {sc.id}: exact recall {fmt(t['recall_exact'])}; ready {t['ready']}, shaky {t['shaky']}, "
-          f"miss {t['miss']}, undecided {t['undecided']} of {t['items']}" + keys_note)
-    return 0
-
-
-def score_latency(a: argparse.Namespace, st: Store, m: values.Measurement, w: values.Workload) -> int:
-    """The replay against the keys of a base replay, or the simulation of a candidate's tables over one."""
-    same, now = pin_replay.rehash(w)
-    if not same:
-        print(f"Refused: {w.set_dir} is at version {short(now)}, and the workload measured was "
-              f"{short(w.version)}.\nFix: pin and measure the query set as it is now.")
-        return 1
-    if (a.instrument or m.instrument) == "simulation":
-        import config  # noqa: E402
-        import simulate  # noqa: E402
-        # The run's [performance] settings: the set's eval.toml, by default the
-        # one beside the query set (its defaults when there is none).
-        obj = simulate.objective(config.load(a.set or pathlib.Path(w.set_dir).parent))
-        cand = st.candidate(a.candidate) if a.candidate else None
-        by = score_simulation.scorer(obj)
-        sc = score_simulation.score(m, w, obj, cand, by)
-        st.write_scorer(by)
-        st.write_scorecard(sc)
-        t = sc.totals
-        print(f"scored {sc.id}: simulation of {cand.title if cand else 'the baseline'}; stored {t['stored']}, "
-              f"live {t['live']}, fails {t['fails']}, undecided {t['undecided']} of {t['items']}; "
-              f"builds within budget {t['build_within_budget']}, cost within budget {t['cost_within_budget']}")
-        return 0
-    if not a.keys_from:
-        raise SystemExit("Refused: a replay is scored against the rows of a base replay: pass --keys-from "
-                         "<base measurement id> (the base's own id to score the base).")
-    by = score_replay.scorer()
-    sc = score_replay.score(m, score_replay.keys(st.measurement(a.keys_from), w.id), w, by=by)
-    st.write_scorer(by)
-    st.write_scorecard(sc)
-    t = sc.totals
-    print(f"scored {sc.id}: weighted {fmt(t['weighted_ms'])} ms; same {t['same']}, changed {t['changed']}, "
-          f"failed {t['failed']}, missing {t['missing']}, data moved {t['data_moved']}, unverifiable "
-          f"{t['unverifiable']}, undecided {t['undecided']} of {t['items']}")
+    print(inst.line(sc) + (f"\n{note}" if note else ""))
     return 0
 
 
@@ -290,25 +198,29 @@ def cmd_compare(a: argparse.Namespace) -> int:
     bases, cands = [st.scorecard(x) for x in a.base], [st.scorecard(x) for x in a.candidate]
     base, cand = bases[0], cands[0]
     st.target = st.subject(base.subject_id).package
-    if base.instrument not in POOLED and (len(bases) > 1 or len(cands) > 1):
+    inst = instruments.get(base.instrument)
+    if not inst.pooled and (len(bases) > 1 or len(cands) > 1):
         print(f"Refused: the {base.instrument} instrument compares one scorecard a side.\n"
               f"Fix: name one --base and one --candidate.")
         return 1
     try:
-        c = (compare_box.pool(bases, cands) if base.instrument in POOLED
-             else compare_box.compare(base, cand))
+        c = compare_box.pool(bases, cands) if inst.pooled else compare_box.compare(base, cand)
     except compare_box.CompareRefused as e:
         print(e)
         return 1
     st.write_comparison(c)
-    g, l = compare_box.moves(c, "gained"), compare_box.moves(c, "lost")
-    total = {"replay": ("weighted ms", "weighted_ms"), "simulation": ("predicted p95 ms", "p95_after_ms"),
-             "answer": ("working pass rate", "working_pass_rate")}.get(
-        c.instrument, ("exact recall", "recall_exact"))
-    print(f"compared {c.id}: {total[0]} {fmt(c.base_totals.get(total[1]))} -> "
-          f"{fmt(c.candidate_totals.get(total[1]))}; gained {len(g)}"
-          + (f" ({', '.join(g)})" if g else "") + f", lost {len(l)}" + (f" ({', '.join(l)})" if l else ""))
+    print(compare_line(c))
     return 0
+
+
+def compare_line(c: values.Comparison) -> str:
+    words, key = instruments.get(c.instrument).headline
+    g, l = compare_box.moves(c, "gained"), compare_box.moves(c, "lost")
+    aside = compare_box.moves(c, "set_aside")
+    return (f"compared {c.id}: {words} {fmt(c.base_totals.get(key))} -> "
+            f"{fmt(c.candidate_totals.get(key))}; gained {len(g)}"
+            + (f" ({', '.join(g)})" if g else "") + f", lost {len(l)}" + (f" ({', '.join(l)})" if l else "")
+            + (f", set aside {len(aside)} ({', '.join(aside)})" if aside else ""))
 
 
 def cmd_decide(a: argparse.Namespace) -> int:
@@ -321,13 +233,7 @@ def cmd_decide(a: argparse.Namespace) -> int:
               f"comparison's base is {c.base_subject_id}.\nFix: compare the scorecard of the subject the "
               f"candidate was made on.")
         return 1
-    rule = decide_box.RULES[c.instrument]
-    if c.instrument == "replay":
-        rule = decide_box.replay_rule(a.latency_band, a.min_delta_ms)
-    elif c.instrument == "simulation":
-        rule = decide_box.simulation_rule(a.latency_band, a.min_delta_ms)
-    elif c.instrument == "answer":
-        rule = decide_box.answer_rule(final=a.final, explanation=a.explanation or "")
+    rule = instruments.get(c.instrument).keep_rule(a)
     d = decide_box.decide(c, rule, cand.aims, a.candidate, at=ledger.now())
     st.write_decision(d, c)
     print(f"decided {d.id}: {d.reason}")
@@ -338,10 +244,11 @@ def cmd_diagnose(a: argparse.Namespace) -> int:
     st = store_for(a)
     sc = st.scorecard(a.scorecard)
     st.target = st.subject(sc.subject_id).package
-    box = DIAGNOSES.get(sc.instrument)
-    if box is None:
+    name = instruments.get(sc.instrument).diagnose
+    if name is None:
         print(f"Refused: no Diagnose for the {sc.instrument} instrument yet.")
         return 1
+    box = importlib.import_module(name)
     found = box.diagnose(sc, st.measurement(sc.measurement_id), at=ledger.now(),
                          fields=st.subject_fields(sc.subject_id))
     st.write_findings(sc.id, found)
@@ -407,7 +314,7 @@ def main(argv: list[str] | None = None) -> int:
     x.add_argument("--check", default=None, metavar="WORKLOAD_ID",
                    help="hash the set again and say whether this workload changed")
     x = p("measure")
-    x.add_argument("--instrument", choices=sorted(MEASURES), required=True)
+    x.add_argument("--instrument", choices=sorted(instruments.measuring()), required=True)
     x.add_argument("--workload", required=True)
     x.add_argument("--subject", required=True)
     x.add_argument("--timeout", type=int, default=120)
@@ -420,7 +327,7 @@ def main(argv: list[str] | None = None) -> int:
                    help="the set whose keys score it; for the simulation, the set whose [performance] limits apply "
                         "(default: the folder of the query set)")
     x.add_argument("--measurement", required=True)
-    x.add_argument("--instrument", choices=sorted(SCORERS), default=None,
+    x.add_argument("--instrument", choices=sorted(instruments.NAMES), default=None,
                    help="default: the measurement's own; `simulation` scores a replay measurement")
     x.add_argument("--keys-from", default=None, metavar="MEASUREMENT_ID", help="replay: the base replay")
     x.add_argument("--candidate", default=None, help="simulation: the candidate whose tables are forecast")

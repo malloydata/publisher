@@ -195,3 +195,47 @@ def line(sc: values.Scorecard) -> str:
             f"({pct(t['working_pass_rate'])}), held-out {t['held_out_passes']} of {t['held_out_tries']} "
             f"({pct(t['held_out_pass_rate'])}); pass {t['pass']}, near {t['near']}, fail {t['fail']}, "
             f"undecided {t['undecided']} of {t['items']}; doubted keys {t['doubted']}")
+
+
+# ------------------------------------------------------------ the instrument
+def measure_cli(a: Any, w: values.Workload, s: values.Subject) -> values.Measurement:
+    """The answer run: read a finished run's saved transcripts. No server is
+    asked: the run says which model it answered from, and Measure refuses one
+    that is not the subject's."""
+    from boxes import measure_answer
+    if not a.run:
+        raise SystemExit("Refused: the answer instrument reads a finished run.\nFix: pass --run <run folder>.")
+    try:
+        return measure_answer.measure_run(a.run, w.items, s, w.id, pathlib.Path(w.set_dir))
+    except ValueError as e:
+        raise SystemExit(str(e)) from None
+
+
+def workload_now(a: Any, st: Any, w: values.Workload) -> tuple[values.Workload, str]:
+    from boxes import pin
+    return pin.workload_now(a, st, w)
+
+
+def score_cli(st: Any, m: values.Measurement, w: values.Workload, by: values.Scorer,
+              ctx: dict[str, Any]) -> values.Scorecard:
+    return score(m, keys(pathlib.Path(ctx["set"]), w.id), w, by)
+
+
+def keep_rule(a: Any) -> dict[str, Any]:
+    from boxes import decide
+    return decide.answer_rule(final=bool(getattr(a, "final", False)),
+                              explanation=getattr(a, "explanation", None) or "")
+
+
+def _spec():
+    from boxes.instruments import Instrument
+    return Instrument(
+        name=INSTRUMENT, loop="quality", statuses=tuple(STATUSES), measure=measure_cli, live=False,
+        workload_now=workload_now, scorer=lambda a, st, m, w: scorer(m, tally=a.tally, veto=not a.no_veto),
+        context=lambda a: {"set": str(a.set) if a.set else None},
+        context_of=lambda sc, w: {"set": w.set_dir}, score=score_cli, line=line,
+        headline=("working pass rate", "working_pass_rate"), keep_rule=keep_rule, pooled=True,
+        rest_totals=lambda vs, t: totals(vs, t.get("settings")))
+
+
+SPEC = _spec()
