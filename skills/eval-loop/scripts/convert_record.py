@@ -43,6 +43,16 @@ retrieval state gets the one the old history model read from its two entity
 lists: every listed entity needed, so two alternative routes read as short
 when only one came back, as they always did.
 
+Answers as values. The answer and retrieval_need tables are gone: an answer
+run R recorded is its Measurement and Scorecard. Each run's answer rows,
+read as above, become a Measurement (each answer's result as its item), a
+Scorer and a Scorecard (a verdict per answer, with what search delivered and
+each need from retrieval_need), written beside the run's batch, and the
+run's measurement row names the Measurement. The old files are deleted. An
+old row never held the question, the judge's own word on the golden (read
+back from whether the answer counts and was doubted), or the judge's cost
+apart from the answerer's (the row held their sum, kept on the item).
+
 Keys and cases. golden_json's needsReviewBecause and verifiedBy, and a case's
 family, patterns and tags in extra_json, move to their columns. A golden with
 no status is provisional. Each case and golden row's content hash is
@@ -216,10 +226,8 @@ def convert_row(table: str, r: dict, ctx: dict) -> dict:
         elif ev == "inconclusive":
             r["event"] = "undecided"
             r["reason"] = OLD_REASONS.get(r.get("reason") or "", r.get("reason") or "")
-    elif table in ("answer", "answer_override"):
-        if table == "answer":
-            r = convert_answer(r)
-        elif r.get("outcome") == "near" and ctx["unsure"].get((r.get("run_id"), r.get("qid"), r.get("attempt"))):
+    elif table == "answer_override":
+        if r.get("outcome") == "near" and ctx["unsure"].get((r.get("run_id"), r.get("qid"), r.get("attempt"))):
             r["outcome"] = "unsure"
     elif table == "case":
         r = convert_case(r)
@@ -420,18 +428,33 @@ def read_csv(f: pathlib.Path) -> tuple[list[str], list[dict]]:
         return list(rd.fieldnames or []), list(rd)
 
 
+# Tables the record no longer has: an answer run's answers and needs are its
+# Measurement and Scorecard now (answer_values).
+DROPPED = ("answer", "retrieval_need")
+
+
+def dropped_table(f: pathlib.Path) -> str | None:
+    """A file of a dropped table: `opt_<table>__<batch>.csv`, or `<table>/<file>.csv` in local storage."""
+    stem = f.stem
+    if stem.startswith(record.PREFIX) and "__" in stem and stem[len(record.PREFIX):].split("__", 1)[0] in DROPPED:
+        return stem[len(record.PREFIX):].split("__", 1)[0]
+    return f.parent.name if f.parent.name in DROPPED and f.suffix == ".csv" else None
+
+
 def convert_rows(folder: pathlib.Path, runs: pathlib.Path | None, dry: bool) -> dict[str, Any]:
+    dropped = sorted(f for f in folder.rglob("*.csv") if not f.name.startswith(".") and dropped_table(f))
     files = sorted(f for f in folder.rglob("*.csv") if not f.name.startswith(".") and record.table_of(f))
     data = {f: (record.table_of(f), *read_csv(f)) for f in files}
-    stale = {f for f, (t, head, _) in data.items() if head != record.columns(t)}
-    if not files:
+    gone = {f: (dropped_table(f), *read_csv(f)) for f in dropped}
+    stale = {f for f, (t, head, _) in data.items() if head != record.columns(t)} | set(dropped)
+    if not files and not dropped:
         raise SystemExit(f"Refused: no record CSV under {folder}. Fix: name the folder that holds "
                          f"<table>/*.csv or opt_<table>__*.csv.")
     if not stale:
         raise SystemExit(f"Refused: {folder} is already in the go-forward shape: every file has the columns "
                          f"record.SCHEMA names. Nothing to convert.")
     ctx: dict[str, Any] = {"issues": {}, "unsure": {}, "diffs": {}}
-    for f, (t, _, rows) in data.items():
+    for f, (t, _, rows) in [*data.items(), *gone.items()]:
         for r in rows:
             if t == "answer" and r.get("verdict") == "needs_human":
                 ctx["unsure"][(r.get("run_id"), r.get("qid"), r.get("attempt"))] = True
@@ -445,8 +468,8 @@ def convert_rows(folder: pathlib.Path, runs: pathlib.Path | None, dry: bool) -> 
     # The answer runs measured before their measurements were values: each
     # becomes a Measurement and a Scorecard (answer_values), written beside it.
     answer_files: dict[str, list] = {}
-    for f, (t, _, rows) in data.items():
-        if t in ("answer", "retrieval_need"):
+    for f, (t, _, rows) in gone.items():
+        if t in DROPPED:
             for r in rows:
                 answer_files.setdefault(r.get("run_id") or "", []).append((f, t, r))
     framed = {r.get("run_id") for f, (t, _, rows) in data.items() if t == "measurement" for r in rows
@@ -464,7 +487,8 @@ def convert_rows(folder: pathlib.Path, runs: pathlib.Path | None, dry: bool) -> 
         home = next(f for f, t, _ in got if t == "answer")
         for t, rows in made.items():
             if rows:
-                new_files[sibling(home, t)] = (t, rows)
+                # Runs whose answers shared a batch share its files.
+                new_files.setdefault(sibling(home, t), (t, []))[1].extend(rows)
     changed: dict[str, int] = {}
     shas: dict[str, str] = {}
     # Cases and goldens first: their new hashes are what the other tables name.
@@ -503,6 +527,12 @@ def convert_rows(folder: pathlib.Path, runs: pathlib.Path | None, dry: bool) -> 
         if not dry:
             f.parent.mkdir(parents=True, exist_ok=True)
             record.write_csv(f, record.columns(t), rows)
+    for f in dropped:
+        changed[f"{dropped_table(f)} (dropped)"] = changed.get(f"{dropped_table(f)} (dropped)", 0) + len(gone[f][2])
+        if not dry:
+            f.unlink()
+            if f.parent.name in DROPPED and not any(f.parent.iterdir()):
+                f.parent.rmdir()
     return {"files": len(files), "stale_files": len(stale), "rows_changed": changed, "hashes": shas}
 
 

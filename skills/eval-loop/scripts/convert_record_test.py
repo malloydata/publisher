@@ -52,10 +52,15 @@ class Convert(unittest.TestCase):
                                                  ("dropped", "other")])
         self.assertEqual(got[-1][3], "t_2612100000_c2|dropped")
 
-    def test_an_answer_reads_as_the_judge_scored_it(self):
-        got = {r["verdict"]: (r["outcome"], r["counts"]) for r in rows(self.rows, "answer")}
-        self.assertEqual(got, {"needs_human": ("unsure", "true"), "near_match": ("near", "true"),
-                               "match": ("pass", "true")})
+    def test_an_answer_becomes_a_verdict_as_the_judge_scored_it(self):
+        details = [json.loads(r["detail_json"]) for r in rows(self.rows, "verdict")]
+        got = {d["verdict"]: (d["outcome"], d["counts"]) for d in details}
+        self.assertEqual(got, {"needs_human": ("unsure", True), "near_match": ("near", True), "match": ("pass", True)})
+        cards = rows(self.rows, "scorecard")  # one a run
+        self.assertEqual({r["scorecard_id"] for r in rows(self.rows, "verdict")}, {c["scorecard_id"] for c in cards})
+        self.assertEqual(len(cards), 2)
+        self.assertEqual(len(rows(self.rows, "measurement_item")), 3)
+        self.assertFalse((self.rows / "answer").exists())
 
     def test_a_golden_s_new_hash_is_followed_by_the_rows_that_name_it(self):
         (g,) = rows(self.rows, "golden")

@@ -7,7 +7,7 @@
     --publisher <url> --environment <env>
   # offline, from stored CSVs (local storage's folders, record.py's output, or a migration):
   python3 pull_set.py --target feederwatch --out /tmp/set --csv <dir>
-  # a workflow run's stored answer rows, for `R begin --resume ... --rows`:
+  # a workflow run's stored answers (its Scorecards), for `R begin --resume ... --rows`:
   python3 pull_set.py --target feederwatch --publisher <url> --environment <env> \
     --answers <W> --rows-out /tmp/rows
 
@@ -150,20 +150,23 @@ def cell(v: Any) -> Any:
 
 
 def write_answers(run: Callable[[str], list[dict]], target: str, workflow: str, rows_out: pathlib.Path) -> int:
-    """A workflow run's stored answer rows, as record.py's CSVs, one per run."""
-    rows = paged(run, "answers", f"target = {literal(target)} and workflow_run_id = {literal(workflow)}", "key")
-    by_run: dict[str, list[dict]] = {}
-    for r in rows:
-        by_run.setdefault(str(r.get("run_id")), []).append(r)
+    """A workflow run's stored answers, as record.py's CSVs: its answer runs'
+    measurement rows, the Scorecards it made of them and their verdicts,
+    which is what record.stored_answers reads. Returns the verdicts read."""
+    where = f"target = {literal(target)} and workflow_run_id = {literal(workflow)}"
+    got = {"measurement": paged(run, "measurements", where + " and instrument = 'answer'", "run_id"),
+           "scorecard": paged(run, "scorecards", where + " and instrument = 'answer'", "scorecard_id"),
+           "verdict": paged(run, "verdicts", where + " and instrument = 'answer'", "key")}
     rows_out.mkdir(parents=True, exist_ok=True)
-    for run_id, rs in by_run.items():
-        name = f"{PREFIX}answer__{slug(run_id)}.csv"  # the name record.stored_summary looks for
-        with (rows_out / name).open("w", newline="") as f:
-            w = csv.DictWriter(f, fieldnames=columns("answer"), extrasaction="ignore")
+    for table, rows in got.items():
+        if not rows:
+            continue
+        with (rows_out / f"{PREFIX}{table}__{slug(workflow)}.csv").open("w", newline="") as f:
+            w = csv.DictWriter(f, fieldnames=columns(table), extrasaction="ignore")
             w.writeheader()
-            for r in rs:
+            for r in rows:
                 w.writerow({k: cell(v) for k, v in r.items()})
-    return len(rows)
+    return len(got["verdict"])
 
 
 def eval_toml_version(set_dir: pathlib.Path) -> str | None:

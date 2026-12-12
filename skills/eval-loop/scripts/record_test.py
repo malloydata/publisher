@@ -128,7 +128,8 @@ class FakeEval:
                 art.mkdir(parents=True, exist_ok=True)
                 (art / "answerer.jsonl").write_text(answer_fixtures.transcript(f"It is 7 for {q}."))
                 if vs.get(q):
-                    (art / "judge.md").write_text(answer_fixtures.reply(vs[q]))
+                    doubt = "suspect" if q in self.doubted.get(label, []) else None
+                    (art / "judge.md").write_text(answer_fixtures.reply(vs[q], doubt))
             with (d / "events.jsonl").open("w") as f:
                 for q in qids:
                     f.write(json.dumps({"kind": "attempt", "qid": q, "sample": 0, **self.attempt}) + "\n")
@@ -326,6 +327,9 @@ class Base(unittest.TestCase):
     def tables(self):
         return sorted(f.stem for f in self.out.glob("opt_*.csv"))
 
+    def tables_named(self, table):
+        return [f for f in self.out.glob(f"{record.PREFIX}{table}__*.csv")]
+
     def options(self, *names):
         """A simulation that scored these options, stored by R options, so a
         latency candidate may name one (R candidate --option)."""
@@ -378,8 +382,8 @@ class ImproveQualityTest(Base):
         sc = self.rows("opt_scorecard__")[0]
         self.assertEqual((sc["measurement_id"], sc["instrument"]), (m["measurement_id"], "answer"))
         said = {v["qid"]: json.loads(v["detail_json"])["outcome"] for v in self.rows("opt_verdict__")}
-        self.assertEqual(said, {a["qid"]: a["outcome"] for a in self.rows("opt_answer__")})
-        self.assertEqual((said["q1"], said["q2"]), ("fail", "near"))
+        self.assertEqual(said, {q: {"q1": "fail", "q2": "near"}.get(q, "pass") for q in QIDS})
+        self.assertFalse(self.tables_named("answer") or self.tables_named("retrieval_need"))
 
     def test_dry_walk_kept_then_pr(self):
         self.baseline()
@@ -2838,8 +2842,8 @@ class ResumeTest(Base):
         shutil.rmtree(self.work / "runs" / f"q-{wf}-1a")
         stored = self.tmp / "stored"
         shutil.copytree(self.out, stored)
-        for f in stored.glob("opt_answer__*.csv"):
-            f.unlink()  # the run's answers never reached storage
+        for f in stored.glob("opt_verdict__*.csv"):
+            f.unlink()  # the run's verdicts never reached storage
         self.R("begin", "--resume", wf, "--target", TARGET, "--rows", str(stored))
         self.R("measure")
         self.assertIn("R check --abandon", self.refused("check"))
@@ -3975,10 +3979,10 @@ class NamesTest(unittest.TestCase):
             names.append(record.table_name("step", record.step_batch(wf, seq, "ended")))
             names.append(record.table_name("step", record.step_batch(wf, seq, "voided")))
         for lab in labels:
-            for t in ("answer", "timing", "timing_call", "issue", "build", "source_size"):
+            for t in ("timing", "timing_call", "issue", "build", "source_size"):
                 names.append(record.table_name(t, lab))
             names += [record.table_name(t, f"{lab}_bf99") for t in ("timing", "timing_call")]
-            names += [record.table_name(t, b) for t in ("tool_call", "search_target", "search_hit", "retrieval_need", "message", "host_build", "host_build_unit")
+            names += [record.table_name(t, b) for t in ("tool_call", "search_target", "search_hit", "message", "host_build", "host_build_unit")
                       for b in (lab, f"{lab}_bf99")]
             names.append(record.table_name("issue", f"{lab}_d"))
             for role, k in (("baseline", None), ("candidate", 3), ("confirm", 3), ("", None)):
@@ -4544,8 +4548,6 @@ class SetVersionTest(Base):
         ms = self.rows("opt_measurement__")
         self.assertEqual({m["set_sha"] for m in ms}, {v["set_sha"]})
         self.assertEqual({m["workload_sha"] for m in ms}, {""})
-        answers = [a for a in self.rows("opt_answer__") if a["qid"] == "q1"]
-        self.assertEqual({a["case_sha"] for a in answers}, {cases["q1"]["content_sha"]})
 
     def test_a_run_killed_while_storing_the_set_stores_it_the_next_time(self):
         self.R("begin", "--task", "measure-quality", "--target", TARGET)
@@ -4664,7 +4666,8 @@ class OutcomeTest(Base):
         self.fake.verdicts = {}
         self.fake.default = {**{q: "match" for q in QIDS}, "q1": "near_match", "q2": None, "q3": "no_match"}
         self.R("measure")
-        answers = {a["qid"]: a["outcome"] for a in self.rows("opt_answer__")}
+        run = self.rows("opt_measurement__")[0]["run_id"]
+        answers = {a["qid"]: a["outcome"] for a in record.stored_answers(self.out, run)}
         self.assertEqual((answers["q1"], answers["q2"], answers["q3"]), ("near", "none", "fail"))
         parts = {t: [f"read_csv('{f}', all_varchar = true)" for f in sorted(self.out.glob(f"{record.PREFIX}{t}__*.csv"))]
                  for t in record.SCHEMA}
@@ -4819,7 +4822,7 @@ class OverrideTest(Base):
                                                 "--reviewer", "p", "--why", "w"))
         self.R("override", "--run", run, "--qid", "q1", "--outcome", "pass", "--reviewer", "a person",
                "--why", "the golden rounds; the answer is right")
-        (q1,) = [a for a in self.rows("opt_answer__") if a["qid"] == "q1"]
+        (q1,) = [a for a in record.stored_answers(self.out, run) if a["qid"] == "q1"]
         self.assertEqual(q1["outcome"], "fail")
         (wf,) = self.rows("opt_workflow__")
         self.assertIn(wf["harness_dirty"], ("true", "false"))
@@ -4838,13 +4841,14 @@ class OverrideTest(Base):
 class RedactTest(Base):
     def test_redact_blanks_the_text_and_keeps_the_verdict(self):
         self.R("begin", "--task", "measure-quality", "--target", TARGET)
-        self.fake.attempt = {"answer_text": "the total is 42", "final_query": "run: s -> v"}
         self.R("measure")
+        run = self.rows("opt_measurement__")[0]["run_id"]
         self.assertIn("--qid", self.refused("redact", "--target", TARGET))
         self.R("redact", "--target", TARGET, "--qid", "q1", "--rows", str(self.out))
-        got = {r["qid"]: r for r in record.read_rows(self.out, "answer")}
-        self.assertEqual((got["q1"]["answer_text"], got["q1"]["final_query"], got["q1"]["outcome"]), ("", "", "pass"))
-        self.assertEqual(got["q2"]["answer_text"], "the total is 42")
+        got = {r["qid"]: r for r in record.stored_answers(self.out, run)}
+        self.assertEqual((got["q1"]["answer_text"], got["q1"]["final_query"], got["q1"]["outcome"]), (None, None, "pass"))
+        self.assertEqual(got["q2"]["answer_text"], "It is 7 for q2.")
+        self.assertIn("1 measurement_item, 1 verdict", self.err)
 
     def test_backfill_keeps_a_redacted_answer_redacted(self):
         self.R("begin", "--task", "measure-quality", "--target", TARGET)
@@ -4933,8 +4937,8 @@ class HistoryModelTest(unittest.TestCase):
         sql = history_model.raw_sql("golden", ["a", "b"], None)
         self.assertIn('partition by "target", "qid" order by try_cast("revision" as integer) desc nulls last, '
                       'try_cast("at" as timestamp) desc nulls last, "__part" desc', sql)
-        sql = history_model.raw_sql("answer", ["a", "b"], None)
-        self.assertIn('partition by "run_id", "qid", "attempt" order by "__part" desc', sql)
+        sql = history_model.raw_sql("verdict", ["a", "b"], None)
+        self.assertIn('partition by "scorecard_id", "qid" order by "__part" desc', sql)
 
     def test_two_contents_at_one_revision_are_decided_by_when_written_not_load_order(self):
         """The demo held one golden twice at revision 1, in two batches: the later write must win whichever
@@ -5158,45 +5162,38 @@ class StoredTextTest(Base):
     """What the app's drill-down reads: per answer, measurement, candidate and step."""
 
     def test_an_answer_stores_what_the_answerer_did(self):
-        (self.set / "cases.jsonl").write_text("".join(json.dumps(
-            {"qid": q, "split": "dev", "expectedEntities": {"required": ["measure:s:total", "dimension:s:year"]}})
-            + "\n" for q in QIDS))
-        self.fake.attempt = {"final_query": "run: s -> { aggregate: total }", "answer_text": "It is 42.\n" * 400,
-                             "num_turns": 5, "wall_seconds": 15.5, "host_tool_uses": 4, "cost_usd": 0.2,
-                             "input_tokens": 224, "cache_read_tokens": 90000, "cache_write_tokens": 10000,
-                             "output_tokens": 1500}
-        self.fake.score = {"reason": "The answer states 42,\n  as the rows do.", "judge_cost_usd": 0.1,
-                           "model_gap": ["summer, on orders", "active user, on users"]}
+        def detail():
+            for d in (self.work / "runs").iterdir():
+                art = d / "artifacts" / "q0"
+                (art / "answerer.jsonl").write_text(answer_fixtures.transcript(
+                    "It is 42.\n" * 400, query="run: s -> { aggregate: total }", cost=0.2))
+                (art / "judge.md").write_text(json.dumps({
+                    "verdict": "match", "why": "The answer states 42,\n  as the rows do.", "confidence": 9,
+                    "model_gap": ["summer, on orders", "active user, on users"]}))
+        from boxes import answer_fixtures
+        self.fake.after_run = detail
         self.R("begin", "--task", "measure-quality", "--target", TARGET)
         self.R("measure")
-        a = self.rows("opt_answer__")[0]
-        self.assertEqual(a["final_query"], "run: s -> { aggregate: total }")
-        self.assertEqual(a["judge_reason"], "The answer states 42, as the rows do.")  # one line
+        run = self.rows("opt_measurement__")[0]["run_id"]
+        (a,) = [x for x in record.stored_answers(self.out, run) if x["qid"] == "q0"]
+        # The whole answer, so it can be scored again from the record alone.
+        self.assertEqual((a["answer_text"], a["final_query"]),
+                         (("It is 42.\n" * 400).strip(), "run: s -> { aggregate: total }"))
+        self.assertEqual(a["judge_reason"], "The answer states 42,\n  as the rows do.")
         self.assertEqual(a["model_gap"], "summer, on orders; active user, on users")
-        self.assertLessEqual(len(a["answer_text"]), 2000)                            # cut, and says so
-        self.assertTrue(a["answer_text"].endswith(record.CUT))
-        self.assertEqual((a["seconds"], a["turns"], a["tool_calls"]), ("15.5", "5", "4"))
-        self.assertAlmostEqual(float(a["cost_usd"]), 0.3)
-        # What it read is every token it was sent, cache reads and writes included; not the few after the cache.
-        self.assertEqual((a["input_tokens"], a["output_tokens"]), ("100224", "1500"))
-        self.assertEqual(a["entities_required"], "dimension:s:year,measure:s:total")
-        self.assertEqual(a["entities_delivered"], "measure:s:total")
-        # Search missed one of the two: the split reads it as short, recall 0.5.
-        self.assertEqual((a["retrieval"], a["retrieval_recall"]), ("short", "0.5"))
+        item = json.loads(next(r for r in self.rows("opt_measurement_item__") if r["qid"] == "q0")["event_json"])
+        self.assertEqual((item["num_turns"], item["cost_usd"]), (3, 0.2))
         (m,) = self.rows("opt_measurement__")
         self.assertEqual((m["answerer_model"], m["judge_model"], m["max_turns"]), ("sonnet", "opus", "30"))
         self.assertNotIn("cost_usd", m)  # a measurement's cost is the sum of its answers' cost_usd
         self.assertTrue(m["ended_at"])
 
-    def test_an_old_ledger_stores_empty_columns(self):
+    def test_an_answer_whose_golden_names_no_entity_is_not_checkable(self):
         self.R("begin", "--task", "measure-quality", "--target", TARGET)
         self.R("measure")
-        a = self.rows("opt_answer__")[0]
-        for c in ("final_query", "answer_text", "judge_reason", "seconds", "turns", "tool_calls", "cost_usd",
-                  "entities_required", "entities_delivered", "model_gap", "retrieval_recall"):
-            self.assertEqual(a[c], "", c)
+        v = json.loads(self.rows("opt_verdict__")[0]["detail_json"])
         # A case that names no entity cannot be checked: never counted as found.
-        self.assertEqual(a["retrieval"], "not_checkable")
+        self.assertEqual(v["search"]["retrieval"], "not_checkable")
 
     def test_every_step_says_what_it_did(self):
         self.baseline()
@@ -5331,10 +5328,10 @@ class SchemaTest(unittest.TestCase):
                                 ("step", "why"), ("measurement_void", "why")},
                          set(record.STORED_TEXT))
         # A judge's reason is stored whole: a long one is not cut at a few lines.
-        self.assertEqual(record.clip("answer", "judge_reason", "x" * 999), "x" * 999)
-        self.assertEqual(record.clip("answer", "judge_reason", "x" * 9999)[-len(record.CUT):], record.CUT)
-        self.assertEqual(len(record.clip("answer", "judge_reason", "x" * 9999)), 4000)
-        self.assertIsNone(record.clip("answer", "answer_text", ""))
+        self.assertEqual(record.clip("timing", "query_text", "x" * 999), "x" * 999)
+        self.assertEqual(record.clip("timing", "query_text", "x" * 9999)[-len(record.CUT):], record.CUT)
+        self.assertEqual(len(record.clip("timing", "query_text", "x" * 9999)), 4000)
+        self.assertIsNone(record.clip("timing", "query_text", ""))
 
     def test_no_column_is_value_indexed(self):
         """No question or golden text goes to a value index."""
@@ -6595,7 +6592,7 @@ class SetIntegrityTest(Base):
         msg = self.refused("publish-recording", "--package", str(self.tmp / "app"))
         self.assertIn("1 question(s) name a case or golden row that is not stored", msg)
         self.assertIn(f"{TARGET}/q4: case_sha ", msg)
-        self.assertIn("named by answer ", msg)
+        self.assertIn("named by set_member ", msg)
 
     def test_publish_recording_builds_a_hosted_run_on_a_set_pulled_from_storage(self):
         """A set pulled from a database names its stored rows' hashes, and R

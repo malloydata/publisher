@@ -19,8 +19,10 @@ Four tables, one answer (run, qid, attempt) at a time:
                    `matched` says the same in a column readers can test: 1
                    under a target, 0 for target 0 (the index is in the golden,
                    so it cannot be null).
-  retrieval_need   each entity the golden needs (a group of alternatives is one
-                   need): whether search delivered it and, when not, why.
+
+`needs` gives each entity the golden needs (a group of alternatives is one
+need): whether search delivered it and, when not, why. The answer run's
+Score stores them under its Scorecard (search_need).
 
 Which target a hit belongs to is `score_retrieval.target_hits`, and whether a
 need was delivered is `score_retrieval.score_case`, the rules every retrieval
@@ -187,10 +189,9 @@ def needs(case: dict[str, Any], events: list[dict[str, Any]], key: tuple) -> lis
 
 
 def rows(events: list[dict[str, Any]], cases: dict[str, dict]) -> dict[str, list[dict[str, Any]]]:
-    """Every answer's rows of the four tables, keyed by table, each row with
+    """Every answer's rows of the three tables, keyed by table, each row with
     `qid` and `attempt` and none of the run columns."""
-    out: dict[str, list[dict[str, Any]]] = {"tool_call": [], "search_target": [], "search_hit": [],
-                                             "retrieval_need": []}
+    out: dict[str, list[dict[str, Any]]] = {"tool_call": [], "search_target": [], "search_hit": []}
     seq: dict[tuple, int] = {}
     keys: dict[tuple, tuple] = {}
     for e in events:
@@ -213,11 +214,4 @@ def rows(events: list[dict[str, Any]], cases: dict[str, dict]) -> dict[str, list
         targets, hits = call_hits(e, required)
         out["search_target"] += [{**who, "seq": n, **t} for t in targets]
         out["search_hit"] += [{**who, "seq": n, **h} for h in hits]
-    for e in events:
-        if e.get("kind") != "attempt":
-            continue
-        key = sr.attempt_key(e)
-        case = cases.get(e.get("qid")) or {}
-        who = {"qid": e.get("qid"), "attempt": e.get("sample") or 0}
-        out["retrieval_need"] += [{**who, **r} for r in needs(case, events, key)]
     return out

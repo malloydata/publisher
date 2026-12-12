@@ -493,66 +493,6 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
     "measurement_void": (("run_id",), [
         ("run_id", "varchar", V), ("workflow_run_id", "varchar", V), ("target", "varchar", V),
         ("at", "timestamp", V), ("by", "varchar", V), ("why", "varchar", V)]),
-    "answer": (("run_id", "qid", "attempt"), [
-        ("run_id", "varchar", V), ("workflow_run_id", "varchar", V), ("target", "varchar", V),
-        ("qid", "varchar", V), ("attempt", "integer", V),
-        ("split", "varchar", ("dev", "holdout", "test", "")), ("verdict", "varchar", V),
-        ("passed", "boolean", V),
-        # ANSWER_OUTCOMES, the one reading of a verdict (answer_outcome, by
-        # score_rules). `pass` and `fail` are scored; `near` and `unsure` are
-        # neither, counted on their own and left out of the pass rate;
-        # `not_counted` (the judge says the golden is wrong) and `none` are in no
-        # total.
-        ("outcome", "varchar", ANSWER_OUTCOMES), ("golden_revision", "varchar", V),
-        # The judge doubted this golden in this run: what `R check` needs to
-        # count doubts when the run folder is gone.
-        ("doubted", "boolean", V),
-        # No verdict because the golden is missing or not established: the
-        # set's gap, counted apart from the run's.
-        ("no_golden", "boolean", V),
-        # What the answerer did, for the app's page of one answer (STORED_TEXT
-        # has the limits). `cost_usd` is the answerer's and the judge's.
-        ("final_query", "varchar", V), ("answer_text", "varchar", V), ("judge_reason", "varchar", V),
-        ("seconds", "double", V), ("turns", "integer", V), ("tool_calls", "integer", V),
-        ("cost_usd", "double", V),
-        # The answerer's tokens: everything it read (fresh input, cache reads
-        # and cache writes together) and everything it wrote.
-        ("input_tokens", "bigint", V), ("output_tokens", "bigint", V),
-        # The model entities the golden depends on, and the ones of those
-        # retrieval returned to the answerer: entity ids, comma-joined.
-        ("entities_required", "varchar", V), ("entities_delivered", "varchar", V),
-        # Whether search found everything the golden needs, as score_retrieval
-        # scored it: `complete` (credited recall 1.0), `short`, or
-        # `not_checkable` (the golden names no entity, or a search response was
-        # not recorded). With its recall: the share of the needed entities
-        # delivered, where a group of alternatives counts once. `retrieval_recall`
-        # is credited (a field found by an alias or in docs counts,
-        # score_rules.CREDITED); `retrieval_recall_exact` counts only the
-        # field itself.
-        ("retrieval", "varchar", ("complete", "short", "not_checkable", "")),
-        ("retrieval_recall", "double", V), ("retrieval_recall_exact", "double", V),
-        # The same as counts: the needs the golden names (a group of
-        # alternatives is one) and how many of them search delivered. The
-        # history app pools them into "k of n entities found".
-        ("retrieval_needed", "integer", V), ("retrieval_found", "integer", V),
-        # The content of the golden it was scored against (golden.content_sha).
-        ("golden_sha", "varchar", V),
-        # Terms the answer depended on that the model does not define, or
-        # defines in competing versions, as the judge named them: a gap for
-        # the model to close (eval-judge rule 15). Joined with "; "; never a value.
-        ("model_gap", "varchar", V),
-        # Who scored it: `llm` (the judge) or `code` (score_answer.code_score,
-        # no judge). Every judge vote, in order (`match,match,no_match`); one
-        # vote unless the judge was unsure or the verdict changed since the
-        # previous run. judge_agree: the votes agreed (null for one vote). A
-        # split vote is the judge's noise, not the answer's.
-        ("scorer", "varchar", ("llm", "code", "person", "")), ("judge_votes", "varchar", V),
-        ("judge_agree", "boolean", V),
-        # The content of the question it answered (case.content_sha).
-        ("case_sha", "varchar", V),
-        # Whether the answer counts toward the score (score_rules.counts):
-        # false when the judge says its golden is wrong (outcome `not_counted`).
-        ("counts", "boolean", V)]),
     # A person's correction of one answer's verdict (`R override`). The
     # judge's answer row stays as it was; the history reads this outcome
     # over it, with `scorer` read as `person`.
@@ -630,13 +570,6 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         # Whether it was returned for a target: false for target 0, the
         # entities that matched none. Null on a row written before it was.
         ("matched", "boolean", V)]),
-    # One row per need the golden names (a group of alternatives is one):
-    # delivered or not, and why not.
-    "retrieval_need": (("run_id", "qid", "attempt", "need"), [
-        ("run_id", "varchar", V), ("workflow_run_id", "varchar", V), ("target", "varchar", V),
-        ("qid", "varchar", V), ("attempt", "integer", V), ("need", "varchar", V), ("kind", "varchar", V),
-        ("found", "boolean", V), ("delivery", "varchar", ("exact", "alias", "in_docs", "missing", "")),
-        ("miss_reason", "varchar", search_rows.MISS_REASONS), ("unmeasured", "boolean", V)]),
     # The builds a hosted package ran, from the replay folder's host_builds.json
     # (host_build_rows.py): one row per build run, and one per source or index
     # it named. `overlaps_replay`: it ran while the replay did.
@@ -1094,7 +1027,6 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         ("base_fails", "integer", V), ("candidate_fails", "integer", V)]),
     # Each need of a search check's Scorecard (boxes/score_search.py), keyed
     # by the Scorecard: two Scorecards of one Measurement keep their own.
-    # retrieval_need is the answer run's, keyed by run, where they collided.
     "search_need": (("scorecard_id", "qid", "need"), [
         ("scorecard_id", "varchar", V), ("measurement_id", "varchar", V), ("workflow_run_id", "varchar", V),
         ("target", "varchar", V), ("qid", "varchar", V), ("need", "varchar", V), ("kind", "varchar", V),
@@ -1162,8 +1094,7 @@ from check_contamination import HISTORY_PACKAGE  # noqa: E402
 
 # The text columns of a run's rows, and the most characters each holds. A
 # longer value is cut, and ends with CUT.
-STORED_TEXT = {("answer", "final_query"): 4000, ("answer", "answer_text"): 2000,
-               ("answer", "judge_reason"): 4000, ("timing", "query_text"): 4000,
+STORED_TEXT = {("timing", "query_text"): 4000,
                ("candidate", "title"): 200, ("candidate", "summary"): 2000, ("step", "label"): 120,
                ("answer_override", "reason"): 500, ("timing", "error"): 1000, ("build", "error"): 1000,
                ("timing", "skipped"): 4000, ("timing_call", "error"): 4000,
@@ -1876,7 +1807,7 @@ def cmd_publish_recording(a) -> int:
 
 
 def refuse_dangling(a, st: State, local: bool) -> None:
-    """Refuse to build the app over a record whose set members or answers
+    """Refuse to build the app over a record whose set members
     name a case or golden row no stored row has (set_store.dangling_hashes):
     the app would show those questions as missing from the set. R reads its
     out folder and a local store. With other storage it reads only the out
@@ -1885,11 +1816,10 @@ def refuse_dangling(a, st: State, local: bool) -> None:
     cannot read back: it says those were not checked here. The history
     build checks the rest."""
     import set_store
-    rows = {t: stored_rows(a, t) for t in ("case", "golden", "set_member", "answer")}
+    rows = {t: stored_rows(a, t) for t in ("case", "golden", "set_member")}
     if not local:
         wf = st.get("workflow")
-        for t in ("set_member", "answer"):
-            rows[t] = [r for r in rows[t] if wf and r.get("workflow_run_id") == wf]
+        rows["set_member"] = [r for r in rows["set_member"] if wf and r.get("workflow_run_id") == wf]
     missing = set_store.dangling_hashes(rows)
     if not local:
         elsewhere = {tuple(x) for x in st.get("stored_elsewhere") or []}
@@ -2287,10 +2217,29 @@ def stored_baseline(rows_dir: pathlib.Path, target: str) -> list[dict[str, dict]
                   key=lambda r: (r.get("side") or "", r.get("position") or ""))
     out = []
     for r in runs:
-        ans = read_rows(rows_dir, "answer", run_id=r["run_id"])
-        out.append({x["qid"]: {"verdict": x.get("verdict") or None, "passed": truthy(x.get("passed"))}
-                    for x in sorted(ans, key=lambda x: x.get("attempt") or "")})
+        out.append({x["qid"]: {"verdict": x["verdict"], "passed": x["passed"]}
+                    for x in stored_answers(rows_dir, r["run_id"])})
     return out or None
+
+
+def stored_answers(rows_dir: pathlib.Path, run_id: str) -> list[dict]:
+    """A run's answers as the record holds them: each verdict of the
+    Scorecard the workflow made of the run (boxes/store.run_scorecard), with
+    what the answerer did, from its Measurement's item. Empty when the
+    record holds no such run."""
+    from boxes import store as box_store
+    st = box_store.Store(rows_dir, "")
+    sc = st.run_scorecard(run_id)
+    if sc is None:
+        return []
+    items = {r["qid"]: json.loads(r["event_json"] or "null") or {} for r in st.rows("measurement_item", run_id=run_id)}
+    return [{"run_id": run_id, "qid": v["qid"], "split": v.get("split") or "", "verdict": v.get("verdict"),
+             "outcome": v.get("outcome"),
+             "passed": {"pass": True, "fail": False}.get(v.get("outcome")) if v.get("counts", True) else None,
+             "doubted": bool(v.get("doubted")), "no_golden": bool(v.get("no_golden")),
+             "judge_reason": v.get("reason"), "model_gap": "; ".join((v.get("judge") or {}).get("model_gap") or []),
+             "answer_text": items.get(v["qid"], {}).get("answer_text"),
+             "final_query": items.get(v["qid"], {}).get("final_query")} for v in sc.items]
 
 
 def model_entities(a) -> dict[str, set[str]] | None:
@@ -3183,7 +3132,7 @@ def quality_summary(run: pathlib.Path, set_dir: pathlib.Path) -> dict:
     no_golden = sorted({e.get("qid") for e in events if e.get("kind") == "score"
                         and e.get("verdict") is None and str(e.get("reason") or "").startswith("golden_")})
     return {"rows": rows, "verdicts": {r["qid"]: r.get("verdict") for r in rows},
-            "no_golden": no_golden, "detail": answer_detail(run, events, cases),
+            "no_golden": no_golden,
             # Scored here means has a verdict (any outcome but `none`): what
             # the check's unscored test counts. The pass rate's denominator is
             # `splits` (passed plus failed).
@@ -3203,23 +3152,18 @@ def with_summary(a, r: dict, rows_dir: str | None = None) -> dict:
             q = quality_summary(need_dir(run, "Run"), a.set_dir)
         else:
             q = stored_summary(pathlib.Path(rows_dir), r["label"])
-        r.update({k: v for k, v in q.items() if k not in ("rows", "detail")})
+        r.update({k: v for k, v in q.items() if k != "rows"})
     return r
 
 
 def stored_summary(rows_dir: pathlib.Path, label: str) -> dict:
-    """quality_summary's numbers from a run's stored answer rows (the CSVs
+    """quality_summary's numbers from a run's stored Scorecard (the CSVs
     record.py wrote, as a folder): what a check needs when the run folder is
     on another machine. Refuses when the rows are not there either."""
-    rows = read_rows(rows_dir, "answer", run_id=label)
+    rows = stored_answers(rows_dir, label)
     if not rows:
         raise Refused(f"run {label} is in neither its run folder nor the stored rows in {rows_dir}.",
-                      "fetch its answer rows (pull_set.py --answers <W>), or R check --abandon and measure again")
-    def b(v):
-        return None if v in (None, "") else str(v).lower() == "true"
-    rows = [{"qid": r["qid"], "split": r.get("split") or "", "verdict": r.get("verdict") or None,
-             "passed": b(r.get("passed")), "doubted": b(r.get("doubted")), "no_golden": b(r.get("no_golden"))}
-            for r in rows]
+                      "fetch its stored answers (pull_set.py --answers <W>), or R check --abandon and measure again")
     return {"rows": rows, "verdicts": {r["qid"]: r["verdict"] for r in rows},
             "no_golden": sorted(r["qid"] for r in rows if r["no_golden"]),
             "scored": sum(r["verdict"] is not None for r in rows),
@@ -3248,65 +3192,9 @@ def file_time(path: pathlib.Path) -> str | None:
         return None
 
 
-def answer_detail(run: pathlib.Path, events: list[dict], cases: dict[str, dict]) -> dict[tuple, dict]:
-    """(qid, sample) -> what the answerer did for that answer, from the run's
-    ledger: the columns of `answer` a verdict does not carry. Text is cut to
-    STORED_TEXT's limits. The entities come from score_retrieval, the code
-    that scores retrieval for a run; a case that names no required entity
-    gets none."""
-    import score_retrieval
-    scores = {(e.get("qid"), e.get("sample")): e for e in events if e.get("kind") == "score"}
-    out = {}
-    for e in events:
-        if e.get("kind") != "attempt":
-            continue
-        k = (e.get("qid"), e.get("sample"))
-        s = scores.get(k, {})
-        text = e.get("answer_text")
-        if text in (None, ""):
-            try:
-                text = (run / "artifacts" / str(e.get("qid")) / "answer.md").read_text()
-            except (OSError, UnicodeDecodeError):
-                text = None
-        calls = e.get("host_tool_uses")
-        if calls is None and (e.get("n_get_context") is not None or e.get("n_execute") is not None):
-            calls = (e.get("n_get_context") or 0) + (e.get("n_execute") or 0)
-        required = delivered = recall = recall_exact = needed = found = None
-        retrieval = "not_checkable"
-        case = cases.get(e.get("qid")) or {}
-        if score_retrieval.groups(case.get("expectedEntities") or {}):
-            try:
-                scored = score_retrieval.score_case(case, events, score_retrieval.attempt_key(e),
-                                                    s.get("verdict"))
-                route = scored["delivery"]
-                required = ",".join(sorted(route))
-                delivered = ",".join(sorted(k_ for k_, v in route.items() if v != "missing"))
-                recall, recall_exact = scored["recall"], scored.get("recall_exact")
-                if recall is not None:
-                    retrieval = "complete" if recall >= 1.0 else "short"
-                    needed, found = scored.get("n_required"), scored.get("n_found")
-            except Exception:  # noqa: BLE001 -- a ledger this scorer cannot read: store none
-                retrieval = None
-        out[k] = {"final_query": clip("answer", "final_query", e.get("final_query")),
-                  "answer_text": clip("answer", "answer_text", text),
-                  "judge_reason": clip("answer", "judge_reason", s.get("reason"), one_line=True),
-                  "model_gap": "; ".join(s.get("model_gap") or []) or None,
-                  "seconds": e.get("wall_seconds"), "turns": e.get("num_turns"), "tool_calls": calls,
-                  "cost_usd": total(e.get("cost_usd"), s.get("judge_cost_usd")),
-                  "input_tokens": tokens(e.get("input_tokens"), e.get("cache_read_tokens"),
-                                         e.get("cache_write_tokens")),
-                  "output_tokens": tokens(e.get("output_tokens")),
-                  "entities_required": required, "entities_delivered": delivered,
-                  "retrieval": retrieval, "retrieval_recall": recall, "retrieval_recall_exact": recall_exact,
-                  "retrieval_needed": needed, "retrieval_found": found,
-                  "scorer": s.get("scorer") or ("llm" if s.get("verdict") else ""),
-                  "judge_votes": s.get("judge_votes"), "judge_agree": s.get("judge_agree")}
-    return out
-
-
 def search_tables(base: dict, rid: str, run: pathlib.Path, cases: dict[str, dict]) -> dict[str, list[dict]]:
-    """A quality run's tool_call, search_target, search_hit and
-    retrieval_need rows (search_rows.py), text cut to STORED_TEXT, and its
+    """A quality run's tool_call, search_target and search_hit rows
+    (search_rows.py), text cut to STORED_TEXT, and its
     transcripts' message rows (message_rows.py), in pieces, never cut."""
     from ledger import read_jsonl
     events = read_jsonl(run / "events.jsonl")
@@ -3424,27 +3312,10 @@ def record_measurement(a, st: State, run: pathlib.Path, seq: int, kind: str, rol
     if kind == "quality":
         st["last_quality_run"] = rid
         q = quality_summary(run, a.set_dir)
-        rows = q["rows"]
         import set_store
         sc = {c["qid"]: c for c in set_store.read_cases(a.set_dir)} \
             if (a.set_dir / "cases.jsonl").is_file() else {}
-        shas = measured_set(a, st, meta.get("datasetSha"))
-        # Which golden scored it: the run's own record, else the set it was run against
-        # (a case with a golden and no revision is revision 1, as set_store stores it).
-        def key_rev(r: dict):
-            c = sc.get(r["qid"]) or {}
-            return r.get("golden_revision") or c.get("goldenRevision") or (1 if c.get("golden") else None)
-        write(a.out, "answer", rid, [{
-            **base_row(st), "run_id": rid, "qid": r["qid"], "attempt": r.get("sample") or 0,
-            "split": r.get("split") or "", "verdict": r.get("verdict"), "passed": r.get("passed"),
-            "outcome": answer_outcome(r.get("verdict"), r.get("counts", True)),
-            "counts": r.get("counts", True),
-            "golden_revision": key_rev(r),
-            "golden_sha": (shas.get(r["qid"]) or {}).get("golden_sha") or (sc.get(r["qid"]) or {}).get("goldenSha") or "",
-            "case_sha": (shas.get(r["qid"]) or {}).get("case_sha") or (sc.get(r["qid"]) or {}).get("caseSha") or "",
-            "doubted": r["qid"] in q["doubted"],
-            "no_golden": r["qid"] in q["no_golden"],
-            **q["detail"].get((r["qid"], r.get("sample")), {})} for r in rows])
+        measured_set(a, st, meta.get("datasetSha"))
         if (run / "events.jsonl").is_file():
             write_searches(a.out, base_row(st), rid, run, sc)
         write_issues(a, st, run, rid)
@@ -3452,7 +3323,7 @@ def record_measurement(a, st: State, run: pathlib.Path, seq: int, kind: str, rol
         from boxes import chain, store as box_store
         chain.answer_run(box_store.Store(a.out, st["target"], quiet=False, workflow_run_id=st.wf), a.set_dir,
                          run, bookkeeping=row, batch=measurement_batch(rid, role, cand))
-        out.update({k: v for k, v in q.items() if k not in ("rows", "detail")})
+        out.update({k: v for k, v in q.items() if k != "rows"})
     else:
         timings, calls = timing_rows(base_row(st), rid, run, meta)
         write(a.out, "timing", rid, timings)
@@ -7033,8 +6904,11 @@ def cmd_override(a) -> int:
     return 0
 
 
-REDACTED = (("answer", ("final_query", "answer_text", "judge_reason", "model_gap")),
-            ("answer_override", ("reason",)), ("tool_call", ("arguments", "error")),
+# The text an answer run's values hold: what the answerer wrote and ran (its
+# Measurement's item), and the judge's reasons (its verdict).
+REDACTED_EVENT = ("answer_text", "final_query", "queries", "query_givens", "final_givens", "rows")
+REDACTED_JUDGE = ("reason", "judge_doubt_note", "model_gap")
+REDACTED = (("answer_override", ("reason",)), ("tool_call", ("arguments", "error")),
             ("search_target", ("search_text", "example_values")), ("message", ("text",)))
 
 
@@ -7066,6 +6940,28 @@ def cmd_redact(a) -> int:
         for run in sorted({r["run_id"] for r in rows}):
             write(a.out, table, f"{run}_rd{n}", [r for r in rows if r["run_id"] == run])
         told.append(f"{len(rows)} {table}")
+    items = read_rows(rows_dir, "measurement_item", **where)
+    for r in items:
+        e = json.loads(r.get("event_json") or "null") or {}
+        r["event_json"] = json.dumps({k: (None if k in REDACTED_EVENT else v) for k, v in e.items()}, sort_keys=True)
+    for run in sorted({r["run_id"] for r in items}):
+        write(a.out, "measurement_item", f"{run}_rd{n}",
+              [{k: v for k, v in r.items() if k != "key"} for r in items if r["run_id"] == run])
+    told.append(f"{len(items)} measurement_item")
+    runs = {m["measurement_id"] for m in read_rows(rows_dir, "measurement", target=a.target,
+                                                   **({"run_id": a.run} if a.run else {})) if m.get("measurement_id")}
+    verdicts = [v for v in read_rows(rows_dir, "verdict", target=a.target, **({"qid": a.qid} if a.qid else {}))
+                if v.get("measurement_id") in runs]
+    for v in verdicts:
+        d = json.loads(v.get("detail_json") or "{}")
+        d["reason"] = None
+        d["judge"] = {k: ([] if k == "model_gap" else None) if k in REDACTED_JUDGE else x
+                      for k, x in (d.get("judge") or {}).items()}
+        v["detail_json"] = json.dumps(d, sort_keys=True, ensure_ascii=False)
+    for sc in sorted({v["scorecard_id"] for v in verdicts}):
+        write(a.out, "verdict", f"{sc}_rd{n}",
+              [{k: x for k, x in v.items() if k != "key"} for v in verdicts if v["scorecard_id"] == sc])
+    told.append(f"{len(verdicts)} verdict")
     st["redact_n"] = n
     st.save()
     print(f"# redacted: {', '.join(told)} row(s); load them to replace the stored text", file=sys.stderr)
@@ -7077,7 +6973,7 @@ def cmd_backfill(a) -> int:
     and tables added since they were recorded. A replay: `timing` (same goldens,
     so a keyed load replaces each row, and a later file wins locally) and
     `timing_call`, and its host builds when its folder has host_builds.json. A quality run: its search tables (tool_call,
-    search_target, search_hit, retrieval_need), scored against the set's
+    search_target, search_hit), scored against the set's
     cases as they are now. A run keeps its workflow run; one whose folder is
     not here is listed and left as it was. An answer `R redact` blanked
     (its stored answer text is all blank) keeps its text blank in every
@@ -7103,10 +6999,12 @@ def cmd_backfill(a) -> int:
     # An answer `R redact` blanked: its pair's text stays blank here, or the
     # run folder would put it back.
     redacted: set[tuple[str, str]] = set()
-    answer_cols = dict(REDACTED)["answer"]
-    for r in read_rows(rows_dir, "answer", target=a.target):
+    for r in read_rows(rows_dir, "measurement_item", target=a.target):
+        e = json.loads(r.get("event_json") or "null") or {}
+        if "answer_text" not in e:
+            continue  # an item of another instrument
         answered.setdefault(r["run_id"], r)
-        if all(not r.get(c) for c in answer_cols):
+        if all(not e.get(c) for c in REDACTED_EVENT):
             redacted.add((r["run_id"], r.get("qid")))
     import set_store
     cases = {c["qid"]: c for c in set_store.read_cases(a.set_dir)} if a.set_dir else {}

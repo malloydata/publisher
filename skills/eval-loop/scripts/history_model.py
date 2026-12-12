@@ -721,7 +721,7 @@ ANSWER_FACTS = {
     "seconds": _j(_E, "wall_seconds"), "turns": _j(_E, "num_turns"),
     "tool_calls": (f"coalesce(try_cast({_j(_E, 'host_tool_uses')} as integer), "
                    f"{_sum(_E, 'n_get_context', 'n_execute')})"),
-    "cost_usd": _sum(_E, "cost_usd", (_D, "judge.judge_cost_usd")),
+    "cost_usd": f"round({_sum(_E, 'cost_usd', (_D, 'judge.judge_cost_usd'))}, 6)",
     "input_tokens": _sum(_E, "input_tokens", "cache_read_tokens", "cache_write_tokens"),
     "output_tokens": _sum(_E, "output_tokens"),
     **{c: _j(_D, "search." + c) for c in ("entities_required", "entities_delivered", "retrieval",
@@ -739,8 +739,22 @@ WORKFLOW_SCORECARDS = """select * from (select s.*, m.run_id as named_run, row_n
       where s.instrument = 'answer' and m.run_id <> m.measurement_id) where nth = 1"""
 
 
+# The columns of one answer, as every view over answers reads them.
+ANSWER_COLUMNS = (
+    ("run_id", "varchar"), ("workflow_run_id", "varchar"), ("target", "varchar"), ("qid", "varchar"),
+    ("attempt", "integer"), ("split", "varchar"), ("verdict", "varchar"), ("passed", "boolean"),
+    ("outcome", "varchar"), ("golden_revision", "varchar"), ("doubted", "boolean"), ("no_golden", "boolean"),
+    ("final_query", "varchar"), ("answer_text", "varchar"), ("judge_reason", "varchar"), ("seconds", "double"),
+    ("turns", "integer"), ("tool_calls", "integer"), ("cost_usd", "double"), ("input_tokens", "bigint"),
+    ("output_tokens", "bigint"), ("entities_required", "varchar"), ("entities_delivered", "varchar"),
+    ("retrieval", "varchar"), ("retrieval_recall", "double"), ("retrieval_recall_exact", "double"),
+    ("retrieval_needed", "integer"), ("retrieval_found", "integer"), ("golden_sha", "varchar"),
+    ("model_gap", "varchar"), ("scorer", "varchar"), ("judge_votes", "varchar"), ("judge_agree", "boolean"),
+    ("case_sha", "varchar"), ("counts", "boolean"))
+
+
 def answer_from_values() -> str:
-    _, cols = SCHEMA["answer"]
+    cols = [(c, t, None) for c, t in ANSWER_COLUMNS]
     own = {"run_id": "s.named_run", "workflow_run_id": "m.workflow_run_id", "target": "m.target", "qid": "v.qid",
            "attempt": "0", "golden_sha": "null", "case_sha": "null"}
     exprs = ["s.named_run || '|' || v.qid || '|0' as \"key\""] + [
@@ -3854,7 +3868,7 @@ def refuse_dangling(folder: pathlib.Path | None, target: str | None) -> None:
         return
     import pull_set
     import set_store
-    rows = pull_set.from_csv([folder], tables={t: None for t in ("case", "golden", "set_member", "answer")})
+    rows = pull_set.from_csv([folder], tables={t: None for t in ("case", "golden", "set_member")})
     if target:
         rows = {t: [r for r in rs if r.get("target") == target] for t, rs in rows.items()}
     missing = set_store.dangling_hashes(rows)
