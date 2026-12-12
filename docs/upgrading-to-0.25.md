@@ -23,7 +23,7 @@ Each row cites the pull request that made the change. The release notes on the
 Every change below has merged to `main` and ships in 0.25.0. This guide is filled in as changes
 merge, so a section with no rows is not yet a statement that nothing changed there: until the
 release, the [Next release](https://github.com/malloydata/publisher/issues/2227) issue's notes are
-the full list. Each row cites the pull request that made it: #2363, #2395, #2459, #2485, #PRNUM; and, since 0.24.0, #2472
+the full list. Each row cites the pull request that made it: #2363, #2395, #2459, #2485, #2492; and, since 0.24.0, #2472
 (released in 0.24.1).
 
 ## 1. Package authors (models)
@@ -81,7 +81,7 @@ has the detail.
 
 | Field | 0.24.x | 0.25.0 | What to do | PR |
 | --- | --- | --- | --- | --- |
-| The `incremental-merge-key-not-unique` package warning | Held in the memory of the server that ran the build: another replica, or the same server after a restart, did not show it | Read from the bound manifest's `mergeKeyNotUnique`, so every replica that binds the version's manifest shows it, and a restart keeps it; a run that does not check the key again carries the field onto its entry, and one whose check finds the key held clears it. Its code, wording and shape are unchanged. `incremental-check-failed` is still held in the building server's memory | Nothing. A host that stores and serves manifests keeps `mergeKeyNotUnique` as written, or the warning is absent wherever it binds them | #PRNUM |
+| The `incremental-merge-key-not-unique` package warning | Held in the memory of the server that ran the build: another replica, or the same server after a restart, did not show it | Read from the bound manifest's `mergeKeyNotUnique`, so every replica that binds the version's manifest shows it, and a restart keeps it; a run that does not check the key again carries the field onto its entry, and one whose check finds the key held clears it. Its code, wording and shape are unchanged. `incremental-check-failed` is still held in the building server's memory | Nothing. A host that stores and serves manifests keeps `mergeKeyNotUnique` as written, or the warning is absent wherever it binds them | #2492 |
 | `cause` on a 503 `QUERY_RESOURCES_EXHAUSTED` body (REST), and in an MCP tool error's `details` | Absent: the one reason covered both a query that ran out of memory and one whose spill to disk a package sandbox refused | `memory` (DuckDB ran out of the memory available to the query, which the queries on one instance share, so a query that fits alone can get it; also when a spill outgrew the space it may use) or `spill_refused` (the query needed to spill to disk, and a package's sandboxed DuckDB may not), a stable set | Nothing required. A client that advises its user can branch on it. For either cause, retrying unchanged succeeds only if other queries were holding the memory (for a `memory` from a spill that outgrew its temp space, the spill space); otherwise narrow the query or ask the operator to raise the limit the message names | #2485 |
 
 ## 3. Operators
