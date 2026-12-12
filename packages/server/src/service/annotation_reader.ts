@@ -1218,7 +1218,7 @@ export const PUBLISHER_ROUTES: Readonly<Record<string, RouteSpec>> = {
          persist: ["source", "query", "view"],
       },
       grammar:
-         "MOTLY tag properties: Malloy's `persist` directive, bare (Publisher's keys on it, `name=`, `refresh=`, `freshness.*`, `watermark=`, `merge_key=`, `lookback=`, `query_metadata`, fail the load as `persist-retired-key` on a view or a named query, and warn `deprecated-persist-keys` on a source; write them on `#(materialize)`). The retired `preaggregate` directive (`#@ preaggregate`, `#@ -preaggregate`) fails the load as `preaggregate-retired`, with the `#(rollup)` line to write instead.",
+         "MOTLY tag properties: Malloy's `persist` directive. On a source, `#@ persist` is a synonym of `#(materialize)`: its own `#@` lines are read as the `#(materialize)` line they mean, under that route's rules, codes and messages. Publisher's keys on it (`name=`, `refresh=`, `freshness.*`, `watermark=`, `merge_key=`, `lookback=`, `query_metadata`) warn `deprecated-persist-keys` on a source, and fail the load as `persist-retired-key` on a view or a named query; write them on `#(materialize)`. The retired `preaggregate` directive (`#@ preaggregate`, `#@ -preaggregate`) fails the load as `preaggregate-retired`, with the `#(rollup)` line to write instead.",
       keys: PERSIST_KEYS,
       groups: FRESHNESS_GROUP,
       retiredKeys: {
@@ -1662,11 +1662,21 @@ export function persistAnnotationFindings(
    {
       incremental = false,
       subjectKind = "source",
-   }: { incremental?: boolean; subjectKind?: "source" | "query" } = {},
+      materializeTag,
+   }: {
+      incremental?: boolean;
+      subjectKind?: "source" | "query";
+      /**
+       * The keys of the `#(materialize)` line the planner reads a source's
+       * `#@ persist` as (`materializeNotes`): what a deprecation's rewrite
+       * writes.
+       */
+      materializeTag?: Tag;
+   } = {},
 ): PackageAnnotationFinding[] {
    return [
       ...readRouteTag(annotations, "@", RECOGNIZED_PERSIST_KEYS).findings,
-      ...persistKeysRetiredFindings(annotations, subjectKind),
+      ...persistKeysRetiredFindings(annotations, subjectKind, materializeTag),
    ].map((finding) => {
       // On an incremental source a typo'd `merge_key=` has a quiet cost:
       // the delta is applied by range replace instead of by row identity.
@@ -1703,6 +1713,27 @@ function motlyScalar(value: unknown): string {
  * `tag`'s properties as `key="value"` assignments, a group's as
  * `group.key="value"`, a flag with no value as its bare name.
  */
+/**
+ * `tag`'s Publisher keys in `order`'s key order, then any `order` does not
+ * hold. A retired or unknown key is not carried, as the chain's own carry
+ * leaves it out.
+ */
+function inWrittenOrder(tag: Tag, order: Tag): Tag {
+   const keys = Object.keys(tag.properties ?? {}).filter((k) =>
+      PERSIST_PUBLISHER_KEYS.has(k),
+   );
+   const first = Object.keys(order.properties ?? {}).filter((k) =>
+      keys.includes(k),
+   );
+   const properties = Object.fromEntries(
+      [...first, ...keys.filter((k) => !first.includes(k))].map((k) => [
+         k,
+         (tag.properties ?? {})[k],
+      ]),
+   );
+   return new Tag({ properties } as ConstructorParameters<typeof Tag>[0]);
+}
+
 function motlyAssignments(tag: Tag, prefix = ""): string[] {
    const out: string[] = [];
    for (const [key, value] of tag.entries()) {
@@ -1734,8 +1765,10 @@ const PERSIST_KEYS_DEPRECATED_CODE = "deprecated-persist-keys";
  * `freshness.*`, the incremental keys, `query_metadata`) as one finding whose
  * rewrite is the `#(materialize)` line carrying the same keys. On a view or a
  * named query it is `persist-retired-key`, which fails the load. On a source
- * it is {@link PERSIST_KEYS_DEPRECATED_CODE}, a warning: the source builds and
- * serves as before, and rebuilds once when moved to `#(materialize)`. A bare
+ * it is {@link PERSIST_KEYS_DEPRECATED_CODE}, a warning: the source is read as
+ * the `#(materialize)` line it means (`materializeNotes`, declaration.ts), at
+ * the address its table has always had, which moving a query-shaped source
+ * to `#(materialize)` changes once. A bare
  * `#@ persist` stays valid, and so does every `#@ persist` line Publisher
  * generates itself: only an author's notes are read here. `storage=` on a
  * view or a named query is `persist-retired-key` too, its rewrite an
@@ -1750,6 +1783,12 @@ const PERSIST_KEYS_DEPRECATED_CODE = "deprecated-persist-keys";
 export function persistKeysRetiredFindings(
    annotations: Annotations,
    position: "source" | "view" | "query",
+   /**
+    * On a source, the keys of the `#(materialize)` line the planner reads it
+    * as: the rewrite writes these, never a key the source only inherits from
+    * a base that is not its own (a base's `name=`).
+    */
+   materializeTag?: Tag,
 ): AnnotationFinding[] {
    let tag: Tag;
    try {
@@ -1789,7 +1828,11 @@ export function persistKeysRetiredFindings(
    if (keys.length === 0) return [...storage, ...nestedKeys];
    // malloy-text: key names and a rewrite shown in a finding's message, never compiled
    const named = keys.map((k) => `\`${k}\``).join(", ");
-   const line = `#(materialize) ${motlyAssignments(carried).join(" ")}`;
+   const line = `#(materialize) ${motlyAssignments(
+      position === "source" && materializeTag
+         ? inWrittenOrder(materializeTag, carried)
+         : carried,
+   ).join(" ")}`.trimEnd();
    if (position === "source") {
       // An old key form on the line (`queryMetadata`, a retired spelling)
       // fails the load with its own `#(materialize)` rewrite
@@ -1808,8 +1851,8 @@ export function persistKeysRetiredFindings(
             route: "@",
             outcome: "deprecated",
             code: PERSIST_KEYS_DEPRECATED_CODE,
-            message: `${named} on \`#@ persist\` is deprecated: Publisher's keys are written on \`#(materialize)\`. The source still builds and serves as written. This will fail the load in a future release`,
-            rewrite: `write \`${line}\` in place of the \`#@ persist\` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild`,
+            message: `${named} on \`#@ persist\` is deprecated: Publisher's keys are written on \`#(materialize)\`. Publisher reads it as that \`#(materialize)\` line, under every \`#(materialize)\` rule. This will fail the load in a future release`,
+            rewrite: `write \`${line}\` in place of the \`#@ persist\` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild`,
             key: keys[0],
          },
       ];

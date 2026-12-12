@@ -382,7 +382,15 @@ const CASES: Array<[string, () => unknown]> = [
       () =>
          new QueryResourcesExhaustedError(
             "Query execution failed: this query needed more memory than the server allows.",
-            { spillRefused: true },
+            { exhaustion: "spill_refused" },
+         ),
+   ],
+   [
+      "QueryResourcesExhaustedError (memory)",
+      () =>
+         new QueryResourcesExhaustedError(
+            "Query execution failed: this query needed more memory than the server allows. Raise PUBLISHER_DUCKDB_MEMORY_LIMIT, or narrow the query.",
+            { exhaustion: "memory" },
          ),
    ],
    ["ResultShapeError", () => new ResultShapeError()],

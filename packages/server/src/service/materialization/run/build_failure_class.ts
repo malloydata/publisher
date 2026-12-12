@@ -18,6 +18,7 @@ import { parseRelativeSourceID, parseSourceID } from "../../source_identity";
 import { MalloyError } from "@malloydata/malloy";
 import * as path from "path";
 import { packageRelativeSourceID } from "../text/read_text";
+import { COMPANION_SUFFIXES } from "../domain/table_name";
 import {
    BadRequestError,
    ChainedShapeNotCarriedError,
@@ -324,6 +325,34 @@ function modelLabelOf(
    }
 }
 
+/** The suffixes a generated file adds after its author's model file name. */
+const GENERATED_SUFFIXES = [...COMPANION_SUFFIXES, ".materialize-chain.malloy"];
+
+/**
+ * `label` (a package-relative file) as the author's model it was generated
+ * from: `sub/m.malloy.materialize.malloy` and `sub/m.malloy.2.materialize-level.malloy`
+ * read `sub/m.malloy`. Any other file is unchanged.
+ */
+function authorModelOfGenerated(label: string | undefined): string | undefined {
+   if (label === undefined) return undefined;
+   for (const suffix of GENERATED_SUFFIXES) {
+      if (!label.endsWith(suffix)) continue;
+      const stem = label.slice(0, -suffix.length);
+      // A numbered copy (a level or build file, a chain copy) names its
+      // author first and may name another model after it
+      // (`m.malloy.down.malloy.1`): the first `.malloy` name. A direct
+      // companion's stem is the author's file name whole, dots and all
+      // (`sales.malloy.daily.malloy`).
+      if (!/\.\d+$/.test(stem)) {
+         if (stem.endsWith(".malloy")) return stem;
+         continue;
+      }
+      const author = /^(.*?\.malloy)(?:\..*)?$/.exec(stem)?.[1];
+      if (author !== undefined) return author;
+   }
+   return label;
+}
+
 /**
  * The reason a build refused by Malloy's strict manifest miss records, in the
  * author's terms rather than the compiler's ("Persisted source 'x@m.malloy'
@@ -347,8 +376,11 @@ export function strictMissReason(
    const miss = strictMissSourceId(err);
    if (miss === undefined) return undefined;
    const prefix = `Failed to materialize source '${sourceName}': `;
+   // A generated file (the companion `<model>.materialize.malloy`, a level
+   // or build copy `<model>.<n>.materialize-<kind>.malloy`, and the like) is
+   // named as the author's model it was made from.
    const label = miss.sourceID
-      ? modelLabelOf(miss.sourceID, options.packagePath)
+      ? authorModelOfGenerated(modelLabelOf(miss.sourceID, options.packagePath))
       : undefined;
    const named = (name: string) =>
       `its persisted upstream '${name}'${label ? ` (${label})` : ""}`;
@@ -408,12 +440,26 @@ export function failedUpstreamsOf(
    // this source failed. A strict miss names one by sourceID; the chained
    // refusal names them by bare name, which two models can share, so a name
    // is matched only among this source's own declared upstreams.
+   // Known limit: two declared upstreams of one name from different files
+   // both match a bare name (and a build copy's id, whose file is the
+   // copy's), so both are reported failed. Matching by sourceID needs the
+   // chained refusal and the copy's id to carry the declaring file; the
+   // message then names one upstream too many, never the wrong cause.
    const missedId = strictMissSourceId(err)?.sourceID;
    const missedNames = new Set(
       err instanceof ChainedUpstreamMissingError ? err.missing : [],
    );
    let ids: Set<string>;
-   if (missedId) {
+   const missed = missedId ? parseSourceID(missedId) : undefined;
+   if (missedId && missed && !declared.includes(missedId)) {
+      // A miss inside a generated build file (a query read through a build
+      // copy of its upstream's file) names the upstream by that copy's id:
+      // the declared upstream of its name.
+      const named = declared.filter(
+         (id) => parseSourceID(id)?.name === missed.name,
+      );
+      ids = new Set(named.length > 0 ? named : [missedId]);
+   } else if (missedId) {
       ids = new Set([missedId]);
    } else if (missedNames.size > 0) {
       ids = new Set(

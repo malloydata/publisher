@@ -979,7 +979,7 @@ source: raw is duckdb.sql("""
          );
          expect(
             (pkg.getPackageMetadata().warnings ?? []).filter(
-               (w) => w.code === "persist-not-built",
+               (w) => w.code === "materialize-not-built",
             ),
          ).toEqual([]);
          expect(pkg.formatLoadGateText()).toBe("");
@@ -1015,7 +1015,7 @@ source: daily is raw -> {
 }`,
          );
          const reason = (gated.getPackageMetadata().warnings ?? [])
-            .filter((w) => w.code === "persist-not-built")
+            .filter((w) => w.code === "materialize-not-built")
             .map((w) => w.message)
             .join("\n");
          expect(reason).toContain("calculate:");
@@ -1034,7 +1034,7 @@ source: daily is raw -> {
          // The non-additive aggregate is fine: nothing is refused.
          expect(
             (allowed.getPackageMetadata().warnings ?? []).filter(
-               (w) => w.code === "persist-not-built",
+               (w) => w.code === "materialize-not-built",
             ),
          ).toEqual([]);
       },
@@ -1088,22 +1088,21 @@ source: daily is raw -> {
    it(
       "gates an extending child on the declaration it INHERITED, and reports BOTH",
       async () => {
-         // Two things at once. The child writes only its own name, so every
-         // rule has to read the effective merged tag to see its refresh, and
-         // both rejections travel in the one thrown message, so a model with
-         // two broken declarations takes one republish to fix rather than two.
+         // A `#@ persist` source inherits its base's refresh keys along the
+         // `#@` chain, as it always has, so the child's own line declares an
+         // incremental refresh too, and both rejections travel in the one
+         // thrown message.
          const messages = await loadRejection(
             `${RAW}#@ persist name="t" refresh="incremental"\n${ROLLUP}
 
 #@ name="child_t"
 source: child is daily extend { }`,
          );
-         // Two sources, one invalid rule each (no watermark=), with its code.
          for (const name of ['"daily"', '"child"']) {
             const lines = messages.filter((m) => m.includes(name));
             expect(lines).toHaveLength(1);
             expect(lines[0]).toContain("no watermark=");
-            expect(lines[0]).toContain("[persist-invalid]");
+            expect(lines[0]).toContain("[materialize-invalid]");
          }
       },
       { timeout: 30000 },
@@ -1137,7 +1136,7 @@ source: child is daily extend { }`,
          // The parent builds incrementally; the child opts out, in full.
          expect(
             (pkg.getPackageMetadata().warnings ?? []).filter(
-               (w) => w.code === "persist-not-built",
+               (w) => w.code === "materialize-not-built",
             ),
          ).toEqual([]);
          const plan = Object.values(pkg.getBuildPlan()?.sources ?? {});

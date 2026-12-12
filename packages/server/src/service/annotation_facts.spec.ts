@@ -185,7 +185,7 @@ describe("annotation facts on a loaded package's compile response", () => {
       ]);
    });
 
-   it("reports #(materialize), incremental and bare #@ persist sources by their plan origin, and nothing on a live source", () => {
+   it("reports #(materialize), incremental and bare #@ persist sources by their plan origin (#@ persist on a source is #(materialize)), and nothing on a live source", () => {
       const sources = loaded.base;
       expect(named(sources, "stored").materialization).toEqual({
          origin: "materialize",
@@ -196,7 +196,7 @@ describe("annotation facts on a loaded package's compile response", () => {
          refresh: "incremental",
       });
       expect(named(sources, "legacy").materialization).toEqual({
-         origin: "persist",
+         origin: "materialize",
          refresh: "full",
       });
       expect(named(sources, "live").materialization).toBeUndefined();
@@ -372,9 +372,12 @@ describe("materialization read from a plan entry", () => {
             graphs: [],
             sources: {
                // `other` is declared in n.malloy; a/n.malloy's is another source.
+               // A `persist` origin reads as `materialize`; its refresh
+               // tells it from `y`'s.
                x: entry({
                   name: "other",
                   origin: "persist",
+                  refresh: "incremental",
                   modelPath: "n.malloy",
                }),
                y: entry({
@@ -382,10 +385,12 @@ describe("materialization read from a plan entry", () => {
                   origin: "materialize",
                   modelPath: "a/n.malloy",
                }),
-               // `s` is declared in a/m.malloy, not m.malloy.
+               // `s` is declared in a/m.malloy, not m.malloy. Both read as
+               // `materialize`; z's refresh tells it from w's.
                z: entry({
                   name: "s",
                   origin: "persist",
+                  refresh: "incremental",
                   modelPath: "m.malloy",
                }),
                w: entry({
@@ -399,7 +404,7 @@ describe("materialization read from a plan entry", () => {
       ).toEqual([
          undefined,
          { origin: "materialize", refresh: "full" },
-         { origin: "persist", refresh: "full" },
+         { origin: "materialize", refresh: "incremental" },
       ]);
    });
 

@@ -18,7 +18,6 @@ ORDER BY 1 desc NULLS LAST
 -- ==== source rollup
 -- sourceID: rollup@<hammer>/cti/cti.malloy
 -- connection: orders_pg
--- reads: daily@<hammer>/cti/cti.malloy
 -- sourceEntityId: 40f5f840284ecb473274db7715d9d756feb8ff569add70721df0c8653074be25
 -- compiler key: 40f5f840284ecb473274db7715d9d756feb8ff569add70721df0c8653074be25 (the sourceEntityId)
 -- build SQL:
@@ -39,21 +38,10 @@ WITH __stage0 AS (
 SELECT 
    COALESCE(SUM(base."total_amount"),0) as "grand_total"
 FROM __stage1 as base
--- build SQL with every other planned source built:
-WITH __stage0 AS (
-  SELECT 
-     base."order_date" as "order_date",
-     base."total_amount" as "total_amount"
-  FROM built.daily as base
-)
-SELECT 
-   COALESCE(SUM(base."total_amount"),0) as "grand_total"
-FROM __stage0 as base
 
 -- generated files
 
--- ==== <hammer>/cti/cti.malloy (text 1 of 2)
-##! experimental.persistence
+-- ==== <hammer>/cti/cti.malloy
 ##! experimental.persistence
 
 source: orders is orders_pg.table('public.cti_orders')
@@ -73,32 +61,13 @@ source: rollup is daily_wide -> {
   aggregate: grand_total is total_amount.sum()
 }
 
-#@ persist name="cti_daily"
-source: daily__persist is daily
-
-#@ persist name="cti_rollup"
-source: rollup__persist is rollup
-
--- ==== <hammer>/cti/cti.malloy (text 2 of 2)
+-- ==== <hammer>/cti/cti.malloy.materialize.malloy
 ##! experimental.persistence
-##! experimental.persistence
-
-source: orders is orders_pg.table('public.cti_orders')
+import { daily__mat__base is daily } from 'cti.malloy'
+import { rollup__mat__base is rollup } from 'cti.malloy'
 
 #@ persist name="cti_daily"
-source: daily is orders -> {
-  group_by: order_date
-  aggregate: total_amount is amount.sum()
-}
-
-source: daily_wide is daily -> { select: * } extend {
-  dimension: big_day is total_amount > 100
-}
-
-                            
-source: rollup is daily_wide -> {
-  aggregate: grand_total is total_amount.sum()
-}
+source: daily__mat is daily__mat__base
 
 #@ persist name="cti_rollup"
-source: rollup__persist is rollup
+source: rollup__mat is rollup__mat__base
