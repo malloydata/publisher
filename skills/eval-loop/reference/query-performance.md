@@ -255,7 +255,8 @@ queries got faster or slower and how many changed rows.
 `performance` component turns slow queries into findings, grouped by the source
 they read, so one materialization fixes one group.
 
-With no `budget_ms` nothing is slow, and one finding is still made:
+With no `budget_ms` no query is over a budget, so there is no `SLOW-QUERY`;
+the other speed findings are still made. Among them,
 `HOT-SOURCE` names the source with no stored table that takes at least 30% of the
 replay's time still answered live, counted by how often each query ran. Time a
 table already saves does not count. It carries each query's shape and the skip

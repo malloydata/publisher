@@ -37,12 +37,17 @@ table may be built. It is not yours to change.
 **`warehouse`: tables stay in the source's own warehouse.**
 
 1. The slow queries aggregate, every measure they use can be added up (sum,
-   count, min, max, and arithmetic over those), and one grain holds every
-   field they group or filter by: write `#(rollup) grain=[…]` on those
-   measures. One grain that covers several queries beats one table per query.
-2. The queries read rows, use a distinct count or an average, or group by too
-   many different fields for one grain: write `#(materialize)` on the source
-   as it is written. It needs no rewrite.
+   count, min, max, arithmetic over those, and a distinct count whose counted
+   field is in the grain), and one grain holds every field they group or
+   filter by: write `#(rollup) grain=[…]` on those measures. One grain that
+   covers several queries beats one table per query. A distinct count
+   `count(x)` is stored only with `x` in the grain; with `x` outside it the
+   load fails (`rollup-not-mergeable`), so `simulate` proposes a rollup for a
+   distinct count only at a grain that holds `x`.
+2. The queries read rows, use an average, use a distinct count whose field
+   would make the grain too fine, or group by too many different fields for
+   one grain: write `#(materialize)` on the source as it is written. It needs
+   no rewrite.
 3. One view or named query, called as written, takes most of the time: write
    `#(materialize)` on that view or query (`#@ persist` with a key fails the
    load). It answers only a call of that view or query as written, not a
@@ -126,6 +131,27 @@ extract at load, and a host refuses a version that adds it. Improve mode and
 option and what would change it: a looser freshness limit, a wider column
 list, a measured read speed.
 
+**Three time limits, each for one thing.** `budget_ms` is a replay's: a
+query whose median is over it is marked over budget, and diagnose names its
+source `SLOW-QUERY`. `slow_query_ms` (1 s) is the simulation's: the `latency`
+objective lowers the share of runs over it first. `tail_ms` (1 s) is a
+domain's target under the `targets` objective: its slowest 5% of runs, each
+report tile and each report's load must be under it.
+
+**Why a query missed a table.** Each reason has one code, and the reasons are
+tested in this order, the first that applies being the one reported
+(eval-loop's `scripts/boxes/diagnose_rules.py`, `table_miss`):
+`NOT_LISTED` (a table that answers named queries does not name it),
+`NO_PATH_REPORT`, `OTHER_SOURCE` (tested before anything about the table's
+contents, so a reason never comes from a table on another source), `REFUSED`,
+`NOT_MERGEABLE`, `DISTINCT_NOT_IN_GRAIN`, `JOINED_FIELD`, `REFUSED_FIELD`,
+`GRAIN_TOO_COARSE`, `MISSING_FIELD`, `JOIN_NOT_STORED`, `COLLATION_PROBE`,
+`COLLATION`. An option can also make a query fail before any table is tried
+(`EXTRACT_JOIN_LIVE`, `EXTRACT_MISSING_COLUMN`). When every table was passed
+over only for another source or for not naming the query, the reason is
+`NO_TABLE_ON_SOURCE` or `NOT_LISTED`; an option none of whose tables serves
+says `NO_TABLE_SERVES`.
+
 **What every option reports**: each query's predicted time before and after,
 the p50 and p95 before and after, the build time of one refresh, the refresh
 cadence, the day's build time against the budget, the stored size, and per
@@ -136,8 +162,8 @@ warehouse its tiles load in waves on parallel slots.
 
 **A table earns its place.** `fastest` keeps a table only when, without it,
 some run is back over `slow_query_ms`, the objective is worse by more than
-the noise band, or the workload loses at least `min_table_saved_ms_per_day`
-(10 s) a day. A rollup that shaves 64 ms off queries a copy already serves in
+the noise band (`min_table_gain`, else `latency_band`), or the workload loses
+at least `min_table_saved_ms_per_day` (10 s) a day. A rollup that shaves 64 ms off queries a copy already serves in
 about 100 ms is not worth a build. `pareto` in the options lists the sets that
 trade speed against table count and build time; choose the smallest that is
 fast enough.
@@ -150,8 +176,12 @@ a direct connection, or on the host): a copy of at most a million rows answers i
 larger one in its rows over a measured read speed
 (`stored_scan_rows_per_second`, and `stored_distinct_rows_per_second` for a
 distinct count, which reads far slower), within 4 times either way. The
-defaults are what one stored copy measured; set both from this target's own
-confirm replay once there is one. Count each source's rows first
+defaults are what one stored copy measured, on one data set, so until
+`simulate --check` and `--calibrate` (or eval.toml) replace them the report
+says NOT CALIBRATED; set both from this target's own confirm replay once
+there is one. A build is forecast to take about as long as the slowest live
+query on its source: a guess, chosen by judgement, until `--calibrate`
+measures `build_factor`. Count each source's rows first
 (`simulate --count-rows`): a copy whose rows are not known is never chosen.
 
 - **Same answers** is a hard rule: a candidate whose replay changed any rows
