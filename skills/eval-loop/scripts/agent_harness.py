@@ -110,6 +110,50 @@ NO_SHELL = ("Bash",)
 HERE_SKILLS = pathlib.Path(__file__).resolve().parent.parent.parent
 HERE_REPO = HERE_SKILLS.parent
 
+# Each spawned role's workspace: the files reference/roles.md says it reads,
+# and nothing else. An entry is a whole skill (`malloy-queries`) or one file of
+# one (`eval-diagnose/reference/output-contract.md`); a `skill:` name inside a
+# file listed here installs nothing more. The `malloy-*` skills are the
+# modeling doctrine the role works with, taken from the modeling group the
+# diagnoser and the improver held before (a diagnoser needs a good model's
+# vocabulary to call a doc ambiguous or a measure missing). `optimize.py`'s
+# roles also read workflow files by path, through SKILLS_DIR. The judge's list
+# is run_baseline.JUDGE_SKILLS.
+ROLE_FILES: dict[str, tuple[str, ...]] = {
+    "diagnoser": ("eval-diagnose/SKILL.md", "eval-diagnose/reference/output-contract.md",
+                  "eval-loop/reference/query-performance.md",
+                  "malloy-model", "malloy-gotchas-modeling", "malloy-queries", "malloy-analysis"),
+    "cluster": ("eval-diagnose/SKILL.md", "eval-diagnose/reference/output-contract.md"),
+    "improver": ("eval-improve/SKILL.md", "eval-improve/reference/output-contract.md",
+                 "eval-loop/reference/latency-concepts.md", "eval-loop/reference/query-performance.md",
+                 "malloy-model", "malloy-document", "malloy-gotchas-modeling", "malloy-queries",
+                 "malloy-materialization"),
+    "deriver": ("eval-import/reference/deriving-a-golden.md", "malloy-queries"),
+    "reviewer": ("eval-transcript-review/SKILL.md", "malloy-analysis"),
+    "conductor-edit": ("eval-loop/workflows/improve-quality.md", "eval-loop/workflows/concepts.md",
+                       "eval-improve/SKILL.md", "eval-loop/reference/latency-concepts.md",
+                       "malloy-gotchas-modeling", "malloy-queries"),
+    "conductor-explain": ("eval-loop/reference/keep-rule.md", "eval-loop/workflows/concepts.md"),
+    "repair": ("eval-loop/reference/repair-agent.md", "eval-loop/workflows/concepts.md",
+               "eval-loop/reference/set-states.md", "eval-loop/reference/auditing-a-golden.md",
+               "eval-import/reference/deriving-a-golden.md", "malloy-queries"),
+}
+# The CLI's tool for starting a sub-agent, under its old and new names.
+SUBAGENT_TOOLS = ("Task", "Agent")
+# Where a prompt names an installed file: `spawn_agent` puts the workspace's
+# `.claude/skills` path in its place.
+SKILLS_DIR = "{skills_dir}"
+
+
+def role_files(role: str, extra: Iterable[str] = (), eval_only: bool = False) -> tuple[str, ...]:
+    """ROLE_FILES[role], with `extra` whole skills after it (a manifest group a
+    person named), or only its eval-* entries (`--no-role-skills`). A KeyError
+    names the roles there are."""
+    if role not in ROLE_FILES:
+        raise KeyError(f"no files listed for role {role!r}; roles: {', '.join(ROLE_FILES)}")
+    base = [e for e in ROLE_FILES[role] if not eval_only or e.startswith("eval-")]
+    return tuple(dict.fromkeys([*base, *extra]))
+
 
 def skills_roots(external: str | pathlib.Path | None = None) -> list[pathlib.Path]:
     """Where skills are looked up, in order.
@@ -443,7 +487,8 @@ def build_workspace(skills: Iterable[str],
                     mcp_url: str | None, prefix: str = "agent-",
                     depth: int = 1,
                     mcp_server: str = "publisher",
-                    package_skills_dirs: Sequence[pathlib.Path] = ()
+                    package_skills_dirs: Sequence[pathlib.Path] = (),
+                    files: Iterable[str] | None = None
                     ) -> pathlib.Path:
     """A scratch cwd holding `.claude/skills/` and an MCP config.
 
@@ -460,10 +505,16 @@ def build_workspace(skills: Iterable[str],
     -- and for an eval that is the better default anyway: the doctrine a run
     reports applying should be the doctrine it started with, and
     `skillsVersion` already pins it.
+
+    With `files` (a ROLE_FILES list) exactly those entries are installed, and
+    `skills` and the closure are not used.
     """
     work = pathlib.Path(tempfile.mkdtemp(prefix=prefix))
     dest = work / ".claude" / "skills"
     dest.mkdir(parents=True)
+    if files is not None:
+        install_files(files, skills_root, dest)
+        skills = ()
     present, missing = resolve_closure(skills, skills_root, depth)
     if missing:
         raise FileNotFoundError(
@@ -492,6 +543,29 @@ def build_workspace(skills: Iterable[str],
         (work / "mcp.json").write_text(json.dumps(
             {"mcpServers": {mcp_server: {"type": "http", "url": mcp_url}}}))
     return work
+
+
+def install_files(entries: Iterable[str], skills_root: pathlib.Path | Iterable[pathlib.Path],
+                  dest: pathlib.Path) -> None:
+    """Copy each ROLE_FILES entry under `dest`: a whole skill folder, or one
+    file at its path inside its skill. A missing entry is fatal, as a dangling
+    skill reference is."""
+    roots = ([skills_root] if isinstance(skills_root, pathlib.Path) else list(skills_root))
+    for entry in entries:
+        name, _, rel = entry.partition("/")
+        src = find_skill(name, roots)
+        if src is not None and rel:
+            src = src / rel
+        if src is None or not src.exists():
+            raise FileNotFoundError(f"a role's file {entry!r} is not under {', '.join(map(str, roots))}. "
+                                    f"Fix: correct agent_harness.ROLE_FILES")
+        target = dest / name / rel if rel else dest / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if src.is_dir():
+            shutil.copytree(src, target, symlinks=False, dirs_exist_ok=True,
+                            ignore=shutil.ignore_patterns("__pycache__"))
+        else:
+            shutil.copy2(src, target)
 
 
 def last_json_object(text: str) -> dict[str, Any] | None:
@@ -539,18 +613,26 @@ def spawn_agent(prompt: str, *, skills: Iterable[str],
                 retries: int = 2, backoff: float = 20.0,
                 depth: int = 1,
                 save_transcript: pathlib.Path | None = None,
-                mcp_server: str = "publisher") -> AgentResult:
+                mcp_server: str = "publisher",
+                files: Iterable[str] | None = None,
+                subagents: bool = False) -> AgentResult:
     """Run one agent to completion, retrying while it returns no usable text.
 
     The retry and its reasoning live in `run_cli`, which the answerer in
     `run_baseline.py` shares; this adds the workspace, the skills and the
     accounting. `no_text` is the right predicate here because everything
     spawned this way is instrumentation rather than the thing being measured.
+
+    `files` is the role's ROLE_FILES list; with it, SKILLS_DIR in the prompt
+    becomes the workspace's skills folder. `subagents` lets the agent start a
+    sub-agent (`Task`, which ALWAYS_BLOCKED otherwise holds back): only the
+    repair agent, whose second derivation is its own sub-agent.
     """
     # The MCP server's NAME is part of the OAuth cache key and of every tool
     # name (mcp__<server>__<tool>), so a hosted target has to say what it is.
     work = build_workspace(skills, skills_root, mcp_url, depth=depth,
-                           mcp_server=mcp_server)
+                           mcp_server=mcp_server, files=files)
+    prompt = prompt.replace(SKILLS_DIR, str(work / ".claude" / "skills"))
     run_cwd = str(cwd) if cwd else str(work)
     # When cwd is elsewhere (e.g. the model repo) the skills still have to be
     # found, so point the CLI's project settings at the scratch workspace.
@@ -562,7 +644,10 @@ def spawn_agent(prompt: str, *, skills: Iterable[str],
            "--output-format", "stream-json", "--verbose",
            "--max-turns", str(turns),
            "--setting-sources", "project"]
-    blocked_all = tuple(dict.fromkeys((*ALWAYS_BLOCKED, *blocked)))
+    blocked_all = tuple(b for b in dict.fromkeys((*ALWAYS_BLOCKED, *blocked))
+                        if not (subagents and b in SUBAGENT_TOOLS))
+    if subagents:
+        tools = [*tools, *SUBAGENT_TOOLS]
     if blocked_all:
         cmd += ["--disallowedTools", *blocked_all]
     # `--strict-mcp-config` unconditionally, because it is what confines the

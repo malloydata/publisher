@@ -67,12 +67,14 @@ def is_open(issue: dict[str, Any], status: dict[str, str]) -> bool:
 def open_findings(events: list[dict[str, Any]], *, kind: str | None = None,
                   owners: tuple[str, ...] = ACTIONABLE_OWNERS) -> list[dict[str, Any]]:
     """The open findings an edit may act on, in event order: owned by one of
-    `owners`, of `kind` (`quality`, or `performance` for a speed finding;
+    `owners`, the root cause (diagnose_rules.standing), of `kind` (`quality`, or `performance` for a speed finding;
     None for both), and, for a speed finding, of a code an edit can close."""
     status = statuses(events)
     out = []
     for e in events:
         if e.get("kind") != "issue" or e.get("owner") not in owners or not is_open(e, status):
+            continue
+        if diagnose_rules.standing(e) in diagnose_rules.NOT_ROOT_CAUSE:
             continue
         perf = diagnose_rules.kind_of(e) == "performance"
         if kind == "quality" and perf or kind == "performance" and not perf:
@@ -264,4 +266,42 @@ def check_candidate(*, targets: list[str], splits: dict[str, Any], findings: lis
                                f"({h.get('agent')}, {pathlib.Path(str(h.get('file'))).name} line {h.get('line')}), "
                                f"so the candidate is void.", "start again from a fresh agent session that has "
                                "never read a held-out golden", passable=False))
+    return out
+
+
+# ------------------------------------------------------------------ a latency candidate's tables
+
+def option_mismatch(option: dict[str, Any], before: dict[str, Any], after: dict[str, Any]) -> list[str]:
+    """What a latency edit's new tables get wrong against the option it names.
+
+    `option` is the stored option row (`kind`, `source`, `grain` as simulate
+    writes them: comma-joined, rollup grains joined by "; "). `before` and
+    `after` are simulate.declared_tables of the model and of the edit; only
+    what the edit adds is compared. Empty when they agree. The agent writes the
+    annotation; this only checks it (boxes.md, "Who does each step")."""
+    name = option.get("option") or "?"
+    kinds = {k for k in str(option.get("kind") or "").split(",") if k}
+    sources = {x for x in str(option.get("source") or "").split(",") if x}
+    grains = [tuple(sorted(g.split(","))) for g in str(option.get("grain") or "").split("; ") if g]
+    new_rollups = [r for r in after.get("rollups") or [] if tuple(r) not in {tuple(x) for x in before.get("rollups") or []}]
+    out = []
+    for g in grains:
+        if not any(src in sources and tuple(cols) == g for src, cols in new_rollups):
+            out.append(f"the option {name} costs a rollup of {'/'.join(sorted(sources))} at grain {','.join(g)}, "
+                       f"which the edit does not declare")
+    for src, cols in new_rollups:
+        if src not in sources or tuple(cols) not in grains:
+            out.append(f"the edit declares a rollup of {src} at grain {','.join(cols)}, which the option {name} "
+                       f"did not cost")
+    for kind, key, said in (("materialized", "materialized", "stored copy"), ("extract", "extracts", "extract")):
+        new = sorted(set(after.get(key) or []) - set(before.get(key) or []))
+        for src in new:
+            if kind not in kinds or src not in sources:
+                out.append(f"the edit declares a{'n' if said[0] in 'ae' else ''} {said} of {src}, which the option "
+                           f"{name} did not cost")
+        # The row pairs a kind with its source only when it holds one kind.
+        if kinds == {kind}:
+            for src in sorted(sources - set(new) - set(before.get(key) or [])):
+                out.append(f"the option {name} costs a{'n' if said[0] in 'ae' else ''} {said} of {src}, which the "
+                           f"edit does not declare")
     return out

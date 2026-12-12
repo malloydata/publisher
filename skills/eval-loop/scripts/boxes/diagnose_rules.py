@@ -185,6 +185,21 @@ def owner_for(said: Any, held: Iterable[str]) -> str:
     return max(count, key=lambda o: (count[o], -OWNERS.index(o)))
 
 
+# How far the passes tested a cluster's cause (eval-diagnose Step 5):
+# `primary`, the cause; `contributing`, a behaviour the passes show too;
+# `unfalsified`, a behaviour with no passes to test it against. Only a primary
+# cluster is routed to an edit (propose_rules.open_findings).
+STANDINGS = ("primary", "contributing", "unfalsified")
+NOT_ROOT_CAUSE = ("contributing", "unfalsified")
+
+
+def standing(cluster: dict[str, Any]) -> str:
+    """A cluster's or issue's `standing`; `primary` when it states none of the
+    three, as every cluster read before the field existed."""
+    s = cluster.get("standing")
+    return s if s in STANDINGS else "primary"
+
+
 def check_groups(clusters: list[dict[str, Any]], diagnoses: list[dict[str, Any]]
                  ) -> tuple[list[dict[str, Any]], list[str]]:
     """The grouping, made to hold two rules, and what had to change.
@@ -253,8 +268,8 @@ def subject_of(issue: dict[str, Any]) -> str:
 # Why a question's verdict changed between two runs of one model, and who owns
 # each, from OWNERS. `run_failed` has no owner: a run that failed says nothing
 # about the model, the set or the skills, so it is not a finding.
-FLIP_CLASSES = ("model_ambiguous", "question_or_rubric", "key_wrong", "run_failed", "answerer_slip")
-FLIP_OWNER = {"model_ambiguous": "model", "question_or_rubric": "dataset", "key_wrong": "dataset",
+FLIP_CLASSES = ("model_ambiguous", "question_or_rubric", "golden_wrong", "run_failed", "answerer_slip")
+FLIP_OWNER = {"model_ambiguous": "model", "question_or_rubric": "dataset", "golden_wrong": "dataset",
               "run_failed": "", "answerer_slip": "agent-skill"}
 # What differed between the two answers.
 FLIP_DIMENSIONS = ("period", "population", "measure", "grain", "tie_order", "rounding", "unit", "other")

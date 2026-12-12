@@ -167,7 +167,7 @@ EVENTS: dict[str, dict[str, set[str]]] = {
                      "model_gap",
                      # Who scored it (`llm` or `code`), every judge vote in
                      # order, whether they agreed, and why the judge was asked
-                     # again (`low_confidence` or `verdict_changed`).
+                     # again (`contradicted`, `low_confidence` or `verdict_changed`).
                      "scorer", "judge_votes", "judge_agree", "rejudge_reason",
                      # The golden's own status as the set states it, apart from
                      # the judge's word about the golden (`judge_doubt`); and a
@@ -194,7 +194,7 @@ EVENTS: dict[str, dict[str, set[str]]] = {
                      "owner", "diagnosis"},
         "optional": {"contributing_codes", "severity", "confidence",
                      "sufficiency", "traceIds", "evidence", "diagnosedBy",
-                     "clusteredBy", "subject", "at"},
+                     "clusteredBy", "subject", "standing", "at"},
     },
     "issue_status": {
         "required": {"issue_id", "status"},

@@ -29,7 +29,7 @@ from typing import Any, Iterable
 from boxes import golden_rules  # Golden's: whether a golden can be scored, the one number comparison
 
 # ------------------------------------------------------------ the verdicts
-# The four verdicts the judge's prompt allows (run_baseline.JUDGE_PROMPT).
+# The four verdicts the judge's prompt allows (score_answer.JUDGE_PROMPT).
 JUDGE_VERDICTS = ("match", "near_match", "no_match", "needs_human")
 # A pass. Only `match`.
 PASS = ("match",)
@@ -228,6 +228,9 @@ def states_value(key_value: Any, got: Any) -> bool:
 def rejudge_reason(first: dict[str, Any], previous: str | None) -> str | None:
     """Why a first vote needs JUDGE_VOTES - 1 more, or None.
 
+    `contradicted` when its own reasoning reads as agreement with the golden
+    under a no_match (score_answer.contradicts): the reply argues both ways,
+    so more judges settle it rather than a phrase list.
     `low_confidence` when its confidence is at or under LOW_CONFIDENCE.
     `verdict_changed` when its outcome (pass, fail or neither) differs from
     the outcome the last judged run gave the same question on the same golden
@@ -236,6 +239,8 @@ def rejudge_reason(first: dict[str, Any], previous: str | None) -> str | None:
     conf = first.get("confidence")
     if first.get("raw_verdict") is None:
         return None
+    if first.get("contradicted"):
+        return "contradicted"
     if isinstance(conf, int) and conf <= LOW_CONFIDENCE:
         return "low_confidence"
     if previous is not None and outcome(first.get("raw_verdict")) != previous:

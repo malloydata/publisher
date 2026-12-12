@@ -14,7 +14,7 @@ boxes/diagnose_rules.py; this script gathers the evidence and asks:
                       open (period, population, measure, grain). Owner: model.
   question_or_rubric  the question itself is open, or the rubric is too strict
                       or vague. Owner: dataset, settled by a person.
-  key_wrong           the golden is wrong. Owner: dataset, settled by a person.
+  golden_wrong        the golden is wrong. Owner: dataset, settled by a person.
   run_failed          timeout, error, turn limit or contamination. No owner:
                       the measurement failed, so the flip is not a finding.
                       Decided from the run's own record, before any agent is
@@ -65,7 +65,7 @@ Classes (pick one):
 - model_ambiguous: the two answers took different readings the model leaves open (which
   period, population, measure, grain).
 - question_or_rubric: the question itself is open, or the rubric is too strict or vague.
-- key_wrong: the golden is wrong.
+- golden_wrong: the golden is wrong.
 - answerer_slip: the same reading, but one answer simply got it wrong.
 
 Both runs finished: the harness has already checked each run's record for a
@@ -175,11 +175,12 @@ def main(argv: list[str]) -> int:
             return {**row, "class": "run_failed", "dimension": "", "owner": OWNERS["run_failed"]}
         gold = ledger.gold_record(a.set_dir, qid)
         evidence = {"question": cases.get(qid, {}).get("question"),
-                    "answer_key": json.loads(gold.read_text()) if gold.is_file() else cases.get(qid, {}).get("golden"),
+                    "golden": json.loads(gold.read_text()) if gold.is_file() else cases.get(qid, {}).get("golden"),
                     "run_a": sa, "run_b": sb}
         r = agent_harness.spawn_agent(
             prompt(evidence, model),
-            skills=["eval-judge"], skills_root=agent_harness.skills_roots(),
+            # Its classes and tie-breaks are complete in PROMPT: no skill.
+            skills=[], skills_root=agent_harness.skills_roots(),
             model=a.model, turns=4, timeout=600)
         # The quote is the agent's prose and it held the golden: it decides
         # the class here and is never kept.

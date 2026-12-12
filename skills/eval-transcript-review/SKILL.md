@@ -40,9 +40,9 @@ python3 $S/review_transcripts.py --out /tmp/review --run <run-dir> --set <set-di
 It writes `facts.jsonl`, `reviews.jsonl`, `summary.json` and `summary.md` to
 `--out`. `--findings <run>` also writes one open `issue` event per failed check
 and owner (not `platform`) into the run's `findings.jsonl`, with `primary_code`
-`REVIEW-<CHECK>`. `improve.py` picks up a `model` or `package-skill` one like any
-other open finding, but it was judged from transcripts and not probed, so the
-improver probes it first (eval-improve, boundary 1).
+`REVIEW-<CHECK>` and `sufficiency` `unknown`: it was judged from transcripts, not
+probed. `improve.py` picks up a `model` or `package-skill` one like any other
+open finding, and the improver probes it first (eval-improve, boundary 1).
 
 ## The facts come first
 

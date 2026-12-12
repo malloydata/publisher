@@ -380,15 +380,11 @@ def queries_for_judge(att: dict[str, Any]) -> str:
 
 JUDGE_PROMPT = """/eval-judge
 
-Follow `skill:eval-judge`. It defines every verdict, the anchors,
-the output shape and the `judge_doubt` judgement. Read it before you
-emit anything; reach for the other skills in your workspace if a
-Malloy query needs understanding.
-
----
+Follow skill:eval-judge. It holds every rule for this verdict, and the
+`judge_doubt` judgement. Read it before you reply.
 
 You are judging ONE attempt. Return ONLY a JSON object, no prose around it,
-with the goldens in exactly this order:
+with the fields in exactly this order:
 
 {{"why": "one or two sentences of reasoning",
   "verdict": "match|near_match|no_match|needs_human",
@@ -396,31 +392,13 @@ with the goldens in exactly this order:
   "judge_doubt": "verified|verified_benign|suspect|verified_wrong",
   "judge_doubt_note": null, "depends_on": [], "model_gap": []}}
 
-`depends_on` lists the numbers of the EARLIER MESSAGES below that the question
-cannot be understood without, directly or through another earlier message.
-`[]` when it stands alone, or when there are no earlier messages.
-
-`model_gap` lists each term the answer depended on that the model does not
-define, or defines in competing versions, named in a few words ("summer, on
-orders"). Never a value from the golden. `[]` when there is none.
-
-`why` comes first because the verdict must follow from the reasoning. Before you
-emit `verdict`, re-read what you wrote in `why`: if it says the value and the
-filter agree with the golden, the verdict is `match`, not `no_match`.
-
-`judge_doubt` is a SEPARATE judgement from the verdict, and it does not soften
-it: score against the golden as written, then say whether you believe the golden.
-It is `verified` unless you can point at something specific, and `judge_doubt_note` has
-to be concrete enough for someone else to check.
-
 QUESTION: {question}
 {conversation}
 GOLDEN ({kind}): {golden}
 
 CASE RUBRIC: {rubric_note}
 
-MUST NOT USE (the readings this golden rejects; a script has already vetoed the
-field names it can check by itself, so these are the ones only you can apply):
+MUST NOT USE (what only you can apply; the skill's rule 9):
 {must_not_use}
 
 THE ANSWER UNDER JUDGEMENT:
@@ -434,35 +412,14 @@ queried:
 {prediction}
 
 MODEL THE ANSWERER QUERIED (source, including docs):
-{model}
-
-The queries and the re-executed rows are how you VERIFY the answer; they are not
-a bar the answer has to clear.
-
-- Where the re-executed rows and the answer's prose disagree about a number, the
-  ROWS are the prediction. Prose is a report of them, and reports drift.
-- An answerer that reads a value out of returned rows, or computes one from them
-  (a running total, a ratio, a month-over-month change), has answered
-  legitimately. Deriving in your head is not a defect and is not by itself
-  grounds for no_match. Do not require that a single query return the stated
-  figure, and do not penalise an answer for the number of queries it took.
-- Whether the answer must SAY that it derived the metric is the case rubric's
-  call, not yours. Apply that only where the rubric asks for it.
-- Where the CASE RUBRIC quotes a figure that the GOLDEN contradicts, the GOLDEN
-  is the golden and the rubric's figure is stale prose. Goldens get re-derived;
-  the sentences around them do not always follow. Score against the golden, and
-  say in `why` that the rubric disagreed with it. Measured: an answer holding
-  the golden's own two figures was failed against a rubric that still carried
-  the figures from the morning before.
-- The model source is there so you can check the rubric against it. A rubric is
-  a claim about the model written at some past moment; where it asserts a
-  definition the model contradicts, the model is what the answerer actually had.
-  Say so in `why` rather than failing an answer that matches the model."""
+{model}"""
 
 
 # Phrases that only appear when the judge has talked itself into agreeing with
 # the answer. If one shows up under a no_match, the verdict contradicts its own
-# reasoning and is not safe to count either way.
+# reasoning: score_rules.rejudge_reason asks two more judges, and in their
+# tally this vote counts as unsure. Standing alone (--judge-once, or a rebuild
+# of a run that saved one vote) it reads as unsure.
 AGREEMENT = (
     r"matching the golden exactly",
     r"matches the golden exactly",
@@ -519,11 +476,8 @@ def parse_verdict(text: str) -> dict[str, Any]:
     # confidence floor for this vote's own answer, as before votes existed.
     contradicted = contradicts(reason, raw)
     if contradicts(reason, verdict):
-        # Observed at confidence 9: "the answer's final query does apply
-        # where: status = 'Complete' and reports 11865343.56, matching the
-        # golden exactly with the correct filter and value" -> no_match. A
-        # verdict its own reasoning refutes must not be counted as a failure;
-        # doing so invents work for whoever is told to fix it.
+        # This vote's own answer, when no other vote is asked. A verdict its
+        # own reasoning refutes is not counted as a failure on its own.
         verdict = "needs_human"
         reason = f"[verdict contradicted its own reasoning] {reason}"
     # Only the judge's four words survive in `judge_doubt`. Another word is

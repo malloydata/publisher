@@ -63,6 +63,9 @@ class ToCase(unittest.TestCase):
 
     def test_the_prompt_asks_for_matching_columns(self):
         self.assertIn("SAME column names", derive_keys.PROMPT)
+        # One hop to the rules, not a SKILL.md section that only points on.
+        p = derive_keys.PROMPT.format(question="?")
+        self.assertIn(f"Follow {derive_keys.agent_harness.SKILLS_DIR}/eval-import/reference/deriving-a-golden.md", p)
         self.assertIn('{{"wins": 91}}', derive_keys.PROMPT)
 
     def test_a_new_case_is_selected_and_split_by_its_qid(self):
@@ -174,6 +177,10 @@ class TruthMode(unittest.TestCase):
         self.assertFalse((tmp / "truth-model" / "history.malloy").exists())
         self.assertIsNone(spawned[0]["mcp_url"])
         self.assertEqual(spawned[0]["cwd"], tmp / "truth-model")
+        # The deriver's files only (agent_harness.ROLE_FILES): before, the
+        # eval-import skill pulled in eval-loop and eval-answer whole.
+        self.assertEqual((list(spawned[0]["skills"]), spawned[0]["files"]),
+                         ([], derive_keys.agent_harness.role_files("deriver")))
         # What each derivation cost travels with its case.
         (case,) = [json.loads(l) for l in (tmp / "new_cases.jsonl").read_text().splitlines()]
         self.assertEqual(case["deriveCostUsd"], 0.4213)

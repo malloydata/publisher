@@ -5,7 +5,13 @@ Stdlib only.
   python3 sample_logs.py --rows <workdir>/logs/questions.json --set <set> \\
     --target feederwatch --since 2026-11-24 --until 2026-12-01 [--n 20] [--out <workdir>/logs]
 
-`--out` defaults to the set's workdir `logs/`.
+`--out` defaults to the set's workdir `logs/`. It writes `candidates.jsonl`
+(the pick), `covered.jsonl`, `set_aside.jsonl` (each text left out, and why)
+and `summary.json`.
+
+  python3 sample_logs.py add-back --question "<text>" [--out <dir> | --set <set>]
+
+puts one set-aside text into the pick, as `set_aside.jsonl` holds it.
 
 `--rows` is the result of the logs query in the `sample-logs` task: one row
 per distinct question text in the window, with `question`, `asks`, `users`,
@@ -148,12 +154,13 @@ def run(rows: list[dict], set_questions: list[tuple[str, str]], n: int, seed: st
     stored question. Each covered group in the summary's `covered` list
     names the qid it matched."""
     by_kind: dict[str, dict[str, int]] = {}
-    keep = []
+    keep, aside = [], []
     for r in (drop_own(r, exclude_identity) for r in rows):
         if r.get("own") and not int(r.get("asks") or 0):
             s = by_kind.setdefault("own", {"texts": 0, "asks": 0})
             s["texts"] += 1
             s["asks"] += r["own"]
+            aside.append({"question": r["question"], "asks": r["own"], "users": 0, "why": "own"})
             continue
         k = kind_of(r["question"])
         s = by_kind.setdefault(k, {"texts": 0, "asks": 0})
@@ -161,12 +168,18 @@ def run(rows: list[dict], set_questions: list[tuple[str, str]], n: int, seed: st
         s["asks"] += int(r.get("asks") or 0)
         if k == "question":
             keep.append(r)
+        else:
+            aside.append({"question": r["question"], "asks": int(r.get("asks") or 0),
+                          "users": int(r.get("users") or 0), "why": k})
     groups = group(keep)
     new, covered = [], []
     for g in groups:
         qid = matched(g, set_questions)
         (covered if qid else new).append({**g, "qid": qid} if qid else g)
     picked = sample(new, n, seed)
+    chosen = {g["question"] for g in picked}
+    aside += [{"question": g["question"], "asks": g["asks"], "users": g["users"],
+               "wordings": g["wordings"][:5], "why": "not_sampled"} for g in new if g["question"] not in chosen]
     asks = sum(g["asks"] for g in groups)
     summary = {
         "texts_read": len(rows), "by_kind": by_kind, "question_groups": len(groups),
@@ -175,12 +188,59 @@ def run(rows: list[dict], set_questions: list[tuple[str, str]], n: int, seed: st
         "share_covered_by_set": round(sum(g["asks"] for g in covered) / asks, 3) if asks else None,
         "new_groups": len(new), "sampled": len(picked),
         "sampled_asks": sum(g["asks"] for g in picked),
-        "covered": covered,
+        "covered": covered, "set_aside": aside,
     }
     return picked, summary
 
 
+def logs_dir(out: pathlib.Path | None, set_dir: pathlib.Path | None) -> pathlib.Path | None:
+    """`--out`, else the set's workdir `logs/`; None when neither is given."""
+    if out is not None or not set_dir:
+        return out
+    sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2] / "eval-answer" / "scripts"))
+    import config
+    return pathlib.Path(config.load(set_dir).workdir()) / "logs"
+
+
+def add_back(argv: list[str]) -> int:
+    """`sample_logs.py add-back --question "<text>"`: put one text the rules
+    set aside (set_aside.jsonl) into the pick (candidates.jsonl), with why it
+    was set aside."""
+    ap = argparse.ArgumentParser(prog="sample_logs.py add-back")
+    ap.add_argument("--question", required=True, help="the text exactly as set_aside.jsonl holds it")
+    ap.add_argument("--out", type=pathlib.Path, default=None)
+    ap.add_argument("--set", dest="set_dir", type=pathlib.Path)
+    a = ap.parse_args(argv)
+    out = logs_dir(a.out, a.set_dir)
+    if out is None:
+        print("Refused: no --out and no --set to take a workdir from.\n"
+              "Fix: pass the --out or --set the sample was written with.", file=sys.stderr)
+        return 1
+    aside = {x["question"]: x for x in rows_of_file(out / "set_aside.jsonl")}
+    picked = {x["question"] for x in rows_of_file(out / "candidates.jsonl")}
+    if a.question in picked:
+        print(f"Refused: {a.question!r} is already a candidate in {out / 'candidates.jsonl'}.", file=sys.stderr)
+        return 1
+    if a.question not in aside:
+        print(f"Refused: {a.question!r} is not in {out / 'set_aside.jsonl'}.\n"
+              f"Fix: copy the text exactly from that file (grep -a it there).", file=sys.stderr)
+        return 1
+    g = aside[a.question]
+    with (out / "candidates.jsonl").open("a") as f:
+        f.write(json.dumps({"question": g["question"], "asks": g["asks"], "users": g["users"],
+                            "wordings": g.get("wordings") or [g["question"]],
+                            "sampled_because": "added_back", "set_aside_because": g["why"]}) + "\n")
+    print(f"added back {a.question!r} (it was set aside as {g['why']})")
+    return 0
+
+
+def rows_of_file(f: pathlib.Path) -> list[dict]:
+    return [json.loads(l) for l in f.read_text().splitlines() if l.strip()] if f.is_file() else []
+
+
 def main(argv: list[str]) -> int:
+    if argv[:1] == ["add-back"]:
+        return add_back(argv[1:])
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--rows", required=True, type=pathlib.Path)
     ap.add_argument("--set", dest="set_dir", type=pathlib.Path)
@@ -196,16 +256,13 @@ def main(argv: list[str]) -> int:
                     help="leave out every ask of the run's identity in the window (identity_asks), "
                          "not only the harness's own (own_asks)")
     a = ap.parse_args(argv)
+    # Never a shared temp folder: the pick holds what people asked, and
+    # another set's pick there would be read as this one's.
+    a.out = logs_dir(a.out, a.set_dir)
     if a.out is None:
-        # Never a shared temp folder: the pick holds what people asked, and
-        # another set's pick there would be read as this one's.
-        if not a.set_dir:
-            print("Refused: no --out and no --set to take a workdir from.\n"
-                  "Fix: pass --set <set-dir>, which writes to <workdir>/logs, or --out <dir>.", file=sys.stderr)
-            return 1
-        sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2] / "eval-answer" / "scripts"))
-        import config
-        a.out = pathlib.Path(config.load(a.set_dir).workdir()) / "logs"
+        print("Refused: no --out and no --set to take a workdir from.\n"
+              "Fix: pass --set <set-dir>, which writes to <workdir>/logs, or --out <dir>.", file=sys.stderr)
+        return 1
     rows = [{**r, "question": (r.get("question") or "").strip()} for r in rows_of(json.loads(a.rows.read_text()))]
     if a.exclude_identity and rows and not any("identity_asks" in r for r in rows):
         print("Refused: --exclude-identity needs identity_asks in the rows.\n"
@@ -228,6 +285,7 @@ def main(argv: list[str]) -> int:
     seed = hashlib.sha256(f"{a.target}|{a.since}|{a.until}".encode()).hexdigest()
     picked, summary = run(rows, set_q, a.n, seed, a.exclude_identity)
     covered = summary.pop("covered")
+    aside = summary.pop("set_aside")
     summary.update(target=a.target, window_start=a.since, window_end=a.until, covered_groups=len(covered))
     a.out.mkdir(parents=True, exist_ok=True)
     with (a.out / "candidates.jsonl").open("w") as f:
@@ -239,6 +297,11 @@ def main(argv: list[str]) -> int:
         for g in covered:
             f.write(json.dumps({"qid": g["qid"], "asks": g["asks"], "users": g["users"],
                                 "first_seen": g["first_seen"], "last_seen": g["last_seen"]}) + "\n")
+    # What the rules left out, and why, so a person can add one back
+    # (`sample_logs.py add-back`). It holds what people asked, as the pick does.
+    with (a.out / "set_aside.jsonl").open("w") as f:
+        for x in aside:
+            f.write(json.dumps(x) + "\n")
     (a.out / "summary.json").write_text(json.dumps(summary, indent=1))
     print(json.dumps(summary, indent=1))
     return 0

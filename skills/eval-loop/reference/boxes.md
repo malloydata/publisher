@@ -118,7 +118,7 @@ step changes the model's code, an agent makes the change and a script checks it.
 
 | Step | What it does | Done by | Why |
 | --- | --- | --- | --- |
-| Collect | Sort logged texts into questions and the rest (labels, instructions, discovery, follow-ups) | Script, by regular expressions (`collect_rules.kind_of`) | A first pass. A person or the conductor reviews what was set aside, by hand, from `questions.json`: no command adds a question back. |
+| Collect | Sort logged texts into questions and the rest (labels, instructions, discovery, follow-ups) | Script, by regular expressions (`collect_rules.kind_of`) | A first pass. A person or the conductor reviews what was set aside in `set_aside.jsonl` and adds one back with `sample_logs.py add-back`. |
 | Collect | Merge near-duplicates; drop a question the set already covers | Script, by word overlap (`collect_rules.near_duplicate`) | A first pass. A false match drops a real question without a trace. |
 | Collect | Sample size, window, draw, group (working, holdout, test), set audit | Script (`collect_rules`, `set_audit.py`) | Rules over stored data. |
 | Golden | Derive a golden: query, value, second query | Agent (`derive_keys.py`, or the importer by hand) | What a question means is judgement. |
@@ -134,7 +134,7 @@ step changes the model's code, an agent makes the change and a script checks it.
 | Measure | Voids, contamination, re-running the final query, retries, timing | Script (`measure_rules`, `check_contamination.py`, `measure_replay.py`) | Facts about the attempt. |
 | Score | A golden of a few plain numbers | Script (`run_baseline.code_score`): it can only pass; a miss goes to the judge | Number comparison. |
 | Score | Every other answer | Agent (the judge, with votes) | Judgement. |
-| Score | Turn a judge's fail into "judges not sure" when its reason reads as agreement | Script, by six fixed phrases (`run_baseline` `contradicts`) | A judgement made by pattern. |
+| Score | Ask two more judges when a fail's reason reads as agreement | Script, by six fixed phrases (`score_answer.contradicts`, `score_rules.rejudge_reason`); the majority decides | The phrases only choose who is asked again. |
 | Score | Pass, fail or neither; pass rate; what search delivered; the mustNotUse veto; replay rows; simulation | Script (`score_rules`, `check_must_not_use.py`, `score_replay`, `score_simulation`) | Rules over stored verdicts and rows. |
 | Score | Check the judge | Script runs the fixtures and re-judging (`check_judge.py`); the judge is an agent | |
 | Diagnose | Why one answer failed | Agent per failure (`diagnose.py`); script checks its codes and owner (`diagnose_rules`) | Judgement. |
@@ -143,7 +143,7 @@ step changes the model's code, an agent makes the change and a script checks it.
 | Diagnose | Why an answer flipped between two runs | Script for "the run failed" (`diagnose_rules.failed_run`); agent for the rest (`flip_triage.py`) | Which reading an answer took is judgement; a failed run is a fact. |
 | Propose | Edit the model or a package skill for quality | Agent (the conductor, or `eval.py improve`); script checks the candidate (`propose_rules.check_candidate`) | An edit is judgement. |
 | Propose | Choose which stored tables to try | Script (`simulate.py`) | A forecast from timings and sizes. |
-| Propose | Write the stored-table annotation into the model | Agent, which then loads the package without building (`eval.py simulate --candidate`) and fixes what it names; `R candidate --option` checks only that the option exists | An edit to model code. |
+| Propose | Write the stored-table annotation into the model | Agent, which then loads the package without building (`eval.py simulate --candidate`) and fixes what it names; `R candidate --option` checks only that the option exists. `propose_rules.option_mismatch` compares the tables the edit declares with the option's kind, source and grain; R does not call it yet | An edit to model code. |
 | Compare | Pair, pool, set aside, stable pass, regression | Script (`compare.py`, `compare_rules`) | Rules. |
 | Decide | Keep, drop or undecided | Script (`keep_answer.py`, `decide_rules`) | Rules. |
 | Decide | The written reason the keep rule sometimes asks for | Agent or person (`R decide --explain`); script checks only its length | A judgement on a trade. |

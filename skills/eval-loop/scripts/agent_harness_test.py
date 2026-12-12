@@ -693,3 +693,92 @@ class CompileFallbackNote(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main(verbosity=1)
+
+
+class RoleFiles(unittest.TestCase):
+    """Each spawned role's workspace holds the files reference/roles.md names
+    for it and nothing else. Before, a `skill:` name in eval-diagnose or
+    eval-improve pulled in eval-loop and eval-answer whole, scripts and test
+    data included, and the modeling group came on top: about 10 MB each."""
+
+    def installed(self, role):
+        import os
+        import shutil
+        work = ah.build_workspace([], ah.skills_roots(), None, files=ah.role_files(role))
+        try:
+            root = work / ".claude" / "skills"
+            names = sorted(str(p.relative_to(root)) for p in root.rglob("*") if p.is_file())
+            size = sum(os.path.getsize(root / n) for n in names)
+            return names, size
+        finally:
+            shutil.rmtree(work)
+
+    def test_every_role_builds_and_stays_small(self):
+        for role in ah.ROLE_FILES:
+            with self.subTest(role=role):
+                names, size = self.installed(role)
+                self.assertLess(size, 400_000, names)
+                self.assertFalse([n for n in names if "/scripts/" in n or "testdata" in n], names)
+                # No eval skill registers whole except the role's own.
+                own = {n.split("/")[0] for n in names if n.endswith("/SKILL.md") and n.startswith("eval-")}
+                self.assertLessEqual(len(own), 1, own)
+
+    def test_the_lists_hold_what_roles_md_names(self):
+        self.assertEqual([n for n in self.installed("diagnoser")[0] if n.startswith("eval-")],
+                         ["eval-diagnose/SKILL.md", "eval-diagnose/reference/output-contract.md",
+                          "eval-loop/reference/query-performance.md"])
+        self.assertEqual([n for n in self.installed("cluster")[0]],
+                         ["eval-diagnose/SKILL.md", "eval-diagnose/reference/output-contract.md"])
+        self.assertEqual([n for n in self.installed("improver")[0] if n.startswith("eval-")],
+                         ["eval-improve/SKILL.md", "eval-improve/reference/output-contract.md",
+                          "eval-loop/reference/latency-concepts.md", "eval-loop/reference/query-performance.md"])
+        self.assertEqual([n for n in self.installed("deriver")[0] if n.startswith("eval-")],
+                         ["eval-import/reference/deriving-a-golden.md"])
+        # The rubric goes in the reviewer's prompt; the default one is not installed beside it.
+        self.assertEqual([n for n in self.installed("reviewer")[0] if n.startswith("eval-")],
+                         ["eval-transcript-review/SKILL.md"])
+
+    def test_a_missing_file_is_fatal(self):
+        with self.assertRaises(FileNotFoundError):
+            ah.build_workspace([], ah.skills_roots(), None, files=("eval-diagnose/reference/nope.md",))
+
+    def test_spawn_agent_installs_the_list_and_fills_in_where(self):
+        seen = {}
+
+        def fake_cli(cmd, **k):
+            work = pathlib.Path(k["env"]["CLAUDE_PROJECT_DIR"])
+            seen["prompt"] = cmd[cmd.index("-p") + 1]
+            seen["files"] = sorted(str(p.relative_to(work / ".claude" / "skills"))
+                                   for p in (work / ".claude" / "skills").rglob("*") if p.is_file())
+            seen["work"] = work
+            return [], "", "", 1, 0.0
+        with mock.patch.object(ah, "run_cli", fake_cli):
+            ah.spawn_agent(f"read {ah.SKILLS_DIR}/eval-diagnose/SKILL.md", skills=[],
+                           files=ah.role_files("cluster"), skills_root=ah.skills_roots(), model="m")
+        self.assertEqual(seen["files"], ["eval-diagnose/SKILL.md", "eval-diagnose/reference/output-contract.md"])
+        self.assertIn(f"read {seen['work'] / '.claude' / 'skills'}/eval-diagnose/SKILL.md", seen["prompt"])
+
+
+class Subagents(unittest.TestCase):
+    def cmd(self, **kw):
+        seen = {}
+
+        def fake_cli(cmd, **k):
+            seen["cmd"] = cmd
+            return [], "", "", 1, 0.0
+        with mock.patch.object(ah, "run_cli", fake_cli):
+            ah.spawn_agent("p", skills=[], files=(), skills_root=ah.skills_roots(), model="m", **kw)
+        cmd = seen["cmd"]
+        blocked = cmd[cmd.index("--disallowedTools") + 1:cmd.index("--strict-mcp-config")]
+        allowed = cmd[cmd.index("--allowedTools") + 1:] if "--allowedTools" in cmd else []
+        return blocked, allowed
+
+    def test_only_a_role_that_asks_may_start_a_sub_agent(self):
+        blocked, allowed = self.cmd()
+        self.assertIn("Task", blocked)
+        self.assertNotIn("Task", allowed)
+        blocked, allowed = self.cmd(subagents=True, tools=("Read",))
+        self.assertNotIn("Task", blocked)
+        self.assertEqual(allowed, ["Read", "Task", "Agent"])
+        # Everything else in the fence stays.
+        self.assertIn("WebFetch", blocked)

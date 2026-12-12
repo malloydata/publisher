@@ -124,6 +124,12 @@ For each `get_context` call, write down, before you interpret anything:
   `traceId` on the `tool_call` event.
 - **Used:** sources and fields the final query referenced, and needed entities
   returned and then unused.
+- **A matched pair.** When the evidence has `passedInAnotherArm`, another run
+  of the same model answered right: start there. Compare its `finalQuery` and
+  `finalGivens` with this one's; the same text under other givens is another
+  query. A flip is not noise: the agent found two paths, so say what differs,
+  then pick the owner as for any case. When both arms ran the same query, the
+  cause is downstream of it (the judge, the rubric, or the data): say so.
 
 How an entity was delivered is eval-answer's (SKILL.md, Step 4): `exact`,
 `alias` (same name on a sibling source) or `in_docs` (named only in a returned
@@ -327,13 +333,16 @@ improve step is the cluster, and one issue event covers all of its cases.
 - Say what you considered merging and chose not to.
 - **Test a behavioural cluster against the passes.** `diagnose.py` gives the
   clustering step a `CONTROLS` block: the same measurements (retrieval calls,
-  targets with no `search_text`, queries, skills opened, turns) on the cases that
-  passed. If the behaviour occurs at a similar rate there, it does not separate
-  the groups: mark the cluster `contributing`, not `primary`, and do not route it
-  to an edit as the root cause. With no controls, mark it `unfalsified`. Write
-  the mark as the first word of the cluster's `evidence`. No script reads it:
-  the conductor does, before choosing what to edit. A cluster resting on a
-  model fact (a missing entity, a wrong measure) needs no controls.
+  targets with no `search_text`, queries, skills opened, turns) on the cases
+  that passed. If the behaviour occurs at a similar rate there, it does not
+  separate the groups: its `standing` is `contributing`, not `primary`. With no
+  controls (every case failed), it is `unfalsified`: an empty list is not
+  evidence that the behaviour is causal. One or two passes are not a rate: a
+  behaviour that also appears in one makes the cluster `contributing`; otherwise
+  it stays `primary`, and say it is weakly supported. A cluster resting on a
+  model fact (a missing entity, a wrong measure) needs no controls and is
+  `primary`. No edit acts on a cluster that is not `primary`
+  (`propose_rules.open_findings`).
 - Still no patch. Name the root cause precisely enough that someone else can
   design the edit. An honest open question beats an unprobed remedy.
 

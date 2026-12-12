@@ -25,11 +25,10 @@ Both live in the model repo, so one git commit checkpoints or rolls back either.
 1. **No diagnosis evidence, no edit.** If the issue cannot name a concrete gap
    with a trace or probe, record that and stop. A cluster whose `sufficiency` is
    `insufficient` or `unknown` was not probed: probe the claim yourself first,
-   and make no edit if your probe does not reproduce it. Treat a finding from
-   eval-transcript-review (`primary_code` `REVIEW-...`) the same way: it was
-   judged from transcripts, not probed. A cluster marked `contributing` or
-   `unfalsified` (eval-diagnose Step 5) is not a root cause: do not edit for it
-   alone.
+   and make no edit if your probe does not reproduce it. A finding from
+   eval-transcript-review (`REVIEW-...`) is always `unknown`. A cluster whose `standing` is
+   `contributing` or `unfalsified` (eval-diagnose Step 5) is not a root cause:
+   `improve.py` skips it, and `R candidate` refuses a target only it holds.
 2. **Never accept your own edit.** You propose and verify; the acceptance check
    (the eval-loop skill) keeps or drops it. Writing the query you already know
    proves the fix is possible, not that the next blind agent will find it.
@@ -141,7 +140,7 @@ Make the correct thing the default: a caveat ("pair with X") is retrieved, read
 and declined; a parameter or measure that is already the safe scope is not. Doc
 length trades against the entity's own rank. A declared join is invisible to
 retrieval: put the rule on the entities agents search for. Follow the
-`malloy-gotchas-modeling` skill (installed with the `modeling` manifest group).
+`malloy-gotchas-modeling` skill (installed for the improver).
 
 ### A speed edit (component `performance`)
 
@@ -242,13 +241,13 @@ do steps 1 to 3 below. Instead:
   on `focus`, which may not ask a question that reads the changed entity.
 - Read what `R check` and `R decide` print. A question `R decide` holds for
   repair may have a golden that encodes the old meaning: start the repair agent
-  for it (`concepts.md`, "When something is stuck"). A flip classed `key_wrong`
+  for it (`concepts.md`, "When something is stuck"). A flip classed `golden_wrong`
   is a lead for the same check; diagnose's owner still decides.
 
-**You were started by `improve.py`** (a plain local run). Your prompt names the
-case file. It can hold holdout and test goldens, so open it only once your edit
-is final, and do not change the edit after reading it. Search it for each entity
-on your list: every case whose rubric,
+**You were started by `improve.py`** (a plain local run). Your prompt names a
+case file: the working cases whole, and the holdout and test cases as their
+questions only. Read no other case file, and never the set's own folder. Search
+it for each entity on your list: every case whose rubric,
 `canonicalQuery` or stated value mentions one is in question. Report each as
 `golden_suspect` with the entity and the case. Do not re-derive or repair the
 golden yourself: deriving a golden is the Golden step's job (the eval-import

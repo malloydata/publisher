@@ -55,7 +55,7 @@ unchanged. Sort each one before you call it noise:
 
 | Case | How you know | What to do |
 |---|---|---|
-| The golden is wrong | flip triage says `key_wrong`, or the judge doubts the golden | start the repair agent (`repair-agent.md`) |
+| The golden is wrong | flip triage says `golden_wrong`, or the judge doubts the golden | start the repair agent (`repair-agent.md`) |
 | The judge grades it inconsistently | the judge check split on it: one answer got different verdicts across its 3 judgements | fix the rubric with evidence (below) |
 | The model is ambiguous | the two answers took different readings: two measures both fit, an undocumented convention, an open period or population | diagnose it and make it a target |
 
@@ -69,7 +69,7 @@ convention.
 You, the conductor. `R` does the first pass:
 
 1. `R check` runs flip triage on the two runs of the baseline. Each changed
-   question gets a class (`key_wrong`, `model_ambiguous`, `question_or_rubric`,
+   question gets a class (`golden_wrong`, `model_ambiguous`, `question_or_rubric`,
    `run_failed`, `answerer_slip`) and the reading it turned on (period,
    population, measure, grain and others). `run_failed` is read from the run's
    own record, never from the triage agent.
@@ -79,7 +79,7 @@ You, the conductor. `R` does the first pass:
 The order `R` applies, first match wins:
 
 1. A holdout or test question: never diagnosed (below).
-2. `key_wrong`: repair the golden.
+2. `golden_wrong`: repair the golden.
 3. The judge check split on it: fix the rubric, then `R judge-check --again`.
 4. `run_failed`: a timeout or an error. It says nothing about the model; see
    "Voided answers".

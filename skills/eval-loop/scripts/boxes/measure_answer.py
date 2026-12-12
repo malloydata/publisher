@@ -418,6 +418,10 @@ Package: {package}
 
 Question: {question}
 
+Query only package "{package}" in environment "{environment}": name them on
+every get_context and execute_query call. Do not query any other package, even
+if get_context suggests one.
+
 Use get_context to find the entities you need, then execute_query to run a
 Malloy query against the model. Base the answer only on what the model
 returns. If the model genuinely cannot answer the question, say so plainly and

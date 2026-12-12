@@ -154,8 +154,8 @@ def render_transcript(events: list[dict[str, Any]]) -> str:
 
 
 PROMPT = """You are reviewing how an analytics agent behaved in one chat transcript.
-Follow skill:eval-transcript-review (read its SKILL.md first). You have no answer
-key and must not look for one: judge behaviour, not whether the number is right.
+Follow skill:eval-transcript-review (read its SKILL.md first). You have no golden
+and must not look for one: judge behaviour, not whether the number is right.
 
 The question: {question}
 
@@ -249,7 +249,9 @@ def spawn_reviewer(a: argparse.Namespace) -> Reviewer:
 
     def review(prompt: str, workdir: pathlib.Path) -> AgentResult:
         return agent_harness.spawn_agent(
-            prompt, skills=["eval-transcript-review"],
+            # The rubric is in the prompt, so the default rubric.md is not
+            # installed beside it (agent_harness.ROLE_FILES).
+            prompt, skills=[], files=agent_harness.role_files("reviewer"),
             skills_root=agent_harness.skills_roots(), model=a.model,
             mcp_url=a.mcp_url, mcp_server=a.mcp_server, tools=tools, blocked=blocked,
             add_dirs=[workdir], turns=a.turns, timeout=a.timeout)
@@ -382,7 +384,10 @@ def ledger_issues(s: dict[str, Any]) -> list[dict[str, Any]]:
             diagnosis=clip(f"{g['count']} reviewed transcripts failed the {g['check']} check. "
                            f"First example: {ex.get('reason', '')}", 600),
             evidence=[{"transcript": e["transcript"], "evidence": e["evidence"]} for e in g["examples"]],
-            subject=g["check"], diagnosedBy="eval-transcript-review"))
+            subject=g["check"], diagnosedBy="eval-transcript-review",
+            # Judged from transcripts, never probed (diagnose_rules.unprobed
+            # would say the same of a diagnosis with no probe).
+            sufficiency="unknown"))
         out.append(event("issue_status", issue_id=out[-1]["issue_id"], status="open", at=now()))
     return out
 

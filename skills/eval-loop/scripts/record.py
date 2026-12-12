@@ -269,7 +269,7 @@ REJECT_REASONS = ("no_table_serves", "worse_than_predicted", "serving_rule", "co
 # Why a flip happened: Diagnose's classes (boxes/diagnose_rules.py), which also say who owns each.
 FLIP_CLASSES = diagnose_rules.FLIP_CLASSES
 FLIP_LABEL = {"model_ambiguous": "the model allows two readings", "question_or_rubric": "the question or rubric is open",
-              "key_wrong": "the golden is wrong", "run_failed": "a run failed",
+              "golden_wrong": "the golden is wrong", "run_failed": "a run failed",
               "answerer_slip": "the answerer ignored what the model says"}
 TEST_LABEL = {"unscored": "too many answers had no verdict", "doubted_goldens": "the judge doubted too many goldens",
               "run_failed": "a flip came from a failed run", "unclassified_flips": "its flips were not classified",
@@ -4625,7 +4625,7 @@ def route_unstable(flips: list[dict], judge_mixed: set[str]) -> list[str]:
         if f.get("split") in ("holdout", "test"):
             out.append(f"# unstable {q}: held out, never diagnosed; R check named the working questions "
                        f"on its patterns")
-        elif cls == "key_wrong":
+        elif cls == "golden_wrong":
             out.append(f"# unstable {q}: the golden is wrong ({dim or 'no dimension'}), owner {owner}. Start the "
                        f"repair agent (reference/repair-agent.md)")
         elif q in judge_mixed:
@@ -5424,7 +5424,8 @@ def cmd_decide(a) -> int:
                       f"first. {told}." + (f" Your reason is {len(short)} characters; it needs "
                                            f"{decide_rules.EXPLANATION_MIN_CHARS}." if short else "")
                       + " Nothing is recorded.",
-                      "read a sample of the lost questions' answers, then either R decide --explain "
+                      "read the lost questions' verdicts in R show and what diagnose wrote about them "
+                      "(never their answers: that reads a held-out golden), then either R decide --explain "
                       "\"<what changed in behaviour, and why the gains outweigh the losses>\", or R reject "
                       "--reason trade when it only reshuffles which questions pass")
     if rc in (0, 1, 5):

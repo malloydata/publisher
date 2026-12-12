@@ -88,8 +88,8 @@ Every case carries (`skill:eval-import` `reference/case-format.md`):
    combinations for the known traps.
 3. **Write 2 to 4 templates per pattern,** each a question shape with slots,
    and a few instances of each. A template and its instances are one family.
-4. **Derive each golden twice** over the truth package (`skill:eval-import`,
-   "Deriving a golden yourself"), and keep it only where both agree.
+4. **Derive each golden twice** over the truth package (eval-import
+   `reference/deriving-a-golden.md`), and keep it only where both agree.
 5. **Add real questions from the logs** (`R begin --task sample-logs`). A
    logged question has no template, so the audit does not ask it for
    patterns; tag it by hand to count it in a pattern's coverage.

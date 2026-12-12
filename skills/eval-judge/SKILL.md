@@ -5,7 +5,7 @@ description: 'Decide whether ONE answer matches its golden, and say whether you 
 
 # The judge
 
-JUDGE_VERSION: 8
+JUDGE_VERSION: 9
 
 This skill is the judge's doctrine. One fresh judge is started per attempt,
 with this skill installed and the case in its prompt. The judge sees the
@@ -49,6 +49,23 @@ messages. List in `depends_on` the numbers of the ones it cannot be understood
 without, directly or through another (`[]` when it stands alone). What the
 person said next is evidence about the answer, never the verdict by itself:
 people also ask again because they want a chart.
+
+The queries and the re-executed rows are how you check the answer, not a bar
+it must clear:
+
+- Where the rows and the answer's prose disagree about a number, the rows are
+  the prediction.
+- A value read from the rows, or computed from them (a running total, a
+  ratio, a change), is a legitimate answer. Do not require one query to return
+  the figure, and do not count the queries.
+- Whether the answer must say that it derived a figure is the case rubric's
+  call. Apply it only where the rubric asks.
+- A figure in the case rubric that the golden contradicts is stale. Score
+  against the golden, and say in `why` that the rubric disagreed.
+- The model source is what the answerer had. Score against the golden as
+  written even where a rubric clause asserts a definition the model
+  contradicts. Then set `judge_doubt` to `suspect` and quote the model line in
+  `judge_doubt_note` (`reference/suspect-goldens.md`).
 
 Output, exactly this shape and order. `why` comes first: the verdict follows
 from it. Before you write `verdict`, re-read `why`: if it says the value and
@@ -211,7 +228,8 @@ Neither sets `judge_doubt`.
 
 A script also reads your `why`. A `no_match` whose `why` says the answer
 matches the golden exactly, with no "but", "however", "except" or "although",
-is counted as `needs_human`: the verdict contradicts its own reasoning.
+contradicts its own reasoning: two more judges are asked, and that vote counts
+as `needs_human` in the majority.
 
 ## Changing this file
 

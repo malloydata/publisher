@@ -325,6 +325,17 @@ class QueriedPackages(unittest.TestCase):
         self.assertEqual(att["calls"][0]["package"], "storefront")
 
 
+class AnswerPromptNamesThePackage(unittest.TestCase):
+    """A local answerer is voided for querying another package
+    (check_contamination's off-package check). Before, its prompt never said
+    not to; the platform prompt did."""
+
+    def test_the_local_prompt_says_to_query_this_package_only(self):
+        p = ma.ANSWER_PROMPT.format(environment="examples", package="storefront", question="?")
+        self.assertIn('Query only package "storefront" in environment "examples"', p)
+        self.assertIn("Do not query any other package, even\nif get_context suggests one.", p)
+
+
 class OffloadedToolResult(unittest.TestCase):
     """A response spilled to a file is not an empty response.
 
