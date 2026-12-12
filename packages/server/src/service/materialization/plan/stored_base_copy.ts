@@ -197,6 +197,8 @@ export async function storedBaseCopies(
    bases: ReadonlyMap<string, readonly StoredMaterializeBase[]>,
    modelFile: string,
    read: (url: URL) => Promise<string | undefined>,
+   /** Called with a key left out because a base is past {@link PASS_THROUGH_DEPTH}. */
+   onCutOff: (key: string) => void = () => undefined,
 ): Promise<Map<string, StoredBaseCopy>> {
    const text = await read(pathToFileURL(modelFile));
    const out = new Map<string, StoredBaseCopy>();
@@ -235,6 +237,7 @@ export async function storedBaseCopies(
       // file on that path is copied with its import pointed at the next
       // copy, as Malloy's own persistence read such a table. A
       // `#(materialize)` base must be imported by the model itself.
+      let cutOff = false;
       const throughCopies = await passThroughCopies(
          copies,
          new Set(
@@ -256,6 +259,9 @@ export async function storedBaseCopies(
                : read(url);
          },
          copyURL,
+         () => {
+            cutOff = true;
+         },
       );
       for (const [file, { url, text: t }] of throughCopies) {
          overlay.set(url, t);
@@ -285,10 +291,9 @@ export async function storedBaseCopies(
             for (const u of reaches) reached.add(u);
          }
       }
-      if (
-         rewrites === undefined ||
-         [...byFile.keys()].some((f) => !reached.has(copies.get(f)!))
-      ) {
+      if (rewrites === undefined) continue;
+      if ([...byFile.keys()].some((f) => !reached.has(copies.get(f)!))) {
+         if (cutOff) onCutOff(key);
          continue;
       }
       const copy = storedSourcesCopyText(
@@ -302,8 +307,13 @@ export async function storedBaseCopies(
    return out;
 }
 
-/** How many files deep a pass-through import path is followed. */
-const PASS_THROUGH_DEPTH = 8;
+/**
+ * How many files deep a pass-through import path is followed, the model's
+ * own included: at most `PASS_THROUGH_DEPTH - 1` files between the model and
+ * a `#@ persist` base's file. The walk is cycle-safe and reads each file
+ * once, so `Infinity` removes the limit.
+ */
+export const PASS_THROUGH_DEPTH: number = 8;
 
 /**
  * The copies of the files between the model `own` and the files in
@@ -320,6 +330,8 @@ export async function passThroughCopies(
    key: string,
    read: (url: URL) => Promise<string | undefined>,
    copyURL: (file: string, key: string) => string,
+   /** Called when a path is cut short at {@link PASS_THROUGH_DEPTH}. */
+   onCutOff: () => void = () => undefined,
 ): Promise<Map<string, { url: string; text: string; reaches: Set<string> }>> {
    const out = new Map<
       string,
@@ -356,10 +368,14 @@ export async function passThroughCopies(
       stack: ReadonlySet<string>,
    ): Promise<Set<string> | undefined> => {
       if (through.has(file)) return new Set([copies.get(file)!]);
+      if (stack.has(file)) return undefined;
+      if (stack.size >= PASS_THROUGH_DEPTH) {
+         onCutOff();
+         return undefined;
+      }
+      const left = PASS_THROUGH_DEPTH - stack.size;
       const done = out.get(file);
       if (done) return done.reaches;
-      if (stack.has(file) || stack.size >= PASS_THROUGH_DEPTH) return undefined;
-      const left = PASS_THROUGH_DEPTH - stack.size;
       if ((missed.get(file) ?? 0) >= left) return undefined;
       const src = await importsOf(file);
       if (!src) return undefined;

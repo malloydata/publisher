@@ -88,6 +88,7 @@ import {
 import { SourceMap } from "../text/source_map";
 import {
    storedBaseBuildSource,
+   PASS_THROUGH_DEPTH,
    storedBaseCopies,
    storedMaterializeUpstreams,
    type MaterializedBases,
@@ -688,6 +689,7 @@ export async function tryCompilePersistedViewCompanion(args: {
          modelFile,
          args.materialized,
       );
+      const cutOff = new Map<string, string>();
       const overStoredSources = await compileOverStoredUpstreams({
          files,
          modelDef: args.modelDef,
@@ -697,6 +699,7 @@ export async function tryCompilePersistedViewCompanion(args: {
          queries,
          overStored,
          materialized: args.materialized,
+         cutOff,
       });
       return {
          generated: {
@@ -709,7 +712,10 @@ export async function tryCompilePersistedViewCompanion(args: {
             overStoredSources,
             overStoredCandidates: overStored.candidates,
             overStoredUpstreams: overStored.upstreams,
-            overStoredUnusable: overStored.unusable,
+            overStoredUnusable: new Map<string, string>([
+               ...overStored.unusable,
+               ...cutOff,
+            ]),
          },
          refused,
          refusedQueries,
@@ -818,6 +824,8 @@ async function compileOverStoredUpstreams(args: {
    queries: readonly PersistedQueryPlan[];
    overStored: ReturnType<typeof overStoredUpstreamNotes>;
    materialized: MaterializedBases | undefined;
+   /** Why a candidate's stored base is out of reach, by its sourceID. */
+   cutOff: Map<string, string>;
 }): Promise<ReadonlyMap<string, OverStoredBase>> {
    const { overStored } = args;
    const groups = new Map<string, string[]>();
@@ -832,6 +840,15 @@ async function compileOverStoredUpstreams(args: {
    const out = new Map<string, OverStoredBase>();
    for (const ids of groups.values()) {
       const inputs = await overStoredInputs(args, ids[0] as string);
+      if (inputs === "cut-off") {
+         const names = (overStored.stored.get(ids[0] as string) ?? [])
+            .filter((b) => b.modelFile !== args.modelFile)
+            .map((b) => `'${b.plan.sourceName}'`)
+            .join(", ");
+         for (const id of ids)
+            args.cutOff.set(id, passThroughCutOffReason(names));
+         continue;
+      }
       if (!inputs) continue;
       let found = await compileOverStoredGroup(args, inputs, ids);
       if (!found && ids.length > 1) {
@@ -862,6 +879,7 @@ async function overStoredInputs(
         bases?: readonly StoredMaterializeBase[];
         copy?: StoredBaseCopy;
      }
+   | "cut-off"
    | undefined
 > {
    const { overStored, files, modelFile } = args;
@@ -871,15 +889,20 @@ async function overStoredInputs(
       const bases = overStored.stored.get(buildSourceID);
       if (!bases?.length) return { kept };
       const key = storedKeyOf(bases);
+      let cutOff = false;
       const copy = (
          await storedBaseCopies(
             new Map([[key, bases]]),
             modelFile,
             async (url) =>
                kept.get(overlayKey(url)) ?? (await files.readIfAny(url)),
+            () => {
+               cutOff = true;
+            },
          )
       ).get(key);
-      return copy ? { kept, bases, copy } : undefined;
+      if (copy) return { kept, bases, copy };
+      return cutOff ? "cut-off" : undefined;
    } catch {
       return undefined;
    }
@@ -891,7 +914,10 @@ async function overStoredInputs(
  */
 async function compileOverStoredGroup(
    args: Parameters<typeof compileOverStoredUpstreams>[0],
-   inputs: NonNullable<Awaited<ReturnType<typeof overStoredInputs>>>,
+   inputs: Exclude<
+      Awaited<ReturnType<typeof overStoredInputs>>,
+      "cut-off" | undefined
+   >,
    ids: readonly string[],
 ): Promise<Map<string, OverStoredBase> | undefined> {
    const { overStored, files, modelFile } = args;
@@ -954,4 +980,18 @@ async function compileOverStoredGroup(
    } catch {
       return undefined;
    }
+}
+
+/**
+ * Why a persisted view or query is not built over a `#@ persist` base
+ * (`names`) whose file is further from its model than a pass-through copy
+ * follows ({@link PASS_THROUGH_DEPTH}).
+ */
+function passThroughCutOffReason(names: string): string {
+   return (
+      `it reads persisted upstream ${names} through more than ` +
+      `${PASS_THROUGH_DEPTH - 1} files of imports, more than its build ` +
+      `follows, so its build cannot read that table; import a file nearer ` +
+      `the upstream's from the model`
+   );
 }

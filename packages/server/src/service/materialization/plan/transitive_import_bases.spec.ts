@@ -12,13 +12,15 @@
  *    (`upstream_table_unusable`) and answered live, never recomputing it.
  *
  * At any number of files between: a `#(materialize)` base is refused however
- * far away it is. The walk is cycle-safe.
+ * far away it is, and a `#@ persist` base is read through up to
+ * `PASS_THROUGH_DEPTH - 1` files between, past which the view is refused
+ * with its own reason. The walk is cycle-safe.
  */
 
 import { describe, expect, it } from "bun:test";
 import { planPackages } from "../../../test_helpers/materialization_fixture";
 import { derivePackagePlan } from "./build_plan";
-import { passThroughCopies } from "./stored_base_copy";
+import { PASS_THROUGH_DEPTH, passThroughCopies } from "./stored_base_copy";
 import { fileURLToPath, pathToFileURL } from "url";
 import { testFilePath, testFileURL } from "../../../test_helpers/test_file_url";
 
@@ -125,6 +127,7 @@ source: o${i} is ${prevSource} extend { dimension: c${i} is cat }
 }
 
 describe("a persisted view over a stored base several files away", () => {
+   const most = PASS_THROUGH_DEPTH - 1;
    for (const n of [2, 9]) {
       it(`refuses a view over a #(materialize) base ${n} files away`, async () => {
          expect(await outcome(chain(n, "#(materialize)"))).toEqual({
@@ -135,7 +138,7 @@ describe("a persisted view over a stored base several files away", () => {
       });
    }
 
-   for (const n of [2]) {
+   for (const n of [2, most]) {
       it(`builds over a #@ persist base's table ${n} files away`, async () => {
          expect(await outcome(chain(n, "#@ persist"))).toEqual({
             planned: true,
@@ -144,6 +147,17 @@ describe("a persisted view over a stored base several files away", () => {
          });
       });
    }
+
+   it(`refuses a #@ persist base ${most + 1} files away, saying why`, async () => {
+      const { c } = await packages.plan(chain(most + 1, "#@ persist"));
+      const refusal = Object.values(
+         derivePackagePlan(c, null).plan?.refusedSources ?? {},
+      ).find((r) => r.name === "s__v__view");
+      expect(refusal?.reason).toBe("upstream_table_unusable");
+      expect(refusal?.message).toContain(
+         `'orders' through more than ${most} files of imports`,
+      );
+   });
 });
 
 describe("the pass-through copies between a model and a #@ persist base's file", () => {
