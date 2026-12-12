@@ -89,9 +89,14 @@ describe.skipIf(!url)("a package load past its deadline, on Postgres", () => {
       try {
          // A worker started by an earlier load: the reads of the next load
          // must run under that load's own signal, not the context the worker
-         // was made in.
+         // was made in. It reads Postgres too, so the login and the schema
+         // read path are warm before the timed load: the deadline below
+         // measures the cancel, not how long a first login takes.
          const { dir: warm } = writeTempPackage(
-            { "fine.malloy": `source: fine is duckdb.sql("select 1 as a")\n` },
+            {
+               "fine.malloy": `source: fine is duckdb.sql("select 1 as a")\n`,
+               "warm_pg.malloy": `source: warm_pg is pg.sql("SELECT 1 AS a")\n`,
+            },
             { prefix: "publisher-pg-warm-" },
          );
          try {
@@ -117,9 +122,15 @@ describe.skipIf(!url)("a package load past its deadline, on Postgres", () => {
                defaultConnectionName: "duckdb",
             }),
          );
-         // The read is under way on the database before the deadline.
+         // The read is under way on the database before the deadline: watched
+         // until it shows or the load settles, with no budget of its own.
+         let settled = false;
+         loading.then(
+            () => (settled = true),
+            () => (settled = true),
+         );
          let seen = false;
-         while (!seen && Date.now() - started < 2500) {
+         while (!seen && !settled) {
             seen = (await running()) > 0;
             if (!seen) await new Promise((r) => setTimeout(r, 100));
          }

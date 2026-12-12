@@ -166,20 +166,25 @@ describe("withPackageLoadDeadline", () => {
    });
 
    it("shares one deadline across nested entries, measured from the outermost's start", async () => {
-      const startedAt = performance.now() - 80;
-      const failure = await requestLoad(
-         "sales",
-         async () => {
-            const outer = packageLoadSignal();
-            await requestLoad("sales", async () => {
-               expect(packageLoadSignal()).toBe(outer);
-               enterLoadPhase("waiting for the package lock");
-               await sleep(200);
-               enterLoadPhase("compiling");
-            });
-         },
-         { startedAt },
-      ).catch((error: unknown) => error);
+      // A 1 s deadline and phases with 400 ms on either side of it, so no
+      // scheduling pause moves the answer. From the outer start it passes
+      // in the nested "waiting" phase (0.6 s to 1.4 s); measured from the
+      // nested start instead, it would pass in "compiling" (at 1.6 s).
+      restore();
+      ({ restore } = installSettings({
+         env: { PUBLISHER_PACKAGE_LOAD_TIMEOUT_MS: "1000" },
+      }));
+      const failure = await requestLoad("sales", async () => {
+         const outer = packageLoadSignal();
+         await sleep(600);
+         await requestLoad("sales", async () => {
+            expect(packageLoadSignal()).toBe(outer);
+            enterLoadPhase("waiting for the package lock");
+            await sleep(800);
+            enterLoadPhase("compiling");
+            await sleep(2000);
+         });
+      }).catch((error: unknown) => error);
       expect(failure).toBeInstanceOf(PackageLoadTimeoutError);
       expect((failure as PackageLoadTimeoutError).phase).toBe(
          "waiting for the package lock",

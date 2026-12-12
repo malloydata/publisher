@@ -625,7 +625,7 @@ describe("PackageLoadPool (work for the main thread)", () => {
          await pool.shutdown();
          await duckdb.close();
       };
-      return { duckdb, malloyConfig, tableFetches, load, tearDown };
+      return { duckdb, malloyConfig, pool, tableFetches, load, tearDown };
    }
 
    const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
@@ -1970,11 +1970,12 @@ source: orders is duckdb.table('shared_t') extend {
       );
       let asked!: () => void;
       const reading = new Promise<void>((r) => (asked = r));
-      const { load, tableFetches, tearDown } = await setUp((tables) => {
+      const { load, pool, tableFetches, tearDown } = await setUp((tables) => {
          if (!tables.includes("never_answered")) return Promise.resolve();
          asked();
          return new Promise<void>(() => {});
       });
+      const queue = (pool as unknown as { queue: unknown[] }).queue;
       const first = new AbortController();
       const second = new AbortController();
       try {
@@ -1987,10 +1988,14 @@ source: orders is duckdb.table('shared_t') extend {
          const queued = withPackageLoadDeadline("pkg", () => load(false), {
             disconnect: second.signal,
          });
-         await new Promise((r) => setTimeout(r, 50));
+         // Queued behind the busy worker.
+         while (queue.length === 0) await sleep(10);
          const why = new Error("client disconnected");
          second.abort(why);
          await expect(queued).rejects.toBe(why);
+         // Taken off the queue while the worker is still busy, not skipped
+         // later when a worker frees.
+         expect(queue).toHaveLength(0);
          // It never reached a worker: only the first load read a table.
          expect(tableFetches).toHaveLength(1);
          first.abort(new Error("done"));

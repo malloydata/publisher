@@ -220,14 +220,22 @@ describe("a reload whose recompile fails for a file that compiled before", () =>
             disconnect.abort(gone);
             return original.apply(this, args);
          });
+         const mz = (
+            pkg as unknown as {
+               mz: { bindCompiled: (...args: unknown[]) => Promise<unknown> };
+            }
+         ).mz;
+         const binds = spyOn(mz, "bindCompiled");
          try {
             await expect(
                withPackageLoadDeadline("pkg", () => pkg.reloadAllModels({}), {
                   disconnect: disconnect.signal,
                }),
             ).rejects.toBe(gone);
+            expect(binds).not.toHaveBeenCalled();
          } finally {
             withdraws.mockRestore();
+            binds.mockRestore();
          }
          expect(recompileWarnings()).toEqual([]);
          expect(env.getStaleCompileErrors().get("pkg")).toBeUndefined();

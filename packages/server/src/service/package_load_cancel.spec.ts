@@ -80,6 +80,30 @@ describe("a package load past its deadline", () => {
    }
 
    /** Holds the next load's report discovery, a main-thread phase. */
+   /**
+    * Waits until `spy` is called (the load reached the phase the test
+    * cancels in), failing at once with the load's own outcome if `operation`
+    * settles first, rather than polling until the test times out.
+    */
+   async function reached(
+      spy: { mock: { calls: unknown[] } },
+      operation: Promise<unknown>,
+   ): Promise<void> {
+      let settled: { outcome: unknown } | undefined;
+      operation.then(
+         (value) => (settled = { outcome: value }),
+         (error: unknown) => (settled = { outcome: error }),
+      );
+      while (spy.mock.calls.length === 0) {
+         if (settled) {
+            throw new Error(
+               `The load settled before the phase this test cancels in: ${String(settled.outcome)}`,
+            );
+         }
+         await new Promise((r) => setTimeout(r, 20));
+      }
+   }
+
    function holdDiscovery(): void {
       const proto = Package.prototype as unknown as {
          discoverReports: (...args: unknown[]) => Promise<unknown>;
@@ -238,9 +262,7 @@ describe("a package load past its deadline", () => {
             () => env.getPackage(parsePackageName("pkg"), true),
             { disconnect: disconnect.signal, startedAt: performance.now() },
          );
-         while (spies[0].mock.calls.length === 0) {
-            await new Promise((r) => setTimeout(r, 20));
-         }
+         await reached(spies[0], reloading);
          disconnect.abort(new Error("client disconnected"));
          await reloading.catch(() => undefined);
          spies[0].mockClear();
@@ -296,9 +318,7 @@ describe("a package load past its deadline", () => {
             }),
          { disconnect: disconnect.signal, startedAt: performance.now() },
       );
-      while (spies[1].mock.calls.length === 0) {
-         await new Promise((r) => setTimeout(r, 20));
-      }
+      await reached(spies[1], reloading);
       disconnect.abort(new Error("client disconnected"));
       await reloading.catch(() => undefined);
       expect(kept).toHaveBeenCalled();
@@ -384,9 +404,7 @@ describe("a package load past its deadline", () => {
          () => env.getPackage(parsePackageName("pkg"), true),
          { disconnect: disconnect.signal, startedAt: performance.now() },
       );
-      while (probes.mock.calls.length === 0) {
-         await new Promise((r) => setTimeout(r, 20));
-      }
+      await reached(probes, reloading);
       disconnect.abort(gone);
       await expect(reloading).rejects.toBe(gone);
       expect(await lockIsFree(env)).toBe(true);
@@ -415,10 +433,7 @@ describe("a package load past its deadline", () => {
          { disconnect: disconnect.signal },
       );
       // Once the load is held in its main-thread phase, the client goes.
-      await new Promise((r) => setTimeout(r, 50));
-      while (spies[0].mock.calls.length === 0) {
-         await new Promise((r) => setTimeout(r, 20));
-      }
+      await reached(spies[0], publishing);
       disconnect.abort(gone);
       await expect(publishing).rejects.toBe(gone);
 
