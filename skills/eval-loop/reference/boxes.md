@@ -5,14 +5,30 @@ Each box takes stored values in and gives one stored value out. The code is
 in `scripts/boxes/`, one small module per box, and `scripts/box.py` runs them
 one at a time. This page is for whoever adds the next instrument.
 
+## The four instruments
+
+An instrument is one way to Measure and Score. Each loop has a quick one and
+a full one. Pin, Compare, Decide and the record are the same for all four.
+
+| Instrument | Loop | Measure | Score | Keep rule | Reuses |
+| --- | --- | --- | --- | --- | --- |
+| search check | quality, quick | one `get_context` per item (`measure_search.py`) | needs found, by rule (`score_search.py`) | `decide.SEARCH_RULE` | `retrieval_replay.py`'s request and scoring |
+| answer run | quality, full | reads a run `run_baseline.py` finished (`measure_answer.py`) | the judge's saved replies (`score_answer.py`) | `decide.answer_rule()`, accept.py's | `run_baseline`'s rebuild and judge code, `accept.py`'s rule |
+| simulation | latency, quick | none: reads the base replay's Measurement | `simulate.score` over a Candidate's tables (`score_simulation.py`) | `decide.simulation_rule()` | `simulate.py`'s forecast |
+| replay | latency, full | times each query (`measure_replay.py`) | each answer against the base's rows (`score_replay.py`) | `decide.replay_rule()`, `confirm_outcome`'s | `query_replay.py`'s timing and answer check |
+
+Each instrument keeps its verdicts in a table of its own: `search_verdict`,
+`answer_verdict`, and `box_verdict` for the replay and the simulation. The
+store picks the table by the Scorecard's instrument.
+
 ## The chain
 
 | Box | In | Out | Module |
 | --- | --- | --- | --- |
-| Pin | the set folder, the served model | a Workload and a Subject | `pin.py` |
+| Pin | the set folder, the served model | a Workload and a Subject (and the model's fields) | `pin.py` |
 | Measure | the Workload's items (no keys), a Subject | a Measurement | `measure_<instrument>.py` |
 | Score | a Measurement and the Keys | a Scorecard | `score_<instrument>.py` |
-| Diagnose | a Scorecard (and its Measurement) | Findings | `diagnose_<instrument>.py` |
+| Diagnose | a Scorecard (its Measurement, its Subject's fields) | Findings | `diagnose_<instrument>.py` |
 | Propose | Findings, the model | a Candidate | not built |
 | Compare | two Scorecards | a Comparison | `compare.py` |
 | Decide | a Comparison and a keep rule | a Decision | `decide.py` |
@@ -26,24 +42,32 @@ back by id.
 `values.py` is the one definition of each.
 
 - **Workload**: what is measured. The set's items with every key field left
-  out, and a version: the set's content hash (`ledger.dataset_sha`).
+  out, and a version: the set's content hash (`ledger.dataset_sha`). An item
+  may carry `context.priorQuestions`, the earlier questions a follow-up
+  depends on; it is not a key.
 - **Key**: the answer for each item. For the search check, each target's
   `expectedEntities`, the case's own, and its `coverage`.
 - **Subject**: what it is measured on. The served package's content hash
   (`sourceContentSha`), the server, and how the server searches (`semantic`
-  or `lexical`).
+  or `lexical`). Pin also stores the served model's fields beside it
+  (`subject_field`): each field's source, name and kind, whether it has its
+  own `#(doc)`, and whether it is tagged `#(index)`.
 - **Measurement**: what came back when one instrument ran the workload on a
   subject, per item, with how long it took. No verdicts.
 - **Scorecard**: a verdict per item and the totals. It also carries its
   statuses in order, best first, so Compare can rank them without knowing
-  the instrument.
+  the instrument. A Scorecard with no Measurement of its own (the
+  simulation's) names the Candidate it scores in `candidate_id`.
 - **Finding**: items that miss or are shaky on one needed field for one
   cause, with eval-diagnose's code and owner, what each search returned
   instead, and what the record can tell about the field.
 - **Candidate**: one change to the model: its diff, the items it aims at,
-  and the subject it applies to.
+  and the subject it applies to. A latency Candidate holds the stored tables
+  it adds in `tables`.
 - **Comparison**: two scorecards paired item by item: each item gained,
-  lost, the same, or undecided, and the totals side by side.
+  lost, the same, or undecided, and the totals side by side. A pooled one
+  (several scorecards a side) lists them in `base_scorecard_ids` and
+  `candidate_scorecard_ids`.
 - **Decision**: kept, dropped or undecided, the rule, and the reason.
 
 A value's id is a hash of its content and of its parents' ids. Equal content
@@ -76,9 +100,11 @@ undecided item still counts in `items`. The total `recall_exact` is the
 search-only run's own number.
 
 The keep rule is `decide.SEARCH_RULE`, written as data: every item is judged on
-both sides or neither (else the decision is undecided), the aimed items
-improve (with none named, exact recall rises), no `ready` or `shaky` item
-becomes a `miss`, and exact recall does not fall.
+both sides or neither (else the decision is undecided); no aimed item got
+worse and at least one improved, as Compare moved them (with none named,
+exact recall rises); no `ready` or `shaky` item becomes a `miss`; and exact
+recall does not fall. An aimed item that stays the same, because it needs a
+second field the candidate did not address, does not block a real gain.
 
 ```
 python3 box.py pin       --set <set> --record <dir>
@@ -110,10 +136,13 @@ Finding:
 | a not-found target returned something | none fits | model |
 
 Per item it gives the searches that could return the field, the first three
-hits of each, and the same field on another source. About the field itself
-the record can say only whether it is published, and only yes: some search
-in the Measurement returned it. Its own description and whether its values
-are indexed are not in the record, and the Finding says "unknown".
+hits of each, and the same field on another source. About the field itself:
+whether it is published, known only as yes (some search in the Measurement
+returned it); and from the fields Pin stored for the Subject, whether it has
+its own `#(doc)` and whether it is tagged `#(index)`. A doc it inherits from
+a field it aliases, or a column description from the database, is not in
+those annotations, so "no" means no description of its own. A Subject pinned
+before Pin kept the fields says "unknown".
 
 `boxes/search_loop.py` is the loop's accounting, as the owner decided it:
 
@@ -121,7 +150,8 @@ are indexed are not in the record, and the Finding says "unknown".
 - `ready` or `shaky` is found;
 - the paid answer check comes only after a real gain: the found share of
   working items (not held out) rose by at least 5 points and 2 items, with
-  none lost;
+  none lost. It comes when the loop ends (the budget, or three dropped in a
+  row) with the gain reached; a gain reached early says so and goes on;
 - what is still missed is reported for a person.
 
 It reads the Decisions made on one base in order and follows each kept
@@ -130,11 +160,15 @@ settings (`box.py loop --max-candidates --dropped-in-a-row --gain-points
 --gain-items`). `box.py report` prints what the loop tried and the Findings
 still open, and `--json` writes the same as `recommendations.json`.
 
-The search check's rows are not quality numbers. The history model reads a
-measurement only when its instrument is empty or the answer run's (the
-replay's, for latency), and a box candidate is a quality candidate only once
-it has a full measurement. Its own sources are `search_scorecards`,
-`search_comparisons`, `findings` and `search_needs`.
+No box row is a quality or latency number. The history model's quality and
+latency pages read only R's measurements (an empty instrument). The boxes'
+answer run reads a run R already recorded, so counting it would count the
+run twice; the boxes' replay keeps its times in `box_verdict`, not `timing`.
+A box measurement's tool calls and searches, and a box candidate's edit, are
+left out of the pages too, and a box candidate is a candidate there only
+once it has a full measurement of R's. The boxes' own sources are
+`search_scorecards`, `search_comparisons`, `findings`, `search_needs`,
+`answer_verdicts`, `box_verdicts` and `subject_fields`.
 
 ## The answer run, the quality loop's full instrument
 
@@ -188,32 +222,6 @@ versions; and the Decision's lost items include held-out ones, where accept's
 `lost` counts working questions only. `boxes/referee_answer_test.py` runs both
 paths over one fixture and names each difference.
 
-## Adding an instrument
-
-1. Write `boxes/measure_<name>.py` with a `measure(items, subject, ...)` that
-   returns a Measurement. Call the existing engine; do not copy it.
-2. Write `boxes/score_<name>.py` with `keys(...)`, `score(...)` and its
-   `STATUSES`, best first. Every verdict has a `status` and a `score` (higher
-   is better, or None).
-3. Add its keep rule to `decide.RULES`, using the checks Decide has
-   (`all_judged`, `aimed_gained`, `no_move`, `total`). Add a check only when no rule can be
-   written without one.
-4. Register it in `box.py` (`MEASURES`, `SCORERS`), and add to
-   `record.BOX_INSTRUMENTS`.
-
-## What is built, and what is still the old code
-
-Built: the values, the record, Pin, the search check's Measure, Score and
-Diagnose, the answer run's Measure and Score, the replay's Measure and Score,
-the simulation's Score, Compare, Decide, the search loop's accounting and
-report, and `box.py`. Propose is a stub that records a diff a person made.
-
-Still the old code: running the answerer and the judge (`run_baseline.py`),
-and every `R` and `eval.py` command. `accept.py` calls its keep rule from
-the boxes, `query_replay.py` imports its timing and its answer check from the
-replay's boxes, and `simulate.py` is called by the simulation's Score; each
-prints what it printed before.
-
 ## The replay and the simulation, the latency instruments
 
 The query set is a `workload.jsonl`. `box.py pin --queries` reads it with the
@@ -250,12 +258,16 @@ and floor come from `decide --latency-band` and `--min-delta-ms`.
 so it has no Measure of its own: Score (`boxes/score_simulation.py`) reads the
 base replay's Measurement and asks `simulate.score` what a Candidate's stored
 tables would do. A Candidate is a simulate option (`candidate --options
-<options.json> --option <name>`), its tables kept as JSON in `diff`. With no
-candidate, the same forecast with no table is the baseline. Statuses:
-`stored`, `live`, `fails`, and `undecided` for a query the base replay did not
-time. The score is minus the predicted time. The keep rule
-(`decide.SIMULATION_RULE`): the aimed queries would be stored, and the builds
-and cost fit the set's `[performance]` budget.
+<options.json> --option <name>`), its tables in `tables`; one stored before
+that field kept them as JSON in `diff`, and still reads. With no candidate,
+the same forecast with no table is the baseline. Statuses: `stored`, `live`,
+`fails`, and `undecided` for a query the base replay did not time. The score
+is minus the predicted time. The keep rule (`decide.simulation_rule(band,
+min_delta_ms)`): the aimed queries would be stored, none of them is
+predicted slower than it runs today by more than the band and the floor (a
+rollup read can be slower than a quick live query), and the builds and cost
+fit the set's `[performance]` budget. `decide --latency-band` and
+`--min-delta-ms` set the band and floor, as for the replay.
 
 ```
 python3 box.py pin       --queries <workload.jsonl> --record <dir> --publisher <url> --environment <env> --package <pkg>
@@ -264,3 +276,42 @@ python3 box.py score     --record <dir> --measurement <base> --keys-from <base>
 python3 box.py score     --record <dir> --measurement <after> --keys-from <base>
 python3 box.py score     --instrument simulation --record <dir> --measurement <base> [--candidate <id>]
 ```
+
+## Adding an instrument
+
+1. Write `boxes/measure_<name>.py` with a `measure(items, subject, ...)` that
+   returns a Measurement. Call the existing engine; do not copy it.
+2. Write `boxes/score_<name>.py` with `keys(...)`, `score(...)` and its
+   `STATUSES`, best first. Every verdict has a `status` and a `score` (higher
+   is better, or None).
+3. Add its keep rule to `decide.RULES`, using the checks Decide has
+   (`all_judged`, `aimed_gained`, `aimed_scores`, `no_move`, `total`,
+   `total_above`, `no_status`, `no_slower`, `answer_keep`). Add a check only
+   when no rule can be written without one.
+4. Register it in `box.py` (`MEASURES`, `SCORERS`), and add to
+   `record.BOX_INSTRUMENTS`. Store its verdicts the way the replay's are
+   (`box_verdict`, the verdict whole) unless it needs columns of its own.
+5. Give the history model a source for any table it adds; record_test fails
+   until every stored column reaches the model. Leave its rows out of the
+   quality and latency pages until it replaces R's rows for its loop.
+
+## What is built, and what is still the old code
+
+Built: the values, the record, Pin (with the model's fields), all four
+instruments' Measure and Score (the simulation has no Measure of its own),
+the search check's Diagnose, Compare (pairs, and pooled tries), Decide with
+a rule per instrument, the search loop's accounting and report, and
+`box.py`. Propose is a stub that records a diff a person made, or a simulate
+option.
+
+Still the old code:
+
+- **The answerer and the judge are not lifted.** The answer run's Measure
+  reads a run `run_baseline.py` already finished, and its Score reads the
+  judge replies that run saved. Starting the agent, its server checks, its
+  recovery of voided cases and its cost cap all stay in `run_baseline.py`.
+- Every `R` and `eval.py` command, which do not use the boxes.
+- `accept.py` calls its keep rule from the boxes, `query_replay.py` imports
+  its timing and its answer check from the replay's boxes, and `simulate.py`
+  is called by the simulation's Score; each prints what it printed before.
+- Diagnose exists for the search check only.
