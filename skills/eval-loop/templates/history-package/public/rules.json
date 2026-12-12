@@ -182,6 +182,14 @@
    "words": "the replay was slower than predicted"
   }
  },
+ "score_line": {
+  "none_decided": "none decided, so no rate",
+  "parts": [
+   "{right} right of {asked} asked",
+   "{right} of {decided} decided ({rate})",
+   "neither: {near} near match, {unsure} unsure"
+  ]
+ },
  "triggers": {
   "critical_lost": "it lost a question tagged critical",
   "easy_lost": "it lost a question that passed every try before",

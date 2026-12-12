@@ -324,8 +324,9 @@ test('the Overview tells traffic, then quality, then latency, each in one senten
   assert.equal(trafficLine({ queries: 18, runs: 104, sources: 3, asks: 0 }), 'People ran 18 different queries 104 times a day, on 3 sources.')
   assert.equal(trafficLine({ queries: 1, runs: 1, sources: 1, asks: 12 }), 'People ran 1 different query once a day, on 1 source, and asked 12 questions.')
   assert.equal(trafficLine({}), null)
-  assert.equal(qualityNow({ passed: 18, scored: 20, entities_needed: 50, entities_found: 42 }), '18 of 20 answers right (90%). Search found 84% of what they needed.')
-  assert.equal(qualityNow({ passed: 18, scored: 20, entities_needed: 0 }), '18 of 20 answers right (90%).')
+  // Score's one line, as R prints it: the count right of all asked, the rate over decided, and what was neither.
+  assert.equal(qualityNow({ answers: 22, passed: 18, scored: 20, near: 2, unsure: 0, entities_needed: 50, entities_found: 42 }), '18 right of 22 asked; 18 of 20 decided (90%); neither: 2 near match, 0 unsure. Search found 84% of what they needed.')
+  assert.equal(qualityNow({ answers: 20, passed: 18, scored: 20, entities_needed: 0 }), '18 right of 20 asked; 18 of 20 decided (90%); neither: 0 near match, 0 unsure.')
   assert.equal(qualityNow({ scored: 0 }), null)
   assert.equal(latencyNow({ p50_ms: 840, p95_ms: 3200, share_instant: 0.78 }), 'Typical query 840 ms, slowest 5% 3.20 s; 22% of runs take over 1 second.')
   assert.equal(latencyNow({ p50_ms: null }), null)
@@ -1551,4 +1552,22 @@ test('the app retypes no rule number: each comes from rules.json', async () => {
   assert.equal(OWNER['package-skill'], rules.owners['package-skill'])
   assert.equal(GATE_WORDS.max_tries, rules.gates.max_tries)
   assert.doesNotMatch(src, /The search tool|states a working question/, 'words.js retypes an owner or gate word')
+})
+
+// ---- Score's one line (eval-loop/scripts/boxes/score_rules.py score_line), the words R prints ----
+test('the app says a measurement the way R does, and names what is neither right nor wrong', async () => {
+  const { scoreLine, qualityScoreLine, measurementScoreLine, runChange } = await import('./words.js')
+  // The live storefront run's first try: 8 right, 2 near matches, 2 wrong, of 12.
+  assert.equal(scoreLine({ right: 8, asked: 12, decided: 10, near: 2, unsure: 0 }), '8 right of 12 asked; 8 of 10 decided (80%); neither: 2 near match, 0 unsure')
+  assert.equal(scoreLine({ right: 0, asked: 1, decided: 0, near: 0, unsure: 1 }), '0 right of 1 asked; none decided, so no rate; neither: 0 near match, 1 unsure')
+  // From its answers, as the measurement page has them: a person's override wins, as verdictKey says.
+  const ans = [...Array(8)].map(() => ({ outcome: 'right' })).concat([{ outcome: 'near match' }, { outcome: 'near match' }, { outcome: 'wrong' }, { outcome: 'wrong' }])
+  assert.equal(measurementScoreLine(ans), 'As R prints it: 8 right of 12 asked; 8 of 10 decided (80%); neither: 2 near match, 0 unsure.')
+  // A check of two tries: the headline keeps "8 of 12"; beside it, the rest of the line, averaged over the tries.
+  const pt = { answers: 12, right_avg: 8, decided_avg: 10.5, near_avg: 1.5, unsure_avg: 0, is_latest: true }
+  assert.equal(qualityScoreLine([pt]), 'At the latest measurement: 8 of 10.5 decided (76%); neither: 1.5 near match, 0 unsure.')
+  assert.equal(qualityScoreLine([{ answers: 12, right_avg: 8 }]), null)
+  assert.equal(runChange([{ ...pt, workflow_run_id: 'w' }], 'w', 'quality'), 'answers right 8 of 12; 8 of 10.5 decided (76%); neither: 1.5 near match, 0 unsure')
+  assert.equal(runChange([{ answers: 12, right_avg: 6, workflow_run_id: 'w' }, { ...pt, workflow_run_id: 'w' }], 'w', 'quality'),
+    'answers right 6 → 8 of 12; at the latest, 8 of 10.5 decided (76%); neither: 1.5 near match, 0 unsure')
 })

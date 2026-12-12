@@ -308,6 +308,11 @@ def _loop_numbers() -> dict[str, Any]:
     return {"max_candidates": loop_rules.MAX_CANDIDATES}
 
 
+def _score_line() -> dict[str, Any]:
+    from boxes import score_rules
+    return {"parts": list(score_rules.SCORE_LINE), "none_decided": score_rules.NONE_DECIDED}
+
+
 APP_RULES_FILE = "rules.json"
 
 
@@ -323,6 +328,7 @@ def app_rules() -> dict[str, Any]:
         "keys": _key_rules(),
         "owners": _owner_words(),
         "gates": _gate_words(),
+        "score_line": _score_line(),
         "numbers": {"latency_band": LATENCY_BAND, "min_delta_ms": MIN_DELTA_MS,
                     "min_tries": MIN_TRIES, "min_tries_one_target": MIN_TRIES_ONE_TARGET,
                     "stable_base_tries": compare_rules.STABLE_BASE_TRIES,

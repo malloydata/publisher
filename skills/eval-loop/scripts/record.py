@@ -5031,17 +5031,23 @@ def side_splits(side: list[dict]) -> dict[str, dict[str, int]]:
 
 
 def ranges_line(side: list[dict]) -> str:
-    """'all 6 of 7, 49% to 97%; dev ...': one side's pass rates and ranges,
-    then how many near matches and unsure verdicts the rate left out."""
+    """'all 8 right of 10 asked; 8 of 8 decided (100%, likely 68% to 100%);
+    neither: 1 near match, 1 unsure; dev 8 of 8, 68% to 100%': one side's
+    whole score in Score's one line (score_rules.score_line, the words the
+    run summary and the history app use), then each split's rate and range."""
+    from boxes import score_rules
     parts = []
+    outcomes = [answer_outcome(v) for r in side for v in (r.get("verdicts") or {}).values()]
     for k, c in sorted(side_splits(side).items(), key=lambda kv: (kv[0] != "all", kv[0])):
         w = wilson(c["passed"], c["scored"])
+        if k == "all":
+            p = score_rules.score_parts({"passed": c["passed"], "decided": c["scored"],
+                                         "near": outcomes.count("near"), "unsure": outcomes.count("unsure")},
+                                        len(outcomes))
+            parts.append("all " + score_rules.score_line(
+                p, f"{p['rate']:.0%}, likely {w[0]:.0%} to {w[1]:.0%}" if w and p["rate"] is not None else None))
+            continue
         parts.append(f"{k} {c['passed']} of {c['scored']}" + (f", {w[0]:.0%} to {w[1]:.0%}" if w else ""))
-    # A near match and an unsure verdict are in neither number, so name them.
-    outcomes = [answer_outcome(v) for r in side for v in (r.get("verdicts") or {}).values()]
-    near, unsure = outcomes.count("near"), outcomes.count("unsure")
-    if near or unsure:
-        parts.append(f"left out of the rate: {near} near match{'es' if near != 1 else ''}, {unsure} unsure")
     return "; ".join(parts)
 
 

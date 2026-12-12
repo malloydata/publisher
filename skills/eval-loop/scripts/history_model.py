@@ -700,7 +700,7 @@ ANSWER_COUNTED = """select a.* from ({answer}) a
 # runs them (`bytes_weighted`), with how many rows recorded bytes at all
 # (`bytes_recorded`: a warehouse that reports none leaves them empty).
 MEASUREMENT_TOTALS = """select m.*,
-      a.questions, a.passed, a.scored as decided, a.questions - a.scored as not_scored,
+      a.questions, a.passed, a.scored as decided, a.questions - a.scored as not_scored, a.near, a.unsure,
       a.turns_total, a.input_tokens, a.output_tokens, a.answers_with_tokens,
       case when m.parts > 1 then sum(a.passed) over (partition by m.workflow_run_id, m.check_n, m.side) end
         as try_passed,
@@ -713,6 +713,8 @@ MEASUREMENT_TOTALS = """select m.*,
     left join (select run_id, count(distinct qid) as questions,
                       count(*) filter (where outcome = 'pass') as passed,
                       count(*) filter (where {scored}) as scored,
+                      count(*) filter (where outcome = 'near') as near,
+                      count(*) filter (where outcome = 'unsure') as unsure,
                       sum(turns)::bigint as turns_total, sum(input_tokens)::double as input_tokens,
                       sum(output_tokens)::double as output_tokens, count(input_tokens) as answers_with_tokens
                from ({answer}) group by run_id) a using (run_id)
@@ -964,7 +966,9 @@ ANSWER_RETRIEVAL = """select x.*,
 # The retrieval split over time: one row per try (a measurement, or every
 # part of a try measured in parts), with each group's count, `found` (the
 # first two groups), `checked` (all four), the mean recall over the checked
-# answers, and the pass rate over the same answers the history scores.
+# answers, and the pass rate over the same answers the history scores. An
+# answer in no group is a near match (`near`), one the judges were not sure
+# of (`unsure`), or one with no verdict (`not_scored`).
 # `entity_share` is the headline: entities search found out of the entities
 # the checked answers needed, pooled (`entities_found` / `entities_needed`).
 # `in_use`: a try of a model people use, over the whole set (never the draft
@@ -994,7 +998,11 @@ RETRIEVAL_POINTS = """select p.*, p.found * 1.0 / nullif(p.checked, 0) as found_
             count(*) filter (where a.retrieval_group = 'missed_right') as missed_right,
             count(*) filter (where a.retrieval_group = 'missed_wrong') as missed_wrong,
             count(*) filter (where a.retrieval_group = '{not_checkable}') as not_checkable,
-            count(*) filter (where a.retrieval_group = '{not_scored}') as not_scored,
+            -- neither right nor wrong (score_rules.NEITHER): a verdict, so not `not_scored`
+            count(*) filter (where a.outcome = 'near') as near,
+            count(*) filter (where a.outcome = 'unsure') as unsure,
+            count(*) filter (where a.retrieval_group = '{not_scored}'
+                               and coalesce(a.outcome, 'none') not in ('near', 'unsure')) as not_scored,
             count(*) filter (where a.retrieval_group in ({groups})) as checked,
             count(*) filter (where a.retrieval_group in ('found_right', 'found_wrong')) as found,
             avg(a.recall) filter (where a.retrieval_group in ({groups})) as mean_recall,
@@ -1107,8 +1115,9 @@ STATE_LABEL = """(case when not {alias}.in_use
 # One row per try of a full quality measurement: every question of the set,
 # not a rerun of chosen questions, not focus questions, run to the end. A
 # try measured in parts is one row (`run_ids` lists the parts, `run_id` is
-# the first). Its answers split into right, near match, wrong and no verdict,
-# which add up to `answers`; a near match is neither right nor wrong. The same for
+# the first). Its answers split into right, near match, unsure, wrong and no
+# verdict, which add up to `answers`; a near match and an unsure answer are
+# neither right nor wrong (score_rules.NEITHER). The same for
 # the working (dev) and holdout questions.
 QUALITY_TRIES = """select coalesce(m.workflow_run_id || '|' || m.check_n::varchar || '|' || nullif(m.side, ''), m.run_id)
         as try_key,
@@ -1122,7 +1131,8 @@ QUALITY_TRIES = """select coalesce(m.workflow_run_id || '|' || m.check_n::varcha
       max(nullif(m.content_hash, '')) as content_hash,
       count(*) as answers,
       count(*) filter (where a.outcome = 'pass') as right_answers,
-      count(*) filter (where a.outcome in ('near', 'unsure')) as near_answers,
+      count(*) filter (where a.outcome = 'near') as near_answers,
+      count(*) filter (where a.outcome = 'unsure') as unsure_answers,
       count(*) filter (where a.outcome = 'fail') as wrong_answers,
       count(*) filter (where coalesce(a.outcome, 'none') not in ('pass', 'near', 'unsure', 'fail')) as no_verdict_answers,
       count(*) filter (where a.split = 'dev') as working_answers,
@@ -1151,6 +1161,7 @@ QUALITY_HISTORY = """with t as (select * from ({quality_tries})),
             max(t.package) as package, max(t.model_sha) as model_sha, max(t.content_hash) as content_hash,
             max(t.answers) as answers,
             avg(t.right_answers) as right_avg, avg(t.near_answers) as near_avg, avg(t.wrong_answers) as wrong_avg,
+            avg(t.unsure_answers) as unsure_avg, avg(t.right_answers + t.wrong_answers) as decided_avg,
             avg(t.no_verdict_answers) as no_verdict_avg,
             string_agg(t.right_answers::varchar, ', ' order by t.side, t.started_at) as right_tries,
             max(t.working_answers) as working_answers, avg(t.working_right) as working_right_avg,
@@ -2114,7 +2125,7 @@ source: retrieval_points is {db}.sql(\"\"\"{retrieval_points}\"\"\") extend {{
     where: in_use = true or full_candidate = true
     select: point_key, target, workflow_run_id, check_n, side, run_id, run_ids, parts, started_at, label, role, candidate_id,
       base_version, in_use, full_candidate, answers, passed, scored, found_right, found_wrong, missed_right, missed_wrong,
-      not_checkable, not_scored, checked, found, mean_recall, found_share, entities_needed, entities_found,
+      not_checkable, near, unsure, not_scored, checked, found, mean_recall, found_share, entities_needed, entities_found,
       entity_share, pass_rate
     order_by: started_at
     limit: 5000
@@ -2123,7 +2134,7 @@ source: retrieval_points is {db}.sql(\"\"\"{retrieval_points}\"\"\") extend {{
   view: in_run is {{
     select: point_key, target, workflow_run_id, check_n, side, run_id, run_ids, parts, started_at, label, role, candidate_id,
       base_version, in_use, answers, passed, scored, found_right, found_wrong, missed_right, missed_wrong,
-      not_checkable, not_scored, checked, found, mean_recall, found_share, entities_needed, entities_found,
+      not_checkable, near, unsure, not_scored, checked, found, mean_recall, found_share, entities_needed, entities_found,
       entity_share, pass_rate
     order_by: started_at
     limit: 2000
@@ -2133,7 +2144,7 @@ source: retrieval_points is {db}.sql(\"\"\"{retrieval_points}\"\"\") extend {{
     where: is_latest = true
     select: point_key, target, workflow_run_id, check_n, side, run_id, run_ids, parts, started_at, label, role, candidate_id,
       base_version, in_use, answers, passed, scored, found_right, found_wrong, missed_right, missed_wrong,
-      not_checkable, not_scored, checked, found, mean_recall, found_share, entities_needed, entities_found,
+      not_checkable, near, unsure, not_scored, checked, found, mean_recall, found_share, entities_needed, entities_found,
       entity_share, pass_rate
     order_by: target
     limit: 5000
@@ -2481,7 +2492,7 @@ source: measurements is {db}.sql(\"\"\"{measurement_totals}\"\"\") extend {{
       parts, rerun, selection, selection_label, selection_requested, selection_reason, selection_reason_label,
       selection_members, confirms_kept,
       base_version, draft, content_hash, retrieval_mode, started_at, ended_at, `seconds`, status,
-      answerer_model, judge_model, max_turns, questions, passed, decided, not_scored, try_passed,
+      answerer_model, judge_model, max_turns, questions, passed, decided, not_scored, near, unsure, try_passed,
       try_questions, turns_total, input_tokens, output_tokens, answers_with_tokens, queries,
       total_ms, failed, p50_ms, p95_ms, share_instant, share_slow, bytes_once, bytes_weighted, bytes_recorded,
       `package`, host, environment, published, test_package_words, from_storage, usable_replay,
@@ -2492,7 +2503,7 @@ source: measurements is {db}.sql(\"\"\"{measurement_totals}\"\"\") extend {{
     select: run_id, label, seq, kind, kind_label, role, candidate_id, check_n, side, slice, part, parts, draft,
       base_version, started_at, status, rerun, selection, selection_label, selection_requested,
       selection_reason_label, selection_members, confirms_kept,
-      passed, decided, questions, try_passed, try_questions, turns_total, input_tokens, output_tokens,
+      passed, decided, near, unsure, questions, try_passed, try_questions, turns_total, input_tokens, output_tokens,
       total_ms, queries, failed, p50_ms, p95_ms, bytes_weighted, bytes_recorded, `seconds`, usable_replay,
       voided, void_why
     order_by: seq, started_at
@@ -2579,12 +2590,12 @@ source: kept_changes is {db}.sql(\"\"\"{kept_changes}\"\"\") extend {{
 #(doc) One row per full quality measurement (a check: its tries together), each number averaged over its tries, with the tries listed ("81, 74", try 1 first). in_use: it measured the model people use. is_first and is_latest mark "before" and "after". state_label says which model it measured; open_run_id is the measurement a click opens.
 source: quality_history is {db}.sql(\"\"\"{quality_history}\"\"\") extend {{
   primary_key: check_key
-  #(doc) Before and after: the first and the latest full measurement of the model people use, one row each (one row with both flags when there is only one). right_avg of answers, right_tries per try; near_avg and wrong_avg make up the rest; working_ and holdout_ the same split by question group.
+  #(doc) Before and after: the first and the latest full measurement of the model people use, one row each (one row with both flags when there is only one). right_avg of answers, right_tries per try; near_avg, unsure_avg and wrong_avg make up the rest (decided_avg is right and wrong: the pass rate's whole); working_ and holdout_ the same split by question group.
   view: first_and_latest is {{
     where: is_first or is_latest
     select: check_key, is_first, is_latest, started_at, ended_at, workflow_run_id, check_n, role, candidate_id,
       state_n, state_label, state_change_title, tries, answers, right_avg, right_tries, right_share, near_avg,
-      wrong_avg, no_verdict_avg, working_answers, working_right_avg, working_tries, holdout_answers,
+      unsure_avg, decided_avg, wrong_avg, no_verdict_avg, working_answers, working_right_avg, working_tries, holdout_answers,
       holdout_right_avg, holdout_tries, open_run_id, try_run_ids
     order_by: started_at
   }}
@@ -2593,7 +2604,7 @@ source: quality_history is {db}.sql(\"\"\"{quality_history}\"\"\") extend {{
     where: in_use
     select: check_key, started_at, workflow_run_id, check_n, role, candidate_id, state_n, state_label,
       state_change_title, measured_again, tries, answers, right_avg, right_tries, right_share, near_avg, wrong_avg,
-      no_verdict_avg, working_answers, working_right_avg, working_tries, holdout_answers, holdout_right_avg,
+      unsure_avg, decided_avg, no_verdict_avg, working_answers, working_right_avg, working_tries, holdout_answers, holdout_right_avg,
       holdout_tries, is_first, is_latest, open_run_id, try_run_ids
     order_by: started_at
     limit: 5000
@@ -2608,14 +2619,14 @@ source: quality_history is {db}.sql(\"\"\"{quality_history}\"\"\") extend {{
   }}
 }}
 
-#(doc) One row per try of a full quality measurement (every question of the set; not a rerun of chosen questions). right_answers + near_answers + wrong_answers + no_verdict_answers = answers. near_answers holds the near matches and the answers the judges were not sure of: neither right nor wrong, so outside the share right.
+#(doc) One row per try of a full quality measurement (every question of the set; not a rerun of chosen questions). right_answers + near_answers + unsure_answers + wrong_answers + no_verdict_answers = answers. near_answers are the near matches and unsure_answers the answers the judges were not sure of: neither right nor wrong, so outside the share right.
 source: quality_tries is {db}.sql(\"\"\"{quality_tries}\"\"\") extend {{
   primary_key: try_key
   join_one: quality_history on check_key = quality_history.check_key
   #(doc) Each try's answers, split into right, near match, wrong and no verdict, which add up to answers; and the same right count for the working and holdout questions; which model it measured (state_label) and whether that is the model people use (in_use). Filter by run_id for one measurement, or by check_key for the tries of one check.
   view: outcomes is {{
     select: try_key, check_key, run_id, run_ids, workflow_run_id, check_n, side, started_at, role, candidate_id,
-      answers, right_answers, near_answers, wrong_answers, no_verdict_answers,
+      answers, right_answers, near_answers, unsure_answers, wrong_answers, no_verdict_answers,
       working_answers, working_right, holdout_answers, holdout_right,
       state_label is quality_history.state_label, in_use is quality_history.in_use,
       tries is quality_history.tries

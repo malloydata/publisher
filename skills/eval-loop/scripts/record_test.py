@@ -4029,9 +4029,10 @@ class RetrievalSplitTest(unittest.TestCase):
     def test_each_try_counts_its_groups_and_only_the_model_in_use_trends(self):
         rows = {r["run_id"]: r for r in self.sql("retrieval_points", "*")}
         p = rows["r_a"]
+        # q4's near match has a verdict, so it is counted as near, not as not scored (q6 and q10 have none).
         self.assertEqual([p[k] for k in ("found_right", "found_wrong", "missed_right", "missed_wrong", "not_checkable",
-                                         "not_scored", "checked", "found", "scored", "passed")],
-                         [2, 1, 1, 1, 2, 3, 5, 3, 7, 5])
+                                         "near", "unsure", "not_scored", "checked", "found", "scored", "passed")],
+                         [2, 1, 1, 1, 2, 1, 0, 2, 5, 3, 7, 5])
         self.assertAlmostEqual(p["mean_recall"], 4 / 5)
         self.assertAlmostEqual(p["found_share"], 0.6)
         # The DuckDB CLI writes a boolean as text in JSON.
@@ -4565,8 +4566,9 @@ class OutcomeTest(Base):
         self.R("measure"), self.R("measure"), self.R("check")
         n = len(QIDS)
         line = next(x for x in self.err.splitlines() if x.startswith("# run a "))
-        self.assertIn(f"all {n - 2} of {n - 2}", line)
-        self.assertIn("left out of the rate: 1 near match, 1 unsure", line)
+        self.assertEqual(n, 10)
+        self.assertIn("all 8 right of 10 asked; 8 of 8 decided (100%, likely 68% to 100%); "
+                      "neither: 1 near match, 1 unsure; dev 8 of 8, 68% to 100%", line)
 
 
 class DecisionTest(Base):

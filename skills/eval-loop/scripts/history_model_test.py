@@ -3,6 +3,7 @@
 record.py writes. Most of the model's tests live in record_test.py, beside
 the verbs that write the rows."""
 import contextlib
+import csv
 import io
 import re
 import pathlib
@@ -355,9 +356,22 @@ class BeforeAndAfter(unittest.TestCase):
             "2,true,false,true,3.5,\"4, 3\",4.0,3.0,0.5,With Quality change 1,q-t_2612100000-2a",
             "3,false,false,false,1.0,\"1, 1\",4.0,1.0,0.0,Not kept: Quality change 2,q-t_2612100000-3a"])
         # Each try adds up to its answers.
-        out = run_sql(self.d, "quality_tries", "select distinct right_answers + near_answers + wrong_answers"
-                                               " + no_verdict_answers = answers from {x}")
+        out = run_sql(self.d, "quality_tries", "select distinct right_answers + near_answers + unsure_answers"
+                                               " + wrong_answers + no_verdict_answers = answers from {x}")
         self.assertEqual(out, "true")
+
+    def test_an_unsure_answer_is_its_own_count_and_decided_is_right_and_wrong(self):
+        """The app's score line names near matches and unsure answers apart
+        (score_rules.score_line), and its rate is right over decided."""
+        three_checks(self.d)
+        for f in self.d.glob(f"{record.PREFIX}answer__*.csv"):
+            rows = list(csv.DictReader(f.open()))
+            if (rows[0]["run_id"], rows[0]["qid"]) == ("q-t_2612100000-1a", "q4"):
+                # try 1a's wrong answer becomes one the judges were not sure of
+                record.write_csv(f, list(rows[0]), [{**rows[0], "outcome": "unsure"}])
+        out = run_sql(self.d, "quality_history", "select check_n, right_avg, near_avg, unsure_avg, wrong_avg,"
+                      " decided_avg from {x} order by check_n")
+        self.assertEqual(out.splitlines()[0], "1,1.5,1.0,0.5,1.0,2.5")
 
     def test_a_check_with_a_voided_try_is_no_quality_measurement(self):
         """Try b of the kept change's check voided: try a alone, with the

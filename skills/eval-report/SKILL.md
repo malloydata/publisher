@@ -145,7 +145,7 @@ it becomes a good one.
 ## The result
 
 <what search found: the "search found" line the run printed, as written>
-**N of M decided (P%).**   <-- or: **No pass rate.** See "Eval failures" below.
+**<the `score` line the run printed, as written: "R right of A asked; R of D decided (P%); neither: N near match, U unsure">**   <-- or: **No pass rate.** See "Eval failures" below.
 
 | qid | question | verdict |
 |---|---|---|

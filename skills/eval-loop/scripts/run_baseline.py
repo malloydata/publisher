@@ -1792,9 +1792,9 @@ def summary_lines(*, out: pathlib.Path, set_dir: pathlib.Path, events_n: int,
     # attempt it is still withheld.
     incomplete = (0 if left_out and not aborted
                   else len(trunc) + len(contam) + len(fail) + bool(aborted))
-    pct = f" ({100 * passed / decided:.0f}%)" if decided else ""
+    rate, note = None, ""
     if left_out and (trunc or contam or fail) and not aborted:
-        pct += (f"  -- {len(trunc) + len(contam) + len(fail)} voided after a second attempt, "
+        note = (f"  -- {len(trunc) + len(contam) + len(fail)} voided after a second attempt, "
                 f"left out of the rate")
     if incomplete:
         why = ", ".join(
@@ -1802,7 +1802,10 @@ def summary_lines(*, out: pathlib.Path, set_dir: pathlib.Path, events_n: int,
             + [f"{len(trunc)} truncated"] * bool(trunc)
             + [f"{len(contam)} contaminated"] * bool(contam)
             + [f"{len(fail)} failed"] * bool(fail))
-        pct = f"  -- INCOMPLETE: {why}; no pass rate until re-run"
+        rate, note = "no rate", f"  -- INCOMPLETE: {why}; no pass rate until re-run"
+    # Score's one line, the same words R check and the history app use.
+    score = score_rules.score_line(score_rules.score_parts(
+        {"passed": passed, "decided": decided, "near": near, "unsure": human}, attempted), rate)
     # Retrieval first: whether search found everything each answer needed,
     # then how many of those were right (score_retrieval.split_line). It
     # carries right and wrong counts, so it is withheld with the pass rate.
@@ -1811,8 +1814,7 @@ def summary_lines(*, out: pathlib.Path, set_dir: pathlib.Path, events_n: int,
     lines = ["", "=" * 64,
              f"RESULTS  {out.name}  ({attempted} cases)",
              *found,
-             f"  passed        {passed} of {decided} decided{pct}",
-             f"  neither       {near} near_match, {human} needs_human",
+             f"  score         {score}{note}",
              # On its own line rather than folded into `neither`: an
              # undecided case is a run result, and a case whose golden
              # nobody has established is a DATASET state that no answerer can

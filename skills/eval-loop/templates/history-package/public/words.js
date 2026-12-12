@@ -755,11 +755,11 @@ export function trafficLine({ queries = 0, runs = 0, sources = 0, asks = 0 } = {
   if (asks) parts.push(`${runs ? 'and asked' : 'People asked'} ${plural(asks, 'question')}`)
   return parts.length ? `${parts.join(', ')}.` : null
 }
-/** One scored try of the model in use, in a sentence: "18 of 20 answers right (90%). Search found 84% of what they needed." */
+/** One scored try of the model in use, in Score's one line: "18 right of 22 asked; 18 of 20 decided (90%); neither: 2 near match, 0 unsure. Search found 84% of what they needed." */
 export function qualityNow(p) {
   if (!p || !p.scored) return null
   const found = p.entities_needed ? ` Search found ${pct(p.entities_found / p.entities_needed)} of what they needed.` : ''
-  return `${of(p.passed, p.scored)} answers right (${pct(p.passed / p.scored)}).${found}`
+  return `${scoreLine({ right: p.passed, asked: p.answers ?? p.scored, decided: p.scored, near: p.near, unsure: p.unsure })}.${found}`
 }
 /** The latest replay in a sentence: "Typical query 0.84 s, slowest 5% 3.20 s; 22% of runs take over 1 second." */
 export function latencyNow(m) {
@@ -2116,6 +2116,36 @@ export function tryPlace(m, links = (i) => `Try ${i + 1}`) {
   return out
 }
 /**
+ * Score's one line, filled from rules.json (`score_line`, written from eval-loop/scripts/boxes/score_rules.py) the way R
+ * fills it: "8 right of 12 asked; 8 of 10 decided (80%); neither: 2 near match, 0 unsure". `p` is { right, asked,
+ * decided, near, unsure }; a check's numbers are averages of its tries ("10.5"). `from` 1 leaves out the first part,
+ * for a sentence that already says how many were right.
+ */
+export function scoreLine(p, from = 0) {
+  const line = RULES?.score_line
+  if (!line) throw new Error('rules.json has no score_line: build the history package again')
+  const decided = Number(p.decided) || 0
+  const said = { right: avgText(p.right ?? 0), asked: avgText(p.asked ?? 0), decided: avgText(decided), near: avgText(p.near ?? 0), unsure: avgText(p.unsure ?? 0), rate: decided ? `${Math.round((100 * Number(p.right)) / decided)}%` : '' }
+  const parts = line.parts.map((t) => t.replace(/\{(\w+)\}/g, (_, k) => said[k]))
+  if (!decided) parts[1] = line.none_decided
+  return parts.slice(from).join('; ')
+}
+/** A history point's line after its count right ("8 of 10.5 decided (76%); neither: ..."): null for a point that does not carry it. */
+const pointScoreRest = (p) => (p && p.decided_avg != null ? scoreLine({ right: p.right_avg, decided: p.decided_avg, near: p.near_avg, unsure: p.unsure_avg }, 1) : null)
+/** Beside the quality headline: the latest measurement's rate over decided answers, and what was neither. Null when it has none. */
+export function qualityScoreLine(points) {
+  const f = firstAndLatest(points)
+  const rest = pointScoreRest(f?.latest)
+  return rest ? `At the latest measurement: ${rest}.` : null
+}
+/** One measurement's answers in R's words (verdictKey decides each; a person's override wins). */
+export function measurementScoreLine(rows) {
+  const list = rows || []
+  if (!list.length) return null
+  const n = (k) => list.filter((a) => verdictKey(a) === k).length
+  return `As R prints it: ${scoreLine({ right: n('right'), asked: list.length, decided: n('right') + n('wrong'), near: n('near'), unsure: n('human') })}.`
+}
+/**
  * The quality headline's words: { first, latest } each "77.5 of 88", and the sentence's other parts. With one
  * measurement, `latest` alone. Null with none.
  */
@@ -2205,7 +2235,8 @@ export function runChange(points, workflowRunId, kind) {
   const a = mine[0], b = mine.at(-1)
   if (kind === 'quality') {
     const n = b.answers
-    return a === b ? `answers right ${avgText(b.right_avg)} of ${n}` : `answers right ${avgText(a.right_avg)} → ${avgText(b.right_avg)} of ${n}`
+    const rest = pointScoreRest(b)
+    return a === b ? `answers right ${avgText(b.right_avg)} of ${n}${rest ? `; ${rest}` : ''}` : `answers right ${avgText(a.right_avg)} → ${avgText(b.right_avg)} of ${n}${rest ? `; at the latest, ${rest}` : ''}`
   }
   const pair = (x, y) => { const t = timesShown(x, y); return !t ? null : t[0] === t[1] ? `about the same (${t[0]})` : movedBy(x, y) === 'same' ? `about the same (${t[0]} → ${t[1]})` : `${t[0]} → ${t[1]}` }
   if (a === b) return `typical query ${secs(b.p50_ms)}, slowest 5% ${secs(b.p95_ms)}`

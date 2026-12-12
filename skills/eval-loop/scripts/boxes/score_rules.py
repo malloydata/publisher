@@ -10,6 +10,7 @@ What is here:
   outcome, passed       a verdict as pass, fail or neither.
   counts                whether a scored answer belongs in the totals.
   tally, pass_rate      the totals and the one pass rate.
+  score_line            the one line that says them, for R and the app.
   delivered             whether search delivered a field the golden needs.
   rows_close, same_sha  whether two replays of one query gave the same rows.
   the judging numbers   votes, the confidence floors, the code scorer's limit.
@@ -147,6 +148,35 @@ def pass_rate(rows: Iterable[dict[str, Any]]) -> float | None:
     no row passed or failed. The one pass rate."""
     t = tally(rows)
     return t["passed"] / t["decided"] if t["decided"] else None
+
+
+# The one line every report prints for a measurement's answers, so R, the run
+# summary and the history app never read as two different scores: the count
+# right of all asked (the app's headline count), the pass rate over decided
+# answers, and what is neither. The app reads these words from rules.json
+# (decide_rules.app_rules) and fills them the same way.
+SCORE_LINE = ("{right} right of {asked} asked", "{right} of {decided} decided ({rate})",
+              "neither: {near} near match, {unsure} unsure")
+# The middle part when no answer passed or failed: there is no rate to show.
+NONE_DECIDED = "none decided, so no rate"
+
+
+def score_parts(t: dict[str, int], asked: int) -> dict[str, Any]:
+    """The line's numbers from a tally: right, asked, decided, the rate (None
+    when nothing was decided), near matches and unsure answers."""
+    return {"right": t["passed"], "asked": asked, "decided": t["decided"],
+            "rate": t["passed"] / t["decided"] if t["decided"] else None,
+            "near": t["near"], "unsure": t["unsure"]}
+
+
+def score_line(p: dict[str, Any], rate: str | None = None) -> str:
+    """"8 right of 12 asked; 8 of 10 decided (80%); neither: 2 near match,
+    0 unsure". `rate` replaces the percentage (a range, or why it is withheld)."""
+    said = {**p, "rate": rate if rate is not None else f"{p['rate']:.0%}" if p["rate"] is not None else ""}
+    parts = [x.format(**said) for x in SCORE_LINE]
+    if not p["decided"]:
+        parts[1] = NONE_DECIDED
+    return "; ".join(parts)
 
 
 # ------------------------------------------------------------ judging

@@ -201,7 +201,9 @@ eval.py package --set <set> --label <label>
 
 Three layers, in this order, and the order is what makes it readable:
 
-1. **RESULTS.** Passed of decided, the near_match/needs_human remainder, cost.
+1. **RESULTS.** One `score` line, the same words `R check` and the history app
+   use: "8 right of 12 asked; 8 of 10 decided (80%); neither: 2 near match, 0
+   unsure" (`boxes/score_rules.py` `score_line`). Then cost.
 2. **Alarms, if any.** A golden the judge does not believe, or an answer that
    used a forbidden field. Both are DATASET problems: acting on them as model
    failures sends a modelling agent at a model that is already right.

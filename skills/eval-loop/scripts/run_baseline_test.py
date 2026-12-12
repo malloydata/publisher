@@ -1029,6 +1029,16 @@ class AnUnreadableVerdictIsNotLost(unittest.TestCase):
         self.assertIn("1. asked?     1 of 2 golden targets asked for", body)
         self.assertIn("3. correct?", body)
 
+    def test_the_score_line_says_what_the_app_says(self):
+        # Live storefront run: R printed "passed 8 of 10 decided (80%)" and the
+        # app "Answers right: 8 of 12"; both now print one line.
+        body = self.summary(attempted=12, decided=10, passed=8, near=2)
+        self.assertIn("  score         8 right of 12 asked; 8 of 10 decided (80%); neither: 2 near match, 0 unsure\n",
+                      body + "\n")
+        self.assertIn("  score         4 right of 10 asked; 4 of 8 decided (no rate); neither: 0 near match, "
+                      "0 unsure  -- INCOMPLETE: the arm ABORTED; no pass rate until re-run",
+                      self.summary(aborted=True))
+
     def test_an_aborted_arm_suppresses_the_pass_rate(self):
         # The four-strikes abort fires, `run.json` says `aborted`, and the
         # headline still printed a percentage. Live: `passed 0 of 4 decided
@@ -1864,14 +1874,14 @@ class RunSummary(unittest.TestCase):
         found = lines[self.index_of(lines, "Search found")]
         self.assertIn("Search found 80% of the entities the answers needed (78 of 98, over 49 cases). "
                       "It found every one for 36 cases; 30 of those were answered right.", found)
-        self.assertLess(self.index_of(lines, "Search found"), self.index_of(lines, "passed"))
+        self.assertLess(self.index_of(lines, "Search found"), self.index_of(lines, "  score  "))
         # Withheld with the pass rate when the arm did not finish.
         self.assertNotIn("Search found", "\n".join(self.lines(split=split, truncated=["q1"])))
         self.assertNotIn("Search found", "\n".join(self.lines()))
 
     def test_the_headline_carries_the_score(self):
         lines = self.lines()
-        headline = lines[self.index_of(lines, "passed")]
+        headline = lines[self.index_of(lines, "  score  ")]
         self.assertIn("36 of 49", headline)
         self.assertIn("73%", headline)
 

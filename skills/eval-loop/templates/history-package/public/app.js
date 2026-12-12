@@ -46,7 +46,7 @@ import { GLOSSARY, when, clock, day, dur, secs, secsRange, secsChange, pairWords
   servedFromWords, queryShort, timeShares, topShareLine, moreShareLine, isTile, latencyResult, resultLine, savedWords, UNCHANGED_LIVE, unchangedWords, lostWords, liveNow, slowReasons, slowReasonLine, firstSentence, DETAIL_PAGES, crumbText, backText, backFromGlossary,
   workloadCard, replaysCard, optionsCard, tablesCard, queriesCard, slowCard, questionsCard, scoreCard, failuresCard, candidatesCard,
   repairMarks, placeRepairs, TERMS, STORY, QUALITY_LOOP, LATENCY_LOOP, RING_HINT, ringShown,
-  avgText, triesOf, triesWords, firstAndLatest, qualityHeadWords, qualityTriesLine, splitLine, latencyHeadWords, slowestLine, chartTimes, timeTick, qualityPointTip, latencyPointTip, runChange, runTries,
+  avgText, triesOf, triesWords, firstAndLatest, qualityHeadWords, qualityTriesLine, splitLine, latencyHeadWords, slowestLine, chartTimes, timeTick, qualityPointTip, latencyPointTip, runChange, runTries, qualityScoreLine, measurementScoreLine,
   measurementTitle, voidedWords, hitUnmatched, verdictParts, verdictKey, verdictText, humanWhy, NEAR_MATCH, NEEDS_HUMAN, notRightReason, HOLDOUT_WORDS, issueWords, GAP_WORDS, neededRows, neededHeadline, readableValue, measurementTries, firstMeasurement, latestMeasurement, measurementOfTry, tryPlace, numberWord, workedOutLine, mdBlocks, mdInline, runLead, latencyKeepRule, setRules, rule, plainOf, movedBy, askedSplit, averageOfTries, changeLead, storedWords, plainReason, optionTitle, optionWords, originWords, leftLive } from './words.js'
 import { GUIDES, pickQuestion, missedField, usedAddition, pickSlowQuery, allSameRows, annotationFor, qualitySteps, latencySteps, createGuide, guideChoices, navButton } from './guide.js'
 
@@ -482,9 +482,17 @@ function searchFigure(p) {
     plainTable(rows, [{ label: 'Answers', cell: (r) => groupChip(r.key, r.label) }, { label: 'How many', cell: (r) => String(r.n), num: true }, { label: 'Who fixes it', cell: (r) => r.who },
       { label: 'Look', optional: true, cell: (r) => (r.n && into[r.key] ? into[r.key]() : '') }]),
     p.not_checkable ? h('p', { class: 'missing', text: `${plural(p.not_checkable, 'answer')} could not be checked: the golden names nothing in the model, or the search was not recorded.` }) : null,
+    neitherSaid(p) ? h('p', { class: 'missing', text: neitherSaid(p) }) : null,
     p.not_scored ? h('p', { class: 'missing', text: `${plural(p.not_scored, 'answer')} had no verdict, so ${p.not_scored === 1 ? 'it is' : 'they are'} in no group.` }) : null)
 }
 
+// A near match and an answer the judges were not sure of have a verdict: neither right nor wrong, so in no group.
+const neitherSaid = (p) => {
+  const near = Number(p.near) || 0, unsure = Number(p.unsure) || 0
+  if (!near && !unsure) return null
+  const said = [near ? plural(near, 'near match', 'near matches') : '', unsure ? `${unsure} the judges were not sure of` : ''].filter(Boolean).join(' and ')
+  return `${said}: neither right nor wrong, so ${near + unsure === 1 ? 'it is' : 'they are'} in no group.`
+}
 /** A run's first measurement of a model people use, before any change it tried; else its first. */
 const runFirstPoint = (rows) => arr(rows).filter((r) => isTrue(r.in_use))[0] || arr(rows)[0]
 const searchFrom = (p) => h('p', { class: 'asked' }, 'From ', link('measurement', p.run_id, measurementName(p.run_id)), p.parts > 1 ? `, measured in ${p.parts} parts` : '', '.')
@@ -551,7 +559,7 @@ const latestTries = (rows, cands, qh) => {
   if (!points.length && pts.length) points.push(pts.at(-1))
   if (!points.length) return null
   const sum = { ...points[0] }
-  for (const g of [...SEARCH_GROUPS.map((x) => x.key), 'not_checkable', 'not_scored']) sum[g] = points.reduce((t, x) => t + (Number(x[g]) || 0), 0)
+  for (const g of [...SEARCH_GROUPS.map((x) => x.key), 'not_checkable', 'near', 'unsure', 'not_scored']) sum[g] = points.reduce((t, x) => t + (Number(x[g]) || 0), 0)
   const said = m && m.tries.length === points.length ? `${avgText(m.row.right_avg)} of ${m.row.answers} right${triesWords(m.row.right_tries) ? ` on average (${triesWords(m.row.right_tries)})` : ''}` : `${points[0].passed} of ${points[0].scored} right`
   return { points, sum, said, m }
 }
@@ -719,7 +727,7 @@ function historyBlock(kind, { overview = false } = {}) {
       const f = firstAndLatest(points)
       const w = quality ? qualityHeadWords(points) : latencyHeadWords(points)
       put(body, headSentence(kind, w, f.first, f.latest))
-      if (quality) put(body, [qualityTriesLine(points), splitLine(points, 'working'), splitLine(points, 'holdout')].filter(Boolean).map((t) => h('p', { class: 'split-line', text: t })))
+      if (quality) put(body, [qualityScoreLine(points), qualityTriesLine(points), splitLine(points, 'working'), splitLine(points, 'holdout')].filter(Boolean).map((t) => h('p', { class: 'split-line', text: t })))
       else put(body, [slowestLine(points), points.length > 1 ? 'Both count each query as often as people ran it in a day.' : null].filter(Boolean).map((t) => h('p', { class: 'split-line', text: t })))
       const repairs = quality ? placeRepairs(points.map((p) => ({ at: p.started_at, workflow_run_id: p.workflow_run_id })), repairMarks(a)) : []
       if (points.length + arr(notKept).length > 1) put(body, historyChart(kind, points, { notKept: sortAt(notKept), markers: arr(markers), repairs }))
@@ -1516,9 +1524,10 @@ function runPage(s) {
     head({ crumbs: () => [['runs', null, 'Runs']], title: () => runName(id) }),
     blocks(
       block({
-        kicker: 'What this run did', period: false, allowEmpty: true, reserve: 220, queries: () => [...Q.run(id), Q.story, Q.runEdits(id)],
+        kicker: 'What this run did', period: false, allowEmpty: true, reserve: 220, queries: () => [...Q.run(id), Q.story, Q.runEdits(id), Q.qualityHistory],
         what: 'The run in a sentence: the model before its change, the changes it tried, and which it kept. A measurement of quality is two tries of the same model, so a number is their average, with the two tries beside it. A change’s own page says what it changed, and why it was kept or not.',
-        headline: (rs) => { const w = arr(detail(rs).run)[0]; if (!w) return 'This run is not in the history.'; return runLead(w.candidates, shortName) || [b(w.title), `. ${runOutcome(w)}`] },
+        // The same words as the Runs list (runChange).
+        headline: (rs) => { const w = arr(detail(rs).run)[0]; if (!w) return 'This run is not in the history.'; return runLead(w.candidates, shortName) || [b(w.title), `. ${runOutcome(w, { quality: runChange(sortAt(rs[8]), id, 'quality') })}`] },
         draw: (rs, body) => {
           const d = detail(rs)
           const w = arr(d.run)[0]
@@ -1968,6 +1977,7 @@ function measurementPage(s) {
           const v = verdictParts(ans)
           const splits = ['dev', 'holdout', 'test'].map((k) => sp.find((x) => x.split === k)).filter((x) => x && x.scored)
           put(body, ans.length ? h('p', { class: 'lead2__say adds-up' }, v.parts.flatMap((p, i) => [i ? ' + ' : '', partLink(p)]), ` = ${v.total} answers.`) : null,
+            ans.length ? h('p', { class: 'lead2__say', text: measurementScoreLine(ans) }) : null,
             place ? h('p', { class: 'lead2__say' }, place) : null,
             splits.length > 1 ? h('p', { class: 'lead2__say' }, splits.map((x, i) => [i ? ' + ' : '', `${SPLIT_LEAD[x.split] || x.split}: ${of(x.passed, x.scored)} right`]), '.') : null,
             measurementSearch(ans) ? h('p', { class: 'asked', text: measurementSearch(ans) }) : null)

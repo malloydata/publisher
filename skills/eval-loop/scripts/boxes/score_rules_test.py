@@ -113,6 +113,29 @@ class Outcome(unittest.TestCase):
         self.assertFalse(R.mixed(["match", None, "match"]))
 
 
+class ScoreLine(unittest.TestCase):
+    """The one line R, the run summary and the app print for a measurement's answers."""
+
+    def test_the_live_storefront_run(self):
+        # 8 right, 2 near matches and 2 wrong of 12: what R and the app both say.
+        rows = [{"verdict": "match"}] * 8 + [{"verdict": "near_match"}] * 2 + [{"verdict": "no_match"}] * 2
+        p = R.score_parts(R.tally(rows), asked=12)
+        self.assertEqual(p, {"right": 8, "asked": 12, "decided": 10, "rate": 0.8, "near": 2, "unsure": 0})
+        self.assertEqual(R.score_line(p), "8 right of 12 asked; 8 of 10 decided (80%); neither: 2 near match, 0 unsure")
+
+    def test_a_rate_said_another_way_and_none_decided(self):
+        p = R.score_parts(R.tally([{"verdict": "needs_human"}]), asked=1)
+        self.assertEqual(R.score_line(p), "0 right of 1 asked; none decided, so no rate; neither: 0 near match, 1 unsure")
+        p = R.score_parts(R.tally([{"verdict": "match"}, {"verdict": "no_match"}]), asked=2)
+        self.assertEqual(R.score_line(p, rate="withheld"), "1 right of 2 asked; 1 of 2 decided (withheld); "
+                         "neither: 0 near match, 0 unsure")
+
+    def test_the_app_reads_the_same_words(self):
+        from boxes import decide_rules
+        self.assertEqual(decide_rules.app_rules()["score_line"],
+                         {"parts": list(R.SCORE_LINE), "none_decided": R.NONE_DECIDED})
+
+
 class Rejudge(unittest.TestCase):
     def test_each_branch(self):
         self.assertIsNone(R.rejudge_reason({"raw_verdict": None, "confidence": 2}, "pass"))
