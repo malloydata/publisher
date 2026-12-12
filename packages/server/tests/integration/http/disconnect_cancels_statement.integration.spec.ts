@@ -13,7 +13,6 @@
 import { DuckDBConnection } from "@malloydata/db-duckdb";
 import type { Connection } from "@malloydata/malloy";
 import { afterEach, describe, expect, it, spyOn } from "bun:test";
-import type { Server } from "http";
 import net, { type AddressInfo } from "net";
 import sinon from "sinon";
 
@@ -62,7 +61,7 @@ function controllerOver(connection: object): ConnectionController {
    return controller;
 }
 
-async function listen(server: Server): Promise<number> {
+async function listen(server: net.Server): Promise<number> {
    await new Promise((r) => server.once("listening", r));
    cleanups.push(() => new Promise((r) => server.close(r)));
    return (server.address() as AddressInfo).port;
