@@ -66,6 +66,23 @@ source: governed is orders extend {}
       expect(tests[0].at?.range.start.line).toBe(3);
    });
 
+   it("checks an extension on its own when its filters narrow it to other rows", async () => {
+      const tests = joinIntegrityTests(
+         await compile(`
+source: customers is shop.table('jt_customers') extend { primary_key: customer_id }
+source: orders is shop.table('jt_orders') extend {
+  join_one: customer is customers on customer_id = customer.customer_id
+}
+source: emea is orders extend { where: customer_id > 10 }
+source: same is orders extend {}
+`),
+      );
+      expect(tests.map((t) => t.name).sort()).toEqual([
+         "emea.customer.join_one",
+         "orders.customer.join_one",
+      ]);
+   });
+
    it("selects a joined source with no key through its first column", async () => {
       const [t] = joinIntegrityTests(
          await compile(`

@@ -38,7 +38,14 @@ export type DiffEntry =
         key: Row;
         cells: { column: string; expected: Cell; actual: Cell }[];
      }
-   | { kind: "moved"; index: number; expected: Row; actual: Row }
+   | {
+        kind: "moved";
+        index: number;
+        expected: Row;
+        actual: Row;
+        /** The columns that differ, as the verdict judged them. */
+        cells: string[];
+     }
    | { kind: "column"; column: string };
 
 export interface Comparison {
@@ -263,6 +270,7 @@ export function compareRows(
                index: i,
                expected: e,
                actual: project(a, columns),
+               cells: columns.filter((c) => !cellEqual(c, e[c], a[c])),
             });
             failures++;
          }
@@ -298,7 +306,14 @@ export function compareRows(
       for (const e of expected) {
          const k = keyOf(e);
          const matches = actualByKey.get(k);
-         const a = matches?.shift();
+         // "01" and "1" share a bucket: a row whose key cells match by the
+         // scalar rules is taken first, so the verdict never depends on
+         // the order the rows came back in.
+         const exact =
+            matches?.findIndex((a) =>
+               keys.every((key) => cellEqual(key, e[key], a[key])),
+            ) ?? -1;
+         const a = exact > 0 ? matches!.splice(exact, 1)[0] : matches?.shift();
          if (!a) {
             diff.push({ kind: "missing", row: e });
             failures++;
@@ -325,12 +340,9 @@ export function compareRows(
 
    // A multiset of whole rows.
    const equal = (e: Row, a: Row) => rowsEqual(e, a, columns, cellEqual);
-   const partner = multisetMatch(
-      expected,
-      actual,
-      equal,
-      tolerance.abs !== undefined || tolerance.rel !== undefined,
-   );
+   // Every comparison may use a tolerance (non-integers have a default),
+   // so pairs are always re-tried.
+   const partner = multisetMatch(expected, actual, equal, true);
    const unmatched = actual.filter((_, j) => !partner.includes(j));
    let failures = 0;
    expected.forEach((e, i) => {
@@ -451,7 +463,8 @@ export function showRow(row: Row): string {
  * Parse a CSV with a header row into rows of text (RFC 4180 quoting). An
  * unquoted empty cell is null and a quoted one (`""`) the empty string, as
  * {@link toCsv} writes them. A blank line is skipped, except under a
- * one-column header, where it is the row whose one cell is null.
+ * one-column header, where it is the row whose one cell is null. Throws on
+ * a quoted cell left open at the end of the text.
  */
 export function parseCsv(text: string): {
    columns: string[];
@@ -503,6 +516,9 @@ export function parseCsv(text: string): {
          i++;
       }
    }
+   // A quote still open at the end is a damaged file, never a value.
+   if (quoted)
+      throw new Error("a quoted cell is not closed before the file ends");
    if (field !== "" || wasQuoted || record.length > 0) {
       record.push(cell());
       records.push(record);

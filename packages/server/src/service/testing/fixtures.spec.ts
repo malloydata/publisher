@@ -92,11 +92,13 @@ describe("readFixtureSets", () => {
          small: {
             "duckdb.orders.csv": ORDERS_CSV,
             "shop.fixtures_shop.sales.items.csv": "id\n1\n",
+            "shop.Fixtures_Shop.sales.more.csv": "id\n1\n",
             "shop.warehouse.sales.items.csv": "id\n1\n",
          },
       });
       const { sets, problems } = readFixtureSets(dir);
       expect(problems.map((p) => p.code)).toEqual([
+         "fixture-name-invalid",
          "fixture-name-invalid",
          "fixture-name-invalid",
       ]);
@@ -289,6 +291,18 @@ describe("buildFixtureDatabases", () => {
       expect(Number(rows[0].order_total)).toBe(-5);
       expect(rows[0].region).toBe("APAC");
       expect(rows[0].note).toBeNull();
+   });
+
+   it("refuses a fixture for a connection the environment does not declare", async () => {
+      const set = setOf({ "shops.orders.csv": ORDERS_CSV });
+      const { connections, problems } = await buildFixtureDatabases(
+         { set, inline: [] },
+         ["shop"],
+         tempDir(),
+         {},
+      );
+      expect(connections.map((c) => c.connection)).toEqual(["shop"]);
+      expect(problems.map((p) => p.code)).toEqual(["fixture-name-invalid"]);
    });
 
    it("inline rows for a column the file lacks are a fixture-unknown-column problem", async () => {

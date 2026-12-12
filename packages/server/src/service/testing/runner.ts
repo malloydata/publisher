@@ -29,7 +29,7 @@
  * written, with its real connections, and runs the `on="data"` tests.
  */
 
-import { Runtime, type GivenValue } from "@malloydata/malloy";
+import { Runtime, type GivenValue, type ModelDef } from "@malloydata/malloy";
 import { DuckDBConnection } from "@malloydata/db-duckdb";
 import crypto from "crypto";
 import fs from "fs";
@@ -96,6 +96,12 @@ import { modelDefOf } from "../governance/ir/compiled_model";
 
 import type { TestDeclaration, TestScalar } from "./test_note";
 import { publisherRouteOf } from "../annotation_reader";
+import {
+   confinedPackagePath,
+   readPackageURL,
+   readPackageURLSync,
+} from "../../utils";
+import { expandedConfig } from "../../config";
 
 export interface TestRunOptions {
    on: "fixtures" | "data";
@@ -128,6 +134,12 @@ interface PackagePlan {
    name: string;
    dir: string;
    connections: string[];
+   /**
+    * The environment's connection settings as the config writes them, for
+    * a data run's content address: the same name pointed at another
+    * database is another run. Absent on a server run.
+    */
+   connectionSettings?: string;
    manifest: TestsManifest;
    sets: Map<string, FixtureSet>;
    models: DiscoveredModel[];
@@ -201,6 +213,72 @@ interface GroupEnvironment {
     * their tests not run (`fixture_set_incomplete`).
     */
    uncovered?: Coverage;
+}
+
+/**
+ * The problems of one model file a test run reports and its load does not:
+ * a test file's `#(test)` findings (a malformed note, a near miss, a note on
+ * an output field), which the load leaves to the run so a broken test never
+ * fails it, and an import from a serving model of a test file, which a
+ * serving load refuses and a test run, which loads test files, would not.
+ */
+function modelFileProblems(
+   plan: Pick<PackagePlan, "environment" | "name" | "dir">,
+   rel: string,
+   modelDef: ModelDef,
+): RunProblem[] {
+   const where = {
+      environment: plan.environment,
+      package: plan.name,
+      file: displayPath(plan, rel),
+   };
+   if (isTestPath(rel)) {
+      return annotationNearMisses(authoredNotes(modelDef), { testFiles: true })
+         .filter((f) => f.route === "test")
+         .map((f) => ({
+            severity: "error" as const,
+            code: f.code,
+            message: `${f.message}${f.rewrite ? `; ${f.rewrite}` : ""}`,
+            ...where,
+            ...(f.at
+               ? {
+                    line: f.at.range.start.line + 1,
+                    column: f.at.range.start.character + 1,
+                 }
+               : {}),
+         }));
+   }
+   const out: RunProblem[] = [];
+   for (const imported of modelDef.imports ?? []) {
+      let target: string;
+      try {
+         target = path
+            .relative(plan.dir, fileURLToPath(imported.importURL))
+            .split(path.sep)
+            .join("/");
+      } catch {
+         continue;
+      }
+      if (target.startsWith("../") || !isTestPath(target)) continue;
+      out.push({
+         severity: "error",
+         code: "test-import-invalid",
+         message: `${rel} imports ${target}, a test file, which a serving load refuses: move what they share into a serving model`,
+         ...where,
+         line: imported.location.range.start.line + 1,
+         column: imported.location.range.start.character + 1,
+      });
+   }
+   return out;
+}
+
+/**
+ * A load error's key in the map a run reads (runPlanned's `loadErrors`):
+ * an environment and a package, or the environment alone when the whole
+ * environment failed.
+ */
+export function loadErrorKey(environment: string, pkg?: string): string {
+   return JSON.stringify([environment, pkg ?? null]);
 }
 
 /** A seeded shuffle (mulberry32), so `--check-tests-seed` replays an order. */
@@ -503,10 +581,14 @@ async function discoverOnFixtures(
    };
    const runtime = new Runtime({
       urlReader: {
+         // The package's confined reader, as a load's: a model or an
+         // import that resolves outside the package is refused, and a
+         // reduced text stands in only for a file of the package.
          readURL: async (url: URL) => {
-            const file = fileURLToPath(url);
+            const file = await confinedPackagePath(plan.dir, url);
             return (
-               reduced.get(relOf(file)) ?? fs.promises.readFile(file, "utf8")
+               reduced.get(relOf(fileURLToPath(url))) ??
+               fs.promises.readFile(file, "utf8")
             );
          },
       },
@@ -515,10 +597,20 @@ async function discoverOnFixtures(
    try {
       for (const rel of modelFiles(plan.dir)) {
          const url = pathToFileURL(path.join(plan.dir, rel));
-         const text = await fs.promises.readFile(
-            path.join(plan.dir, rel),
-            "utf8",
-         );
+         let text: string;
+         try {
+            text = await readPackageURL(plan.dir, url);
+         } catch (error) {
+            problems.push({
+               severity: "error",
+               code: "test-not-run",
+               message: `${rel} was not read, so its tests did not run: ${firstLine(error instanceof Error ? error.message : String(error))}`,
+               environment: plan.environment,
+               package: plan.name,
+               file: displayPath(plan, rel),
+            });
+            continue;
+         }
          for (const at of primaryKeyNoteProblems(text)) {
             problems.push({
                severity: "error",
@@ -534,30 +626,8 @@ async function discoverOnFixtures(
          try {
             const model = await runtime.loadModel(url).getModel();
             const modelDef = modelDefOf(model);
-            // A model file's findings fail its load, which reports them; a
-            // test file's are the run's (the load skips the file).
-            const findings = isTestPath(rel)
-               ? annotationNearMisses(authoredNotes(modelDef), {
-                    testFiles: true,
-                 }).filter((f) => f.route === "test")
-               : [];
             plan.models.push(discovered(rel, modelTestInventory(modelDef)));
-            for (const f of findings) {
-               problems.push({
-                  severity: "error",
-                  code: f.code,
-                  message: `${f.message}${f.rewrite ? `; ${f.rewrite}` : ""}`,
-                  environment: plan.environment,
-                  package: plan.name,
-                  file: displayPath(plan, rel),
-                  ...(f.at
-                     ? {
-                          line: f.at.range.start.line + 1,
-                          column: f.at.range.start.character + 1,
-                       }
-                     : {}),
-               });
-            }
+            problems.push(...modelFileProblems(plan, rel, modelDef));
          } catch (error) {
             const message =
                error instanceof Error ? error.message : String(error);
@@ -738,20 +808,39 @@ function readConfig(
       name: string;
       packages: { name: string; dir: string }[];
       connections: string[];
+      connectionSettings: string;
    }[];
 } {
-   const raw = JSON.parse(fs.readFileSync(configPath, "utf8")) as {
-      environments?: {
-         name: string;
-         packages?: { name: string; location: string }[];
-         connections?: { name: string }[];
-      }[];
+   type RawEnvironment = {
+      name: string;
+      packages?: { name: string; location: string }[];
+      connections?: { name: string }[];
+   };
+   const parsed = JSON.parse(fs.readFileSync(configPath, "utf8")) as {
+      environments?: RawEnvironment[];
+      projects?: RawEnvironment[];
+   };
+   // As the server reads it: the deprecated `projects` key accepted, and
+   // each package's `${VAR}` substituted. A connection's own variables are
+   // left as written: a fixture run replaces every connection, so it needs
+   // none of them, and a data run's load reads them itself.
+   const raw = {
+      environments: (parsed.environments ?? parsed.projects ?? []).map(
+         (env) => ({
+            ...env,
+            packages: expandedConfig(env.packages ?? []) as {
+               name: string;
+               location: string;
+            }[],
+         }),
+      ),
    };
    const base = path.dirname(path.resolve(configPath));
    return {
       environments: (raw.environments ?? []).map((env) => ({
          name: env.name,
          connections: (env.connections ?? []).map((c) => c.name),
+         connectionSettings: JSON.stringify(env.connections ?? []),
          packages: (env.packages ?? []).flatMap((p) => {
             const loc = p.location ?? "";
             if (
@@ -807,6 +896,7 @@ export async function planRun(
             name: pkg.name,
             dir: pkg.dir,
             connections: env.connections,
+            connectionSettings: env.connectionSettings,
             manifest: readManifest(pkg.dir, problems, where),
             sets: new Map(),
             models: [],
@@ -846,7 +936,19 @@ export async function planRun(
                new Map(
                   modelFiles(plan.dir).map((rel) => [
                      rel,
-                     fs.readFileSync(path.join(plan.dir, rel), "utf8"),
+                     // Confined to the package, as a load reads it; a
+                     // file it refuses reads as empty here, and discovery
+                     // reports it.
+                     (() => {
+                        try {
+                           return readPackageURLSync(
+                              plan.dir,
+                              pathToFileURL(path.join(plan.dir, rel)),
+                           );
+                        } catch {
+                           return "";
+                        }
+                     })(),
                   ]),
                ),
                plan.connections,
@@ -1018,7 +1120,14 @@ function picked(
       ...(fixtureDir ? { fixtureDir } : {}),
       // A data run reads the package's givens (execute.ts): a change to
       // one is a change to the test.
-      ...(options.on === "data" ? { givens: plan.manifest.givens } : {}),
+      ...(options.on === "data"
+         ? {
+              givens: plan.manifest.givens,
+              ...(plan.connectionSettings !== undefined
+                 ? { connections: plan.connectionSettings }
+                 : {}),
+           }
+         : {}),
    });
    plan.addresses.set(test.name, address);
    const entry =
@@ -1437,8 +1546,16 @@ export async function runPlanned(
          // it: nothing here walks a model.
          for (const rel of pkg.getModelPaths()) {
             if (!rel.endsWith(".malloy")) continue;
-            const inventory = pkg.getModel(rel)?.testInventory();
+            const model = pkg.getModel(rel);
+            const inventory = model?.testInventory();
             if (inventory) plan.models.push(discovered(rel, inventory));
+            // What the load leaves to a test run: a test file's own note
+            // findings, read here (a test run is the one load of the file),
+            // and a serving model that imports a test file.
+            const modelDef = model?.getModelDef();
+            if (modelDef) {
+               problems.push(...modelFileProblems(plan, rel, modelDef));
+            }
          }
          const { duplicates, skip } = planNames(
             plan.models,
@@ -1464,7 +1581,9 @@ export async function runPlanned(
    for (const item of shuffle(work, options.seed)) {
       const { plan, test, model } = item;
       const t0 = performance.now();
-      const loadError = loadErrors.get(item.environment);
+      const loadError =
+         loadErrors.get(loadErrorKey(item.environment, plan.name)) ??
+         loadErrors.get(loadErrorKey(item.environment));
       const ownRows = item.group
          ? groupProblems.get(groupId(item.group))
          : undefined;

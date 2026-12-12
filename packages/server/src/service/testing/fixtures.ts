@@ -110,7 +110,11 @@ function reservedNameProblem(name: string): string | undefined {
    if (parts[0] === "duckdb") {
       return `names the package's own duckdb connection, which fixtures do not replace (it reads the package's files as they are); name a connection the package's environment declares`;
    }
-   if (parts.length === 4 && parts[1] === mainAliasOf(parts[0])) {
+   // DuckDB database names are case-insensitive.
+   if (
+      parts.length === 4 &&
+      parts[1].toLowerCase() === mainAliasOf(parts[0]).toLowerCase()
+   ) {
       return `names the catalog ${parts[1]}, which is the name ${parts[0]}'s own fixture database is attached as; name the catalog the model reads`;
    }
    return undefined;
@@ -395,10 +399,20 @@ export async function buildFixtureDatabases(
          });
       }
    }
-   const names = new Set([
-      ...connections,
-      ...[...tables.values()].map((t) => t.connection),
-   ]);
+   // A fixture stands in for a connection the environment declares; one
+   // named for any other would give the run a connection the deployment
+   // does not have.
+   const declared = new Set(connections);
+   for (const [name, t] of [...tables]) {
+      if (declared.has(t.connection) || t.connection === "duckdb") continue;
+      tables.delete(name);
+      problems.push({
+         ...(t.file ? { file: t.file } : {}),
+         code: "fixture-name-invalid",
+         message: `${t.file ? path.basename(t.file) : `fixture_rows table "${name}"`} names the connection ${t.connection}, which the environment does not declare; name a connection it declares (${[...declared].sort().join(", ") || "it declares none"})`,
+      });
+   }
+   const names = declared;
    const out: FixtureConnection[] = [];
    for (const connection of [...names].sort()) {
       if (connection === "duckdb") continue; // the package's own sandbox

@@ -110,3 +110,18 @@ describe("criteriaOf", () => {
       });
    });
 });
+
+describe("criteriaOf, a custom name on a field", () => {
+   it("names the field a custom name leaves out", () => {
+      expect(
+         criteria(
+            '#(test) name="presence check" not_null',
+            "dimension",
+            "orders.region",
+         ).details,
+      ).toEqual([{ label: "Field", value: "region" }]);
+      expect(
+         criteria("#(test) not_null", "dimension", "orders.region").details,
+      ).toEqual([]);
+   });
+});

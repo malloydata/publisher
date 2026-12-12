@@ -45,13 +45,18 @@ async function freePort(): Promise<number> {
  * process of its own, so its DuckDB lock is gone before the server opens it.
  */
 async function writeWarehouse(file: string): Promise<void> {
-   const csv = (name: string) => path.join(FIXTURES, name).replace(/'/g, "''");
+   // Each statement is built here, then written into the script as a JSON
+   // string, so a Windows path's backslashes reach DuckDB as written.
+   const csv = (name: string) => escapeSQL(path.join(FIXTURES, name));
+   const statements = [
+      `CREATE TABLE customers AS SELECT * FROM read_csv('${csv("shop.customers.csv")}', header=true)`,
+      `CREATE TABLE orders AS SELECT * FROM read_csv('${csv("shop.orders.csv")}', header=true)`,
+      "INSERT INTO orders SELECT * FROM orders WHERE order_id = 1",
+   ];
    const script = `
       import { DuckDBConnection } from "@malloydata/db-duckdb";
       const db = new DuckDBConnection("warehouse", ${JSON.stringify(file)});
-      await db.runSQL("CREATE TABLE customers AS SELECT * FROM read_csv('${csv("shop.customers.csv")}', header=true)");
-      await db.runSQL("CREATE TABLE orders AS SELECT * FROM read_csv('${csv("shop.orders.csv")}', header=true)");
-      await db.runSQL("INSERT INTO orders SELECT * FROM orders WHERE order_id = 1");
+      for (const sql of ${JSON.stringify(statements)}) await db.runSQL(sql);
       await db.close();
       process.exit(0);
    `;

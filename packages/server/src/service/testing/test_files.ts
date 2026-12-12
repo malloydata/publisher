@@ -38,8 +38,8 @@ export function isTestPath(relative: string): boolean {
 
 /**
  * A model's annotation findings less the `#(test)` ones, when the model is
- * under the package's `tests/` directory: those are the test run's to
- * report, as a `*.test.malloy` file's are (annotation_near_miss.ts), so a
+ * a test file or under the package's `tests/` directory: those are the
+ * test run's to report (runner.ts, modelFileProblems), so a
  * malformed test note there never fails the load its sibling tests run in.
  * Every consumer of a model's load findings applies it: the worker's load
  * refusal, the build planner and `Model.annotationNearMisses`.
@@ -48,7 +48,7 @@ export function withoutTestRunFindings<T extends { route: string }>(
    modelPath: string,
    findings: readonly T[],
 ): readonly T[] {
-   return isUnderTestsDirectory(modelPath.split("\\").join("/"))
+   return isTestPath(modelPath.split("\\").join("/"))
       ? findings.filter((f) => f.route !== "test")
       : findings;
 }

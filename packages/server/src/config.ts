@@ -1055,6 +1055,34 @@ function processConfigValue(value: unknown): unknown {
 }
 
 /**
+ * A config file's parsed JSON as the server reads it: each `${VAR}`
+ * substituted (an unset one throws), and the deprecated top-level
+ * `projects` key read as `environments`. The test runner plans from the
+ * same reading.
+ */
+export function expandedConfig(rawConfig: unknown, warn = false): unknown {
+   const processedConfig = processConfigValue(rawConfig);
+   // The deprecated top-level `projects` key is still accepted, with a
+   // warning, so an old config does not silently parse as empty.
+   if (
+      processedConfig &&
+      typeof processedConfig === "object" &&
+      !("environments" in processedConfig) &&
+      "projects" in processedConfig
+   ) {
+      if (warn) {
+         logger.warn(
+            `${PUBLISHER_CONFIG_NAME} uses deprecated "projects" key; rename to "environments".`,
+         );
+      }
+      (processedConfig as Record<string, unknown>).environments = (
+         processedConfig as Record<string, unknown>
+      ).projects;
+   }
+   return processedConfig;
+}
+
+/**
  * Absolute directory that a relative package `location` is resolved against:
  * the one holding the active config file.
  *
@@ -1165,23 +1193,7 @@ export const getPublisherConfig = (serverRoot: string): PublisherConfig => {
       throw new Error(`Failed to parse ${publisherConfigPath}: ${message}`);
    }
 
-   const processedConfig = processConfigValue(rawConfig);
-
-   // The deprecated top-level `projects` key is still accepted, with a
-   // warning, so an old config does not silently parse as empty.
-   if (
-      processedConfig &&
-      typeof processedConfig === "object" &&
-      !("environments" in processedConfig) &&
-      "projects" in processedConfig
-   ) {
-      logger.warn(
-         `${PUBLISHER_CONFIG_NAME} uses deprecated "projects" key; rename to "environments".`,
-      );
-      (processedConfig as Record<string, unknown>).environments = (
-         processedConfig as Record<string, unknown>
-      ).projects;
-   }
+   const processedConfig = expandedConfig(rawConfig, true);
 
    if (
       processedConfig &&

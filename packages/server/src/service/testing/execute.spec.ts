@@ -711,7 +711,7 @@ describe("executeTest: field and source checks", () => {
       const out = await executeTest(
          declare("#(test) rows.min=10 max_failures=1", "source", "orders"),
          context(),
-         fakePort(rows([{ n: 1 }])),
+         fakePort(rows([{ n: 3 }])),
       );
       expect(out.status).toBe("passed");
       expect(out.actual).toBe("1");

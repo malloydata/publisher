@@ -94,6 +94,28 @@ function withoutComment(line: string): string {
 const DECLARED =
    /^(?:source|query)\s*:\s*(?:`((?:[^`\\]|\\.)+)`|([A-Za-z_]\w*))/;
 
+/**
+ * The lines of `body` that are code: not a note, nor any line of a block
+ * note (`#|(test) …` up to `|#`), whose prose may name a table.
+ */
+function codeLines(body: readonly string[]): string[] {
+   const out: string[] = [];
+   let inBlock = false;
+   for (const l of body) {
+      const t = l.trimStart();
+      if (inBlock) {
+         if (l.includes("|#")) inBlock = false;
+         continue;
+      }
+      if (t.startsWith("#")) {
+         if (t.startsWith("#|") && !t.slice(2).includes("|#")) inBlock = true;
+         continue;
+      }
+      out.push(l);
+   }
+   return out;
+}
+
 /** Text with comments and string bodies emptied, so a word is code. */
 function code(line: string): string {
    return line
@@ -138,10 +160,8 @@ export function readStatements(
          const end = h + 1 < heads.length ? heads[h + 1].line : lines.length;
          const body = lines.slice(start, end);
          // Code only: a note or a comment that mentions a table reads none.
-         const raw = body
-            .filter((l) => !l.trimStart().startsWith("#"))
-            .map(withoutComment)
-            .join("\n");
+         const lines_ = codeLines(body);
+         const raw = lines_.map(withoutComment).join("\n");
          const handles: string[] = [];
          for (const m of raw.matchAll(
             /\b([A-Za-z_]\w*)\s*\.\s*table\s*\(\s*(['"])((?:(?!\2).)*)\2\s*\)/g,
@@ -153,8 +173,7 @@ export function readStatements(
          const declared = match?.[1] ?? match?.[2];
          const words = new Set<string>();
          // A note's text is prose, not a reference (`#(doc) refunds …`).
-         for (const l of body) {
-            if (l.trimStart().startsWith("#")) continue;
+         for (const l of lines_) {
             for (const w of code(l).match(/[A-Za-z_]\w*/g) ?? []) words.add(w);
             // A backquoted name is a reference too (`my orders`).
             for (const q of withoutComment(l).matchAll(/`([^`]+)`/g)) {
@@ -222,7 +241,11 @@ export function coverageOf(
    // is linear in the mentions, not one pass per link of a chain.
    const readers = new Map<string, Statement[]>();
    for (const s of pkg.statements) {
-      for (const w of s.words) readers.set(w, [...(readers.get(w) ?? []), s]);
+      for (const w of s.words) {
+         const list = readers.get(w);
+         if (list) list.push(s);
+         else readers.set(w, [s]);
+      }
    }
    while (queue.length > 0) {
       const s = queue.shift()!;

@@ -235,7 +235,9 @@ export function parseInstant(text: string): number | undefined {
    // Date.parse rolls a day that does not exist (`2026-02-30`) into the
    // next month, so the calendar date is checked on its own.
    const [y, m, d] = text.trim().slice(0, 10).split("-").map(Number);
-   const day = new Date(Date.UTC(y, m - 1, d));
+   // setUTCFullYear, since Date.UTC reads a year below 100 as 19xx.
+   const day = new Date(0);
+   day.setUTCFullYear(y, m - 1, d);
    if (
       day.getUTCFullYear() !== y ||
       day.getUTCMonth() !== m - 1 ||
@@ -695,8 +697,16 @@ function readSetup(
       } else {
          for (const k of ["abs", "rel"] as const) {
             if (t[k] === undefined) continue;
-            if (typeof t[k] !== "number" || (t[k] as number) < 0) {
-               invalid(`\`tolerance.${k}=\` takes a number of at least 0`);
+            // A number too long for a double reads as Infinity, which would
+            // accept any difference.
+            if (
+               typeof t[k] !== "number" ||
+               !Number.isFinite(t[k]) ||
+               (t[k] as number) < 0
+            ) {
+               invalid(
+                  `\`tolerance.${k}=\` takes a finite number of at least 0`,
+               );
             } else setup.tolerance[k] = t[k] as number;
          }
       }
@@ -837,8 +847,8 @@ function readChecks(
       const out: { min?: number; max?: number } = {};
       for (const k of ["min", "max"] as const) {
          if (g[k] === undefined) continue;
-         if (typeof g[k] !== "number") {
-            invalid(`\`${group}.${k}=\` takes a number`);
+         if (typeof g[k] !== "number" || !Number.isFinite(g[k])) {
+            invalid(`\`${group}.${k}=\` takes a finite number`);
             return undefined;
          }
          out[k] = g[k] as number;
@@ -946,7 +956,11 @@ function readChecks(
       if (flag("unique")) checks.push({ kind: "unique" });
       if (flag("not_null")) checks.push({ kind: "not_null" });
       if (value.accepted_values !== undefined) {
-         const values = value.accepted_values;
+         // A single value stands for a one-item list (annotation-rules.md).
+         const values =
+            typeof value.accepted_values === "string"
+               ? [value.accepted_values]
+               : value.accepted_values;
          if (
             !Array.isArray(values) ||
             values.length === 0 ||

@@ -96,59 +96,87 @@ export function mutantsOf(file: string, text: string): Mutant[] {
    const out: Mutant[] = [];
    const lines = text.split("\n");
    let inBlockNote = false;
-   // A triple-quoted string (`conn.sql("""…""")`) spans lines: its body,
-   // SQL rather than Malloy, is blanked like any string's.
+   // What spans lines: a triple-quoted string (`conn.sql("""…""")`), whose
+   // body is SQL, and a block comment. Both are blanked, as a line comment
+   // (`//`, `--`) is, so no mutant lands in either; a delimiter inside a
+   // comment or a string changes no state.
    let inTriple = false;
-   const blankTriple = (line: string): string => {
+   let inComment = false;
+   const scan = (line: string): string => {
       let out = "";
+      let quote: string | undefined;
       let i = 0;
       while (i < line.length) {
-         const at = line.indexOf('"""', i);
-         if (inTriple) {
-            const end = at < 0 ? line.length : at + 3;
+         if (inTriple || inComment) {
+            const close = inTriple ? '"""' : "*/";
+            const at = line.indexOf(close, i);
+            const end = at < 0 ? line.length : at + close.length;
             out += " ".repeat(end - i);
             i = end;
-            if (at >= 0) inTriple = false;
-         } else if (at < 0) {
-            out += line.slice(i);
+            if (at >= 0) inTriple = inComment = false;
+            continue;
+         }
+         const c = line[i];
+         if (quote) {
+            if (c === "\\" && quote !== "`" && i + 1 < line.length) {
+               out += line.slice(i, i + 2);
+               i += 2;
+               continue;
+            }
+            if (c === quote) quote = undefined;
+            out += c;
+            i++;
+         } else if (line.startsWith('"""', i)) {
+            out += "   ";
+            i += 3;
+            inTriple = true;
+         } else if (c === "'" || c === '"' || c === "`") {
+            quote = c;
+            out += c;
+            i++;
+         } else if (line.startsWith("/*", i)) {
+            out += "  ";
+            i += 2;
+            inComment = true;
+         } else if (line.startsWith("//", i) || line.startsWith("--", i)) {
+            out += " ".repeat(line.length - i);
             i = line.length;
          } else {
-            out += `${line.slice(i, at)}   `;
-            i = at + 3;
-            inTriple = true;
+            out += c;
+            i++;
          }
       }
       return out;
    };
    lines.forEach((source, index) => {
       const line = index + 1;
-      const startsInTriple = inTriple;
-      const raw = blankTriple(source);
-      if (startsInTriple && raw.trim() === "") return;
-      const trimmed = raw.trim();
-      if (inBlockNote) {
-         if (trimmed.endsWith("|#")) inBlockNote = false;
-         return;
+      const continued = inTriple || inComment;
+      const trimmed = source.trim();
+      if (!continued) {
+         if (inBlockNote) {
+            if (trimmed.endsWith("|#")) inBlockNote = false;
+            return;
+         }
+         if (trimmed.startsWith("#|")) {
+            if (!trimmed.endsWith("|#")) inBlockNote = true;
+            return;
+         }
+         if (/^#\((authorize|access_filter)\)/.test(trimmed)) {
+            out.push({
+               file,
+               line,
+               column: source.indexOf("#") + 1,
+               kind: "drop-access",
+               before: trimmed,
+               after: "",
+            });
+            return;
+         }
+         if (trimmed.startsWith("#")) return;
       }
-      if (trimmed.startsWith("#|")) {
-         if (!trimmed.endsWith("|#")) inBlockNote = true;
-         return;
-      }
-      if (/^#\((authorize|access_filter)\)/.test(trimmed)) {
-         out.push({
-            file,
-            line,
-            column: raw.indexOf("#") + 1,
-            kind: "drop-access",
-            before: trimmed,
-            after: "",
-         });
-         return;
-      }
-      if (trimmed.startsWith("#") || trimmed.startsWith("//")) return;
-      // Code only: up to a line comment.
-      const comment = masked(raw).indexOf("//");
-      const code = masked(comment < 0 ? raw : raw.slice(0, comment));
+      // Code only: strings, comments and SQL bodies blanked.
+      const code = masked(scan(source));
+      if (code.trim() === "") return;
       if (/^\s*where:\s*\S/.test(code) && !/\b(and|or)\s*$/.test(code)) {
          out.push({
             file,
@@ -365,6 +393,9 @@ export async function runMutation(
             const copy = path.join(root, target.packageName);
             fs.cpSync(target.packageDir, copy, {
                recursive: true,
+               // A relative link stays relative, so a model linked inside the
+               // package resolves inside the copy, not back to the original.
+               verbatimSymlinks: true,
                filter: (src) => !src.includes(`${path.sep}node_modules`),
             });
             const file = path.join(copy, mutant.file);

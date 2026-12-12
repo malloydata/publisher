@@ -277,8 +277,13 @@ export class TestRunService {
             // A watched package saved mid-run: some queries read the old
             // content and some the new, so no verdict stands.
             if (!unchanged) {
+               // Its results were judged against the content the run
+               // started on, gates included: none of them stand.
                record.status = "failed";
                delete record.passed;
+               delete record.results;
+               delete record.counts;
+               held.stored = [];
                record.error = `${packageName} changed while the run read it, so its results may mix two versions: start the run again`;
             }
          })
@@ -539,10 +544,17 @@ function gateReader(
          (s): s is NonNullable<typeof s> => s !== undefined && gated(s),
       );
       if (gates.length === 0) return undefined;
+      const locks = gates
+         .filter((s) => (s.authorize?.length ?? 0) > 0)
+         .map((s) => s.name ?? "");
       return {
          source: gates[0].name ?? "",
-         lock: gates.some((s) => (s.authorize?.length ?? 0) > 0),
+         lock: locks.length > 0,
          rowFilter: gates.some((s) => (s.accessFilter?.length ?? 0) > 0),
+         ...(locks.length > 1 ||
+         (locks.length === 1 && locks[0] !== gates[0].name)
+            ? { locks }
+            : {}),
       };
    };
 }

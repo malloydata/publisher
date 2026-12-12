@@ -123,6 +123,12 @@ export function contentAddress(args: {
    fixtureDir?: string;
    /** The `publisher.json` givens a data run reads, which decide its verdict too. */
    givens?: Record<string, unknown>;
+   /**
+    * A data run's connection settings: a test whose code is unchanged but
+    * whose connection now reads another database is a changed test. New
+    * rows in the same database are not seen (docs/testing.md).
+    */
+   connections?: string;
 }): string {
    const hash = crypto.createHash("sha256");
    const add = (label: string, body: string | Buffer) => {
@@ -143,6 +149,7 @@ export function contentAddress(args: {
          ),
       );
    }
+   if (args.connections !== undefined) add("connections", args.connections);
    const files = [
       ...reachedFiles(path.resolve(args.packageDir, args.modelPath)),
    ];

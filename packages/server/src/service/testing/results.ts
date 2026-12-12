@@ -626,6 +626,11 @@ export interface ResultGate {
    lock: boolean;
    /** It has an `#(access_filter)`: a system run counted rows a reader may not see. */
    rowFilter: boolean;
+   /**
+    * Every locked source the check reads (a relationship's target too), each
+    * of which a reader must pass. Absent: `source` alone, when `lock`.
+    */
+   locks?: string[];
 }
 
 /**
@@ -648,13 +653,19 @@ export async function forReader(
 ): Promise<SharedTestResult[]> {
    const out: SharedTestResult[] = [];
    for (const { gate, ...r } of results) {
-      const passes =
+      let passes =
          gate === undefined ||
          reader.bypass ||
-         (!gate.rowFilter &&
-            reader.passesLock !== undefined &&
-            r.model !== undefined &&
-            (await reader.passesLock(r.model, gate.source)));
+         (!gate.rowFilter && reader.passesLock !== undefined && !!r.model);
+      // A reader passes every lock the count depends on, or sees no count.
+      if (passes && gate !== undefined && !reader.bypass) {
+         for (const source of gate.locks ?? [gate.source]) {
+            if (!(await reader.passesLock!(r.model!, source))) {
+               passes = false;
+               break;
+            }
+         }
+      }
       out.push(passes ? r : withholdCounts(r));
    }
    return out;

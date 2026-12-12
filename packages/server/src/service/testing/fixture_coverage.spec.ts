@@ -96,6 +96,24 @@ describe("fixture coverage: review cases", () => {
       expect(coverageOf(pkg, () => true).uncovered.size).toBe(0);
    });
 
+   it("reads no handle from a block note's prose", () => {
+      const pkg = readStatements(
+         new Map([
+            [
+               "m.malloy",
+               [
+                  "#|(test) rows.min=1",
+                  "   description=\"Example shop.table('archived')\" |#",
+                  "source: s is shop.table('orders')",
+                  "",
+               ].join("\n"),
+            ],
+         ]),
+         ["shop"],
+      );
+      expect(pkg.statements.map((s) => s.handles)).toEqual([["shop.orders"]]);
+   });
+
    it("a data-only test owes the fixtures nothing", () => {
       const pkg = readStatements(
          new Map([

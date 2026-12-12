@@ -225,6 +225,29 @@ describe("forReader (D6)", () => {
       expect(o.failures).toBe(3);
    });
 
+   it("shows a count that reads two locked sources only to givens that pass both", async () => {
+      const both = {
+         ...shared({ model: "m.malloy", source: "orders", actual: "2" }),
+         name: "both",
+         gate: {
+            source: "orders",
+            lock: true,
+            rowFilter: false,
+            locks: ["orders", "customers"],
+         },
+      };
+      const [one] = await forReader([both], {
+         bypass: false,
+         passesLock: (_model, source) => source === "orders",
+      });
+      expect(one.withheld).toBe(true);
+      const [all] = await forReader([both], {
+         bypass: false,
+         passesLock: () => true,
+      });
+      expect(all.withheld).toBeUndefined();
+   });
+
    it("shows them to the bypass, and a lock (never a row filter) to givens that pass it", async () => {
       const all = await forReader([gated, filtered], { bypass: true });
       expect(all.map((r) => r.withheld)).toEqual([undefined, undefined]);

@@ -344,6 +344,22 @@ describe("readTestNote: every key form parses", () => {
       );
    });
 
+   it("refuses an infinite tolerance or range bound, and reads an early year", () => {
+      bad(
+         "#(test) tolerance.abs=1e309 expect.rows=[{ v=1 }]",
+         TEST_INVALID_CODE,
+      );
+      bad("#(test) range.max=1e309", TEST_INVALID_CODE, "dimension", "o.x");
+      expect(parseInstant("0099-01-01")).toBe(Date.parse("0099-01-01"));
+   });
+
+   it("accepted_values takes a single value as a one-item list", () => {
+      const [t] = ok('#(test) accepted_values="emea"', "dimension", "o.region");
+      expect(t.check).toMatchObject({
+         check: { kind: "accepted_values", values: ["emea"] },
+      });
+   });
+
    it("a single string is a one-item list, never split", () => {
       const [t] = ok('#(test) unique="snapshot_date,order_id"', "source", "o");
       expect(t.check).toMatchObject({

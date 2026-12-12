@@ -153,6 +153,23 @@ describe("mutantsOf, in a triple-quoted string", () => {
    });
 });
 
+describe("mutantsOf, around comments", () => {
+   it("a delimiter in a comment changes nothing, and no comment form is mutated", () => {
+      const text = [
+         '// SQL example: """',
+         "source: s is t extend {",
+         "  measure: a is total.sum() -- total.sum()",
+         "  /* total.sum() */ measure: b is total.sum()",
+         "  dimension: big is amount > 10",
+         "}",
+      ].join("\n");
+      const lines = mutantsOf("m.malloy", text)
+         .filter((m) => m.kind === "aggregate" || m.kind === "comparison")
+         .map((m) => `${m.line}:${m.column}`);
+      expect(lines).toEqual(["3:22", "4:40", "5:28"]);
+   });
+});
+
 describe("sampleMutants", () => {
    it("never takes a symlinked model as a target", () => {
       const dir = fs.mkdtempSync(path.join(os.tmpdir(), "mutants-"));

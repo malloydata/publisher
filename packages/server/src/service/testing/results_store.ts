@@ -121,11 +121,19 @@ export class TestResultsStore {
                fs.readFileSync(file, "utf8"),
             ) as PackageTestResults;
             const results = wellFormedResults(record.results);
+            const config = record.testsConfig as unknown;
             if (
                typeof record.environment === "string" &&
                typeof record.package === "string" &&
                typeof record.contentSha === "string" &&
-               results !== undefined
+               results !== undefined &&
+               // Absent, or a package directory and a hash.
+               (config === undefined ||
+                  (config !== null &&
+                     typeof config === "object" &&
+                     typeof (config as { packageDir?: unknown }).packageDir ===
+                        "string" &&
+                     typeof (config as { sha?: unknown }).sha === "string"))
             ) {
                this.byKey.set(
                   keyOf(record.environment, record.package, record.versionId),
@@ -218,7 +226,21 @@ export class TestResultsStore {
          ) {
             this.byKey.delete(key);
             const file = this.fileOf(record);
-            if (file) fs.rmSync(file, { force: true });
+            if (!file) continue;
+            // The package is already gone: a file that will not go is said,
+            // and the rest are still removed.
+            try {
+               fs.rmSync(file, { force: true });
+            } catch (error) {
+               logger.warn(
+                  "A deleted package's test results file was not removed; remove it before a restart reads it",
+                  {
+                     file,
+                     error:
+                        error instanceof Error ? error.message : String(error),
+                  },
+               );
+            }
          }
       }
    }

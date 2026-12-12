@@ -35,6 +35,8 @@ interface SourceEntry {
    as?: string;
    name?: string;
    fields?: JoinField[];
+   /** Its `where:` filters, its own and those it inherits. */
+   filterList?: unknown[];
 }
 
 /** A field of the joined source to select through the join: its key, else its first column. */
@@ -61,9 +63,11 @@ export function joinIntegrityTests(modelDef: ModelDef): TestDeclaration[] {
          const joinName = join.as ?? join.name;
          const field = fieldThrough(join);
          if (!joinName || !field) continue;
-         // One test per declaration: an extending source reuses its location.
+         // One test per declaration and row set: an extension reuses its
+         // base's join location, and is checked on its own when its filters
+         // narrow it to other rows (`governed is orders extend {}` is not).
          const declared = join.location
-            ? JSON.stringify(join.location)
+            ? JSON.stringify([join.location, entry.filterList ?? []])
             : `${sourceName}.${joinName}`;
          if (seen.has(declared)) continue;
          seen.add(declared);

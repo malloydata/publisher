@@ -18,6 +18,14 @@ afterAll(() => {
 });
 
 async function checkTests(config: string, seed = 7, extra: string[] = []) {
+   // Its own state file, and none of the developer's test-run settings.
+   const state = fs.mkdtempSync(path.join(os.tmpdir(), "check-tests-state-"));
+   temps.push(state);
+   const env = Object.fromEntries(
+      Object.entries(process.env).filter(
+         ([name]) => !name.startsWith("PUBLISHER_CHECK_TESTS_"),
+      ),
+   );
    const proc = Bun.spawn(
       [
          process.execPath,
@@ -28,9 +36,11 @@ async function checkTests(config: string, seed = 7, extra: string[] = []) {
          config,
          "--check-tests-seed",
          String(seed),
+         "--check-tests-state",
+         path.join(state, "state.json"),
          ...extra,
       ],
-      { cwd: SERVER_DIR, stdout: "pipe", stderr: "pipe" },
+      { cwd: SERVER_DIR, stdout: "pipe", stderr: "pipe", env },
    );
    const [stdout, stderr, exitCode] = await Promise.all([
       new Response(proc.stdout).text(),

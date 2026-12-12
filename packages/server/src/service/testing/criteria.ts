@@ -63,15 +63,23 @@ export function criteriaOf(test: TestDeclaration): Criteria {
       }
    }
    const c = test.check.check;
-   // A field test's name carries its field; a source test's does not.
+   // A field test's name carries its field; a source test's does not, and
+   // neither does a custom name= on a field.
    const columns = (fields?: string[]): Detail[] =>
-      fields?.length ? [{ label: "Columns", value: fields.join(", ") }] : [];
+      fields?.length
+         ? [{ label: "Columns", value: fields.join(", ") }]
+         : ownField();
+   const ownField = (): Detail[] => {
+      const dot = test.subject.indexOf(".");
+      if (dot < 0 || test.name.startsWith(`${test.subject}.`)) return [];
+      return [{ label: "Field", value: test.subject.slice(dot + 1) }];
+   };
    switch (c.kind) {
       case "unique":
       case "not_null":
          return plain(...columns(c.fields));
       case "accepted_values":
-         return plain({
+         return plain(...ownField(), {
             label: "Allowed",
             value: c.values.map((v) => String(v)).join(", "),
          });
@@ -81,7 +89,10 @@ export function criteriaOf(test: TestDeclaration): Criteria {
             value: c.to.join(", "),
          });
       case "range":
-         return plain({ label: "Range", value: range(c.min, c.max) });
+         return plain(...ownField(), {
+            label: "Range",
+            value: range(c.min, c.max),
+         });
       // A row count or an age is one failure or none: with max_failures=
       // set, the bound is a setting and the failures allowed are compared.
       case "rows":

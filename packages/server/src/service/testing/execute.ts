@@ -15,7 +15,6 @@
 import fs from "fs";
 import path from "path";
 import {
-   cellsEqual,
    compareRows,
    expectedColumns,
    parseCsv,
@@ -393,10 +392,10 @@ async function runQueryTest(
    const actualColumns =
       answer.columns ?? (answer.rows[0] ? Object.keys(answer.rows[0]) : []);
    if (!fs.existsSync(file)) {
-      if (
-         ctx.update &&
-         writeNew(ctx.packageDir, rel, actualColumns, answer.rows)
-      ) {
+      const wrote = ctx.update
+         ? writeNew(ctx.packageDir, rel, actualColumns, answer.rows)
+         : undefined;
+      if (wrote?.written) {
          return {
             status: "failed",
             failures: answer.rows.length,
@@ -409,12 +408,23 @@ async function runQueryTest(
          failures: answer.rows.length,
          message: `${rel} does not exist`,
          details: [
-            "run with --check-tests-update to write it as a .new file for review",
+            wrote?.line ??
+               "run with --check-tests-update to write it as a .new file for review",
          ],
          reproduce,
       };
    }
-   const golden = parseCsv(fs.readFileSync(file, "utf8"));
+   let golden: ReturnType<typeof parseCsv>;
+   try {
+      golden = parseCsv(fs.readFileSync(file, "utf8"));
+   } catch (error) {
+      return {
+         status: "invalid",
+         failures: 0,
+         message: `${rel} is not a CSV golden: ${error instanceof Error ? error.message : String(error)}`,
+         details: [],
+      };
+   }
    const missingColumns = golden.columns.filter(
       (c) => !actualColumns.includes(c),
    );
@@ -430,11 +440,14 @@ async function runQueryTest(
       const details = [
          `columns: ${rel} has ${golden.columns.join(", ")}; the query returns ${actualColumns.join(", ")}`,
       ];
-      if (
-         ctx.update &&
-         writeNew(ctx.packageDir, rel, actualColumns, answer.rows)
-      ) {
-         details.push(`wrote ${rel}.new for review`);
+      if (ctx.update) {
+         const wrote = writeNew(
+            ctx.packageDir,
+            rel,
+            actualColumns,
+            answer.rows,
+         );
+         if (wrote) details.push(wrote.line);
       }
       return {
          status: "failed",
@@ -455,12 +468,11 @@ async function runQueryTest(
    });
    const failures = cmp.failures;
    const details = renderDiff(cmp.diff, ctx.mode);
-   if (
-      failures > 0 &&
-      ctx.update &&
-      writeNew(ctx.packageDir, rel, actualColumns, answer.rows)
-   ) {
-      details.push(`wrote ${rel}.new for review`);
+   if (failures > 0 && ctx.update) {
+      // A candidate that cannot be written is said beside the verdict,
+      // which stands.
+      const wrote = writeNew(ctx.packageDir, rel, actualColumns, answer.rows);
+      if (wrote) details.push(wrote.line);
    }
    return judge(test, failures, {
       actual: String(failures),
@@ -508,16 +520,29 @@ function realOrSelf(p: string): string {
 /**
  * Write `<rel>.new` for review, when it is inside the package. A symlink
  * already at that path is replaced, not written through, so the write never
- * lands outside the package. False when it was not written.
+ * lands outside the package. Says whether it was written, as a detail line;
+ * undefined when it is outside the package.
  */
 function writeNew(
    packageDir: string,
    rel: string,
    columns: string[],
    rows: Row[],
-): boolean {
+): { written: boolean; line: string } | undefined {
    const file = goldenPath(packageDir, `${rel}.new`);
-   if (file === undefined) return false;
+   if (file === undefined) return undefined;
+   try {
+      writeCandidate(file, columns, rows);
+      return { written: true, line: `wrote ${rel}.new for review` };
+   } catch (error) {
+      return {
+         written: false,
+         line: `could not write ${rel}.new: ${firstLine(error instanceof Error ? error.message : String(error))}`,
+      };
+   }
+}
+
+function writeCandidate(file: string, columns: string[], rows: Row[]): void {
    fs.mkdirSync(path.dirname(file), { recursive: true });
    try {
       if (fs.lstatSync(file).isSymbolicLink()) fs.unlinkSync(file);
@@ -538,7 +563,6 @@ function writeNew(
    } finally {
       fs.closeSync(fd);
    }
-   return true;
 }
 
 function notApplicable(): Outcome {
@@ -615,9 +639,7 @@ export function renderDiff(
             lines.push(`+ returned, not expected: ${shown(d.row)}`);
             break;
          case "moved": {
-            const cells = Object.keys(d.expected).filter(
-               (c) => !cellsEqual(d.expected[c], d.actual[c], {}, true),
-            );
+            const cells = d.cells;
             lines.push(
                mode === "fixtures"
                   ? `~ row ${d.index + 1}: ${cells.map((c) => `${c} expected ${showCell(looseCell(d.expected[c]))}, got ${showCell(d.actual[c])}`).join("; ")}`
@@ -830,7 +852,9 @@ async function runFieldTest(
                    );
          if (Number.isNaN(newest)) {
             return judge(test, 1, {
-               actual: "none",
+               // With max_failures= set, the result holds the failure it
+               // found, as for a stale row.
+               actual: test.maxFailures > 0 ? "1" : "none",
                message: `${source} has no ${check.field}, so nothing is recent`,
                details: [],
             });

@@ -358,6 +358,47 @@ describe("cellsEqual: review cases", () => {
    });
 });
 
+describe("compareRows: review cases, second round", () => {
+   it("takes the row whose key matches exactly before a normalized one", () => {
+      const expected = [{ k: "1", n: 1 }];
+      for (const actual of [
+         [
+            { k: "01", n: 1 },
+            { k: "1", n: 1 },
+         ],
+         [
+            { k: "1", n: 1 },
+            { k: "01", n: 1 },
+         ],
+      ]) {
+         expect(compareRows(expected, actual, { keys: ["k"] }).failures).toBe(
+            1,
+         );
+      }
+   });
+
+   it("re-pairs rows under the default tolerance, whatever their order", () => {
+      const expected = [{ v: 1.5 }, { v: 1.500000002 }];
+      const a = [{ v: 1.500000001 }, { v: 1.499999999 }];
+      expect(compareRows(expected, a).failures).toBe(0);
+      expect(compareRows(expected, [...a].reverse()).failures).toBe(0);
+   });
+
+   it("an ordered row's diff names the cells that decided it", () => {
+      const cmp = compareRows(
+         [{ d: "2026-03-01", n: 1 }],
+         [{ d: "2026-03-01 00:00:00", n: 1 }],
+         { ordered: true, temporal: [] },
+      );
+      expect(cmp.diff).toMatchObject([{ kind: "moved", cells: ["d"] }]);
+   });
+
+   it("parseCsv refuses a quoted cell the file never closes", () => {
+      expect(() => parseCsv('n\n"7')).toThrow(/not closed/);
+      expect(parseCsv('n\n"7"').rows).toEqual([{ n: "7" }]);
+   });
+});
+
 describe("showRow", () => {
    it("shows a row as key=value pairs", () => {
       expect(showRow({ region: "emea", revenue: 42.5, x: null })).toBe(

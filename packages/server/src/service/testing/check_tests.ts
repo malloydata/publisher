@@ -16,8 +16,11 @@ import {
    type ChildResult,
    type MutationReport,
 } from "./mutation";
+import { loadErrorKey } from "./runner";
 import {
+   CHANGED,
    defaultStatePath,
+   LAST_FAILED,
    parseShard,
    readState,
    stateKey,
@@ -161,8 +164,10 @@ export async function runCheckWithTests(
             const loadErrors = new Map<string, string>();
             for (const e of store.getLoadProblems()) {
                if (e.environment === undefined) continue;
+               // A package's failure is its own; one with no package is the
+               // whole environment's.
                loadErrors.set(
-                  e.environment,
+                  loadErrorKey(e.environment, e.package),
                   (e.message ?? "it failed to load").split("\n")[0],
                );
             }
@@ -322,9 +327,18 @@ async function mutate(
       );
       return;
    }
-   const raw = JSON.parse(fs.readFileSync(configPath, "utf8")) as {
-      environments?: { name: string }[];
-   };
+   let raw: { environments?: { name: string }[] };
+   try {
+      raw = JSON.parse(fs.readFileSync(configPath, "utf8")) as typeof raw;
+   } catch (error) {
+      // Informational: a config that no longer reads leaves the tests'
+      // verdict as it is.
+      await write(
+         process.stderr,
+         `publisher: note: mutation testing did not run: ${configPath} did not read again (${error instanceof Error ? error.message : String(error)})\n`,
+      );
+      return;
+   }
    const reports: MutationReport[] = [];
    for (const plan of plans) {
       const environmentConfig = (raw.environments ?? []).find(
@@ -339,10 +353,12 @@ async function mutate(
       // never ran cannot be credited with a catch.
       const narrowed = options.select.length > 0 || options.shard !== undefined;
       const names = [...new Set(own.map((r) => r.name))];
-      if (narrowed && names.some((n) => /[*?,]/.test(n))) {
+      // The baseline ran none of this package's tests: nothing to replay.
+      if (narrowed && names.length === 0) continue;
+      if (narrowed && names.some((n) => !replayable(n))) {
          await write(
             process.stderr,
-            `publisher: note: mutation testing of ${plan.environment}/${plan.name} did not run: a selected test's name holds * ? or , so its selection cannot be replayed\n`,
+            `publisher: note: mutation testing of ${plan.environment}/${plan.name} did not run: a selected test's name reads as a selector (it holds * ? or , or is changed, last-failed, tag:, path: or source:), so its selection cannot be replayed\n`,
          );
          continue;
       }
@@ -386,6 +402,19 @@ async function mutate(
       );
    }
    await write(process.stderr, `${mutationSummaryLine(reports)}\n`);
+}
+
+/**
+ * Whether `--check-tests-select <name>` selects exactly the test `name`:
+ * not a glob, a list, a state selector or a prefixed selector.
+ */
+function replayable(name: string): boolean {
+   return (
+      !/[*?,]/.test(name) &&
+      name !== CHANGED &&
+      name !== LAST_FAILED &&
+      !/^(tag|path|source):/.test(name)
+   );
 }
 
 /** A connection whose config names a relative file path keeps reading it. */

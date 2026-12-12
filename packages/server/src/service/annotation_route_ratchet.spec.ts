@@ -131,9 +131,10 @@ const KEPT: Record<string, number> = {
    // Fixture coverage reads each statement's `conn.table()` handles before
    // anything compiles (interim, while fixtures swap connections): a note
    // line, a block note's opening and a `#(test)` note mark where a
-   // statement starts and whether it is tested. It blanks text and decides
-   // no note's route.
-   "service/testing/fixture_coverage.ts": 3,
+   // statement starts and whether it is tested, and a note's lines, a block
+   // note's whole prose included, are left out of the handle scan. It
+   // blanks text and decides no note's route.
+   "service/testing/fixture_coverage.ts": 4,
    // The registry itself.
    "service/annotation_reader.ts": 12,
    // The annotation size bound's fallback without Malloy's lexer: any block
