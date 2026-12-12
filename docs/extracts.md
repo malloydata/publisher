@@ -1022,9 +1022,11 @@ and `GET …/packages/{packageName}/status`'s, list each extract as an item of `
 `tier` `extract`: `refused` (`reason` `extract_finding`, its finding in `message`, `serves`
 `not_judged`; one whose origin cannot describe what its query reads included), `failed` (this server's last build of it failed), `bound` (`serves` `serves`) while
 a generation of it is bound, else `awaiting_build` (`serves` `after_build`: its queries fail 409
-`EXTRACT_AWAITING_BUILD` until a build binds one, and are never answered live). The state is read
-from the plan and the bound manifest; an expired generation still reads `bound` there, and
-[`/status`'s `extracts`](#status-extracts-per-version) says which generation serves. The dry run's
+`EXTRACT_AWAITING_BUILD` until a build binds one, and are never answered live). `bound` means a
+generation its readers accept now, by the read path's own check of its manifest entry and its
+`freshness.max=`; one past it reads `awaiting_build`, as its readers answer `EXTRACT_EXPIRED`. The
+state is read from the manifest, not the catalog, so
+[`/status`'s `extracts`](#status-extracts-per-version) remains the word on which generation serves. The dry run's
 `serveVerdicts` also judge each extract its load did not refuse (`tier` `extract`, `origin`
 `extract`).
 

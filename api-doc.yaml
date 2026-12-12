@@ -6260,7 +6260,8 @@ components:
             Where its table lives: `database` (the source's own connection's
             database), or `extract` (an `#(extract)`'s managed DuckLake
             catalog; its verdict is `serves` while a generation of it is
-            bound, else `awaiting_build`, and its queries are never answered
+            bound that its readers accept, within its `freshness.max=`,
+            else `awaiting_build`, and its queries are never answered
             live). An extract refused at load has no verdict; its
             `MaterializationItem` says why.
         verdict:

@@ -1198,22 +1198,35 @@ function generationOf(
 
 /**
  * Whether `entries` bind a generation of `planned` that its readers accept
- * ({@link generationOf}): what a package's materialization summary reads
- * as bound.
+ * now ({@link generationOf}, and not past its `freshness.max=`, which they
+ * answer `EXTRACT_EXPIRED`): what a package's materialization summary reads
+ * as bound and serving. Read from the manifest alone; the catalog's
+ * snapshot is checked only when a reader runs.
  */
 export function plannedExtractGenerationBound(
    entries: readonly ExtractManifestEntry[],
-   planned: { target: string; address: string; destination?: { name: string } },
+   planned: {
+      target: string;
+      address: string;
+      destination?: { name: string };
+      freshnessMaxSeconds?: number;
+   },
+   now: number = Date.now(),
 ): boolean {
-   return (
-      !!planned.destination &&
-      "table" in
-         generationOf(
-            entries,
-            { declared: planned.target, address: planned.address },
-            planned.destination.name,
-         )
+   if (!planned.destination) return false;
+   const found = generationOf(
+      entries,
+      { declared: planned.target, address: planned.address },
+      planned.destination.name,
+      now,
    );
+   if (!("table" in found)) return false;
+   const max = planned.freshnessMaxSeconds;
+   if (max === undefined) return true;
+   const ageSeconds = Math.floor(
+      (now - dateOf(found.dataAsOf)!.getTime()) / 1000,
+   );
+   return ageSeconds <= max;
 }
 
 /** An ISO 8601 timestamp with a date, a time and a zone, as a build writes `dataAsOf`. */

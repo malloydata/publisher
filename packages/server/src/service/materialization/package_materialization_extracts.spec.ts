@@ -123,7 +123,7 @@ describe("a package whose only stored sources are extracts", () => {
             state: "awaiting_build",
             serves: "after_build",
             message:
-               "No generation of lake.orders is bound yet: queries on it fail 409 EXTRACT_AWAITING_BUILD until a build binds one, and are never answered live.",
+               "No generation of lake.orders serves yet: queries on it fail 409 (EXTRACT_AWAITING_BUILD, or EXTRACT_EXPIRED past its freshness.max) until a build binds one, and are never answered live.",
          },
          {
             name: "geo_extract",
@@ -153,17 +153,19 @@ describe("a package whose only stored sources are extracts", () => {
             tier: "extract",
             verdict: "awaiting_build",
             message:
-               "No generation of lake.orders is bound yet: queries on it fail 409 EXTRACT_AWAITING_BUILD until a build binds one, and are never answered live.",
+               "No generation of lake.orders serves yet: queries on it fail 409 (EXTRACT_AWAITING_BUILD, or EXTRACT_EXPIRED past its freshness.max) until a build binds one, and are never answered live.",
          },
       ]);
    });
 
-   it("M-15: reads an extract as bound only when its readers accept the generation bound: one with no snapshot awaits its build", async () => {
+   it("M-15: reads an extract as bound only when its readers accept the generation bound now: one with no snapshot, or past its freshness.max, awaits its build", async () => {
       const m = facade();
       const destination = { name: "lake_dest", schema: "extracts" };
       await m.refreshExtractPlan(async () => [
          { ...extract("orders"), destination },
          { ...extract("items"), destination },
+         // Bound, but past its freshness.max: its readers answer EXTRACT_EXPIRED.
+         { ...extract("old"), destination, freshnessMaxSeconds: 60 },
       ]);
       const entry = (name: string, snapshot?: number) => ({
          physicalTableName: `${name}__x0123456789abcdef__g1`,
@@ -184,6 +186,7 @@ describe("a package whose only stored sources are extracts", () => {
       ).binding.extractEntries = {
          a: entry("orders", 3),
          b: entry("items"),
+         c: entry("old", 4),
       };
       expect(
          m
@@ -192,12 +195,14 @@ describe("a package whose only stored sources are extracts", () => {
       ).toEqual([
          ["orders_extract", "bound", "serves"],
          ["items_extract", "awaiting_build", "after_build"],
+         ["old_extract", "awaiting_build", "after_build"],
       ]);
       expect(
          (await m.previewServeVerdicts()).map((v) => [v.sourceName, v.verdict]),
       ).toEqual([
          ["orders_extract", "serves"],
          ["items_extract", "awaiting_build"],
+         ["old_extract", "awaiting_build"],
       ]);
    });
 
