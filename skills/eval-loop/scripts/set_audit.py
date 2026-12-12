@@ -41,8 +41,8 @@ The checks, each `ok`, `gap` or `not_run`:
   needs (`expectedEntities`, `kind:source:field`), or its search is never
   scored. With `--publisher`, `--environment` and `--package`, each need
   must also name a field the compiled model has (check_findable's rule).
-  This check only notes: a note is printed and stored, never a gap, so it
-  does not stop a run.
+  This check only notes: a note is printed, never a gap, so it does not
+  stop a run. R stores the check's status (`note`), not the note's text.
 
 Every threshold below is ours, not a source's (sizing-a-set.md says where
 each comes from). Exit 0 when nothing is a gap, 1 when something is, 2 when
