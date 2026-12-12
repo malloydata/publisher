@@ -1,10 +1,10 @@
 ---
-"@malloy-publisher/skills": minor
+"@malloy-publisher/skills": patch
 ---
 
 The eval skills use one rule per step, and a new record format
 
-**[breaking] A run recorded by an earlier release cannot be read until it is converted.** The eval-loop's stored rows, run folders and set stamps changed shape, and nothing reads the old shape any more. The same change renames the words a person reads.
+**A run recorded before this change has to be converted once.** The eval skills are still under development. Their stored rows, run folders and set stamps changed shape, and nothing reads the old shape any more. The same change renames the words a person reads.
 
 **What to do.**
 
