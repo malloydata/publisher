@@ -61,6 +61,14 @@ names the Measurement. An old row never held the rows a query returned, the
 rest of its path report, or the base replay it was compared with, so a
 converted replay has no Scorecard.
 
+Checks as values. The check_run, check_split and flip tables are gone, and
+a check row is the stored Check: each old check row, with its runs and its
+splits, becomes one (check_values), its verdict in the Check's own words
+(valid, invalid, unverified) and its failed tests as its reasons. An old check
+never named the Scorecards it compared, so it names no Comparison. Each flip
+row becomes the flip classifier's Finding about that pair (code `flip`, its
+owner from its cause), naming no Scorecard.
+
 Keys and cases. golden_json's needsReviewBecause and verifiedBy, and a case's
 family, patterns and tags in extra_json, move to their columns. A golden with
 no status is provisional. Each case and golden row's content hash is
@@ -68,13 +76,13 @@ computed again, and every row that names it (set_member, answer, review) is
 pointed at the new hash. Question ids are not changed: a qid is named in run
 folders, notes and commits this script does not own.
 
-Findings, flips, simulations. issue codes renamed since (COVERAGE, NO-DISAMBIG,
+Findings, simulations. issue codes renamed since (COVERAGE, NO-DISAMBIG,
 CONVENTION, PERSIST-NOT-BUILT, PERSIST-REFUSED) take their new names; a code
 no list knows is OTHER. An issue row gets its kind from its component, its
 subject from its run's events when the run folder is under --runs (else
 empty), status `open` (the old reader read every stored finding as open),
-and its issue_key again. An owner outside Diagnose's list is empty. A flip
-row loses its owner (it follows from its cause). The simulation's why_not
+and its issue_key again. An owner outside Diagnose's list is empty. The
+simulation's why_not
 columns are renamed, and option_query.missed_code is read off the reason's
 prefix; an old reason with no prefix has no code.
 
@@ -518,6 +526,50 @@ def decision_values(rows: list[dict]) -> tuple[str, str, dict[str, list[dict]]]:
                             for k, i in enumerate(items, 1)]}
 
 
+CHECK_INTS = ("cases", "unscored", "no_golden", "doubted", "compared", "flips", "run_failed_flips",
+              "passed_a", "passed_b")
+
+
+def check_values(check: dict, runs: list[dict], splits: list[dict]) -> dict:
+    """One old check row, with its check_run and check_split rows, as the
+    stored Check's row. An old check never held the Scorecards it compared, so
+    it names no Comparison."""
+    from boxes import store, values
+    nums = {**{k: int(float(check[k])) for k in CHECK_INTS if check.get(k) not in (None, "")},
+            **{k: float(check[k]) for k in ("flip_low", "flip_high") if check.get(k) not in (None, "")}}
+    side_runs = {s: [r["run_id"] for r in sorted((x for x in runs if x.get("side") == s),
+                                                 key=lambda x: int(float(x.get("position") or 0)))]
+                 for s in ("a", "b")}
+    sp: dict[str, dict] = {}
+    for r in splits:
+        sp.setdefault(r["side"], {})[r["split"]] = {
+            "passed": _num(r.get("passed"), int), "scored": _num(r.get("scored"), int),
+            "low": _num(r.get("low")), "high": _num(r.get("high"))}
+    k = values.Check(comparison_id="", result=(check.get("verdict") or "").lower(),
+                     reasons=[x for x in (check.get("failed_test") or "").split(",") if x], numbers=nums,
+                     splits=sp, runs=side_runs, at=check.get("at") or "")
+    return {**{c: check.get(c) or "" for c in ("workflow_run_id", "target", "check_n", "role", "candidate_id")},
+            "check_id": k.id, "comparison_id": "", "result": k.result, "reasons": ",".join(k.reasons),
+            "at": k.at, **{n: nums.get(n) for n in store.Store.CHECK_NUMBERS},
+            "splits_json": json.dumps(k.splits, sort_keys=True), "runs_json": json.dumps(k.runs, sort_keys=True)}
+
+
+def flip_value(r: dict) -> dict:
+    """One old flip row as the flip classifier's Finding about that pair. An
+    old row never named the Scorecards of the two tries."""
+    from boxes import values
+    f = values.Finding(instrument="answer", scorecard_id="", measurement_id="", need="", cause=r.get("cause") or "",
+                       code="flip", owner=diagnose_rules.flip_owner(r.get("cause")),
+                       items=[{"qid": r["qid"], "split": r.get("split") or None, "verdict_a": r.get("verdict_a") or None,
+                               "verdict_b": r.get("verdict_b") or None, "run_a": r["run_a"], "run_b": r["run_b"],
+                               "scorecard_a": "", "dimension": r.get("dimension") or "",
+                               "check_n": _num(r.get("check_n"), int)}], model={})
+    return {"finding_id": f.id, "workflow_run_id": r.get("workflow_run_id") or "", "target": r.get("target") or "",
+            "scorecard_id": "", "measurement_id": "", "instrument": "answer", "need": "", "cause": f.cause,
+            "code": "flip", "owner": f.owner, "items": 1, "qids": r["qid"],
+            "items_json": json.dumps(f.items, sort_keys=True, ensure_ascii=False), "model_json": "{}", "at": ""}
+
+
 def sibling(f: pathlib.Path, table: str) -> pathlib.Path:
     """Where `table`'s file of the same batch goes: beside a flat batch file,
     or in its own folder of local storage, under the same name."""
@@ -538,7 +590,8 @@ def read_csv(f: pathlib.Path) -> tuple[list[str], list[dict]]:
 # Measurement and Scorecard now (answer_values), a replay's timings and calls
 # its Measurement (replay_values), and the questions a decision read its
 # Comparison and its own reading of each (decision_values).
-DROPPED = ("answer", "retrieval_need", "timing", "timing_call", "decision_question")
+DROPPED = ("answer", "retrieval_need", "timing", "timing_call", "decision_question", "check_run", "check_split",
+           "flip")
 
 
 def dropped_table(f: pathlib.Path) -> str | None:
@@ -554,6 +607,13 @@ def convert_rows(folder: pathlib.Path, runs: pathlib.Path | None, dry: bool) -> 
     files = sorted(f for f in folder.rglob("*.csv") if not f.name.startswith(".") and record.table_of(f))
     data = {f: (record.table_of(f), *read_csv(f)) for f in files}
     gone = {f: (dropped_table(f), *read_csv(f)) for f in dropped}
+    new_files: dict[pathlib.Path, tuple[str, list[dict]]] = {}
+    # A check row with no check_id is the old check: it and its check_run and
+    # check_split rows become the stored Check (check_values).
+    for f in [f for f, (t, head, _) in data.items() if t == "check" and "check_id" not in head]:
+        gone[f] = data.pop(f)
+        dropped.append(f)
+        new_files[f] = ("check", [])
     stale = {f for f, (t, head, _) in data.items() if head != record.columns(t)} | set(dropped)
     if not files and not dropped:
         raise SystemExit(f"Refused: no record CSV under {folder}. Fix: name the folder that holds "
@@ -578,8 +638,13 @@ def convert_rows(folder: pathlib.Path, runs: pathlib.Path | None, dry: bool) -> 
     answer_files: dict[str, list] = {}
     replay_files: dict[str, list] = {}
     decided_files: dict[tuple[str, str], list] = {}
+    checked: dict[tuple[str, str], dict[str, list]] = {}
     for f, (t, _, rows) in gone.items():
         for r in rows:
+            if t in ("check", "check_run", "check_split", "flip"):
+                checked.setdefault((r.get("workflow_run_id") or "", str(r.get("check_n"))), {}).setdefault(
+                    t, []).append((f, r))
+                continue
             if t == "decision_question":
                 decided_files.setdefault((r.get("candidate_id") or "", str(r.get("round"))), []).append((f, r))
                 continue
@@ -588,7 +653,6 @@ def convert_rows(folder: pathlib.Path, runs: pathlib.Path | None, dry: bool) -> 
     framed = {r.get("run_id") for f, (t, _, rows) in data.items() if t == "measurement" for r in rows
               if r.get("measurement_id")}
     meas = {r.get("run_id"): r for f, (t, _, rows) in data.items() if t == "measurement" for r in rows}
-    new_files: dict[pathlib.Path, tuple[str, list[dict]]] = {}
     ctx["answer_runs"] = {}
     for rid, got in answer_files.items():
         # Converted first: the values hold the answer as the answer table now reads it.
@@ -622,6 +686,14 @@ def convert_rows(folder: pathlib.Path, runs: pathlib.Path | None, dry: bool) -> 
         ctx["decided"][k] = (cid, reading)
         for t, rows in made.items():
             new_files.setdefault(sibling(got[0][0], t), (t, []))[1].extend(rows)
+    # The checks recorded before a check was a value: each becomes its Check,
+    # and each flip the classifier's Finding about that pair.
+    for got in checked.values():
+        for f, r in got.get("check", []):
+            new_files.setdefault(f, ("check", []))[1].append(check_values(
+                r, [x for _, x in got.get("check_run", [])], [x for _, x in got.get("check_split", [])]))
+        for f, r in got.get("flip", []):
+            new_files.setdefault(sibling(f, "finding"), ("finding", []))[1].append(flip_value(r))
     changed: dict[str, int] = {}
     shas: dict[str, str] = {}
     # Cases and goldens first: their new hashes are what the other tables name.
@@ -661,8 +733,9 @@ def convert_rows(folder: pathlib.Path, runs: pathlib.Path | None, dry: bool) -> 
             f.parent.mkdir(parents=True, exist_ok=True)
             record.write_csv(f, record.columns(t), rows)
     for f in dropped:
-        changed[f"{dropped_table(f)} (dropped)"] = changed.get(f"{dropped_table(f)} (dropped)", 0) + len(gone[f][2])
-        if not dry:
+        name = gone[f][0]
+        changed[f"{name} (dropped)"] = changed.get(f"{name} (dropped)", 0) + len(gone[f][2])
+        if not dry and f not in new_files:  # an old check file is written over by its Check
             f.unlink()
             if f.parent.name in DROPPED and not any(f.parent.iterdir()):
                 f.parent.rmdir()

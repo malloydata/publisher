@@ -124,6 +124,44 @@ class Convert(unittest.TestCase):
                 o[f"{side}_fails"] = o[f"{side}_fails"] or o[f"{side}_failed"]
             self.assertEqual(o, now[o["key"]])
 
+    def test_a_check_and_its_flips_become_values_and_read_back_the_same(self):
+        """The old check, check_run, check_split and flip rows become the
+        stored Check and the flip Findings, and the history model's views give
+        the old rows back field for field. An old flip's owner (stored then) is
+        read again from its cause."""
+        import subprocess
+        import history_model
+        for t in ("check_run", "check_split", "flip"):
+            self.assertFalse((self.rows / t).exists(), t)
+        (k,) = rows(self.rows, "check")
+        self.assertEqual((k["check_id"][:3], k["comparison_id"], k["result"]), ("ck-", "", "valid"))
+        flips = [f for f in rows(self.rows, "finding") if f["code"] == "flip"]
+        self.assertEqual({(f["cause"], f["owner"]) for f in flips}, {("answerer_slip", diagnose_rules.flip_owner("answerer_slip"))})
+        if not shutil.which("duckdb"):
+            self.skipTest("no DuckDB CLI")
+        src = history_model.sources({t: [history_model.local_part(self.rows / t)] if (self.rows / t).is_dir() else []
+                                     for t in record.SCHEMA}, None)
+        for table, view in (("check", "check_stored"), ("check_run", "check_run"), ("check_split", "check_split"),
+                            ("flip", "flip")):
+            old = []
+            for f in sorted((FIXTURE / "rows" / table).glob("*.csv")):
+                with f.open(newline="") as fh:
+                    old += [{c: v for c, v in r.items() if c != "owner"} for r in csv.DictReader(fh)]
+            r = subprocess.run(["duckdb", "-csv", "-nullvalue", "", "-c", f"select * from ({src[view]}) x"],
+                               capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stderr[:500])
+            now = {x["key"]: x for x in csv.DictReader(io.StringIO(r.stdout))}
+            self.assertEqual(sorted(now), sorted(o["key"] for o in old), table)
+            for o in old:
+                for c, v in o.items():
+                    got = now[o["key"]][c]
+                    if c == "at":
+                        self.assertEqual(got[:16], v.replace("T", " ")[:16], c)
+                    elif v and got and v.replace(".", "").isdigit():
+                        self.assertEqual(float(got), float(v), f"{table}.{c}")
+                    else:
+                        self.assertEqual(got, v, f"{table}.{c}")
+
     def test_a_golden_s_new_hash_is_followed_by_the_rows_that_name_it(self):
         (g,) = rows(self.rows, "golden")
         (m,) = rows(self.rows, "set_member")
@@ -136,7 +174,6 @@ class Convert(unittest.TestCase):
         for r in rows(self.rows, "issue"):
             self.assertEqual((r["kind"], r["status"]), ("quality", "open"))
             self.assertEqual(r["issue_key"], diagnose_rules.finding_key(r["target"], r["code"], r["component"], r["subject"]))
-        self.assertNotIn("owner", rows(self.rows, "flip")[0])
         with_code, without = rows(self.rows, "option_query")
         self.assertEqual(with_code["missed_code"], with_code["missed_because"].split(":")[0])
         self.assertEqual(without["missed_code"], "")

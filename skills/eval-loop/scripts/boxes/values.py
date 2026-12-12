@@ -318,6 +318,32 @@ class Decision(Value):
 
 
 @dataclasses.dataclass(frozen=True)
+class Check(Value):
+    """Whether two tries of one model can be trusted as a measurement, read
+    from the Comparison of their Scorecards (`R check`). It is not a Decision:
+    it keeps or drops nothing. `result` is `valid`, `invalid` or `unverified`;
+    `reasons` the conditions that failed (score_rules.check_failures, or why
+    it was not verified); `numbers` what they were read from (the items, the
+    unscored, the doubted, the flips and their range, each side's passes);
+    `splits` each side's passed and scored per split, with the 95% range;
+    `runs` the run names of each side, as the workflow named them. A check
+    abandoned before both tries were measured has no Comparison
+    (`comparison_id` is "")."""
+    PREFIX: ClassVar[str] = "ck"
+    NOT_CONTENT: ClassVar[tuple[str, ...]] = ("at",)
+    comparison_id: str
+    result: str
+    reasons: list[str]
+    numbers: dict[str, Any]
+    splits: dict[str, dict[str, dict[str, Any]]]
+    runs: dict[str, list[str]]
+    at: str = ""
+
+    def parents(self) -> list[str]:
+        return [self.comparison_id] if self.comparison_id else []
+
+
+@dataclasses.dataclass(frozen=True)
 class Agreement(Value):
     """How far two Scorecards of the same items agree, where the scorer or the
     instrument differs (boxes/agree.py). Each side's verdicts are reduced to

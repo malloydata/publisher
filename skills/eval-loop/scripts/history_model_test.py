@@ -35,6 +35,8 @@ def run_sql(d: pathlib.Path, part: str, select: str, target: str = "t") -> str:
 # The Measurement each answer run's answers, or each replay's timings, became
 # (write_answers, write_timings), by (folder, run).
 ANSWER_RUNS: dict[tuple, dict] = {}
+# Check-shaped fixture rows each test folder was given, by table (write_checks).
+OLD_CHECKS: dict[pathlib.Path, dict[str, list[dict]]] = {}
 # A replay's timing and timing_call rows written so far, by (folder, run).
 REPLAY_ROWS: dict[tuple, dict] = {}
 
@@ -79,12 +81,34 @@ def write(d: pathlib.Path, table: str, rows: list[dict]) -> None:
         return write_answers(d, rows)
     if table in ("timing", "timing_call"):
         return write_timings(d, table, rows)
+    if table in ("check", "check_run", "check_split", "flip"):
+        return write_checks(d, table, rows)
     if table == "measurement":
         rows = [{**r, **ANSWER_RUNS.get((d, r.get("run_id")), {})} for r in rows]
     with contextlib.redirect_stdout(io.StringIO()):
         for row in rows:
             n = len(list(d.glob(f"{record.PREFIX}{table}__*.csv")))
             record.write(d, table, f"{table}_{n}", [{"target": "t", **row}])
+
+
+def write_checks(d: pathlib.Path, table: str, rows: list[dict]) -> None:
+    """Checks, given in the columns the check, check_run, check_split and flip
+    tables had, as the stored Check of each and the flip Findings
+    (convert_record.check_values and flip_value, the one map from that shape).
+    A check's runs and splits may come in later calls, so each Check is written
+    again over its own file."""
+    import convert_record
+    text = [{k: "" if v is None else str(v) for k, v in {"target": "t", **r}.items()} for r in rows]
+    if table == "flip":
+        return write(d, "finding", [convert_record.flip_value(r) for r in text])
+    got = OLD_CHECKS.setdefault(d, {})
+    got.setdefault(table, []).extend(text)
+    same = lambda r, k: (r.get("workflow_run_id"), str(r.get("check_n"))) == (k.get("workflow_run_id"), str(k.get("check_n")))  # noqa: E731
+    for k in got.get("check", []):
+        row = record.check_row("check", convert_record.check_values(
+            k, [r for r in got.get("check_run", []) if same(r, k)], [r for r in got.get("check_split", []) if same(r, k)]))
+        record.write_csv(d / f"{record.PREFIX}check__fx_{k.get('workflow_run_id')}_{k.get('check_n')}.csv",
+                         record.columns("check"), [row])
 
 
 def write_answers(d: pathlib.Path, rows: list[dict]) -> None:

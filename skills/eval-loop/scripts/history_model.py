@@ -1714,6 +1714,48 @@ ANSWER_WITH_OVERRIDE = """select a.* replace (
       a.outcome as judge_outcome, o.reviewer as overridden_by, o.reason as override_reason
     from ({answer_stored}) a
     left join ({answer_override}) o on o.run_id = a.run_id and o.qid = a.qid and o.attempt = a.attempt"""
+# A check as the pages read it, from the stored Check (record.SCHEMA["check"]):
+# its result in R's words (VALID, INVALID, unverified), the reasons it failed
+# comma-joined, and its numbers. The runs, the splits and the flips below are
+# read from the same Check and from its flip Findings.
+CHECK_FROM_VALUES = """select k.workflow_run_id || '|' || k.check_n as "key", k.workflow_run_id, k.target, k.check_n,
+      k.role, k.candidate_id,
+      case k.result when 'valid' then 'VALID' when 'invalid' then 'INVALID' else k.result end as verdict,
+      k.reasons as failed_test, k.cases, k.unscored, k.no_golden, k.doubted, k.compared, k.flips,
+      k.run_failed_flips, k.passed_a, k.passed_b, k."at", k.flip_low, k.flip_high
+    from ({check_value}) k"""
+# Each side's runs of a check, in order (`position`), from the Check's runs_json.
+CHECK_RUN_FROM_VALUES = """select k.workflow_run_id || '|' || k.check_n || '|' || u.run_id as "key", k.workflow_run_id,
+      k.target, k.check_n, u.side, u.position::integer as "position", u.run_id
+    from ({check_value}) k, (
+      select 'a' as side, unnest(json_extract_string(k.runs_json, '$.a[*]')) as run_id,
+             unnest(range(coalesce(json_array_length(k.runs_json, '$.a'), 0)::bigint)) as "position"
+      union all by name
+      select 'b' as side, unnest(json_extract_string(k.runs_json, '$.b[*]')) as run_id,
+             unnest(range(coalesce(json_array_length(k.runs_json, '$.b'), 0)::bigint)) as "position") u
+    where nullif(k.runs_json, '') is not null"""
+# A check's pass rate per side and split, from the Check's splits_json.
+CHECK_SPLIT_FROM_VALUES = """select k.workflow_run_id || '|' || k.check_n || '|' || u.side || '|' || u.split as "key",
+      k.workflow_run_id, k.target, k.check_n, u.side, u.split,
+      json_extract(k.splits_json, '$.' || u.side || '.' || u.split || '.passed')::integer as passed,
+      json_extract(k.splits_json, '$.' || u.side || '.' || u.split || '.scored')::integer as scored,
+      try_cast(json_extract_string(k.splits_json, '$.' || u.side || '.' || u.split || '.low') as double) as low,
+      try_cast(json_extract_string(k.splits_json, '$.' || u.side || '.' || u.split || '.high') as double) as high
+    from ({check_value}) k, (
+      select 'a' as side, unnest(json_keys(k.splits_json, '$.a')) as split
+      union all by name
+      select 'b' as side, unnest(json_keys(k.splits_json, '$.b')) as split) u
+    where nullif(k.splits_json, '') is not null"""
+# A flip with its class: the flip classifier's Finding about one pair (code
+# `flip`), whose one item names both tries, their verdicts and the check.
+FLIP_FROM_VALUES = """select f.run_a || '|' || f.run_b || '|' || f.qid as "key", f.* from (
+    select x.workflow_run_id, x.target, json_extract(x.i, '$.check_n')::integer as check_n,
+           json_extract_string(x.i, '$.run_a') as run_a, json_extract_string(x.i, '$.run_b') as run_b,
+           json_extract_string(x.i, '$.qid') as qid, json_extract_string(x.i, '$.split') as split,
+           json_extract_string(x.i, '$.verdict_a') as verdict_a, json_extract_string(x.i, '$.verdict_b') as verdict_b,
+           x.cause, coalesce(json_extract_string(x.i, '$.dimension'), '') as dimension
+    from (select d.workflow_run_id, d.target, d.cause, json_extract(d.items_json, '$[0]') as i
+          from ({finding}) d where d.code = 'flip') x) f"""
 CHECK_WITH_RUNS = """select k.*, r.run_a, r.run_b, r.first_run, coalesce(r.voided, false) as voided from ({check_stored}) k
     left join (select workflow_run_id, check_n,
                       -- a check one of whose runs was voided counts in no number
@@ -3660,7 +3702,7 @@ def sources(batches: dict[str, list[str]], target: str | None = None) -> dict[st
     # run_b), and its first run, which names its selection: from check_run,
     # never split. A candidate with its targets, comma-joined for a person
     # to read: from candidate_target.
-    body["check_stored"], body["candidate_stored"] = body["check"], body["candidate"]
+    body["check_value"], body["candidate_stored"] = body["check"], body["candidate"]
     body["measurement_stored"] = body["measurement"]
     for t in ("tool_call", "search_target", "search_hit"):
         body[f"{t}_stored"] = body[t]
@@ -3673,6 +3715,10 @@ def sources(batches: dict[str, list[str]], target: str | None = None) -> dict[st
         body[name] = template.format(**{r: "select * from " + CTE.format(r) for r in needs[name]},
                                      scored=SCORED, scored_a="a." + SCORED, **words)
 
+    part("check_stored", CHECK_FROM_VALUES, "check_value")
+    part("check_run", CHECK_RUN_FROM_VALUES, "check_value")
+    part("check_split", CHECK_SPLIT_FROM_VALUES, "check_value")
+    part("flip", FLIP_FROM_VALUES, "finding")
     part("check", CHECK_WITH_RUNS, "check_stored check_run measurement_void")
     part("box_runs", BOX_RUNS, "measurement_stored")
     for t in ("tool_call", "search_target", "search_hit"):

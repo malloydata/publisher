@@ -32,7 +32,7 @@ import accept as accept_py  # noqa: E402
 import history_model  # noqa: E402
 import record  # noqa: E402
 import history_model_test  # noqa: E402
-from history_model_test import write_answers, write_timings  # noqa: E402
+from history_model_test import write_answers, write_checks, write_timings  # noqa: E402
 
 # R end and R decide audit this Claude Code session's transcript for reads of
 # a golden; a test run inside one must not read the developer's own session.
@@ -346,7 +346,14 @@ class Base(unittest.TestCase):
         a = argparse.Namespace(out=self.out, set_dir=self.set, env_file=None)
         return [{k: "" if v is None else str(v) for k, v in q.items()} for q in record.decision_questions(a)]
 
+    # The check tables a test reads, now the history model's views over the
+    # stored Check and the flip Findings.
+    CHECK_VIEWS = {"opt_check__": "check_stored", "opt_check_run__": "check_run",
+                   "opt_check_split__": "check_split", "opt_flip__": "flip"}
+
     def rows(self, prefix):
+        if prefix in self.CHECK_VIEWS:
+            return self.view(self.CHECK_VIEWS[prefix])
         out = []
         for f in sorted(self.out.glob(f"{prefix}*.csv")):
             with f.open() as h:
@@ -4138,10 +4145,9 @@ class NamesTest(unittest.TestCase):
                 names.append(record.table_name("measurement", record.measurement_batch(lab, role, k)))
             names.append(record.table_name("candidate_run", f"{lab}_f3"))
         for role, k in (("baseline", None), ("candidate", 3), ("confirm", 3), ("", None)):
-            for v in record.CHECK_VERDICTS:
+            for v in ("VALID", "INVALID", "unverified"):
                 names.append(record.table_name("check", record.check_batch(wf, 12, role, k, v)))
-                names.append(record.table_name("check_split", record.check_batch(wf, 12, role, k, v)))
-        names += [record.table_name("flip", f"{wf}_12_fl_half-a"), record.table_name("candidate", cid),
+        names += [record.table_name("finding", f"{wf}_12_fl"), record.table_name("candidate", cid),
                   record.table_name("candidate_run", f"{cid}_b"), record.table_name("option", f"{wf}_o9"),
                   record.table_name("option_query", f"{wf}_oq9"), record.table_name("source_size", f"{wf}_ss9"),
                   record.table_name("price_card", f"{wf}_pc9"), record.table_name("domain_result", f"{wf}_dr9"),
@@ -4154,7 +4160,6 @@ class NamesTest(unittest.TestCase):
         names += [record.table_name("candidate_target", cid), record.table_name("answer_override", f"{wf}_ov99_r0a1b")]
         names += [record.table_name("model_edit", cid), record.table_name("model_edit", "x" * 40)]
         names.append(record.table_name("set_audit", wf))
-        names += [record.table_name("check_run", record.check_batch(wf, 12, "confirm", 3, "unverified"))]
         names += [record.table_name(t, f"{record.slug(TARGET)}_seed_0123abcd") for t in ("case", "golden", "set_meta")]
         names.append(record.table_name("target", record.target_batch("e" * 128, "p" * 128, 9_999_999_999)))
         # The boxes name each batch by its value's id (boxes/store.py).
@@ -4179,6 +4184,7 @@ def two_target_rows(d: pathlib.Path) -> None:
         base = {"workflow_run_id": wf, "target": target}
         w = lambda table, batch, rows: (write_answers(d, rows) if table == "answer"  # noqa: E731
                                         else write_timings(d, table, rows) if table == "timing"
+                                        else write_checks(d, table, rows) if table in ("check", "check_run", "check_split", "flip")
                                         else record.write(d, table, f"{wf}_{batch}", rows))
         w("workflow", "w", [{**base, "origin": "hosted", "started_at": at}])
         w("step", "s", [{**base, "seq": 1, "task": "improve-quality", "kind": "improve_quality", "event": "started",
@@ -4478,10 +4484,9 @@ class SetNoiseTest(unittest.TestCase):
         base = {"workflow_run_id": "w", "target": "t"}
         with contextlib.redirect_stdout(io.StringIO()):
             for n, role in ((1, ""), (2, "baseline"), (3, "candidate")):
-                record.write(d, "check", f"k{n}", [{**base, "check_n": n, "role": role, "verdict": "VALID",
-                                                     "compared": 10, "flips": n}])
-                record.write(d, "check_run", f"r{n}", [{**base, "check_n": n, "side": "a", "position": 0,
-                                                        "run_id": f"run{n}"}])
+                write_checks(d, "check", [{**base, "check_n": n, "role": role, "verdict": "VALID",
+                                           "compared": 10, "flips": n}])
+                write_checks(d, "check_run", [{**base, "check_n": n, "side": "a", "position": 0, "run_id": f"run{n}"}])
                 record.write(d, "measurement", f"m{n}", [{**base, "run_id": f"run{n}", "kind": "quality",
                                                          "role": role, "set_sha": "s", "content_hash": "h"}])
         parts = {t: [f"read_csv('{f}', all_varchar = true)" for f in sorted(d.glob(f"opt_{t}__*.csv"))]
@@ -5867,12 +5872,18 @@ class FlipDefinition(unittest.TestCase):
 
     def test_flips(self):
         import record
-        self.assertTrue(record.is_flip("match", "no_match"))
-        self.assertTrue(record.is_flip("no_match", "match"))
-        self.assertFalse(record.is_flip("match", "near_match"))
-        self.assertFalse(record.is_flip("near_match", "no_match"))
-        self.assertFalse(record.is_flip("match", None))
-        self.assertFalse(record.is_flip("match", "match"))
+
+        def item(a, b):
+            side = {"match": (1, 1, 0), "no_match": (1, 0, 1), "near_match": (1, 0, 0), None: (0, 0, 0)}
+            (ta, pa, fa), (tb, pb, fb) = side[a], side[b]
+            return {"base_tries": ta, "base_passes": pa, "base_fails": fa,
+                    "candidate_tries": tb, "candidate_passes": pb, "candidate_fails": fb}
+        self.assertTrue(record.flipped(item("match", "no_match")))
+        self.assertTrue(record.flipped(item("no_match", "match")))
+        self.assertFalse(record.flipped(item("match", "near_match")))
+        self.assertFalse(record.flipped(item("near_match", "no_match")))
+        self.assertFalse(record.flipped(item("match", None)))
+        self.assertFalse(record.flipped(item("match", "match")))
 
 
 class JudgeCheckTest(Base):

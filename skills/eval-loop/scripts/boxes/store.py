@@ -41,6 +41,7 @@ PARENT_COLUMNS = {
     "comparison": ("comparison_id", ("base_scorecard_id", "candidate_scorecard_id"),
                    ("base_scorecard_ids_json", "candidate_scorecard_ids_json")),
     "decision": ("decision_id", ("comparison_id",), ()),
+    "check": ("check_id", ("comparison_id",), ()),
     "finding": ("finding_id", ("scorecard_id", "measurement_id"), ()),
     "agreement": ("agreement_id", ("a_scorecard_id", "b_scorecard_id"), ()),
 }
@@ -285,6 +286,29 @@ class Store:
             "conditions_json": j(d.conditions), "aims_json": j(d.aims)}])
         return d.id
 
+    # A check's numbers, each a column of its row (record.SCHEMA["check"]).
+    CHECK_NUMBERS = ("cases", "unscored", "no_golden", "doubted", "compared", "flips", "run_failed_flips",
+                     "passed_a", "passed_b", "flip_low", "flip_high")
+
+    def write_check(self, k: values.Check, batch: str, bookkeeping: dict[str, Any]) -> str:
+        """A Check as its row, under the workflow's names for it
+        (`bookkeeping`: workflow_run_id, check_n, role, candidate_id)."""
+        self.put("check", batch, [{
+            **bookkeeping, "target": self.target, "check_id": k.id, "comparison_id": k.comparison_id,
+            "result": k.result, "reasons": ",".join(k.reasons), "at": k.at,
+            **{n: k.numbers.get(n) for n in self.CHECK_NUMBERS},
+            "splits_json": j(k.splits), "runs_json": j(k.runs)}])
+        return k.id
+
+    def check(self, row: dict[str, Any]) -> values.Check:
+        """A Check from its row (read_rows or self.rows)."""
+        return values.Check(
+            comparison_id=row.get("comparison_id") or "", result=row["result"],
+            reasons=[x for x in (row.get("reasons") or "").split(",") if x],
+            numbers={n: row[n] for n in self.CHECK_NUMBERS if row.get(n) not in (None, "")},
+            splits=json.loads(row.get("splits_json") or "{}"), runs=json.loads(row.get("runs_json") or "{}"),
+            at=row.get("at") or "")
+
     def write_agreement(self, g: values.Agreement) -> str:
         self.put("agreement", g.id, [{
             "agreement_id": g.id, "target": self.target, "a_scorecard_id": g.a_scorecard_id,
@@ -305,9 +329,10 @@ class Store:
             counts={k: r[k] for k in ("both_pass", "both_fail", "only_a", "only_b", "undecided_a", "undecided_b")},
             agree_share=r["agree_share"])
 
-    def write_findings(self, sc_id: str, findings: list[values.Finding]) -> list[str]:
-        """Every Finding of one Scorecard, as one batch named by the Scorecard."""
-        self.put("finding", sc_id, [{
+    def write_findings(self, sc_id: str, findings: list[values.Finding], batch: str = "") -> list[str]:
+        """Every Finding of one Scorecard, as one batch named by the Scorecard
+        (or `batch`: a check's flips, which name the Scorecards of two tries)."""
+        self.put("finding", batch or sc_id, [{
             "finding_id": f.id, "target": self.target, "scorecard_id": f.scorecard_id,
             "measurement_id": f.measurement_id, "instrument": f.instrument, "need": f.need, "cause": f.cause,
             "code": f.code, "owner": f.owner, "items": len(f.items), "qids": ",".join(i["qid"] for i in f.items),

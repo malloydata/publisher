@@ -273,8 +273,6 @@ STEP_REASON_LABEL = {"logs_unreadable": "the logs could not be read",
 STEP_REASON = re.compile(r"exit \d+|[a-z][a-z0-9_]{1,39}")
 # The reasons `R reject` takes (decide_rules.REASONS, each a drop).
 REJECT_REASONS = ("no_table_serves", "worse_than_predicted", "serving_rule", "constraint", "trade", "other")
-# Why a flip happened: Diagnose's classes (boxes/diagnose_rules.py), which also say who owns each.
-FLIP_CLASSES = diagnose_rules.FLIP_CLASSES
 FLIP_LABEL = {"model_ambiguous": "the model allows two readings", "question_or_rubric": "the question or rubric is open",
               "golden_wrong": "the golden is wrong", "run_failed": "a run failed",
               "answerer_slip": "the answerer ignored what the model says"}
@@ -283,7 +281,8 @@ TEST_LABEL = {"unscored": "too many answers had no verdict", "doubted_goldens": 
               "quick": "it is one measurement, not two", "triage_skipped": "its flips were not classified (skipped)",
               "abandoned": "it was abandoned",
               "voided": "an answer had no verdict because its run failed, ran out of turns or was contaminated"}
-CHECK_VERDICTS = ("VALID", "INVALID", "unverified")
+# A check's result (boxes/values.Check); R prints and keeps VALID and INVALID.
+CHECK_RESULTS = ("valid", "invalid", "unverified")
 # The tests a voided answer can fail, and so the only ones `R check
 # --recover` answers again for (reference/measurement.md, "Voided answers").
 RECOVERABLE_TESTS = ("unscored", "run_failed", "voided")
@@ -577,36 +576,26 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         ("owner", "varchar", (*diagnose_rules.OWNERS, "")), ("component", "varchar", V),
         ("issue_key", "varchar", V), ("subject", "varchar", V), ("kind", "varchar", diagnose_rules.KINDS),
         ("status", "varchar", ISSUE_STATUSES)]),
-    # A flip's owner is not stored: it follows from its cause
-    # (diagnose_rules.FLIP_OWNER), and the history model reads it from there.
-    "flip": (("run_a", "run_b", "qid"), [
-        ("workflow_run_id", "varchar", V), ("target", "varchar", V), ("check_n", "integer", V),
-        ("run_a", "varchar", V), ("run_b", "varchar", V), ("qid", "varchar", V),
-        ("split", "varchar", V), ("verdict_a", "varchar", V), ("verdict_b", "varchar", V),
-        ("cause", "varchar", FLIP_CLASSES), ("dimension", "varchar", V)]),
+    # A check (boxes/values.Check): whether two tries of one model can be
+    # trusted as a measurement, read from the Comparison of their Scorecards
+    # (`comparison_id`, empty for a check abandoned before both were
+    # measured). `result` and `reasons` (comma-joined) are its own words; its
+    # numbers are columns; `splits_json` holds each side's passed and scored
+    # per split with the 95% range, `runs_json` each side's run names in
+    # order. A flip's class is a Finding (code `flip`). `workflow_run_id`,
+    # `check_n`, `role` and `candidate_id` are the workflow's names for it.
     "check": (("workflow_run_id", "check_n"), [
         ("workflow_run_id", "varchar", V), ("target", "varchar", V), ("check_n", "integer", V),
         ("role", "varchar", (*ROLES, "")), ("candidate_id", "varchar", V),
-        ("verdict", "varchar", CHECK_VERDICTS),
-        ("failed_test", "varchar", V), ("cases", "integer", V), ("unscored", "integer", V),
-        ("no_golden", "integer", V),
+        ("check_id", "varchar", V), ("comparison_id", "varchar", V),
+        ("result", "varchar", CHECK_RESULTS), ("reasons", "varchar", V),
+        ("cases", "integer", V), ("unscored", "integer", V), ("no_golden", "integer", V),
         ("doubted", "integer", V), ("compared", "integer", V), ("flips", "integer", V),
         ("run_failed_flips", "integer", V), ("passed_a", "integer", V), ("passed_b", "integer", V),
         ("at", "timestamp", V),
         # The flip share's 95% Wilson range, as fractions: reported, never gated.
-        ("flip_low", "double", V), ("flip_high", "double", V)]),
-    # The runs a check compared: each side's runs, in order (`position`).
-    "check_run": (("workflow_run_id", "check_n", "run_id"), [
-        ("workflow_run_id", "varchar", V), ("target", "varchar", V), ("check_n", "integer", V),
-        ("side", "varchar", ("a", "b")), ("position", "integer", V), ("run_id", "varchar", V)]),
-    # A check's pass rate per run and split (`all` is the whole set): passed
-    # of scored, and the 95% Wilson range around it as fractions. One row per
-    # run side and split, so a split's range is a row, not two more columns
-    # per split on the check.
-    "check_split": (("workflow_run_id", "check_n", "side", "split"), [
-        ("workflow_run_id", "varchar", V), ("target", "varchar", V), ("check_n", "integer", V),
-        ("side", "varchar", ("a", "b")), ("split", "varchar", ("all", "dev", "holdout", "test", "none")),
-        ("passed", "integer", V), ("scored", "integer", V), ("low", "double", V), ("high", "double", V)]),
+        ("flip_low", "double", V), ("flip_high", "double", V),
+        ("splits_json", "varchar", V), ("runs_json", "varchar", V)]),
     "candidate": (("candidate_id",), [
         ("candidate_id", "varchar", V), ("workflow_run_id", "varchar", V), ("target", "varchar", V),
         ("kind", "varchar", ("quality", "latency")), ("base_version", "varchar", V),
@@ -2196,16 +2185,15 @@ def stored_baseline(rows_dir: pathlib.Path, target: str) -> list[dict[str, dict]
     """The newest VALID baseline check's runs, as verdict maps (run a, then
     run b), from stored rows: what the audit's parity check compares."""
     checks = [c for c in read_rows(rows_dir, "check", target=target)
-              if c.get("role") == "baseline" and c.get("verdict") == "VALID"]
+              if c.get("role") == "baseline" and c.get("result") == "valid"]
     if not checks:
         return None
     c = max(checks, key=lambda r: r.get("at") or "")
-    runs = sorted(read_rows(rows_dir, "check_run", workflow_run_id=c["workflow_run_id"], check_n=c["check_n"]),
-                  key=lambda r: (r.get("side") or "", r.get("position") or ""))
+    runs = json.loads(c.get("runs_json") or "{}")
     out = []
-    for r in runs:
+    for run_id in [*runs.get("a", []), *runs.get("b", [])]:
         out.append({x["qid"]: {"verdict": x["verdict"], "passed": x["passed"]}
-                    for x in stored_answers(rows_dir, r["run_id"])})
+                    for x in stored_answers(rows_dir, run_id)})
     return out or None
 
 
@@ -2368,7 +2356,7 @@ def truthy(v) -> bool:
 RESUME_TABLES = {"workflow": "workflows", "step": "steps", "measurement": "measurements", "check": "checks",
                  "candidate": "candidates", "candidate_run": "candidate_runs", "candidate_event": "candidate_events",
                  "golden": "goldens", "log_sample": "log_samples", "option": "options",
-                 "check_run": "check_runs", "candidate_target": "candidate_targets",
+                 "candidate_target": "candidate_targets",
                  "measurement_void": "measurement_voids"}
 
 
@@ -2460,12 +2448,14 @@ def resume(a) -> int:
     # Checks, from their rows; a check measured and not yet compared is pending.
     for r in R["check"]:
         n = int(r["check_n"])
-        mine = sorted((x for x in R["check_run"] if str(x.get("check_n")) == str(n)),
-                      key=lambda x: int(x.get("position") or 0))
-        a_runs = [x["run_id"] for x in mine if x.get("side") == "a"]
-        b_runs = [x["run_id"] for x in mine if x.get("side") == "b"]
+        # A stored Check names its runs (runs_json); the history model's
+        # `checks` source lists them comma-joined (run_a, run_b).
+        runs = json.loads(r["runs_json"]) if r.get("runs_json") else \
+            {s: [x for x in (r.get(f"run_{s}") or "").split(",") if x] for s in ("a", "b")}
+        a_runs, b_runs = runs.get("a") or [], runs.get("b") or []
+        verdict = r.get("verdict") or {"valid": "VALID", "invalid": "INVALID"}.get(r.get("result") or "", r.get("result") or "")
         st["checks"][str(n)] = {"role": r.get("role") or "", "cand": cand_n(r.get("candidate_id") or ""),
-                                "verdict": r.get("verdict") or "", "a": a_runs, "b": b_runs,
+                                "verdict": verdict, "a": a_runs, "b": b_runs,
                                 "mark": mark_of(a_runs + b_runs)}
         st["check_n"] = max(st["check_n"], n)
     # A voided measurement is no run of its check or round. Not in
@@ -4557,6 +4547,71 @@ def side_by_side_baseline(a, st: State, label: str, workload: pathlib.Path, extr
 
 # ---------------------------------------------------------------- check
 
+def record_store(a, st: State):
+    """The record's values under R's out folder, written by this workflow run."""
+    from boxes import store as box_store
+    return box_store.Store(a.out, st["target"], quiet=False, workflow_run_id=st.wf)
+
+
+def check_scorecards(a, st: State, p: dict) -> dict:
+    """Each run of a check's Scorecard, by run name: the one R measure stored
+    (store.run_scorecard), from the out folder, else from the rows a resume
+    read (`R begin --resume ... --rows DIR`)."""
+    from boxes import store as box_store
+    homes = [box_store.Store(a.out, "")] + ([box_store.Store(pathlib.Path(st["rows_dir"]), "")]
+                                            if st.get("rows_dir") else [])
+    cards = {}
+    for r in p["a"] + p["b"]:
+        sc = next((x for h in homes for x in [h.run_scorecard(r["label"])] if x), None)
+        if sc is None:
+            raise Refused(f"run {r['label']} has no Scorecard in the record, so it cannot be compared.",
+                          "R measure records one for each run it measures; R check --abandon and measure again")
+        cards[r["label"]] = sc
+    return cards
+
+
+def check_comparison(p: dict, cards: dict):
+    """The Comparison of a check: run a's Scorecards pooled against run b's
+    (boxes/compare.pool), each side one model."""
+    from boxes import compare
+    try:
+        return compare.pool([cards[r["label"]] for r in p["a"]], [cards[r["label"]] for r in p["b"]])
+    except compare.CompareRefused as e:
+        raise Refused(str(e).removeprefix("Refused: "), "measure run a and run b of one model the same way")
+
+
+def side_outcome(item: dict, side: str) -> str | None:
+    """`pass` when every try of a side passed, `fail` when every try failed, else None."""
+    tries = item.get(f"{side}_tries") or 0
+    if tries and item.get(f"{side}_passes") == tries:
+        return "pass"
+    if tries and item.get(f"{side}_fails") == tries:
+        return "fail"
+    return None
+
+
+def flipped(item: dict) -> bool:
+    """A flip: a pair of verdicts on opposite sides, pass on one try and fail
+    on the other. A near match and an undecided verdict are neither: an
+    undecided one is counted as unscored, and a near match is the judge
+    hedging, not the answer moving."""
+    return {side_outcome(item, "base"), side_outcome(item, "candidate")} == {"pass", "fail"}
+
+
+def flip_values(sa, sb, n: int, rows: list[dict]) -> list:
+    """The flip classifier's reply about each flipped pair (flip_triage.py's
+    rows) as a Finding of run b's Scorecard (code `flip`), naming both tries,
+    their verdicts and the check."""
+    from boxes import values
+    return [values.Finding(
+        instrument="answer", scorecard_id=sb.id, measurement_id=sb.measurement_id, need="",
+        cause=r.get("class") or "", code="flip", owner=diagnose_rules.flip_owner(r.get("class")),
+        items=[{"qid": r["qid"], "split": r.get("split"), "verdict_a": r.get("verdict_a"),
+                "verdict_b": r.get("verdict_b"), "run_a": r["run_a"], "run_b": r["run_b"],
+                "scorecard_a": sa.id, "dimension": r.get("dimension") or "", "check_n": n}],
+        model={}, at=now()) for r in rows]
+
+
 def cmd_check(a) -> int:
     st = State.load(a.out)
     st.wf
@@ -4582,7 +4637,10 @@ def cmd_check(a) -> int:
     for r in p["a"] + p["b"]:
         with_summary(a, r, st.get("rows_dir"))
     cases = check_size(a, p)
+    cards = check_scorecards(a, st, p)
+    cmp_ = check_comparison(p, cards)
     flips: list[dict] = []
+    flip_findings: list = []
     untriaged = 0  # flips in a pair compared from stored rows: never classified
     if not a.skip_triage:
         for ra, rb in pairs:
@@ -4592,8 +4650,8 @@ def cmd_check(a) -> int:
                 # compared from stored rows has its flips unclassified.
                 print(f"# {ra['label']} / {rb['label']}: a run folder is gone, so their flips are compared "
                       f"from stored rows and left unclassified", file=sys.stderr)
-                untriaged += sum(is_flip(ra["verdicts"].get(q), rb["verdicts"].get(q))
-                                 for q in set(ra["verdicts"]) & set(rb["verdicts"]))
+                asked = {v["qid"] for v in cards[ra["label"]].items}
+                untriaged += sum(1 for i in cmp_.items if i["qid"] in asked and flipped(i))
                 continue
             words = ["SCRIPT", "flip_triage.py", "--a", str(da), "--b", str(db), "--set", str(a.set_dir)]
             rc, _ = call(words, a.env_file)
@@ -4602,14 +4660,13 @@ def cmd_check(a) -> int:
                 raise Refused(f"flip triage exited {rc}.", "R check --skip-triage (the check is then unverified)")
             rows = [json.loads(l) for l in f.read_text().splitlines() if l.strip()]
             flips += rows
-            write(a.out, "flip", f"{st.wf}_{p['n']}_fl" + (f"_{ra['slice']}" if ra.get("slice") else ""), [{
-                **base_row(st), "check_n": p["n"], "run_a": r["run_a"], "run_b": r["run_b"], "qid": r["qid"],
-                "split": r.get("split"), "verdict_a": r.get("verdict_a"), "verdict_b": r.get("verdict_b"),
-                "cause": r.get("class") or "", "dimension": r.get("dimension") or ""} for r in rows])
+            flip_findings += flip_values(cards[ra["label"]], cards[rb["label"]], p["n"], rows)
+    if flip_findings:
+        record_store(a, st).write_findings("", flip_findings, batch=f"{st.wf}_{p['n']}_fl")
+    compared = [i["qid"] for i in cmp_.items if i.get("base_measured") and i.get("candidate_measured")]
+    changed = [i["qid"] for i in cmp_.items if flipped(i)]
     va = {q: v for r in p["a"] for q, v in r["verdicts"].items()}
     vb = {q: v for r in p["b"] for q, v in r["verdicts"].items()}
-    compared = sorted(set(va) & set(vb))
-    changed = [q for q in compared if is_flip(va[q], vb[q])]
     no_golden = sorted({q for r in p["a"] + p["b"] for q in r.get("no_golden") or []}
                        | set(unscorable_in_set(a.set_dir, p.get("members"))))
     unscored = max(cases - sum(r["scored"] for r in side) for side in (p["a"], p["b"])) if cases else \
@@ -4639,7 +4696,7 @@ def cmd_check(a) -> int:
         verdict = "INVALID" if failed else "VALID"
         if verdict == "VALID" and unclassified:
             verdict, failed = "unverified", ["unclassified_flips"]
-    finish_check(a, st, p, verdict, failed, numbers)
+    finish_check(a, st, p, verdict, failed, numbers, cmp_)
     st.save()
     print(f"# check {p['n']}: {verdict}" + (f" ({', '.join(failed)})" if failed else "")
           + f"; {json.dumps(numbers)}", file=sys.stderr)
@@ -4754,7 +4811,7 @@ def recover_check(a, st: State, p: dict | None, slices: dict[str, str]) -> dict:
         failed = ck.get("failed")
         if failed is None:  # a check stored before its tests were kept in state
             rows = read_rows(a.out, "check", workflow_run_id=st.wf, check_n=str(n))
-            failed = [t for t in ((rows[-1].get("failed_test") or "").split(",") if rows else []) if t]
+            failed = [t for t in ((rows[-1].get("reasons") or "").split(",") if rows else []) if t]
         if ck.get("verdict") != "INVALID" or not failed or not set(failed) <= set(RECOVERABLE_TESTS):
             raise Refused(f"check {n} is {ck.get('verdict')}" + (f" ({', '.join(failed)})" if failed else "")
                           + ": --recover is for a check INVALID only because answers were voided "
@@ -4977,14 +5034,6 @@ def check_size(a, p: dict) -> int:
     return len(p["members"]) if p.get("members") else count_lines(a.set_dir / "cases.jsonl")
 
 
-def is_flip(va: str | None, vb: str | None) -> bool:
-    """A flip is a move between pass and fail, as flip_table defines it.
-    near_match and a missing verdict are neither: a missing one is counted
-    as unscored, and near_match is the judge hedging, not the answer moving."""
-    import flip_table
-    return {flip_table.outcome(va), flip_table.outcome(vb)} == {"pass", "fail"}
-
-
 def count_lines(path: pathlib.Path) -> int:
     try:
         return sum(1 for l in path.read_text().splitlines() if l.strip())
@@ -5045,27 +5094,31 @@ def tries_line(sides: list[list[dict]]) -> str | None:
             + score_rules.score_line(left, tries=len(sides)))
 
 
-def finish_check(a, st: State, p: dict, verdict: str, failed: list[str], numbers: dict) -> None:
+def finish_check(a, st: State, p: dict, verdict: str, failed: list[str], numbers: dict, cmp_=None) -> None:
+    """Store a check as a Check value (boxes/values.Check) read from its
+    Comparison `cmp_` (none for a check abandoned or quick), and keep it in state."""
+    from boxes import values
     n, role, cand = p["n"], p["role"], p.get("cand")
     if not numbers:
         r = p["a"][0]
         cases = count_lines(a.set_dir / "cases.jsonl")
         numbers = {"cases": cases, "unscored": cases - r["scored"] if cases else None,
                    "doubted": len(r.get("doubted") or []), "passed_a": r["passed"]}
-    write(a.out, "check", check_batch(st.wf, n, role, cand, verdict), [{
-        **base_row(st), "check_n": n, "role": role, "candidate_id": p.get("cid") or "",
-        "verdict": verdict, "failed_test": ",".join(failed), "at": now(), **numbers}])
-    write(a.out, "check_run", check_batch(st.wf, n, role, cand, verdict), [
-        {**base_row(st), "check_n": n, "side": side, "position": i, "run_id": r["label"]}
-        for side in ("a", "b") for i, r in enumerate(p[side])])
+    if cmp_ is not None:
+        record_store(a, st).write_comparison(cmp_)
+    k = values.Check(
+        comparison_id=cmp_.id if cmp_ is not None else "", result=verdict.lower(), reasons=list(failed),
+        numbers={x: v for x, v in numbers.items() if v is not None},
+        splits={side: {k: {"passed": c["passed"], "scored": c["scored"], "low": w[0] if w else None,
+                           "high": w[1] if w else None}
+                       for k, c in sorted(side_splits(p[side]).items()) for w in (wilson(c["passed"], c["scored"]),)}
+                for side in ("a", "b") if p[side]},
+        runs={side: [r["label"] for r in p[side]] for side in ("a", "b")}, at=now())
+    record_store(a, st).write_check(k, check_batch(st.wf, n, role, cand, verdict), {
+        "workflow_run_id": st.wf, "check_n": n, "role": role, "candidate_id": p.get("cid") or ""})
     st["checks"][str(n)] = {"role": role, "cand": cand, "verdict": verdict, "failed": list(failed),
                             "a": [r["label"] for r in p["a"]], "b": [r["label"] for r in p["b"]],
                             "sliced": any(r.get("slice") for r in p["a"] + p["b"])}
-    write(a.out, "check_split", check_batch(st.wf, n, role, cand, verdict), [
-        {**base_row(st), "check_n": n, "side": side, "split": k, "passed": c["passed"],
-         "scored": c["scored"], "low": w[0] if w else None, "high": w[1] if w else None}
-        for side in ("a", "b") for k, c in sorted(side_splits(p[side]).items())
-        for w in (wilson(c["passed"], c["scored"]),)])
     if role == "baseline" and verdict == "VALID":
         st["baseline_check"] = n
         # The baseline check of every question: what focus is built from, and
