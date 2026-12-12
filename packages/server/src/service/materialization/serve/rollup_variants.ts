@@ -1450,7 +1450,7 @@ export class RollupVariantServe {
 
    /**
     * The rollup has no table to read at the pin: `rollup_stale` when it has
-    * one past its freshness window (an entry bound but left out of the
+    * one past its freshness bound (an entry bound but left out of the
     * pinned manifest), else
     * `rollup_not_built`.
     */
@@ -1468,10 +1468,18 @@ export class RollupVariantServe {
          sourceEntityId !== undefined &&
          Object.hasOwn(pinned.snapshot.entries, sourceEntityId) &&
          !Object.hasOwn(pinned.compilerManifest.entries, sourceEntityId);
-      return lookup?.state === "stale" || staleDatabase
+      const expiredId = staleDatabase
+         ? sourceEntityId
+         : lookup?.state === "expired"
+           ? lookup.binding.virtualHandle
+           : undefined;
+      return expiredId !== undefined
          ? new LegDecline(
               "rollup_stale",
-              "the rollup's table is past its freshness window",
+              "the rollup's table is past its freshness bound",
+              // Which table expired: its fallback decides whether the
+              // query it would have answered is refused (model_serving.ts).
+              { tableIds: [expiredId] },
            )
          : new LegDecline("rollup_not_built", "the rollup has no fresh table");
    }

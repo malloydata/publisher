@@ -164,7 +164,7 @@ describe("fetchManifestEntries", () => {
       expect(refused).toBeInstanceOf(ManifestUnusableError);
       expect((refused as ManifestUnusableError).problem).toBe("invalid");
       expect((refused as Error).message).toContain(
-         '(retired) whose freshnessFallback is "fail", which is not one of "live", "stale_ok" ("fail" is no longer supported)',
+         '(retired) whose freshnessFallback is "fail", which is not one of "live", "refuse" ("fail" is no longer supported)',
       );
    });
 
@@ -191,7 +191,7 @@ describe("fetchManifestEntries", () => {
       }
    });
 
-   it("refuses a manifest whose entry carries any other freshnessFallback outside live and stale_ok", async () => {
+   it("refuses a manifest whose entry carries any other freshnessFallback outside live and refuse", async () => {
       const file = await writeManifest({
          entries: {
             odd: {
@@ -208,7 +208,7 @@ describe("fetchManifestEntries", () => {
       expect(refused).toBeInstanceOf(ManifestUnusableError);
       expect((refused as ManifestUnusableError).problem).toBe("invalid");
       expect((refused as Error).message).toContain(
-         '(odd) whose freshnessFallback is "bogus", which is not one of "live", "stale_ok"',
+         '(odd) whose freshnessFallback is "bogus", which is not one of "live", "refuse"',
       );
    });
 

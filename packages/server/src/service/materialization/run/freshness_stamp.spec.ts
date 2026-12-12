@@ -32,7 +32,7 @@ function planOf(
          address: string;
          freshness?: {
             window?: string;
-            fallback?: "live" | "stale_ok";
+            fallback?: "live" | "refuse";
          };
          dependsOn?: string[];
       }
@@ -79,24 +79,24 @@ describe("declaredFreshnessIndex", () => {
          planOf({
             a: {
                address: "A",
-               freshness: { window: "2h", fallback: "stale_ok" },
+               freshness: { window: "2h", fallback: "refuse" },
             },
             b: { address: "B" },
          }),
       );
       expect(index.factsAt("A")).toEqual({
          freshnessWindowSeconds: 7200,
-         freshnessFallback: "stale_ok",
+         freshnessFallback: "refuse",
       });
       expect(index.factsAt("B")).toBeUndefined();
    });
 
-   it("gives a table two sources share the narrowest window, and stale_ok only when every one says it", () => {
+   it("gives a table two sources share the narrowest window, and refuse only when every one says it", () => {
       const index = declaredFreshnessIndex(
          planOf({
             a: {
                address: "A",
-               freshness: { window: "1d", fallback: "stale_ok" },
+               freshness: { window: "1d", fallback: "refuse" },
             },
             b: { address: "A", freshness: { window: "30m", fallback: "live" } },
          }),
@@ -165,7 +165,7 @@ describe("stampDeclaredFreshness", () => {
          planOf({
             a: {
                address: "A",
-               freshness: { window: "3h", fallback: "stale_ok" },
+               freshness: { window: "3h", fallback: "refuse" },
             },
          }),
       );
@@ -184,7 +184,7 @@ describe("stampDeclaredFreshness", () => {
       expect(stamped.A).toMatchObject({
          dataAsOf: earlier,
          freshnessWindowSeconds: 10_800,
-         freshnessFallback: "stale_ok",
+         freshnessFallback: "refuse",
       });
    });
 

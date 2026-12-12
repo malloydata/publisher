@@ -159,8 +159,6 @@ describe("the extracts contract", () => {
             expect(field?.type).toBe("boolean");
             expect(schemas[schema].required ?? []).not.toContain("neverLive");
             expect(field?.description).toContain("Absent means false");
-            expect(field?.description).toContain("Not emitted by any");
-            expect(field?.description).toContain("builds extracts");
          }
          const extract = schemas.ExtractPlan;
          expect(keys(extract)).toEqual(
@@ -191,30 +189,33 @@ describe("the extracts contract", () => {
          expect(extract.description).toContain(
             "one inherited from the model file or the package is ignored",
          );
-         // freshness.max sits on the plan entry, beside its window, not in extract.
+         // freshness.max sits on the plan entry, beside its window, not in
+         // extract: the declaration owns it, for every kind, and a host's
+         // manifest may only tighten it (decided 2026-12-12).
          const max =
             name === "v0"
                ? plan.properties?.freshnessMaxSeconds
                : schemas.Freshness.properties?.maxSeconds;
          expect(max?.type).toBe("integer");
-         expect(max?.description).toContain("never from a manifest");
-         expect(max?.description).toContain(
-            "Present only where a declaration sets it; today only",
+         expect(flat(max?.description)).toContain(
+            "a host may tighten it, never loosen it",
          );
          if (name === "v1") {
-            // A manifest entry's freshness never carries maxSeconds.
             const entryFreshness = propertyOf(
                schemas.ManifestEntry,
                "freshness",
             );
             expect(entryFreshness?.$ref).toBe(ref("Freshness"));
-            expect(entryFreshness?.description).toContain(
-               "never carries `maxSeconds`",
+            expect(flat(entryFreshness?.description)).toContain(
+               "only tightens the declaration's `freshness.max=`",
             );
          } else {
             expect(
-               propertyOf(schemas.ManifestEntry, "freshnessMaxSeconds"),
-            ).toBeUndefined();
+               flat(
+                  propertyOf(schemas.ManifestEntry, "freshnessMaxSeconds")
+                     ?.description,
+               ),
+            ).toContain("never a larger one");
          }
          expect(plan.required ?? []).not.toContain("freshnessMaxSeconds");
          if (name === "v1") {
@@ -508,7 +509,6 @@ describe("the extracts contract", () => {
          const reasons = [
             "EXTRACT_AWAITING_BUILD",
             "EXTRACT_REFUSED",
-            "EXTRACT_EXPIRED",
             "EXTRACT_REFINEMENT_REFUSED",
             "EXTRACT_TIMEZONE_REFUSED",
          ];
@@ -529,6 +529,17 @@ describe("the extracts contract", () => {
                "`ExtractUnavailableDetails`",
             );
          }
+         // An extract past its freshness bound answers SOURCE_REFUSED with
+         // `load-table-expired`: EXTRACT_EXPIRED is retired (0.25.0).
+         if (name === "v0") {
+            expect(
+               (schemas.Error.properties?.reason?.description ?? "").includes(
+                  "* EXTRACT_EXPIRED:",
+               ),
+            ).toBe(false);
+         } else {
+            expect(schemas.ErrorReason.enum).not.toContain("EXTRACT_EXPIRED");
+         }
          const details = schemas.ExtractUnavailableDetails;
          expect(keys(details)).toEqual(
             sorted([
@@ -536,10 +547,7 @@ describe("the extracts contract", () => {
                ...TARGET_FORM,
                "modelPath",
                "findingCode",
-               "generation",
-               "dataAsOf",
                "field",
-               "freshnessMaxSeconds",
             ]),
          );
          expect(sorted(details.required ?? [])).toEqual(

@@ -250,9 +250,14 @@ import {
    type SourceBuild,
 } from "../domain/compiled_build_plan";
 import {
+   FRESHNESS_STALE_OK_RETIRED_CODE,
+   FRESHNESS_STALE_OK_RETIRED_MESSAGE,
    freshnessValueProblem,
    isFreshnessFallback,
+   freshnessWindowSeconds,
    narrowestFreshness,
+   RETIRED_STALE_OK,
+   refusesPastBound,
    type DeclaredFreshness,
 } from "../domain/freshness";
 import {
@@ -283,6 +288,7 @@ import {
 } from "../domain/package_plan";
 import {
    modelFreshnessLayer,
+   declaredFreshnessMaxSeconds,
    resolveFreshness,
    resolveQueryMetadata,
    tagFreshnessLayer,
@@ -1965,8 +1971,16 @@ function foldServedThroughFreshness(
    packageMaterialization: WirePackageMaterialization | null | undefined,
 ): void {
    const byOwner = new Map<string, DeclaredFreshness[]>();
+   const maxOfServed = new Map<string, number[]>();
    for (const { owner, freshness } of Object.values(served ?? {})) {
       if (!wireSources[owner]) continue;
+      const max =
+         freshness?.max === undefined
+            ? undefined
+            : freshnessWindowSeconds(freshness.max);
+      if (max !== undefined) {
+         maxOfServed.set(owner, [...(maxOfServed.get(owner) ?? []), max]);
+      }
       const pkg = packageMaterialization?.freshness;
       const window = freshness?.window ?? pkg?.window ?? undefined;
       const fallback =
@@ -1988,7 +2002,20 @@ function foldServedThroughFreshness(
          source.freshness as DeclaredFreshness | null | undefined,
          ...declared,
       ]);
-      wireSources[owner] = { ...source, freshness: folded };
+      // The bound folds as the window does: the narrowest max of every
+      // source the table serves, each its own declaration's.
+      const max = narrowestMax([
+         source,
+         ...(maxOfServed.get(owner) ?? []).map((m) => ({
+            freshnessMaxSeconds: m,
+         })),
+      ]);
+      const { max: _max, ...wire } = folded ?? {};
+      wireSources[owner] = {
+         ...source,
+         freshness: folded ? wire : null,
+         ...maxField(max),
+      };
    }
 }
 
@@ -2022,10 +2049,48 @@ function foldSharedAddressFreshness(
                   | undefined,
          ),
       );
+      const max = narrowestMax(ids.map((id) => wireSources[id]));
+      const { max: _max, ...wire } = folded ?? {};
       for (const id of ids) {
-         wireSources[id] = { ...wireSources[id], freshness: folded };
+         wireSources[id] = {
+            ...wireSources[id],
+            freshness: folded ? wire : null,
+            ...maxField(max),
+         };
       }
    }
+}
+
+/**
+ * `neverLive` on every planned entry whose table is the only answer its
+ * readers get: one whose `freshness.fallback` (folded across its table's
+ * sources) refuses live, `refuse` or the retired `stale_ok`. Derived from
+ * the fallback, not the kind; an extract's entry carries it too
+ * (extract_plan.ts), since an extract has no live answer.
+ */
+function markNeverLive(
+   wireSources: Record<string, WirePersistSourcePlan>,
+): void {
+   for (const [id, source] of Object.entries(wireSources)) {
+      if (refusesPastBound(source.freshness?.fallback)) {
+         wireSources[id] = { ...source, ...neverLiveField(true) };
+      }
+   }
+}
+
+/** The narrowest `freshnessMaxSeconds` of `sources`, or undefined with none. */
+function narrowestMax(
+   sources: readonly Pick<WirePersistSourcePlan, "freshnessMaxSeconds">[],
+): number | undefined {
+   const maxes = sources.flatMap((s) =>
+      s.freshnessMaxSeconds !== undefined ? [s.freshnessMaxSeconds] : [],
+   );
+   return maxes.length > 0 ? Math.min(...maxes) : undefined;
+}
+
+/** A plan entry's `freshnessMaxSeconds`, present only when declared. */
+function maxField(max: number | undefined): { freshnessMaxSeconds?: number } {
+   return max !== undefined ? { freshnessMaxSeconds: max } : {};
 }
 
 /**
@@ -2579,6 +2644,7 @@ export function deriveBuildPlan(
       refusedSources,
    );
    foldSharedAddressFreshness(wireSources);
+   markNeverLive(wireSources);
 
    return {
       graphs: wireGraphs,
@@ -2629,6 +2695,7 @@ function wireSourceOf(
          packageMaterialization,
          rollup?.freshness,
       ),
+      ...maxField(declaredFreshnessMaxSeconds(source, rollup?.freshness)),
       queryMetadata: resolveQueryMetadata(source, packageMaterialization),
       columns: deriveColumns(source),
       // Omitted, never partial, when the tables cannot be known.
@@ -2640,8 +2707,7 @@ function wireSourceOf(
       ...planDynamicFields(source),
       annotationFields,
       modelPath,
-      // An extract's table is never live. No table this plan holds is one
-      // (extracts are bound at load, not yet planned), so none is marked.
+      // Marked once its fallback is folded (markNeverLive).
       ...neverLiveField(false),
    };
 }
@@ -3401,7 +3467,11 @@ export function derivePackagePlan(
       compiled.annotationFindings,
       counts,
    );
-   const { annotationFindings, refusalNotices } = projected;
+   const { refusalNotices } = projected;
+   const annotationFindings = [
+      ...projected.annotationFindings,
+      ...staleOkRetiredFindings(projected.plan, materializationConfig),
+   ];
    const refusedPlan = withRefusalOrigins(
       projected.plan,
       compiled.tables,
@@ -3455,6 +3525,53 @@ export function derivePackagePlan(
          : {}),
       eligibilityRefused: { ...counts },
    };
+}
+
+/**
+ * One `freshness-stale-ok-retired` load warning per source whose resolved
+ * `freshness.fallback` is the retired `stale_ok` (docs/inputs.md, §5), and
+ * one for the package's own `publisher.json` default: it is read as
+ * `refuse` past the bound, and the author is told to write `refuse`.
+ */
+function staleOkRetiredFindings(
+   plan: BuildPlan | null,
+   materializationConfig: WirePackageMaterialization | null,
+): PackageAnnotationFinding[] {
+   const findings: PackageAnnotationFinding[] = [];
+   const finding = (
+      subject: string | undefined,
+      model: string | undefined,
+   ): PackageAnnotationFinding => ({
+      route: "materialize",
+      outcome: "deprecated",
+      code: FRESHNESS_STALE_OK_RETIRED_CODE,
+      message: subject
+         ? `${subject}: ${FRESHNESS_STALE_OK_RETIRED_MESSAGE}`
+         : `publisher.json materialization.freshness: ${FRESHNESS_STALE_OK_RETIRED_MESSAGE}`,
+      rewrite: 'freshness.fallback="refuse"',
+      ...(subject ? { subject } : {}),
+      ...(model ? { model } : {}),
+   });
+   if (materializationConfig?.freshness?.fallback === RETIRED_STALE_OK) {
+      findings.push(finding(undefined, undefined));
+   }
+   const entries = [
+      ...Object.values(plan?.sources ?? {}),
+      ...Object.values(plan?.refusedSources ?? {}),
+   ] as {
+      name?: string;
+      modelPath?: string;
+      freshness?: { fallback?: string } | null;
+   }[];
+   const seen = new Set<string>();
+   for (const e of entries) {
+      if (e.freshness?.fallback !== RETIRED_STALE_OK) continue;
+      const key = `${e.modelPath ?? ""}\u0000${e.name ?? ""}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      findings.push(finding(e.name, e.modelPath));
+   }
+   return findings;
 }
 
 /**

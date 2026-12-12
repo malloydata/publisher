@@ -472,7 +472,8 @@ export const DEFINITION_REPLAN_BACKOFF_MS = 30_000;
 const DEFINITION_REPLAN_BACKOFF_CAP_MS = 30 * 60_000;
 
 /**
- * What {@link Package.withdrawChangedUpstreams} took out of serving: the
+ * What {@link Package.withdrawChangedUpstreams} found (serving does not read
+ * it since 0.25.0; docs/inputs.md, §5): the
  * sources whose upstream changed, with the tables that changed, and the
  * sources whose upstream could not be read, with the tables it could not
  * read (`undefined` when the read failed before it could tell which).
@@ -512,8 +513,9 @@ export function upstreamWithdrawalSentences(
    if (changed.length > 0) {
       out.push(
          `Upstream table ${withdrawn.tables.join(", ")} changed since the ` +
-            `last build, so ${changed.join(", ")} answer live until a reload ` +
-            `compiles and a run rebuilds them.`,
+            `last build: ${changed.join(", ")} keep serving their stored ` +
+            `tables within their freshness bound, and a rebuild over the ` +
+            `changed upstream waits for a reload that compiles.`,
       );
    }
    if (unread.length > 0) {
@@ -523,9 +525,9 @@ export function upstreamWithdrawalSentences(
             ? `Upstream table ${tables.join(", ")} could not be read`
             : `The upstream tables of ${unread.join(", ")} could not be read`) +
             `, so whether it changed since the last build is not known: ` +
-            `${unread.join(", ")} answer live until a read of it succeeds ` +
-            `and finds it unchanged (the package's next manifest bind or ` +
-            `rebind reads it again) or a reload plans it afresh.`,
+            `${unread.join(", ")} keep serving their stored tables within ` +
+            `their freshness bound, and it is read again (the package's next ` +
+            `manifest bind or rebind) or planned afresh by a reload.`,
       );
    }
    const kept = pick(withdrawn.keptUnread?.sources ?? []);
@@ -546,7 +548,8 @@ export function upstreamWithdrawalSentences(
 
 /**
  * The `model-recompile-failed` warning for `kept`, naming its sources and
- * which of them `withdrawn` took out of serving (they answer live).
+ * which of them `withdrawn` found built over a changed or unread upstream
+ * (they keep serving within their freshness bound).
  */
 function recompileFailedWarning(
    kept: KeptModel,

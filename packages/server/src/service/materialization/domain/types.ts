@@ -148,7 +148,8 @@ export interface BuildManifest {
  *  - `dataAsOf`   the artifact's data-as-of instant (snapshot start); the age
  *                 anchor. `age = now - dataAsOf`. Absent ⇒ never stale.
  *  - `freshnessWindowSeconds`  the version's effective window. Absent ⇒ un-gated.
- *  - `freshnessFallback`       per-version read-time policy when stale.
+ *  - `freshnessFallback`       what the source answers past the bound
+ *                              (`live`, `refuse`; the retired `stale_ok` reads as `refuse`).
  */
 export interface FreshnessAwareManifestEntry {
    tableName: string;
@@ -187,7 +188,13 @@ export interface FreshnessAwareManifestEntry {
    connectionName?: string;
    dataAsOf?: string;
    freshnessWindowSeconds?: number;
-   freshnessFallback?: "live" | "stale_ok";
+   freshnessFallback?: "live" | "refuse" | "stale_ok";
+   /**
+    * The table's effective `freshness.max`, in seconds: on a host's entry,
+    * its tightening; once a snapshot stamps it
+    * (`domain/freshness.ts` `effectiveFreshnessMax`), the bound it is held to.
+    */
+   freshnessMaxSeconds?: number;
    /**
     * The database table's columns as its build captured them (the wire
     * entry's `schema`), in DuckDB's spelling; absent for a table whose

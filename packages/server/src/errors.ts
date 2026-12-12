@@ -238,12 +238,13 @@ export type ErrorReason =
    // says why it is not ready.
    | "INDEX_SOURCE_UNBUILT"
    // 409: a query read an extract whose table cannot answer it; never
-   // answered live. The reason says why: not built here, refused when the
-   // package loaded, or older than its freshness.max=. The same query
-   // succeeds once the extract's state changes.
+   // answered live. The reason says why: not built here, or refused when
+   // the package loaded. The same query succeeds once the extract's state
+   // changes. (One past its freshness bound answers SOURCE_REFUSED.)
    | ExtractUnavailableReason
-   // 409: a query read a source refused because an input it reads fails its
-   // binding check (docs/inputs.md, §5).
+   // 409: a query read a source no binding satisfies (docs/inputs.md, §5):
+   // an input it reads fails its binding check, or its stored table or
+   // extract generation is past its freshness bound (`load-table-expired`).
    | "SOURCE_REFUSED"
    // 424: a strict publish whose inputs fail their binding check (docs/
    // inputs.md, §4), with every finding.
@@ -2470,19 +2471,19 @@ export class IndexSourceUnbuiltError extends Error {
  * Why a reader of an extract was refused ({@link ExtractUnavailableError}):
  * `EXTRACT_AWAITING_BUILD`, no table for the target here (not built, or not yet
  * bound on this replica); `EXTRACT_REFUSED`, the extract was refused when
- * the package loaded, the message saying why; `EXTRACT_EXPIRED`, its table
- * is older than its `freshness.max=`.
+ * the package loaded, the message saying why. An extract past its freshness
+ * bound is refused as any source with no satisfied binding is: 409
+ * `SOURCE_REFUSED` with `load-table-expired` ({@link SourceRefusedError};
+ * `EXTRACT_EXPIRED` is retired in 0.25.0).
  */
 export type ExtractUnavailableReason =
    | "EXTRACT_AWAITING_BUILD"
-   | "EXTRACT_REFUSED"
-   | "EXTRACT_EXPIRED";
+   | "EXTRACT_REFUSED";
 
 /** What each {@link ExtractUnavailableReason} says, in the refusal's message. */
 const EXTRACT_UNAVAILABLE_PHRASES: Record<ExtractUnavailableReason, string> = {
    EXTRACT_AWAITING_BUILD: "it has no built table here yet",
    EXTRACT_REFUSED: "it was refused when the package loaded",
-   EXTRACT_EXPIRED: "its table is older than its freshness.max=",
 };
 
 /**
@@ -2508,19 +2509,12 @@ export interface ExtractDeclaredBy extends ExtractTargetForm {
  * The error body's `extract` with an `EXTRACT_*` reason (the extracts
  * contract's `ExtractUnavailableDetails`): the extract that refused the
  * query, in its declaration's form, and by reason, its refusing finding's
- * code, its age and the expired generation, its `dataAsOf` and the
- * declaration's `freshness.max`, or the stored field a `timezone:` query
- * read. Never a physical table.
+ * code, or the stored field a `timezone:` query read. Never a physical
+ * table.
  */
 export interface ExtractUnavailableDetails extends ExtractDeclaredBy {
    /** With `EXTRACT_REFUSED`: the refusing finding's code. */
    findingCode?: string;
-   /** With `EXTRACT_EXPIRED`: the expired generation. */
-   generation?: number;
-   /** With `EXTRACT_EXPIRED`: its manifest entry's `dataAsOf`, which its age is measured from. */
-   dataAsOf?: string;
-   /** With `EXTRACT_EXPIRED`: the declaration's `freshness.max`, in seconds. */
-   freshnessMaxSeconds?: number;
    /** With `EXTRACT_TIMEZONE_REFUSED`: the stored zone-dependent field, in model names. */
    field?: string;
 }
@@ -2604,10 +2598,7 @@ export class ExtractUnavailableError extends Error {
       /** Why, beyond the reason: a refusal's finding, a table's age. */
       readonly detail?: string,
       /** The body's details by reason ({@link ExtractUnavailableDetails}). */
-      readonly facts: Pick<
-         ExtractUnavailableDetails,
-         "findingCode" | "generation" | "dataAsOf" | "freshnessMaxSeconds"
-      > = {},
+      readonly facts: Pick<ExtractUnavailableDetails, "findingCode"> = {},
    ) {
       super(extractRefusalMessage(reason, { ...declaredBy, target }, detail));
       this.name = "ExtractUnavailableError";
@@ -4376,9 +4367,7 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
             "The query is fine. Do not rewrite it, and do not query another source in its place: this source reads an extract, which is answered only from its own table, never live.",
             error.reason === "EXTRACT_AWAITING_BUILD"
                ? "Retry once the extract is built."
-               : error.reason === "EXTRACT_EXPIRED"
-                 ? "Its table is older than its freshness.max=; it answers again once a refresh succeeds."
-                 : "The extract was refused when the package loaded; the message says why, and it answers once the package or its origin is fixed.",
+               : "The extract was refused when the package loaded; the message says why, and it answers once the package or its origin is fixed.",
          ],
       },
    },

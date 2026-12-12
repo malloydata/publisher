@@ -872,50 +872,61 @@ query: loop_extract is credible.table('loop') -> { select: * }
 });
 
 describe("an extract's typed refusals", () => {
-   it("fails EXTRACT_EXPIRED when its entry's dataAsOf is past freshness.max, and serves the last good table with no freshness.max", async () => {
+   it("refuses its readers SOURCE_REFUSED load-table-expired past its bound: freshness.max, else twice its window; within the bound it serves", async () => {
       const dir = writePackage("fresh", {
          "f.malloy": `#(extract) into="credible.fresh" freshness.window="1h" freshness.max="1h"
 query: fresh_extract is pg.table('main.src_orders') -> { select: id }
-#(extract) into="credible.stale_ok" freshness.window="1h"
-query: stale_extract is pg.table('main.src_orders') -> { select: id }
+#(extract) into="credible.within" freshness.window="2h"
+query: within_extract is pg.table('main.src_orders') -> { select: id }
+#(extract) into="credible.defaulted" freshness.window="1h"
+query: defaulted_extract is pg.table('main.src_orders') -> { select: id }
 `,
       });
       const binder = binderFor("fresh", dir);
       const manifest = manifestOf(binder);
       const bound = (await binder.lookup("credible")) as ExtractBoundConnection;
-      const [fresh, staleOk] = ["fresh", "stale_ok"].map(
+      const [fresh, within, defaulted] = ["fresh", "within", "defaulted"].map(
          (t) => [...bound.addresses].find((p) => p.startsWith(`${t}__x`))!,
       );
+      // Two hours old: past `fresh`'s max (1h); within `within`'s default
+      // bound (2 x 2h); exactly at `defaulted`'s default bound (2 x 1h), and
+      // past it a moment later.
       const old = new Date(Date.now() - 7_200_000).toISOString();
-      for (const [t, a] of [
-         ["fresh", fresh],
-         ["stale_ok", staleOk],
-      ]) {
+      const older = new Date(Date.now() - 3 * 3_600_000).toISOString();
+      for (const [t, a, at] of [
+         ["fresh", fresh, old],
+         ["within", within, old],
+         ["defaulted", defaulted, older],
+      ] as const) {
          await generation(a, 4, `SELECT 1 AS id`);
-         manifest.push(entryOf(`credible.${t}`, a, 4, old));
+         manifest.push(entryOf(`credible.${t}`, a, 4, at));
       }
       const error = await failureOf(
          bound.runSQL(`SELECT * FROM credible.extracts.${fresh}`),
       );
-      expect(errorReason(error)).toBe("EXTRACT_EXPIRED");
+      expect(errorReason(error)).toBe("SOURCE_REFUSED");
       const body = internalErrorToHttpError(error as Error, {
          log: false,
-      }).json;
-      expect(body.message).toMatch(
-         /^EXTRACT_EXPIRED: the extract into credible\.fresh \(query fresh_extract in f\.malloy\) cannot answer: its table is older than its freshness\.max= \(its rows are 72\d\ds old; freshness\.max="1h"\)\. Its readers are answered only from its own table, never from its origin or from another table of credible\.$/,
-      );
-      expect(body.extract).toEqual({
-         target: "credible.fresh",
-         queryName: "fresh_extract",
-         modelPath: "f.malloy",
-         generation: 4,
-         dataAsOf: old,
-         freshnessMaxSeconds: 3600,
-      });
+      }).json as { finding?: { code?: string; cause?: string } };
+      expect(body.finding?.code).toBe("load-table-expired");
+      expect(body.finding?.cause).toBe("origin");
+      // The default bound is twice the window.
       expect(
-         (await bound.runSQL(`SELECT * FROM credible.extracts.${staleOk}`))
-            .rows,
+         errorReason(
+            await failureOf(
+               bound.runSQL(`SELECT * FROM credible.extracts.${defaulted}`),
+            ),
+         ),
+      ).toBe("SOURCE_REFUSED");
+      expect(
+         (await bound.runSQL(`SELECT * FROM credible.extracts.${within}`)).rows,
       ).toEqual([{ id: 1 }]);
+      const statuses = await bound.statuses();
+      const stateOf = (t: string) =>
+         statuses.find((s) => s.target === `credible.${t}`)?.state;
+      expect(stateOf("fresh")).toBe("expired");
+      expect(stateOf("defaulted")).toBe("expired");
+      expect(stateOf("within")).toBe("bound");
       // A newer generation answers again.
       await generation(fresh, 5, `SELECT 5 AS id`);
       manifest.splice(0, 1, entryOf("credible.fresh", fresh, 5));
@@ -1975,7 +1986,6 @@ query: ${name}_extract is pg.table('main.src_orders') -> { select: id }
       const BY_REASON: Record<string, string[]> = {
          EXTRACT_AWAITING_BUILD: [],
          EXTRACT_REFUSED: ["findingCode"],
-         EXTRACT_EXPIRED: ["generation", "dataAsOf", "freshnessMaxSeconds"],
       };
       const reasonFields = new Set(Object.values(BY_REASON).flat());
       const check = (
@@ -2018,7 +2028,8 @@ query: ${name}_extract is pg.table('main.src_orders') -> { select: id }
          ),
          "EXTRACT_AWAITING_BUILD",
       );
-      // Past its freshness.max.
+      // Past its freshness.max: SOURCE_REFUSED, load-table-expired, no
+      // extract object (EXTRACT_EXPIRED is retired).
       const expired = await setUp("body_expired");
       expired.manifest.push(
          entryOf(
@@ -2028,14 +2039,19 @@ query: ${name}_extract is pg.table('main.src_orders') -> { select: id }
             new Date(Date.now() - 3 * 3600_000).toISOString(),
          ),
       );
-      check(
-         await bodyOf(
+      const expiredBody = internalErrorToHttpError(
+         (await failureOf(
             expired.bound.runSQL(
                `SELECT id FROM credible.extracts.${expired.address}`,
             ),
-         ),
-         "EXTRACT_EXPIRED",
+         )) as Error,
+         { log: false },
       );
+      expect([expiredBody.status, expiredBody.json.reason]).toEqual([
+         409,
+         "SOURCE_REFUSED",
+      ]);
+      expect(expiredBody.json.extract).toBeUndefined();
       // Refused at load by a finding of its origin's state.
       await origin.runSQL(
          "CREATE OR REPLACE TABLE src_tags AS SELECT 1::BIGINT AS id, MAP {'a': 'b'} AS tags",

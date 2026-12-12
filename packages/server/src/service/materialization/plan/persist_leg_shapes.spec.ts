@@ -326,9 +326,9 @@ describe("a table takes the narrowest freshness of every source served through i
          { freshnessWindowSeconds: 5, freshnessFallback: "live" },
       ],
       [
-         "a base's stale_ok and an extension's narrower window: stale_ok kept, the extension inheriting it",
+         "a base's retired stale_ok and an extension's narrower window: stamped refuse, the extension inheriting it",
          `${FLAGS}${T}#@ persist freshness.window="1d" freshness.fallback="stale_ok"\nsource: q is ${QUERY}\n#@ freshness.window="5s"\nsource: e is q extend { dimension: z is 1 }\n`,
-         { freshnessWindowSeconds: 5, freshnessFallback: "stale_ok" },
+         { freshnessWindowSeconds: 5, freshnessFallback: "refuse" },
       ],
    ];
    for (const [label, text, stamped] of fallbacks) {

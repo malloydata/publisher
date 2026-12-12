@@ -35,7 +35,7 @@
  * reads must not have been refused at load (`EXTRACT_REFUSED`), must have a
  * generation its manifest entry names and the destination holds
  * (`EXTRACT_AWAITING_BUILD`), and that entry's `dataAsOf` must be within its
- * `freshness.max=` (`EXTRACT_EXPIRED`); none of these is ever answered from
+ * `freshness.max=` (409 `SOURCE_REFUSED`, `load-table-expired`); none of these is ever answered from
  * anywhere else.
  *
  * Each statement looks the destination up again, so the destination's
@@ -100,6 +100,7 @@ import {
    ExtractDeclarationsRefusedError,
    ConnectionNotFoundError,
    ExtractUnavailableError,
+   SourceRefusedError,
    type ExtractTargetForm,
    type ExtractUnavailableReason,
    isLoadRefusal,
@@ -132,7 +133,13 @@ import {
    tableGeneration,
    type PlannedExtract,
 } from "../materialization/domain/extract_generation";
-import { freshnessWindowSeconds } from "../materialization/domain/freshness";
+import {
+   effectiveFreshnessMax,
+   freshnessBoundSeconds,
+   freshnessOf,
+   freshnessWindowSeconds,
+} from "../materialization/domain/freshness";
+import { tableExpiredFinding } from "../inputs/binding_check";
 import { extractKeepsGate } from "../materialization/domain/gate_policy";
 import { EXTRACT_GATE_REFUSAL } from "../materialization/domain/gate_refusal";
 import { entryDestination } from "../materialization/domain/types";
@@ -239,6 +246,36 @@ import { runSQLBounded } from "../bounded_sql";
 import { quoteIdentifier, sqlString } from "../quoting";
 
 type ApiConnection = components["schemas"]["Connection"];
+
+/**
+ * An extract generation's freshness facts, by the one rule every stored
+ * table follows (domain/freshness.ts, `effectiveFreshnessMax`): its window,
+ * and the bound its declaration's `freshness.max=` gives, or twice the
+ * window when it declares none, aged from the generation's `dataAsOf`.
+ */
+export function extractFreshnessFacts(
+   declaration: Pick<ExtractDeclaration, "freshnessWindow" | "freshnessMax">,
+   dataAsOf: string | undefined,
+): {
+   dataAsOf?: string;
+   freshnessWindowSeconds?: number;
+   freshnessMaxSeconds?: number;
+} {
+   const window =
+      declaration.freshnessWindow !== undefined
+         ? freshnessWindowSeconds(declaration.freshnessWindow)
+         : undefined;
+   const declared =
+      declaration.freshnessMax !== undefined
+         ? freshnessWindowSeconds(declaration.freshnessMax)
+         : undefined;
+   const max = effectiveFreshnessMax(declared, undefined, window);
+   return {
+      ...(dataAsOf !== undefined ? { dataAsOf } : {}),
+      ...(window !== undefined ? { freshnessWindowSeconds: window } : {}),
+      ...(max !== undefined ? { freshnessMaxSeconds: max } : {}),
+   };
+}
 
 /** What a package's binding reads of its environment, each call live. */
 export interface ExtractEnvironment {
@@ -1266,6 +1303,8 @@ export class ExtractBoundConnection implements Connection {
          name: string;
          managed: Connection;
          env: ExtractEnvironment;
+         /** The package whose extracts these are, for a refusal's finding. */
+         packageName?: string;
          destination: ExtractDestination | undefined;
          /** Why there is no destination, when there is none. */
          unreachable?: string;
@@ -1516,8 +1555,9 @@ export class ExtractBoundConnection implements Connection {
          }
          const served = state.served;
          const asOf = dateOf(served.dataAsOf)!.getTime();
-         const expired =
-            max !== undefined && Math.floor((now - asOf) / 1000) > max;
+         const facts = extractFreshnessFacts(declaration, served.dataAsOf);
+         const expired = freshnessOf(facts, new Date(now)) === "expired";
+         const bound = freshnessBoundSeconds(facts);
          const lagging =
             manifestGeneration !== undefined &&
             manifestGeneration !== served.generation;
@@ -1532,8 +1572,8 @@ export class ExtractBoundConnection implements Connection {
             ...(served.incremental && served.snapshot !== undefined
                ? { snapshot: served.snapshot }
                : {}),
-            ...(max !== undefined
-               ? { expiresAt: new Date(asOf + max * 1000).toISOString() }
+            ...(bound !== undefined
+               ? { expiresAt: new Date(asOf + bound * 1000).toISOString() }
                : {}),
             ...(state.problem
                ? { problem: state.problem }
@@ -2140,25 +2180,26 @@ export class ExtractBoundConnection implements Connection {
                   : undefined,
             );
          }
-         const max = target.declaration.freshnessMax;
-         if (max !== undefined) {
-            // freshness.max comes from the declaration alone; no default.
-            const limit = freshnessWindowSeconds(max)!;
-            const ageSeconds = Math.floor(
-               (Date.now() - dateOf(state.served.dataAsOf)!.getTime()) / 1000,
-            );
-            if (ageSeconds > limit) {
-               throw this.unavailable(
-                  "EXTRACT_EXPIRED",
-                  target,
-                  `its rows are ${ageSeconds}s old; freshness.max="${max}"`,
+         // Past its bound, the one rule every stored table follows
+         // (domain/freshness.ts): an extract has no warehouse to fall back
+         // to, so its readers are refused (docs/inputs.md, §5).
+         if (
+            freshnessOf(
+               extractFreshnessFacts(target.declaration, state.served.dataAsOf),
+               new Date(),
+            ) === "expired"
+         ) {
+            throw new SourceRefusedError(
+               target.declared,
+               tableExpiredFinding(
+                  target.declared,
                   {
-                     generation: state.served.generation,
-                     dataAsOf: state.served.dataAsOf,
-                     freshnessMaxSeconds: limit,
+                     environment: this.args.env.environmentName,
+                     package: this.args.packageName ?? "",
                   },
-               );
-            }
+                  new Date(),
+               ),
+            );
          }
          renames.set(target.address, {
             table: state.served.table,
@@ -5168,6 +5209,7 @@ export class ExtractBinder {
          name,
          managed,
          env: this.env,
+         packageName: this.pkg.packageName,
          destination,
          ...(unreachable ? { unreachable } : {}),
          targets,

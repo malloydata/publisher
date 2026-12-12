@@ -622,7 +622,7 @@ describe("a freshness window that lapses is a commit: the served copy compiles a
       database: object,
       sourceEntityId: string,
       seconds: number,
-      fallback: "live" | "stale_ok",
+      fallback: "live" | "refuse",
    ) {
       return {
          ...database,
@@ -644,9 +644,10 @@ describe("a freshness window that lapses is a commit: the served copy compiles a
       expect(copy.isCurrent()).toBe(true);
       const compiles = spyOn(copy, "compileOver");
       try {
-         // Nothing reads the package across the edge: the commit armed at
-         // it is what compiles the copy over the tables read after it.
-         await new Promise((r) => setTimeout(r, 2_000));
+         // Nothing reads the package across the edge, its bound (twice the
+         // 1s window): the commit armed at it is what compiles the copy over
+         // the tables read after it.
+         await new Promise((r) => setTimeout(r, 2_600));
          expect(compiles).toHaveBeenCalledTimes(1);
          expect(copy.isCurrent()).toBe(true);
       } finally {
@@ -665,10 +666,10 @@ describe("a freshness window that lapses is a commit: the served copy compiles a
       await mz.bindCompiled({ database: database as never });
    }, 30_000);
 
-   it("arms nothing for a window whose fallback serves stale: no edge to compile at", async () => {
+   it("arms nothing at the window: past it and within its bound the table serves stale, so the edge is the bound", async () => {
       const { mz, entry, database, copy } = parts();
       await mz.bindCompiled({
-         database: lapsing(database, entry.sourceEntityId, 1, "stale_ok"),
+         database: lapsing(database, entry.sourceEntityId, 1, "live"),
       });
       const compiles = spyOn(copy, "compileOver");
       try {

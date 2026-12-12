@@ -326,25 +326,30 @@ export async function fetchManifestEntries(
          `The build manifest at ${uri} has an "entries" that is not an object`,
       );
    }
-   // A window that is not a positive whole number of seconds, or a fallback
-   // outside live and stale_ok (the retired `fail` included), is refused,
-   // never dropped or read as another value.
+   // A window or max that is not a positive whole number of seconds, or a
+   // fallback outside live and refuse (the retired `fail` included; the
+   // retired `stale_ok` is read as refuse), is refused, never dropped or
+   // read as another value.
    for (const [id, entry] of Object.entries(entries ?? {})) {
-      const window = (entry as { freshnessWindowSeconds?: unknown } | null)
-         ?.freshnessWindowSeconds;
-      if (
-         window !== undefined &&
-         window !== null &&
-         !(
-            typeof window === "number" &&
-            Number.isSafeInteger(window) &&
-            window > 0
-         )
-      ) {
-         throw new ManifestUnusableError(
-            "invalid",
-            `The build manifest at ${uri} has an entry (${id}) whose freshnessWindowSeconds is ${JSON.stringify(window)}, which is not a whole number of seconds greater than zero`,
-         );
+      for (const field of [
+         "freshnessWindowSeconds",
+         "freshnessMaxSeconds",
+      ] as const) {
+         const value = (entry as Record<string, unknown> | null)?.[field];
+         if (
+            value !== undefined &&
+            value !== null &&
+            !(
+               typeof value === "number" &&
+               Number.isSafeInteger(value) &&
+               value > 0
+            )
+         ) {
+            throw new ManifestUnusableError(
+               "invalid",
+               `The build manifest at ${uri} has an entry (${id}) whose ${field} is ${JSON.stringify(value)}, which is not a whole number of seconds greater than zero`,
+            );
+         }
       }
       const fallback = (entry as { freshnessFallback?: unknown } | null)
          ?.freshnessFallback;
@@ -355,7 +360,7 @@ export async function fetchManifestEntries(
       ) {
          throw new ManifestUnusableError(
             "invalid",
-            `The build manifest at ${uri} has an entry (${id}) whose freshnessFallback is ${JSON.stringify(fallback)}, which is not one of "live", "stale_ok"` +
+            `The build manifest at ${uri} has an entry (${id}) whose freshnessFallback is ${JSON.stringify(fallback)}, which is not one of "live", "refuse"` +
                (fallback === "fail" ? ' ("fail" is no longer supported)' : ""),
          );
       }
@@ -446,6 +451,9 @@ export function splitManifestEntries(
          dataAsOf: entry.dataAsOf,
          freshnessWindowSeconds: entry.freshnessWindowSeconds,
          freshnessFallback: entry.freshnessFallback,
+         ...(entry.freshnessMaxSeconds !== undefined
+            ? { freshnessMaxSeconds: entry.freshnessMaxSeconds }
+            : {}),
          ...boundSchemaOf(entry.schema),
          ...boundNativeSchemaOf(entry.nativeSchema),
          ...(entry.lateRows ? { lateRows: entry.lateRows } : {}),

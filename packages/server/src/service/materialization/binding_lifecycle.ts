@@ -42,7 +42,7 @@ import {
    type DryRunFallbackTold,
    refreshStringCapabilities,
 } from "./serve/source_capability";
-import { stopsReadAt } from "./domain/freshness";
+import { expiresAt, stampFreshnessMax } from "./domain/freshness";
 import { recordScopeFacts } from "./serve/scope_facts";
 import type { Connection, MalloyConfig } from "@malloydata/malloy";
 import { components } from "../../api";
@@ -769,9 +769,26 @@ export class BindingLifecycle implements BoundTables {
          incompatible: observed.incompatible,
       };
       const { addresses, binding: asOfBuild } = this.asOfBuildTables();
-      const bindings = observed.bindings.map((b) =>
-         asOfBuild(b) ? { ...b, asOfBuild: true } : b,
-      );
+      // Every table held to the one bound rule: the declaration's max,
+      // tightened by the host's (domain/freshness.ts).
+      const declaredMax = this.declaredFreshnessMax();
+      const bindings = observed.bindings.map((b) => {
+         const stamped = stampFreshnessMax(
+            {
+               ...b,
+               ...(observed.entries[b.virtualHandle]?.freshnessMaxSeconds !==
+               undefined
+                  ? {
+                       freshnessMaxSeconds:
+                          observed.entries[b.virtualHandle]!
+                             .freshnessMaxSeconds,
+                    }
+                  : {}),
+            },
+            declaredMax.get(b.virtualHandle),
+         );
+         return asOfBuild(stamped) ? { ...stamped, asOfBuild: true } : stamped;
+      });
       // A table a stored read failed on serves nothing until the rebind
       // judges it again.
       const failed = readFailed;
@@ -781,14 +798,11 @@ export class BindingLifecycle implements BoundTables {
             : bindings.filter((b) => !failed.has(b.virtualHandle));
       bindings.splice(0, bindings.length, ...served);
       const signature = JSON.stringify(bindings);
-      const servedEntries =
-         failed.size === 0
-            ? observed.entries
-            : Object.fromEntries(
-                 Object.entries(observed.entries).filter(
-                    ([id]) => !failed.has(id),
-                 ),
-              );
+      const servedEntries = Object.fromEntries(
+         Object.entries(observed.entries)
+            .filter(([id]) => !failed.has(id))
+            .map(([id, e]) => [id, stampFreshnessMax(e, declaredMax.get(id))]),
+      );
       const snapshot = makeSnapshot(
          previous && previous.signature === signature
             ? previous.bindings
@@ -801,14 +815,28 @@ export class BindingLifecycle implements BoundTables {
                     addresses.has(id) ? { ...e, asOfBuild: true } : e,
                  ]),
               ),
-         plan.withdrawn,
          plan.compilerKeys,
          this.servedContracts(bindings, servedEntries, entries),
          this.mode(),
-         plan.withdrawnUnread,
          Object.values(this.extractEntries),
       );
       return { snapshot, signature, outcome };
+   }
+
+   /**
+    * Each planned table's declared `freshness.max`, in seconds, by content
+    * address (`PersistSourcePlan.freshnessMaxSeconds`).
+    */
+   private declaredFreshnessMax(): Map<string, number> {
+      const out = new Map<string, number>();
+      for (const source of Object.values(
+         this.plan.servingPlan()?.sources ?? {},
+      )) {
+         if (source.freshnessMaxSeconds !== undefined) {
+            out.set(source.sourceEntityId, source.freshnessMaxSeconds);
+         }
+      }
+      return out;
    }
 
    /**
@@ -1060,8 +1088,8 @@ export class BindingLifecycle implements BoundTables {
    }
 
    /**
-    * Arm the commit at the next instant a bound table stops being read (its
-    * freshness window lapses, and its fallback does not serve stale): the
+    * Arm the commit at the next instant a bound table stops being read (it
+    * passes its freshness bound, `domain/freshness.ts` `expiresAt`): the
     * bindings a query pins change then with no bind, so each model's served
     * copy, its problems and its scope facts are compiled over the tables
     * read from that edge, as a bind's commit compiles them. Re-armed after
@@ -1073,12 +1101,18 @@ export class BindingLifecycle implements BoundTables {
       if (this.disposed) return;
       const now = Date.now();
       let edge: number | undefined;
-      for (const b of this.snapshot().bindings) {
-         const at = stopsReadAt({
+      const snapshot = this.snapshot();
+      const facts = [
+         ...snapshot.bindings.map((b) => ({
             dataAsOf: b.freshAsOf,
             freshnessWindowSeconds: b.freshnessWindowSeconds,
-            freshnessFallback: b.freshnessFallback,
-         });
+            freshnessMaxSeconds: b.freshnessMaxSeconds,
+         })),
+         // The database entries a rollup, view or query leg reads.
+         ...Object.values(snapshot.entries),
+      ];
+      for (const f of facts) {
+         const at = expiresAt(f);
          if (
             at !== undefined &&
             at > now &&
@@ -1581,25 +1615,9 @@ export class BindingLifecycle implements BoundTables {
             ...(t.builtAt ? { builtAt: t.builtAt } : {}),
          });
       }
-      // A table withdrawn because an upstream it was built from changed
-      // since (a load or publish that could not recompile): incompatible,
-      // its upstream altered. One withdrawn because that upstream could not
-      // be read is not known to have changed: `upstream_unread`.
-      const unread = this.plan.withdrawnUnread;
-      for (const id of this.plan.withdrawn) {
-         const t = tableOf(id);
-         if (!t.physicalTableName) continue;
-         verdicts.set(id, {
-            physicalTableName: t.physicalTableName,
-            ...(t.builtAt ? { builtAt: t.builtAt } : {}),
-            ...(unread.has(id)
-               ? { reason: "upstream_unread" as const }
-               : {
-                    reason: "incompatible" as const,
-                    incompatibility: { code: "upstream_altered", columns: [] },
-                 }),
-         });
-      }
+      // A table whose upstream changed, or could not be read, since its
+      // build keeps serving within its freshness bound (docs/inputs.md,
+      // §5): no verdict takes it out.
       for (const i of this.observedOutcome.incompatible) {
          verdicts.set(i.sourceEntityId, {
             reason: "incompatible",

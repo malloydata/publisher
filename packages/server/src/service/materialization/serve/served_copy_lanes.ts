@@ -53,7 +53,7 @@ type CompileCopy<C> = (
 
 /**
  * What a served copy's compile reads of a binding: everything but how fresh
- * the table is (`freshAsOf`, its window and fallback, which decide only
+ * the table is (`freshAsOf`, its window, max and fallback, which decide only
  * whether the pin reads it) and what the router reads of it beside the copy
  * (`retypedColumns`). A field added to `Binding` is read
  * here until it is listed, so a new input recompiles rather than reuses.
@@ -67,6 +67,7 @@ export function compileInputOf(b: Binding): string {
          freshAsOf: _freshAsOf,
          freshnessWindowSeconds: _window,
          freshnessFallback: _fallback,
+         freshnessMaxSeconds: _max,
          retypedColumns: _retyped,
          ...read
       } = b;
@@ -82,8 +83,8 @@ function compileKeyOf(bindings: readonly Binding[]): string {
 }
 
 /**
- * Whether `bindings` include a table that is no longer read at `atMs`: its
- * window lapsed, and its fallback does not serve stale.
+ * Whether `bindings` include a table that is no longer read at `atMs`: it
+ * is past its freshness bound.
  */
 export function readsLapsedAt(
    bindings: readonly Binding[],

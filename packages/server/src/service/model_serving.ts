@@ -105,6 +105,7 @@ import {
    isStoredSchemaError,
    isStoredDecimalArithmeticError,
    liveFallbackAnswer,
+   LIVE_ANSWER,
    type Leg,
    runManifestOf,
    type ServedFrom,
@@ -127,7 +128,15 @@ import type { Binding } from "./materialization/domain/binding";
 import {
    readPreparedQuery,
    resolveStructRef,
+   resolveStructRefSource,
 } from "./governance/ir/prepared_query";
+import { sourceChain } from "./materialization";
+import { parseSourceID } from "./source_identity";
+import {
+   freshnessOf,
+   refusesPastBound,
+} from "./materialization/domain/freshness";
+import { tableExpiredFinding } from "./inputs/binding_check";
 import type { ServedCopyServe } from "./materialization/serve/served_copy_serve";
 import type { ApiQueryPath } from "./materialization/serve/query_path";
 import {
@@ -341,15 +350,16 @@ export function countingExclusions(pinned: Pinned): Pinned {
          return pinned.hasEntries;
       },
       serves: (binding: Binding) => pinned.serves(binding),
+      isStale: (binding: Binding) => pinned.isStale(binding),
       tableFor(sourceID: string, kind: Parameters<Pinned["tableFor"]>[1]) {
          const lookup = pinned.tableFor(sourceID, kind);
          if (
-            lookup.state === "stale" &&
+            lookup.state === "expired" &&
             pinned.snapshot.mode !== "simulated" &&
             !counted.has(lookup.binding)
          ) {
             counted.add(lookup.binding);
-            recordPinExcluded("stale");
+            recordPinExcluded("expired");
          }
          return lookup;
       },
@@ -733,7 +743,7 @@ export class ModelServing {
          // After the gates, and before any statement runs: a source whose
          // input fails its binding check answers 409, and nothing reaches the
          // warehouse (docs/inputs.md, §5).
-         await this.assertNotRefused(ctx, prepared);
+         await this.assertNotRefused(ctx, prepared, answer, pinned, servedCopy);
          await this.assertExtractReads(prepared);
          await this.refuseUnbuiltIndexSource(ctx, {
             pinned,
@@ -891,20 +901,196 @@ export class ModelServing {
     * from the caller's own compile, before any gate is grafted onto it.
     */
    /**
-    * 409 `SOURCE_REFUSED` when the query reaches an input bound to the
-    * refusal provider: through its source, any source that source extends or
-    * joins, or any source it names (docs/inputs.md, §5). Refusal is
-    * whole-source: a query that reads none of the refused input's columns is
-    * refused too.
+    * 409 `SOURCE_REFUSED` when no binding satisfies the queried source's
+    * contract (docs/inputs.md, §5, "A source is refused only when no binding
+    * satisfies its contract"):
+    *
+    * - A query a stored table answers (the served copy, a rollup, a
+    *   persisted view or query, routed above) is checked on that answer's
+    *   own compile: a table within its freshness bound keeps serving over a
+    *   refused upstream, and only a relation the answer itself still reads
+    *   live (a join the table does not store) can refuse it.
+    * - A query answered live is refused when a stored table on the queried
+    *   source's chain is past its bound and its `freshness.fallback` refuses
+    *   (`refuse`, or the retired `stale_ok`), with `load-table-expired`; and
+    *   when it reaches an input bound to the refusal provider (through its
+    *   source, any source it extends or joins, or any source it names): a
+    *   `live` fallback answers live only over a bound upstream.
+    *
+    * Refusal is whole-source: a query that reads none of the refused input's
+    * columns is refused too.
     */
    private async assertNotRefused(
       ctx: QueryContext,
       prepared: Prepared,
+      answer: Answer,
+      pinned: Pinned,
+      servedCopy: ServedCopyServe,
+   ): Promise<void> {
+      if (answer.leg !== "live") {
+         await this.assertRunnableNotRefused(ctx, answer.answer.runnable);
+         return;
+      }
+      await this.assertNotExpired(ctx, prepared, pinned, servedCopy, answer);
+      await this.assertRunnableNotRefused(ctx, prepared.liveRunnable);
+   }
+
+   /**
+    * 409 `SOURCE_REFUSED` with `load-table-expired` when the live answer
+    * stands in for a stored table, on the queried source's chain, that is
+    * past its freshness bound and whose fallback refuses rather than
+    * answers live.
+    */
+   private async assertNotExpired(
+      ctx: QueryContext,
+      prepared: Prepared,
+      pinned: Pinned,
+      servedCopy: ServedCopyServe,
+      answer: Answer = LIVE_ANSWER,
+   ): Promise<void> {
+      const { snapshot, asOf } = pinned;
+      const refusing = (fallback: Binding["freshnessFallback"]) =>
+         refusesPastBound(fallback);
+      const anyRefusing =
+         snapshot.bindings.some((b) => refusing(b.freshnessFallback)) ||
+         Object.values(snapshot.entries).some((e) =>
+            refusing(e.freshnessFallback),
+         );
+      if (!anyRefusing) return;
+      // A rollup, persisted view or persisted query that would have answered
+      // but is past its bound (its leg's `*_stale` decline): the query it
+      // covered follows its fallback, not its base's.
+      const covered = expiredCoveringTable(answer, snapshot);
+      if (covered !== undefined) {
+         this.throwExpired(ctx, covered, asOf);
+      }
+      let chain: readonly string[];
+      try {
+         const read = await readPreparedQuery(prepared.liveRunnable);
+         const modelDef = read.modelDef ?? this.host.modelDef();
+         chain = sourceChain(
+            resolveStructRefSource(read.structRef, modelDef as never),
+            modelDef,
+         );
+      } catch {
+         return;
+      }
+      if (chain.length === 0) return;
+      const onChain = new Set(chain);
+      const expired = snapshot.bindings.find(
+         (b) =>
+            refusing(b.freshnessFallback) &&
+            (b.sourceIDs ?? []).some((id) => onChain.has(id)) &&
+            !pinned.serves(b),
+      );
+      let sourceName = expired?.sourceName;
+      if (!expired) {
+         const planned = this.host
+            .servingHost(servedCopy)
+            .materializedTables()?.planned;
+         for (const id of chain) {
+            const address = planned?.get(id)?.sourceEntityId;
+            const entry =
+               address !== undefined ? snapshot.entries[address] : undefined;
+            if (
+               entry &&
+               refusing(entry.freshnessFallback) &&
+               freshnessOf(entry, asOf) === "expired"
+            ) {
+               sourceName = parseSourceID(id)?.name ?? id;
+               break;
+            }
+         }
+      }
+      if (sourceName === undefined) return;
+      this.throwExpired(ctx, sourceName, asOf);
+   }
+
+   /** 409 `SOURCE_REFUSED` with `load-table-expired` for `sourceName`. */
+   private throwExpired(
+      ctx: QueryContext,
+      sourceName: string,
+      asOf: Date,
+   ): never {
+      recordSourceRefused(ctx.request.queryMetadataInput?.queryClass);
+      throw new SourceRefusedError(
+         sourceName,
+         tableExpiredFinding(
+            sourceName,
+            {
+               environment: ctx.request.queryMetadataInput?.environment ?? "",
+               package: this.host.packageName,
+            },
+            asOf,
+         ),
+      );
+   }
+
+   /**
+    * Whether a stored answer stands for a table whose `freshness.fallback`
+    * refuses rather than answers live (`refuse`, or the retired
+    * `stale_ok`): a table it read, or, for a rollup, the rollup's own entry
+    * or its base's table. Such an answer is never retried on the warehouse
+    * when its store fails (docs/freshness.md, Decision 6).
+    */
+   private answerRefusesLive(answer: Answer, pinned: Pinned): boolean {
+      if (answer.leg === "live") return false;
+      const { snapshot } = pinned;
+      const routed = answer.answer;
+      if (
+         [...routed.shapeBindings, ...(routed.tablesRead ?? [])].some((b) =>
+            refusesPastBound(b.freshnessFallback),
+         )
+      ) {
+         return true;
+      }
+      if (
+         [...answer.databaseRead].some((id) =>
+            refusesPastBound(snapshot.entries[id]?.freshnessFallback),
+         )
+      ) {
+         return true;
+      }
+      const ids = [
+         routed.rollupBaseSourceID,
+         routed.keyedTable?.tableId,
+         routed.viewTable?.tableId,
+      ].filter((id): id is string => id !== undefined);
+      if (ids.length === 0) return false;
+      const planned = this.host
+         .servingHost?.(this.host.servedCopy())
+         ?.materializedTables()?.planned;
+      return ids.some((id) => {
+         if (refusesPastBound(snapshot.entries[id]?.freshnessFallback)) {
+            return true;
+         }
+         const address = planned?.get(id)?.sourceEntityId;
+         if (
+            address !== undefined &&
+            refusesPastBound(snapshot.entries[address]?.freshnessFallback)
+         ) {
+            return true;
+         }
+         return snapshot.bindings.some(
+            (b) =>
+               (b.sourceIDs ?? []).includes(id) &&
+               refusesPastBound(b.freshnessFallback),
+         );
+      });
+   }
+
+   /**
+    * 409 `SOURCE_REFUSED` when `runnable`'s compiled query reaches an input
+    * bound to the refusal provider.
+    */
+   private async assertRunnableNotRefused(
+      ctx: QueryContext,
+      runnable: QueryMaterializer,
    ): Promise<void> {
       const verdicts = this.host.inputVerdicts?.();
       if (!verdicts) return;
       if (![...verdicts.values()].some((v) => v.verdict === "refused")) return;
-      const compiled = (await prepared.liveRunnable.getPreparedQuery()) as {
+      const compiled = (await runnable.getPreparedQuery()) as {
          _query?: { structRef?: unknown };
          _modelDef?: ModelDef;
       };
@@ -1572,6 +1758,7 @@ export class ModelServing {
             !canDegradeToLive(failed, error, {
                hasLiveRunnable: !!prepared.liveRunnable,
                aborted: !!abortSignal?.aborted,
+               refusesLive: this.answerRefusesLive(failed, args.pinned),
             })
          ) {
             this.failQuery(ctx, governed, answer, error);
@@ -1712,6 +1899,9 @@ export class ModelServing {
       answer: Answer,
       runOptions: Parameters<typeof prepareAndRun>[2],
    ): Promise<{ run: PreparedRun; read: ReadonlySet<string> }> {
+      // The stored answer was exempt from a refused upstream; the live
+      // retry is not (docs/inputs.md, §5).
+      await this.assertRunnableNotRefused(ctx, prepared.liveRunnable);
       const governRequest = governed.request;
       const { runnable: governedLive } = await this.host.governor.govern(
          {
@@ -2089,7 +2279,6 @@ const EXTRACT_UNAVAILABLE_REASON: Record<
    ExtractRefusalReason
 > = {
    EXTRACT_AWAITING_BUILD: "awaiting_build",
-   EXTRACT_EXPIRED: "expired",
    EXTRACT_REFUSED: "refused",
 };
 
@@ -2104,6 +2293,47 @@ const EXTRACT_UNAVAILABLE_REASON: Record<
  * Malloy falls back to the manifest the model's runtime was reloaded with,
  * which no freshness window filters and no path report names.
  */
+/** The decline codes a leg gives when its table is past its freshness bound. */
+const EXPIRED_DECLINES = new Set(["rollup_stale", "view_stale", "query_stale"]);
+
+/**
+ * The name of a stored table that would have answered `answer`'s query but
+ * is past its bound with a fallback that refuses live, from the legs'
+ * `*_stale` declines, or undefined.
+ */
+function expiredCoveringTable(
+   answer: Answer,
+   snapshot: Pinned["snapshot"],
+): string | undefined {
+   for (const c of answer.considered) {
+      const declines = [
+         ...(c.code !== undefined
+            ? [{ code: c.code, tableIds: c.tableIds }]
+            : []),
+         ...Object.entries(c.members ?? {}).map(([name, m]) => ({
+            code: m.code,
+            tableIds: m.tableIds,
+            name,
+         })),
+      ];
+      for (const d of declines) {
+         if (!EXPIRED_DECLINES.has(d.code)) continue;
+         for (const id of d.tableIds ?? []) {
+            const entry = snapshot.entries[id];
+            const binding = snapshot.bindings.find(
+               (b) => b.virtualHandle === id,
+            );
+            const fallback =
+               entry?.freshnessFallback ?? binding?.freshnessFallback;
+            if (refusesPastBound(fallback)) {
+               return binding?.sourceName ?? ("name" in d ? d.name : id);
+            }
+         }
+      }
+   }
+   return undefined;
+}
+
 function routedRead(
    answer: Answer,
    pinned: Pinned,

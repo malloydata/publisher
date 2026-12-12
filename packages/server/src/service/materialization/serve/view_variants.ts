@@ -350,7 +350,9 @@ export class PersistedViewServe {
          throw new LegDecline("view_not_built");
       }
       if (table.stale || (!table.virtualMap && !table.databaseTable)) {
-         throw new LegDecline("view_stale");
+         throw new LegDecline("view_stale", undefined, {
+            ...(table.tableId ? { tableIds: [table.tableId] } : {}),
+         });
       }
       const altered = alteredColumnsRefusal(table);
       if (altered) {

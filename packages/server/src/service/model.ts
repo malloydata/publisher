@@ -3240,9 +3240,7 @@ export class Model {
             override.bindings,
             pkg.entries,
             undefined,
-            undefined,
             contracts,
-            undefined,
             undefined,
             pkg.extracts,
          );

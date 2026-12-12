@@ -416,12 +416,22 @@ function bindingsAllowDegradeToLive(bindings: readonly Binding[]): boolean {
 export function canDegradeToLive(
    answer: Answer,
    error: unknown,
-   opts: { hasLiveRunnable: boolean; aborted: boolean },
+   opts: {
+      hasLiveRunnable: boolean;
+      aborted: boolean;
+      /**
+       * The answer stands for a table, or a rollup's base, whose
+       * `freshness.fallback` refuses live (`refuse`): never retried on the
+       * warehouse, whatever the failure.
+       */
+      refusesLive?: boolean;
+   },
 ): answer is RoutedAnswer {
    if (
       answer.leg === "live" ||
       !opts.hasLiveRunnable ||
       opts.aborted ||
+      opts.refusesLive === true ||
       isRuntimeGivenError(error)
    ) {
       return false;

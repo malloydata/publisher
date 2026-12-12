@@ -663,13 +663,13 @@ export function recordScheduledFire(
 
 /**
  * Why a query an extract would answer was refused at serve time: its
- * extract's state (`awaiting_build`, `expired`, `refused`, the 409s), what
+ * extract's state (`awaiting_build`, `refused`, the 409s; `expired` is
+ * retired: an extract past its bound answers `SOURCE_REFUSED`), what
  * the query asked of the copy (`refinement`, `timezone`, the 400s), or a
  * destination catalog that could not be read (`catalog_unreadable`, a 503).
  */
 export const EXTRACT_REFUSAL_REASONS = [
    "awaiting_build",
-   "expired",
    "refused",
    "refinement",
    "timezone",
@@ -1105,10 +1105,10 @@ export type CompilePlace = (typeof COMPILE_PLACES)[number];
 
 /**
  * Why a query's pin left a built table out
- * (`publisher_materialization_pin_excluded_total{reason}`): `stale`, past its
- * freshness window, with no fallback that serves it.
+ * (`publisher_materialization_pin_excluded_total{reason}`): `expired`, past
+ * its freshness bound (docs/inputs.md, §5).
  */
-export const PIN_EXCLUSION_REASONS = ["stale"] as const;
+export const PIN_EXCLUSION_REASONS = ["expired"] as const;
 
 /**
  * A simulation's warehouse read (`publisher_materialization_simulation_reads_total`):

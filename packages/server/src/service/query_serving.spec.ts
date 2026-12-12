@@ -92,7 +92,6 @@ const pinnedOver = (bindings: readonly Binding[]) =>
          [],
          {},
          undefined,
-         undefined,
          new Map(
             bindings.map((b) => {
                const retyped = b.retypedColumns ?? [];

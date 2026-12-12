@@ -1,6 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import { tableExpiredFinding } from "./service/inputs/binding_check";
 import { MalloyError, type LogMessage } from "@malloydata/malloy";
 import { beforeAll, describe, expect, it, spyOn } from "bun:test";
 import * as fs from "fs";
@@ -806,18 +807,16 @@ const CASES: Array<[string, () => unknown]> = [
          ),
    ],
    [
-      "ExtractUnavailableError expired",
+      // An extract past its freshness bound: EXTRACT_EXPIRED is retired.
+      "SourceRefusedError load-table-expired",
       () =>
-         new ExtractUnavailableError(
-            "EXTRACT_EXPIRED",
+         new SourceRefusedError(
             "credible.orders",
-            { queryName: "orders_extract", modelPath: "sales.malloy" },
-            'its rows are 7200s old; freshness.max="1h"',
-            {
-               generation: 3,
-               dataAsOf: "2026-12-02T00:00:00.000Z",
-               freshnessMaxSeconds: 3600,
-            },
+            tableExpiredFinding(
+               "credible.orders",
+               { environment: "prod", package: "sales" },
+               new Date("2026-12-12T00:00:00.000Z"),
+            ),
          ),
    ],
    [

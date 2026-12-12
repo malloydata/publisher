@@ -278,7 +278,7 @@ source: m is ${ROWS} extend { dimension: big is amount > 0 }
 
 describe('the retired freshness.fallback="fail" fails the load wherever it is written', () => {
    const RETIRED =
-      '`freshness.fallback="fail"` is no longer supported: remove it, or use "live" or "stale_ok"';
+      '`freshness.fallback="fail"` is no longer supported: remove it, or use "live" or "refuse"';
    const persisted = (line: string) => `${HEAD}
 ${line}
 source: daily is ${ROWS} -> { group_by: category; aggregate: total is amount.sum() }
@@ -375,8 +375,8 @@ source: daily is ${ROWS} -> { group_by: category; aggregate: total is amount.sum
       ).rejects.toThrow(RETIRED);
    });
 
-   it("leaves live and stale_ok loading in every place", async () => {
-      for (const fallback of ["live", "stale_ok"] as const) {
+   it("leaves live, refuse and the retired stale_ok loading in every place", async () => {
+      for (const fallback of ["live", "refuse", "stale_ok"] as const) {
          const pkg = await load(
             `${HEAD}
 ## materialization.freshness.fallback="${fallback}"
@@ -401,7 +401,7 @@ source: m is ${ROWS} extend {
 });
 
 describe("any other freshness.fallback value fails the load in the places that once dropped it", () => {
-   const BOGUS = "has a freshness.fallback= that is not one of live, stale_ok";
+   const BOGUS = "has a freshness.fallback= that is not one of live, refuse";
    const cases: [string, string, string][] = [
       [
          "the model file's ## freshness.fallback",
@@ -463,7 +463,10 @@ source: ext is daily extend { dimension: z is 1 }
          const daily = Object.values(pkg.getBuildPlan()?.sources ?? {}).find(
             (s) => s.name === "daily",
          );
-         expect(daily?.freshness?.fallback).toBe(fallback);
+         // The retired stale_ok folds as refuse.
+         expect(daily?.freshness?.fallback).toBe(
+            fallback === "stale_ok" ? "refuse" : fallback,
+         );
       }
    });
 });
@@ -535,5 +538,69 @@ source: ext is daily extend { dimension: z is 1 }
          (s) => s.name === "daily",
       );
       expect(daily?.freshness?.window).toBe("30m");
+   });
+});
+
+describe('the retired freshness.fallback="stale_ok" (inputs PR 2b, I8)', () => {
+   it("still loads, read as refuse, with the load warning freshness-stale-ok-retired naming the fix", async () => {
+      const pkg = await load(`${HEAD}
+#(materialize) freshness.window="1h" freshness.fallback="stale_ok"
+source: daily is ${ROWS} -> { group_by: category; aggregate: total is amount.sum() }
+`);
+      const daily = Object.values(pkg.getBuildPlan()?.sources ?? {}).find(
+         (s) => s.name === "daily",
+      );
+      // Read as refuse: its table is the only answer past the bound.
+      expect(daily?.neverLive).toBe(true);
+      const warning = pkg
+         .annotationFindingWarnings()
+         .find((w) => w.code === "freshness-stale-ok-retired");
+      expect(warning?.message).toContain('freshness.fallback="refuse"');
+   });
+
+   it("warns for publisher.json's materialization.freshness too, and not for refuse", async () => {
+      const retired = await load(
+         `${HEAD}
+#(materialize)
+source: daily is ${ROWS} -> { group_by: category; aggregate: total is amount.sum() }
+`,
+         { freshness: { window: "1h", fallback: "stale_ok" } },
+      );
+      expect(
+         retired
+            .annotationFindingWarnings()
+            .some((w) => w.code === "freshness-stale-ok-retired"),
+      ).toBe(true);
+      const refuse = await load(`${HEAD}
+#(materialize) freshness.window="1h" freshness.fallback="refuse"
+source: daily is ${ROWS} -> { group_by: category; aggregate: total is amount.sum() }
+`);
+      expect(
+         refuse
+            .annotationFindingWarnings()
+            .some((w) => w.code === "freshness-stale-ok-retired"),
+      ).toBe(false);
+      const daily = Object.values(refuse.getBuildPlan()?.sources ?? {}).find(
+         (s) => s.name === "daily",
+      );
+      expect(daily?.neverLive).toBe(true);
+   });
+
+   it("plans freshness.max on the declaration as the entry's freshnessMaxSeconds, and refuses one shorter than its window", async () => {
+      const pkg = await load(`${HEAD}
+#(materialize) freshness.window="1h" freshness.max="6h"
+source: daily is ${ROWS} -> { group_by: category; aggregate: total is amount.sum() }
+`);
+      const daily = Object.values(pkg.getBuildPlan()?.sources ?? {}).find(
+         (s) => s.name === "daily",
+      );
+      expect(daily?.freshnessMaxSeconds).toBe(21_600);
+      expect(daily?.freshness).toEqual({ window: "1h" });
+      await expect(
+         load(`${HEAD}
+#(materialize) freshness.window="6h" freshness.max="1h"
+source: daily is ${ROWS} -> { group_by: category; aggregate: total is amount.sum() }
+`),
+      ).rejects.toThrow("shorter than its freshness.window=");
    });
 });

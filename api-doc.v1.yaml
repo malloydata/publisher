@@ -1722,7 +1722,8 @@ paths:
           description: "An extract the query reads cannot answer. `reason`:
             `EXTRACT_AWAITING_BUILD`: no table for its target here yet.
             `EXTRACT_REFUSED`: the extract was refused when the version loaded.
-            `EXTRACT_EXPIRED`: its table is older than its `freshness.max=`.
+            `SOURCE_REFUSED`: its table is past its freshness bound (finding `load-table-expired`; `EXTRACT_EXPIRED`
+            is retired in 0.25.0).
             `STORED_DATA_MISSING`: a data file of a stored table or an extract the query read is gone from its database's
             storage; the query is fine, a retry fails the same way, and it answers once the table is rebuilt. The body
             names the source read and no storage path."
@@ -6031,7 +6032,7 @@ components:
             `REVISION_MISMATCH`: `RevisionMismatchDetails`. `INVALID_TRANSITION`: `InvalidTransitionDetails`.
             `INVALID_REQUEST`: `InvalidRequestDetails`, when one field is at fault. `CONFLICT`: `InvalidRequestDetails`,
             when one field's value is taken. `RESULT_TOO_LARGE`: `ResultTooLargeDetails`. `CONTENT_CHANGED`: `ContentChangedDetails`.
-            `EXTRACT_AWAITING_BUILD`, `EXTRACT_REFUSED`, `EXTRACT_EXPIRED`, `EXTRACT_REFINEMENT_REFUSED`, `EXTRACT_TIMEZONE_REFUSED`: `ExtractUnavailableDetails`.
+            `EXTRACT_AWAITING_BUILD`, `EXTRACT_REFUSED`, `EXTRACT_REFINEMENT_REFUSED`, `EXTRACT_TIMEZONE_REFUSED`: `ExtractUnavailableDetails`.
             Any other reason, a new one included, carries no `details` a client should read. The schema is a plain
             object, not a union, so every generator reads it the same way."
       readOnly: true
@@ -6040,9 +6041,10 @@ components:
       type: string
       description: "The machine-readable reasons. Each operation's error responses list the reasons it answers. A new reason is
         an additive change within v1, so a client treats a reason it does not know as the status's generic case.
-        EXTRACT_AWAITING_BUILD, EXTRACT_REFUSED and EXTRACT_EXPIRED (each 409) mean a query read an extract (a `.table()`
+        EXTRACT_AWAITING_BUILD and EXTRACT_REFUSED (each 409) mean a query read an extract (a `.table()`
         of a target the package declares with `#(extract) into=`) whose own table cannot answer it: none for the target
-        here, refused when the package loaded (the message says why), or older than its `freshness.max=`. An extract is
+        here, or refused when the package loaded (the message says why). One past its freshness bound answers
+        SOURCE_REFUSED (409) with the finding `load-table-expired`; EXTRACT_EXPIRED is retired in 0.25.0. An extract is
         never answered live, from its origin or from a same-named table of the managed database; the same query succeeds
         once the extract's state changes. The message names the target as the model writes it, never a physical table.
         STORED_DATA_MISSING (409) means a data file of a stored table or an extract the query read is gone from its
@@ -6094,7 +6096,7 @@ components:
         - INDEX_SOURCE_UNBUILT
         - EXTRACT_AWAITING_BUILD
         - EXTRACT_REFUSED
-        - EXTRACT_EXPIRED
+        - SOURCE_REFUSED
         - EXTRACT_REFINEMENT_REFUSED
         - EXTRACT_TIMEZONE_REFUSED
         - EXTRACT_TARGET_REFUSED
@@ -6733,9 +6735,11 @@ components:
               extract is a
               `refusedSources` entry only when its column prediction refused
               it, since the build plan then never builds it.
-            * `expired`: the bound generation's `dataAsOf` is older than
-              `freshnessMaxSeconds`. Readers fail 409 `EXTRACT_EXPIRED` until
-              a newer generation binds.
+            * `expired`: the bound generation is past its freshness bound
+              (`dataAsOf` plus its `freshness.max`, or twice its freshness
+              window when it declares none). Readers fail 409
+              `SOURCE_REFUSED` with `load-table-expired` until a newer
+              generation binds.
             * `catalog_unreadable`: the destination's catalog could not be read
               here (a metadata read failed), and no generation was
               served here before; `problem` names the error. What the catalog
@@ -6787,8 +6791,9 @@ components:
           type: string
           format: date-time
           description: >-
-            `dataAsOf` plus `freshnessMaxSeconds`: when the bound generation
-            starts failing `EXTRACT_EXPIRED`. Present when both are.
+            `dataAsOf` plus the freshness bound: when the bound generation's
+            readers start failing `SOURCE_REFUSED` with `load-table-expired`.
+            Present when both are known.
         finding:
           $ref: "#/components/schemas/ExtractFinding"
           description: >-
@@ -7232,12 +7237,12 @@ components:
       type: object
       description: >-
         What a 409 with
-        `reason` `EXTRACT_AWAITING_BUILD`, `EXTRACT_REFUSED` or `EXTRACT_EXPIRED`,
+        `reason` `EXTRACT_AWAITING_BUILD` or `EXTRACT_REFUSED`,
         or a 400 with `EXTRACT_REFINEMENT_REFUSED` or `EXTRACT_TIMEZONE_REFUSED`, says about the extract that refused the query (v0: the error body's
         `extract`; v1: its `details`). It names the target as the model
         writes it and the target's declaration (a query, a view or a
         source), never a physical table. A router
-        retries `EXTRACT_AWAITING_BUILD` and `EXTRACT_EXPIRED` once on another
+        retries `EXTRACT_AWAITING_BUILD` once on another
         replica, which may hold a newer generation; `EXTRACT_REFUSED` is the
         version's own and is not retried, nor are `EXTRACT_REFINEMENT_REFUSED`
         and `EXTRACT_TIMEZONE_REFUSED` (each a 400, not a 409), which answer a
@@ -7247,14 +7252,12 @@ components:
         answer: <phrase>[ (<detail>)]. Its readers are
         answered only from its own table, never from its origin or from
         another table of <connection>.`, where `<phrase>` is "it has no built
-        table here yet", "it was refused when the package loaded" or "its
-        table is older than its freshness.max=", "a refinement of it cannot
+        table here yet", "it was refused when the package loaded", "a refinement of it cannot
         be answered from its stored copy" or "a timezone: query reads a
         stored truncation its copy holds in the build's zone"; `<what>` is `query <queryName>`,
         `view <sourceName>.<viewName>` or `source <sourceName>`; and
         `<detail>` is, for `EXTRACT_REFUSED`, `<code>: <the finding's
-        message>`, for `EXTRACT_EXPIRED`, `its rows are <n>s old;
-        freshness.max="<max>"`, and for `EXTRACT_REFINEMENT_REFUSED`, what the
+        message>`, and for `EXTRACT_REFINEMENT_REFUSED`, what the
         refinement needs, in the target's model names, and for
         `EXTRACT_TIMEZONE_REFUSED`, the field (`field`).
       required: [target, modelPath]
@@ -7280,23 +7283,11 @@ components:
         findingCode:
           $ref: "#/components/schemas/ExtractFindingCode"
           description: With `EXTRACT_REFUSED`, the refusing finding's code. Absent otherwise.
-        generation:
-          type: integer
-          format: int64
-          description: With `EXTRACT_EXPIRED`, the expired generation. Absent otherwise.
-        dataAsOf:
-          type: string
-          format: date-time
-          description: With `EXTRACT_EXPIRED`, the expired generation's `dataAsOf`. Absent otherwise.
         field:
           type: string
           description: >-
             With `EXTRACT_TIMEZONE_REFUSED`, the stored zone-dependent field
             the query read, in the target's model names. Absent otherwise.
-        freshnessMaxSeconds:
-          type: integer
-          format: int64
-          description: With `EXTRACT_EXPIRED`, the declaration's `freshness.max`, in seconds. Absent otherwise.
 
     QueryPathExtract:
       type: object
@@ -7348,9 +7339,12 @@ components:
           type: string
           enum:
             - live
+            - refuse
             - stale_ok
-          description: "What a query does when the freshness window is missed, in `publisher.json`'s words: `live`, read the
-            source's own warehouse; `stale_ok`, serve the table past its window."
+          description: "What a query does once no stored table satisfies the source's contract (none built, or past its
+            freshness bound), in `publisher.json`'s words: `live`, read the source's own warehouse, provided its upstream
+            input is bound; `refuse`, answer 409 `SOURCE_REFUSED`. Within the bound the table serves, marked stale past its
+            window. `stale_ok` is retired in 0.25.0 and read as `refuse`."
         windowSeconds:
           type: integer
           description: The maximum acceptable staleness of the package's materialized sources, in seconds. An orchestrator
@@ -7359,13 +7353,12 @@ components:
           type: integer
           format: int64
           minimum: 1
-          description: "Present only where a declaration sets it; today only
-            an extract's plan entry (`BuildPlanEntry.freshness`). Never on a manifest entry, a package's declaration or a
-            refused source. The declaration's
-            `freshness.max=`, in seconds: the age past which readers fail `EXTRACT_EXPIRED`, measured from the bound
-            generation's manifest entry's `dataAsOf`. Stored tables may later declare their own `freshness.max` here. It comes from the declaration, never from a manifest: Publisher enforces
-            this value and no other, per query. Optional, and never defaulted by Publisher or a platform: absent, the last
-            good generation answers however old it is, while refreshes fail."
+          description: "Present only where a declaration sets it, on the plan entry's own declaration
+            (`BuildPlanEntry.freshness`), for every kind: a stored source, a rollup, a persisted view or query, and an
+            extract. Never inherited from a model file or a package, and never on a refused source. The declaration's
+            `freshness.max=`, in seconds: the table's freshness bound, measured from its manifest entry's `dataAsOf`,
+            past which it loses its binding. The declaration owns it: a host may tighten it, never loosen it. Absent: the
+            bound is twice the freshness window, and with no window the table never expires."
       readOnly: true
 
     GcsConnection:
@@ -7855,7 +7848,8 @@ components:
               $ref: "#/components/schemas/Freshness"
               readOnly: true
               description: "The freshness objective the entry was built under, resolved as on `BuildPlanEntry.freshness`.
-                It never carries `maxSeconds`: enforcement reads the declaration's `freshness.max=`, never a manifest."
+                Its `maxSeconds`, when a host sends one, only tightens the declaration's `freshness.max=`: a larger value
+                is clamped to the declaration's, which owns the bound."
             incremental:
               $ref: "#/components/schemas/IncrementalBoundary"
               readOnly: true
@@ -8313,11 +8307,11 @@ components:
           readOnly: true
         neverLive:
           type: boolean
-          description: True when this entry's table is the only answer its readers get, an extract's table (`#(extract)
-            into=`), which is never answered live, so a missing, refused or expired table is an error (`EXTRACT_AWAITING_BUILD`,
-            `EXTRACT_REFUSED`, `EXTRACT_EXPIRED`), never a fallback to the origin. Absent means false. A host must not plan or
-            serve a `neverLive` entry with a live fallback. Not emitted by any release yet, which sets it only once it builds extracts and every
-            serving surface fails an extract's readers closed.
+          description: True when this entry's table is the only answer its readers get, derived from its fallback, not its
+            kind - an entry whose `freshness.fallback` is `refuse` (or the retired `stale_ok`), and an extract's table
+            (`#(extract) into=`), which has no live answer. A missing, refused or expired such table is an error
+            (`EXTRACT_AWAITING_BUILD`, `EXTRACT_REFUSED`, or `SOURCE_REFUSED` past its freshness bound), never a fallback to
+            the origin. Absent means false. A host must not plan or serve a `neverLive` entry with a live fallback.
           readOnly: true
         extract:
           $ref: "#/components/schemas/ExtractPlan"
@@ -10340,8 +10334,10 @@ components:
               description: The note's `freshness.window=`, such as `1d`.
             fallback:
               type: string
-              enum: [live, stale_ok]
-              description: The note's `freshness.fallback=`.
+              enum: [live, refuse, stale_ok]
+              description: >-
+                The note's `freshness.fallback=`. `stale_ok` is retired and
+                read as `refuse`.
 
     FieldRollup:
       type: object

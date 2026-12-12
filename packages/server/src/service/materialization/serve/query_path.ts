@@ -163,7 +163,7 @@ interface TableState {
    kind: "materialized" | "rollup" | "view" | "query";
    /** The mechanism that declared it, when known. */
    origin?: TableOrigin;
-   /** Built and bound, but withheld by its freshness window. */
+   /** Built and bound, but withheld: past its freshness bound. */
    stale: boolean;
    /** Not bound to the package at all. */
    unbuilt: boolean;
@@ -196,12 +196,11 @@ export interface QueryPathInput {
     */
    freshDatabase?: ReadonlySet<string>;
    /**
-    * The content addresses withdrawn because an upstream they were built
-    * from could not be read (`Snapshot.withdrawnUnread`): left out of the
-    * fresh sets, but not stale, so named `NOT_SERVED` with code
-    * `upstream_unread`.
+    * The tables read past their freshness window and within their bound at
+    * the pin, by content address (docs/inputs.md, §5): one that answers is
+    * marked `stale` on `servedBy`.
     */
-   withdrawnUnread?: ReadonlySet<string>;
+   staleTables?: ReadonlySet<string>;
    /** This model's served copy bindings, and the fresh subset of them. */
    storage: {
       all: readonly ServedCopyTable[];
@@ -291,7 +290,7 @@ export function buildQueryPath(input: QueryPathInput): ApiQueryPath {
    // Computed once per report.
    const freshStorage = new Set(input.storage.fresh.map((b) => b.tablePath));
    const tables = tablesFor(input, onChain, freshStorage, !!storageDecision);
-   const tally = pathTally(input.withdrawnUnread, input.isVisibleSource);
+   const tally = pathTally(input.staleTables, input.isVisibleSource);
 
    const viewAnswer = viewTableDecision(input, tally, decided, onChain);
    if (viewAnswer) return viewAnswer;
@@ -467,17 +466,17 @@ function nameFields(
 
 /**
  * An empty tally: nothing considered, the query answered live. A table of
- * `withdrawnUnread` is out of the fresh sets, so read as `STALE`; it is
- * named for why it was withdrawn instead.
+ * `staleTables` that answers is marked `stale`.
  */
 function pathTally(
-   withdrawnUnread?: ReadonlySet<string>,
+   staleTables?: ReadonlySet<string>,
    isVisibleSource?: QueryPathInput["isVisibleSource"],
 ): PathTally {
    const considered: ApiCandidate[] = [];
    // The candidates skip() recorded, whose table's serve verdict is read.
    const skipped = new Set<ApiCandidate>();
    let servedBy: ApiServer = { kind: "live" };
+   let answeredStale = false;
    const markUsed = (t: TableState) => {
       if (t.tableId) {
          considered.push({
@@ -495,6 +494,9 @@ function pathTally(
          tier: "database",
          ...(t.dataAsOf ? { dataAsOf: t.dataAsOf } : {}),
       };
+      // Any table the answer read past its window marks the answer stale.
+      if (t.tableId && staleTables?.has(t.tableId)) answeredStale = true;
+      if (answeredStale) servedBy = { ...servedBy, stale: true };
    };
    const skip = (
       t: TableState,
@@ -504,10 +506,6 @@ function pathTally(
       declined?: Declined,
    ) => {
       if (!t.tableId) return;
-      if (reason === "STALE" && withdrawnUnread?.has(t.tableId)) {
-         reason = "NOT_SERVED";
-         code = "upstream_unread";
-      }
       const candidate: ApiCandidate = {
          tableId: t.tableId,
          kind: t.kind,
@@ -941,7 +939,7 @@ function verdictWarningMessage(reason: string): string {
       case "materialization_off":
          return "Only the served copy reads this table, and no model file of the package has a served copy, so its queries are answered live.";
       case "stale":
-         return "This table is past its freshness window, so its queries are answered live until a build refreshes it.";
+         return "This table is past its freshness bound, so its queries are answered per its freshness fallback until a build refreshes it.";
       case "connection_cannot_hold_table":
          return "This table's connection cannot hold a table, so its queries are answered live.";
       case "incompatible":

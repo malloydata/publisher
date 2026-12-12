@@ -964,7 +964,7 @@ query: aq is pg.table('public.orders') -> { group_by: name } /* \u{1F600} */
          }
       });
 
-      it("fails EXTRACT_EXPIRED past freshness.max", async () => {
+      it("refuses SOURCE_REFUSED load-table-expired past freshness.max", async () => {
          const fresh = generationTable("edges", "credible.fresh", 1);
          await asBuild(fresh, [
             `CREATE TABLE ${fresh} AS SELECT 1::BIGINT AS id`,
@@ -984,14 +984,10 @@ query: aq is pg.table('public.orders') -> { group_by: name } /* \u{1F600} */
          );
          expect([later.status, later.body.reason]).toEqual([
             409,
-            "EXTRACT_EXPIRED",
+            "SOURCE_REFUSED",
          ]);
-         expect(later.body.extract).toMatchObject({
-            target: "credible.fresh",
-            queryName: "fresh_extract",
-            modelPath: "edges.malloy",
-            generation: 1,
-            freshnessMaxSeconds: 1,
+         expect(later.body.finding).toMatchObject({
+            code: "load-table-expired",
          });
       });
 

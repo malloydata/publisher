@@ -1,6 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import { accessPathOf } from "../../access_record";
 import { DuckDBConnection } from "@malloydata/db-duckdb";
 import {
    FixedConnectionMap,
@@ -561,6 +562,33 @@ describe("buildQueryPath", () => {
          tableId: "id_orders",
          tier: "database",
       });
+   });
+
+   it("marks the answer stale when a table that answered is past its window and within its bound", () => {
+      const tables = catalog([planned("daily"), planned("orders")], {
+         id_daily: "daily_t",
+         id_orders: "orders_t",
+      });
+      const report = buildQueryPath(
+         input({
+            catalog: tables,
+            databaseRead: new Set(["id_orders"]),
+            staleTables: new Set(["id_orders"]),
+         }),
+      );
+      expect(report.servedBy).toEqual({
+         kind: "materialized",
+         tableId: "id_orders",
+         tier: "database",
+         stale: true,
+      });
+      // The access record keeps the marker.
+      expect(accessPathOf(report)?.servedBy.stale).toBe(true);
+      const fresh = buildQueryPath(
+         input({ catalog: tables, databaseRead: new Set(["id_orders"]) }),
+      );
+      expect(fresh.servedBy.stale).toBeUndefined();
+      expect(accessPathOf(fresh)?.servedBy.stale).toBeUndefined();
    });
 
    it("names each candidate's source, and a rollup's grain, unless the caller cannot list the source", () => {

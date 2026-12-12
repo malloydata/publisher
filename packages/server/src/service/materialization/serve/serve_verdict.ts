@@ -78,7 +78,11 @@ type ServeVerdictReason =
    | "unreachable"
    /** Every entry point over it carries a row-level gate its table cannot keep. */
    | "row_level_gate"
-   /** Its table is past its freshness window, and its fallback does not serve stale. */
+   /**
+    * Its table is past its freshness bound (`freshness.max`, or twice the
+    * window), so it has lost its binding. The code keeps its name; within
+    * the bound a table serves, marked stale on the path report.
+    */
    | "stale"
    /** Database, on a connection whose type creates no tables. */
    | "connection_cannot_hold_table"
@@ -789,11 +793,10 @@ function boundVerdict(
    const stale = (): ServeVerdict =>
       live(
          "stale",
-         `${subject}'s table is past its freshness window, so no query is ` +
-            `answered from it until a build refreshes it.`,
-         [
-            "Run a build, or widen the freshness window, or set its fallback to stale_ok.",
-         ],
+         `${subject}'s table is past its freshness bound, so no query is ` +
+            `answered from it until a build refreshes it; the source answers ` +
+            `per its freshness.fallback.`,
+         ["Run a build, or widen the freshness window or freshness.max."],
       );
 
    const contractVerdict = () => contractLiveVerdict(s);

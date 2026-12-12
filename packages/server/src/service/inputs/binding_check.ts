@@ -218,6 +218,11 @@ function wording(
             message: "The version's index.malloy did not compile.",
             why: "What the version publishes is unknown, so nothing of it serves. Publish a version whose index.malloy compiles.",
          };
+      case "load-table-expired":
+         return {
+            message: `The stored table of ${source} is past its freshness bound.`,
+            why: "Its table is older than its freshness.max= (or twice its freshness window when it declares none), and the source does not answer live: it is an extract, its freshness.fallback is refuse, or its upstream input is refused. It answers again once a build lands and passes its check.",
+         };
       case "load-connection-unavailable":
          return {
             message: `The input of source ${source} could not be read: its connection is unavailable.`,
@@ -678,6 +683,36 @@ export function finishFinding(
       phase: "load",
       detectedAt: detectedAt.toISOString(),
    };
+}
+
+/**
+ * The `load-table-expired` finding for `sourceName`, whose stored table (or
+ * extract generation) is past its freshness bound and has no live answer
+ * (docs/inputs.md, §5, Appendix A), in the caller's form.
+ */
+export function tableExpiredFinding(
+   sourceName: string,
+   where: { environment: string; package: string; versionId?: string },
+   at: Date,
+   detail?: LoadFinding["detail"],
+): LoadFinding {
+   const words = wording("load-table-expired", `source ${sourceName}`);
+   return statusFinding(
+      finishFinding(
+         {
+            scope: "source",
+            cause: "origin",
+            code: "load-table-expired",
+            severity: "error",
+            message: words.message,
+            why: words.why,
+            location: { sourceName },
+            ...(detail ? { detail } : {}),
+         },
+         where,
+         at,
+      ),
+   );
 }
 
 /**

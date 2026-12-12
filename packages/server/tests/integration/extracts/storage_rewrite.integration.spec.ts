@@ -649,7 +649,7 @@ describe.skipIf(!url)("retired storage= declarations, end to end", () => {
       );
    });
 
-   it("fails the load of a storage= declaration whose freshness.fallback is fail or any other value outside live and stale_ok, before the rewrite", async () => {
+   it("fails the load of a storage= declaration whose freshness.fallback is fail or any other value outside live and refuse, before the rewrite", async () => {
       const errors = (await status()).loadErrors ?? [];
       const failed = JSON.stringify(
          errors.find((e) => e.package === "bad_fallback"),
@@ -658,7 +658,7 @@ describe.skipIf(!url)("retired storage= declarations, end to end", () => {
          'bad_fallback.malloy:2: [persist-invalid] #@ persist on retired_rows: `freshness.fallback=\\"fail\\"` is no longer supported',
       );
       expect(failed).toContain(
-         "bad_fallback.malloy:5: [materialize-invalid] #(materialize) on bogus_rows: has a freshness.fallback= that is not one of live, stale_ok",
+         "bad_fallback.malloy:5: [materialize-invalid] #(materialize) on bogus_rows: has a freshness.fallback= that is not one of live, refuse",
       );
    });
 
