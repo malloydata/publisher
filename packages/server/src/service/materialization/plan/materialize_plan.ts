@@ -2909,6 +2909,11 @@ function chainExtensionTables(
 export function materializedUnbuiltReason(
    modelDef: { contents?: unknown; sourceRegistry?: unknown },
    sourceID: string,
+   /**
+    * Whether its file's `export { … }` lists name a source, when the file has
+    * lists: an unexported stored source is refused, so it builds no table.
+    */
+   exported?: (name: string) => boolean,
 ): string | undefined {
    const map = SourceMap.of(modelDef);
    const def = map.node(sourceID)?.def as PlannedDef | undefined;
@@ -2922,10 +2927,21 @@ export function materializedUnbuiltReason(
       return undefined;
    }
    if (freeParameterRefusal("", def) !== undefined) return UNBUILT_PARENT;
+   const name = parseSourceID(sourceID)?.name;
+   if (exported && name !== undefined && !exported(name)) {
+      return UNEXPORTED_PARENT;
+   }
    return unkeyableInChain(map, sourceID) !== undefined
       ? UNKEYABLE_PARENT
       : undefined;
 }
+
+/**
+ * Why an extension of a stored parent its file's `export { … }` lists leave
+ * out is refused: the parent is refused, so it has no table to build over.
+ */
+const UNEXPORTED_PARENT =
+   "whose table is not built because its file's `export { … }` list leaves it out";
 
 /**
  * Why an extension of a `#(materialize)` parent refused for an unbound

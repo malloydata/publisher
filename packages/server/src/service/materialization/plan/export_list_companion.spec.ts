@@ -147,3 +147,30 @@ export { a }
       ).toEqual([["materialize-invalid", "malformed"]]);
    });
 });
+
+describe("an extension in another file over a stored parent its file keeps unexported", () => {
+   it("is refused upstream_table_unusable, never built by recomputing the parent", async () => {
+      const { c } = await packages.plan({
+         "a.malloy": `##! experimental { persistence }
+#(materialize) name="ex_hidden"
+source: hidden is duckdb.sql("SELECT 1 AS id") -> { select: id }
+source: b is hidden extend { dimension: r2 is id + 1 }
+export { b }
+`,
+         "m.malloy": `##! experimental { persistence }
+import { b } from "a.malloy"
+#(materialize) name="ex_ext"
+source: ext is b extend { where: id > 0 }
+`,
+      });
+      const { planned, refused } = plannedAndRefused(c);
+      expect(planned).toEqual([]);
+      expect(refused.map(([name, reason]) => [name, reason])).toEqual([
+         ["ext", "upstream_table_unusable"],
+         ["hidden", "generated_build_failed"],
+      ]);
+      expect(refused.find(([name]) => name === "ext")?.[2]).toContain(
+         "export { … }",
+      );
+   });
+});

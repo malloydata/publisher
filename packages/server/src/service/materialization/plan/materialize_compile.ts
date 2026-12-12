@@ -2326,15 +2326,17 @@ function chainOver(
          (p: MaterializePlan) => p.sourceID === candidate.sourceID,
       );
       if (!parent || !generated) {
-         // A parent refused for an unbound parameter, or an unkeyable
-         // build, builds no table: its extension is refused, never built
-         // over the raw chain.
+         // A parent refused for an unbound parameter, an unkeyable build or
+         // its file's export list builds no table: its extension is
+         // refused, never built over the raw chain.
+         const listed = exportListedNames(companion.text);
          const unbuiltWhy = materializedUnbuiltReason(
             companion.modelDef as {
                contents?: unknown;
                sourceRegistry?: unknown;
             },
             candidate.sourceID,
+            listed ? (name) => listed.has(name) : undefined,
          );
          if (unbuiltWhy !== undefined) {
             return {
