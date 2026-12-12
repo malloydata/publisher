@@ -7824,8 +7824,10 @@ components:
               enum:
                 - reused
               description: "For a source that reads another persisted source: `reused`, every persisted upstream was read from its
-                materialized table, so the rows are consistent with those snapshots. A build never recomputes an upstream
-                it reads through a named source; one that would is refused. A query-shaped source that refines a
+                materialized table, so the rows are consistent with those snapshots. A chained build (an extension with its
+                own table) never recomputes an upstream it reads through a named source; one that would is refused. A
+                query-shaped source over a `#(materialize)` source is not a chained build: it is built from the
+                warehouse, carries no `upstreamReuse`, and its rows can differ from that source's snapshot. A query-shaped source that refines a
                 `#@ persist` or `#(materialize)` source inline in its own statement names no source over it, so it is
                 built from the warehouse and its rows can differ from that source's snapshot. Absent for a source that
                 reads no persisted upstream."
