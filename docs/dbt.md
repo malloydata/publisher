@@ -51,21 +51,16 @@ This reverses the roadmap's earlier ground rule that Publisher never runs dbt
   or the author's CI, runs `dbt deps` and commits `package-lock.yml` (dbt 1.7 and later) and
   `dbt_packages/`. Publish runs no Python
   and renders no Jinja. The serving Publisher carries no Python tool and has no egress to package
-  hosts, so it cannot run `dbt deps` itself. A `package-lock.yml` holds no content hashes: its
-  `sha1_hash` hashes the packages configuration, and each entry records a version, or a commit SHA
-  for a git package. A project with no `packages.yml`, or one that lists no packages, needs
-  neither a lock nor `dbt_packages/`, and publish checks only that no package is listed. Otherwise
-  what publish can check, offline, is limited:
-  - the lock is current for `packages.yml`: Publisher recomputes `sha1_hash` with the algorithm of
-    the dbt version the image pins;
-  - every lock entry has its `dbt_packages/<name>` directory;
-  - a hub package's `dbt_project.yml` version equals the locked version;
-  - a git package's commit SHA cannot be checked from the vendored tree, and is not.
-
-  Two limits of these checks are open (Decision 8): a `packages.yml` that sets a version or URL
-  with `env_var()` hashes to a value the unrendered file cannot reproduce, and a hub package's
-  `dbt_project.yml` version is a field dbt treats as cosmetic, which can differ from the hub tag
-  `dbt deps` installed.
+  hosts, so it cannot run `dbt deps` itself. The check is based only on what is committed
+  (decided 2026-12-12): `package-lock.yml`'s resolved entries (a version, or a commit SHA for a git
+  package) and the `dbt_packages/` tree. A project that lists no packages in either
+  `packages.yml` or `dependencies.yml` (dbt reads both) needs neither a lock nor `dbt_packages/`,
+  and publish checks both files before it exempts the project.
+  Otherwise publish checks, offline, that the tree matches its lock: every lock entry has its
+  `dbt_packages/<name>` directory, and the tree holds no package the lock does not list. It does
+  not re-hash `packages.yml` (so `env_var()` there is fine, since publish renders nothing), and it
+  does not compare a hub package's `dbt_project.yml` `version` field, which dbt treats as
+  cosmetic. A git package's commit SHA cannot be checked from the vendored tree, and is not.
 
   A failed check refuses the publish (code name pending: Kyle). For integrity, Publisher hashes the
   committed `dbt_packages/` tree at publish and stores the hash with the version, and a run
@@ -469,7 +464,7 @@ stale a dependent's answer may be.
   ownership record is not proof that the old writer has stopped, and neither is the child's exit:
   warehouse work it already submitted can keep running. The successor starts only after that work
   has stopped or the old writer is fenced off the relations; how that is established is open
-  (Decision 9).
+  (Decision 8).
 
 ## 11. Open decisions
 
@@ -520,20 +515,22 @@ the change. Options: (a) refuse a project with run-level hooks under the child e
 `dbt` block declares the relations hooks write, which the ownership check claims and the batch
 names; (c) accept the gap and document it. Until decided, hook writes are outside both.
 
-**Decision 8 (open, for Kyle): two limits of the offline deps check.** (1) A `packages.yml` that
-uses `env_var()` hashes, in dbt, over the rendered packages, which publish cannot render. Options:
-refuse Jinja in `packages.yml` under the child engine; skip the lock-currency check for such a
-file, with a warning, and rely on the tree hash; or render it in a build runner. (2) The decided
-hub-version check compares the locked version with a hub package's `dbt_project.yml` version,
-which dbt treats as cosmetic and which can differ from the hub tag installed (dbt-core issue
-6643), so a correctly installed package can fail it. Options: keep it as decided; make it a
-warning; or drop it and rely on the tree hash.
-
-**Decision 9 (open, for the maintainers): fencing a former owner's warehouse work.** Before a
+**Decision 8 (open, for the maintainers): fencing a former owner's warehouse work.** Before a
 successor runs ([§10](#10-ownership)), the old owner's submitted warehouse work must have stopped,
 or the old writer be fenced. Options include cancelling the old child's warehouse queries and
 confirming they ended, revoking the old writer's write grant on the relations, or waiting out a
 bound on the old run's warehouse statements.
+
+**Decision 9 (open, for the maintainers): one atomic switch for outside readers.** When a run
+repoints several alias views, an outside query between two repoints could join two generations.
+Some warehouses cannot repoint views in one transaction (BigQuery's transactions exclude
+permanent-object DDL). Whether outside readers get an atomic switch, and how, is open.
+
+**Decision 10 (open, for the maintainers): incremental history over a pointer-view clone.** Where
+`dbt clone` makes a view rather than a table (outside the zero-copy warehouses, and on Databricks
+for row-filtered or masked tables), an incremental model built over it is rebuilt from its query,
+so rows its source no longer keeps are lost though the build succeeds. Options: require a
+table-backed copy for an incremental node, or refuse that case before binding.
 
 ## 12. The names
 

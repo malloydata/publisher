@@ -119,6 +119,13 @@ answer.
 
 **Decision 3 (open, for the maintainers): the event names.** The `type` values above are a sketch.
 
+**Decision 4 (open, for the maintainers): the write-confinement control.** [§2](#2-the-child-contract)'s
+Identity row names the control that keeps credential files unreadable, but not the one that keeps
+the child's writes to its scratch space and its credential's destinations (and off a writable
+package directory or Publisher's own files). For each mode that claims confinement (a build runner,
+a container, a privileged standalone Publisher), the control, and the check that it holds before a
+child starts, are open. An ordinary standalone run enforces neither, as §2 says.
+
 ## Names pending: Kyle
 
 Every name on this page: the event `type`s, `pipeline-protocol-error`, the origin kind and its
