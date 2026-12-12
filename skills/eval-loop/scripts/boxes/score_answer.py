@@ -151,11 +151,11 @@ def undecided(qid: str, why: str, item: dict[str, Any]) -> dict[str, Any]:
             "search": dict(NOT_CHECKABLE), "need_rows": []}
 
 
-def recorded_judge_costs(run_dir: pathlib.Path) -> dict[str, float]:
-    """What judging each item cost, as the run recorded it on its score events."""
+def recorded_scores(run_dir: pathlib.Path) -> dict[str, dict[str, Any]]:
+    """Each item's score event, as the run recorded it: what judging it cost,
+    and the golden revision the judge read."""
     p = run_dir / "events.jsonl"
-    return {e["qid"]: e["judge_cost_usd"] for e in (ledger.read_jsonl(p) if p.is_file() else [])
-            if e.get("kind") == "score" and e.get("judge_cost_usd")}
+    return {e["qid"]: e for e in (ledger.read_jsonl(p) if p.is_file() else []) if e.get("kind") == "score"}
 
 
 def verdict(m_item: dict[str, Any], key: dict[str, Any] | None, w_item: dict[str, Any],
@@ -181,9 +181,10 @@ def verdict(m_item: dict[str, Any], key: dict[str, Any] | None, w_item: dict[str
         # The first saved vote alone, as a run judged once records it.
         one = saved_votes(pathlib.Path(att["artifacts"]) / qid)[0]
         v = {**one, "judge_votes": one.get("raw_verdict"), "judge_agree": None}
+    recorded = recorded_scores(pathlib.Path(att["artifacts"]).parent).get(qid) or {}
     if v.get("scorer") == "llm" and not v.get("judge_cost_usd"):
         # A reply read back carries no cost: the run kept it on its score event.
-        v["judge_cost_usd"] = recorded_judge_costs(pathlib.Path(att["artifacts"]).parent).get(qid)
+        v["judge_cost_usd"] = recorded.get("judge_cost_usd") or None
     hits = settle_verdict(v, case, att)
     outcome = score_rules.row_outcome(v)
     status = {"pass": "pass", "fail": "fail", "neither": "near"}.get(outcome, UNDECIDED)
@@ -200,7 +201,12 @@ def verdict(m_item: dict[str, Any], key: dict[str, Any] | None, w_item: dict[str
             # The verdict in the record's words (score_rules.answer_outcome), whether it counts, the
             # golden's revision, and no verdict because the golden is missing or not established.
             "outcome": score_rules.answer_outcome(v.get("verdict"), counts), "counts": counts,
-            "golden_revision": key.get("goldenRevision"),
+            # What this item was when it was measured: the question the run asked
+            # (`question_sha`) and the golden revision its judge read, which the
+            # run recorded. The saved replies were made against that golden, so
+            # Compare sets an item aside when either differs between two runs.
+            "question_sha": att.get("question_sha"),
+            "golden_revision": recorded.get("golden_revision", key.get("goldenRevision")),
             "no_golden": v.get("verdict") is None and str(v.get("reason") or "").startswith("golden_"),
             "search": found, "need_rows": needs}
 

@@ -70,9 +70,12 @@ class World(FakeEval):
                 # Judged again under today's key: only the named questions' verdicts move.
                 only = set(flag("--only").split(","))
                 evs = [json.loads(x) for x in (d / "events.jsonl").read_text().splitlines() if x.strip()]
+                from boxes import answer_fixtures
                 for e in evs:
                     if e.get("kind") == "score" and e["qid"] in only and e["qid"] in self.repaired:
                         e["verdict"] = "match"
+                        # The judge's new reply, which Score reads.
+                        (d / "artifacts" / e["qid"] / "judge.md").write_text(answer_fixtures.reply("match"))
                 (d / "events.jsonl").write_text("".join(json.dumps(e) + "\n" for e in evs))
                 meta = json.loads((d / "run.json").read_text())
                 meta["doubtedGoldens"] = [x for x in meta.get("doubtedGoldens") or [] if x["qid"] not in only]

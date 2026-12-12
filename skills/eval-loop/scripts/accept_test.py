@@ -14,16 +14,36 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent.parent
                        / "eval-answer" / "scripts"))
 import accept  # noqa: E402
 import config  # noqa: E402
+from boxes import answer_fixtures as F  # noqa: E402
+
+DOUBT = "suspect"  # a judge_doubt that doubts the golden (score_answer.DOUBTED)
+
+
+def case(c: dict) -> dict:
+    """A case as a set holds it: a question and a verified golden, so the
+    judge's saved reply decides its verdict."""
+    return {"question": f"question {c['qid']}?",
+            "golden": {"kind": "rubric", "rubric": "anything", "status": "verified"}, **c}
 
 
 def run(d: pathlib.Path, verdicts: dict, shas: dict | None = None, **pins) -> pathlib.Path:
+    """A finished run as run_baseline.py leaves it: run.json, the events, and
+    per case the answerer's transcript and the judge's saved reply, which
+    Score reads. `None` is an answer the judge left no verdict on. A
+    `doubtedGoldens` pin is the judge doubting those goldens in its reply."""
     d.mkdir(parents=True)
     (d / "run.json").write_text(json.dumps({"status": "complete", "judgeModel": "sonnet",
                                             "modelGitSha": d.name, "modelSha": "m", **pins}))
+    doubted = {x.get("qid") for x in pins.get("doubtedGoldens") or []}
     ev = []
     for q, v in verdicts.items():
         ev += [{"kind": "attempt", "qid": q, "question_sha": (shas or {}).get(q, "s")},
                {"kind": "score", "qid": q, "verdict": v}]
+        a = d / "artifacts" / q
+        a.mkdir(parents=True)
+        (a / "answerer.jsonl").write_text(F.transcript(f"It is 5 for {q}."))
+        if v is not None:
+            (a / "judge.md").write_text(F.reply(v, DOUBT if q in doubted else None))
     (d / "events.jsonl").write_text("".join(json.dumps(e) + "\n" for e in ev))
     return d
 
@@ -34,7 +54,7 @@ class Rules(unittest.TestCase):
         self.set = self.root / "set"
         self.set.mkdir()
         (self.set / "set.json").write_text('{"name": "s"}')
-        (self.set / "cases.jsonl").write_text("".join(json.dumps(c) + "\n" for c in (
+        (self.set / "cases.jsonl").write_text("".join(json.dumps(case(c)) + "\n" for c in (
             {"qid": "fix", "split": "dev"}, {"qid": "keep", "split": "dev"},
             {"qid": "held", "split": "holdout"})))
         (self.set / "eval.toml").write_text(f'[paths]\nworkdir = "{self.root / "w"}"\n')
@@ -215,7 +235,7 @@ class Rules(unittest.TestCase):
         self.assertFalse(r["rules"]["both splits"]["ok"])
 
     def test_a_one_group_set_skips_the_holdout_checks_and_says_so(self):
-        (self.set / "cases.jsonl").write_text("".join(json.dumps(c) + "\n" for c in (
+        (self.set / "cases.jsonl").write_text("".join(json.dumps(case(c)) + "\n" for c in (
             {"qid": "fix", "split": "dev"}, {"qid": "keep", "split": "dev"}, {"qid": "held", "split": "dev"})))
         r = self.check(*self.cands(5), bases=self.more_bases(4))
         skipped = "No holdout: this set has one group, so this check is skipped"
@@ -224,7 +244,7 @@ class Rules(unittest.TestCase):
         self.assertEqual(r["result"], "kept")
 
     def test_a_dev_case_with_no_split_field_counts_as_dev(self):
-        (self.set / "cases.jsonl").write_text("".join(json.dumps(c) + "\n" for c in (
+        (self.set / "cases.jsonl").write_text("".join(json.dumps(case(c)) + "\n" for c in (
             {"qid": "fix"}, {"qid": "keep"}, {"qid": "held", "split": "holdout"})))
         r = self.check(*self.cands(5), bases=self.more_bases(4))
         self.assertEqual(r["rules"]["both splits"], {"ok": True, "detail": "answered dev, holdout"})
@@ -296,7 +316,7 @@ class Rules(unittest.TestCase):
 
     def with_fix2(self):
         """The set with a second dev question the edit can fix."""
-        (self.set / "cases.jsonl").write_text("".join(json.dumps(c) + "\n" for c in (
+        (self.set / "cases.jsonl").write_text("".join(json.dumps(case(c)) + "\n" for c in (
             {"qid": "fix", "split": "dev"}, {"qid": "fix2", "split": "dev"}, {"qid": "keep", "split": "dev"},
             {"qid": "held", "split": "holdout"})))
         return self.more_bases(4, fix2="no_match")
@@ -486,7 +506,7 @@ class Noise(unittest.TestCase):
                                             "flaky": "match", "wobble": "no_match"},
                       modelGitSha="m0", **{**pins, "started": "2026-11-02"})
         with (self.set / "cases.jsonl").open("a") as f:
-            f.write('{"qid": "flaky", "split": "dev"}\n{"qid": "wobble", "split": "dev"}\n')
+            f.write("".join(json.dumps(case({"qid": q, "split": "dev"})) + "\n" for q in ("flaky", "wobble")))
 
     def tearDown(self):
         Rules.tearDown(self)
@@ -563,7 +583,7 @@ class TestSplitAndRecord(unittest.TestCase):
 
     def test_a_test_case_decides_nothing(self):
         with (self.set / "cases.jsonl").open("a") as f:
-            f.write('{"qid": "final", "split": "test"}\n')
+            f.write(json.dumps(case({"qid": "final", "split": "test"})) + "\n")
         shutil.rmtree(self.base)
         self.base = run(self.runs / "base", {"fix": "no_match", "keep": "match", "held": "match",
                                              "final": "match"})
@@ -664,8 +684,8 @@ class Score(unittest.TestCase):
         qs = ([(f"g{i}", "dev", "F", "P") for i in range(gained)] + [(f"l{i}", "dev", "U", "F") for i in range(lost)]
               + [(f"s{i}", "dev", "P", "F") for i in range(lost_stable)] + [(f"k{i}", "dev", "P", "P") for i in range(same)]
               + [("h", "holdout", "P", "P")] + [(f"h{i}", "holdout", "P", "F") for i in range(holdout_lost)])
-        (self.set / "cases.jsonl").write_text("".join(json.dumps(
-            {"qid": q, "split": sp, **({"tags": ["critical"]} if q in critical else {})}) + "\n" for q, sp, _, _ in qs))
+        (self.set / "cases.jsonl").write_text("".join(json.dumps(case(
+            {"qid": q, "split": sp, **({"tags": ["critical"]} if q in critical else {})})) + "\n" for q, sp, _, _ in qs))
         cfg = config.load(self.set)
 
         def verdict(how, i):

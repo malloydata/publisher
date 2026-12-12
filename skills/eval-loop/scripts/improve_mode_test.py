@@ -17,6 +17,8 @@ import config  # noqa: E402
 import improve_mode as im  # noqa: E402
 from boxes import decide_rules  # noqa: E402
 import rules  # noqa: E402
+from accept_test import DOUBT, case  # noqa: E402
+from boxes import answer_fixtures as F  # noqa: E402
 
 
 def sh(cwd, *args):
@@ -54,7 +56,7 @@ class Mode(unittest.TestCase):
         (self.repo / "evals").mkdir()
         (self.repo / "pkg" / "m.malloy").write_text("source: orders is t\n")
         (self.repo / "evals" / "set.json").write_text('{"name": "s"}')
-        (self.repo / "evals" / "cases.jsonl").write_text("".join(json.dumps(c) + "\n" for c in (
+        (self.repo / "evals" / "cases.jsonl").write_text("".join(json.dumps(case(c)) + "\n" for c in (
             {"qid": "fix", "split": "dev", "tags": ["returns"]},
             {"qid": "near", "split": "dev", "tags": ["returns", "dates"]},
             {"qid": "far", "split": "dev", "tags": ["geo"]},
@@ -168,7 +170,7 @@ class Mode(unittest.TestCase):
         self.assertEqual([i["issue_id"] for i in im.open_issues(self.run)], ["b", "a"])
 
     def test_controls_are_always_re_asked_and_a_tag_every_production_case_has_is_no_neighbour(self):
-        (self.repo / "evals" / "cases.jsonl").write_text("".join(json.dumps(c) + "\n" for c in (
+        (self.repo / "evals" / "cases.jsonl").write_text("".join(json.dumps(case(c)) + "\n" for c in (
             {"qid": "fix", "split": "dev", "tags": ["production", "failure", "failure:MISSING"]},
             {"qid": "same", "split": "dev", "tags": ["production", "failure", "failure:MISSING"]},
             {"qid": "other", "split": "dev", "tags": ["production", "failure", "failure:GRAIN"]},
@@ -176,7 +178,7 @@ class Mode(unittest.TestCase):
         self.assertEqual(im.candidate_cases(self.cfg.set_dir, ["fix"]), ["fix", "same", "ok"])
 
     def test_a_set_with_no_holdout_and_no_controls_re_asks_every_case_but_test(self):
-        (self.repo / "evals" / "cases.jsonl").write_text("".join(json.dumps(c) + "\n" for c in (
+        (self.repo / "evals" / "cases.jsonl").write_text("".join(json.dumps(case(c)) + "\n" for c in (
             {"qid": "fix", "split": "dev", "tags": ["rank"]},
             {"qid": "far", "split": "dev", "tags": ["count"]},
             {"qid": "kept", "split": "test", "tags": ["rank"]})))
@@ -233,7 +235,7 @@ class Mode(unittest.TestCase):
 
     def test_the_pr_body_names_the_set_version_the_failures_the_evidence_and_the_human_list(self):
         (self.repo / "evals" / "set.json").write_text('{"name": "s", "version": "prod-20261126"}')
-        (self.repo / "evals" / "cases.jsonl").write_text("".join(json.dumps(c) + "\n" for c in (
+        (self.repo / "evals" / "cases.jsonl").write_text("".join(json.dumps(case(c)) + "\n" for c in (
             {"qid": "fix", "question": "Net sales by month", "split": "dev",
              "tags": ["production", "failure", "failure:RULE_UNWRITTEN"],
              "golden": {"status": "verified"},
@@ -338,6 +340,12 @@ class Mode(unittest.TestCase):
                 f.write("".join(json.dumps(e) + "\n" for q, v in verdicts.items()
                                 for e in ({"kind": "attempt", "qid": q, "question_sha": "s"},
                                           {"kind": "score", "qid": q, "verdict": v})))
+            # What Score reads: the answerer's transcript and the judge's saved reply.
+            doubts = {x["qid"] for x in (extra or {}).get("doubtedGoldens") or []}
+            for q, v in verdicts.items():
+                (d / "artifacts" / q).mkdir(parents=True, exist_ok=True)
+                (d / "artifacts" / q / "answerer.jsonl").write_text(F.transcript(f"It is 5 for {q}."))
+                (d / "artifacts" / q / "judge.md").write_text(F.reply(v, DOUBT if q in doubts else None))
         verdict = answer or (lambda q, edited: "match" if edited or q != "fix" else "no_match")
         write(self.run, {q: verdict(q, False) for q in ledger_qids(self.cfg.set_dir)}, tree("HEAD")[1])
 
@@ -393,7 +401,7 @@ class Mode(unittest.TestCase):
             if q == "near":
                 return "no_match" if edited else "match"
             return "match" if edited or q not in ("fix", "fix2") else "no_match"
-        (self.cfg.set_dir / "cases.jsonl").write_text("".join(json.dumps(c) + "\n" for c in (
+        (self.cfg.set_dir / "cases.jsonl").write_text("".join(json.dumps(case(c)) + "\n" for c in (
             {"qid": "fix", "split": "dev", "tags": ["returns"]},
             {"qid": "fix2", "split": "dev", "tags": ["returns"]},
             {"qid": "near", "split": "dev", "tags": ["returns", "dates"]},
@@ -407,7 +415,7 @@ class Mode(unittest.TestCase):
         self.assertEqual(line["outcome"], "undecided")
 
     def four_cases(self):
-        (self.cfg.set_dir / "cases.jsonl").write_text("".join(json.dumps(c) + "\n" for c in (
+        (self.cfg.set_dir / "cases.jsonl").write_text("".join(json.dumps(case(c)) + "\n" for c in (
             {"qid": "fix", "split": "dev", "tags": ["returns"]},
             {"qid": "fix2", "split": "dev", "tags": ["returns"]},
             {"qid": "near", "split": "dev", "tags": ["returns", "dates"]},

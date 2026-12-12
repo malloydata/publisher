@@ -37,7 +37,11 @@ from boxes import compare_rules, values
 
 MATCHED = (("workload_version", "workload version"), ("instrument", "instrument"),
            ("search_mode", "search mode"), ("statuses", "status order"))
-VERSIONED = ("item_sha", "item"), ("golden_sha", "golden")
+# What an item was when it was measured: the workload's hashes, and the
+# question the run asked and the golden revision its judge read (an answer
+# run's verdicts carry both, from the run's own events).
+VERSIONED = (("item_sha", "item"), ("golden_sha", "golden"), ("question_sha", "question"),
+             ("golden_revision", "golden revision"))
 
 
 class CompareRefused(ValueError):
@@ -65,7 +69,7 @@ def changed(a: dict[str, Any] | None, b: dict[str, Any] | None) -> str | None:
     for f, words in VERSIONED:
         x, y = a.get(f), b.get(f)
         if x is not None and y is not None and x != y:
-            return f"its {words} changed ({x[:8]} -> {y[:8]})"
+            return f"its {words} changed ({str(x)[:8]} -> {str(y)[:8]})"
     return None
 
 

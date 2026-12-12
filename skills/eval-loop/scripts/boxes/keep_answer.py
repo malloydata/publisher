@@ -455,8 +455,14 @@ def settings_moved(c: Any) -> list[str]:
 
 
 def from_comparison(c: Any, aims: list[str] | None, final: bool = False,
-                    numbers: dict[str, int] | None = None) -> dict[str, Any]:
-    """`keep` over a pooled Comparison."""
+                    numbers: dict[str, int] | None = None, *, other_pins: list[str] | None = None,
+                    matched: dict[str, list[str]] | None = None,
+                    extra_rules: dict[str, dict[str, Any]] | None = None) -> dict[str, Any]:
+    """`keep` over a pooled Comparison. accept.py passes what it reads from the
+    runs themselves: the pins that moved (`other_pins`, from run.json), the
+    runs that matched a doubted golden by name (`matched`), and the replay's
+    rule (`extra_rules`). Without them: the Scorecards' settings, and a count
+    of the candidate tries."""
     if not c.items or "base_tries" not in c.items[0]:
         raise ValueError(f"Refused: comparison {c.id} pairs one scorecard a side; the answer run's keep "
                          "rule reads tries. Fix: compare with compare.pool (box.py compare pools the "
@@ -467,14 +473,17 @@ def from_comparison(c: Any, aims: list[str] | None, final: bool = False,
     base = {i["qid"]: side(i, "base") for i in c.items}
     cand = {i["qid"]: side(i, "candidate") for i in c.items}
     doubted = [i["qid"] for i in c.items if i["candidate_doubted"]]
-    matched = {i["qid"]: ([f"{i['candidate_passes']} of {i['candidate_tries']} candidate tries"]
-                          if i["candidate_passes"] else []) for i in c.items if i["candidate_doubted"]}
+    if matched is None:
+        matched = {i["qid"]: ([f"{i['candidate_passes']} of {i['candidate_tries']} candidate tries"]
+                              if i["candidate_passes"] else []) for i in c.items if i["candidate_doubted"]}
     return keep(split, base, cand, [i["qid"] for i in c.items if i["candidate_measured"]],
                 list(aims) if aims else None,
-                candidates=int(c.candidate_totals.get("measurements") or 0), doubted=doubted,
+                candidates=int(c.candidate_totals.get("measurements") or 0),
+                set_aside=[i["qid"] for i in c.items if i["moved"] == "set_aside"], doubted=doubted,
                 doubted_base=[i["qid"] for i in c.items if i["base_doubted"]], matched=matched,
                 critical=[i["qid"] for i in c.items if CRITICAL_TAG in (i.get("tags") or [])],
-                other_pins=settings_moved(c), final=final, numbers=numbers)
+                other_pins=settings_moved(c) if other_pins is None else other_pins, extra_rules=extra_rules,
+                final=final, numbers=numbers)
 
 
 def rerun_words(r: dict[str, Any]) -> str:

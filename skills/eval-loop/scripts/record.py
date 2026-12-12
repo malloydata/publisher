@@ -7456,7 +7456,7 @@ def rejudge_runs(a, st: State, labels: list[str], qids: list[str], suffix: str) 
     {qid: (passed before, passed after, runs judged)}; a run that could not
     be judged again is left out and says so."""
     import shutil
-    import accept
+    import flip_table
     m = dict(st.get("rejudged") or {})
     tally = {q: [0, 0, 0] for q in qids}
     missing = []
@@ -7475,7 +7475,7 @@ def rejudge_runs(a, st: State, labels: list[str], qids: list[str], suffix: str) 
                 shutil.rmtree(dst, ignore_errors=True)
                 missing.append(lab)
                 continue
-        v0, v1 = accept.verdicts(src), accept.verdicts(dst)
+        v0, v1 = flip_table.verdicts(src), flip_table.verdicts(dst)
         if not any((v1.get(q) or {}).get("verdict") is not None for q in qids):
             missing.append(lab)
             continue

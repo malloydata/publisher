@@ -64,8 +64,7 @@ sys.path.insert(0, str(HERE))
 import attempts  # noqa: E402
 import config  # noqa: E402
 import run_index  # noqa: E402
-from flip_table import (COMPARABLE, MODEL_PINS, SET_PINS, config as run_config,  # noqa: E402
-                        incomparable, verdicts)
+from flip_table import COMPARABLE, MODEL_PINS, SET_PINS, config as run_config  # noqa: E402
 from ledger import read_jsonl  # noqa: E402
 import ledger  # noqa: E402
 
@@ -182,27 +181,26 @@ def find_aa(cfg: config.Config, baseline: pathlib.Path) -> pathlib.Path | None:
     return pathlib.Path(best["path"]) if best else None
 
 
-def unstable_cases(B: dict[str, dict[str, Any]], A2: dict[str, dict[str, Any]]) -> list[str]:
-    """The cases two runs of one configuration disagree on."""
-    return sorted(q for q in set(B) & set(A2)
-                  if None not in (B[q]["passed"], A2[q]["passed"])
-                  and B[q]["passed"] != A2[q]["passed"])
-
-
 # The keep rule itself lives in boxes/keep_answer.py, so accept.py and the
-# boxes' Decide run one copy; its numbers are Decide's (boxes/decide_rules.py)
-# and its tallies Compare's (boxes/compare_rules.py).
-from boxes import compare_rules, decide_rules, keep_answer  # noqa: E402
+# boxes' Decide run one copy; its numbers are Decide's (boxes/decide_rules.py).
+# The pairing is Compare's (boxes/compare.pool): each run is Measured and
+# Scored (boxes/chain.run_scorecard), and the two sides' Scorecards pooled.
+from boxes import chain, compare, keep_answer, pin, score_answer, score_rules  # noqa: E402
 from boxes.keep_answer import CRITICAL_TAG, KEEP_RULE_VERSION  # noqa: E402,F401
 
 
-def tally(runs: dict[str, dict[str, dict[str, Any]]], q: str) -> compare_rules.Tally:
-    """(passes, fails, tries) of a case over runs (compare_rules.tally). A
-    try is any verdict; a near match or an unsure judge is neither a pass
-    nor a fail."""
-    return compare_rules.tally(v[q]["outcome"] if "outcome" in v[q] else
-                               {True: "pass", False: "fail"}.get(v[q].get("passed"), "neither")
-                               for v in runs.values() if q in v and v[q].get("verdict") is not None)
+def passed(v: dict[str, Any]) -> bool | None:
+    """A verdict's pass (True), fail (False), or neither (None): a near match,
+    an unsure judge, and an answer that does not count are neither."""
+    return score_rules.passed(v.get("verdict")) if v.get("counts") else None
+
+
+def unstable(cards: list[Any]) -> list[str]:
+    """The questions a pooled baseline's later runs disagree with its first
+    run on, pass against fail. A question on the test split decides nothing."""
+    first = {v["qid"]: passed(v) for v in cards[0].items if v.get("split") != "test"}
+    return sorted({v["qid"] for sc in cards[1:] for v in sc.items
+                   if None not in (first.get(v["qid"]), passed(v)) and first[v["qid"]] != passed(v)})
 
 
 # The order of check()'s result, as it was before the rules moved.
@@ -217,68 +215,59 @@ RESULT_KEYS = ("baseline", "baselines", "candidates", "aa", "unstable", "openTar
 def check(cfg: config.Config, baseline: pathlib.Path | list[pathlib.Path], candidates: list[pathlib.Path],
           targets: list[str] | None, replay: pathlib.Path | None,
           aa: pathlib.Path | None = None, final: bool = False) -> dict[str, Any]:
-    """Read the runs into tallies, and apply the keep rule (boxes/keep_answer.py)."""
+    """Score each run, pool the two sides (Compare), and apply the keep rule
+    (boxes/keep_answer.py) to the Comparison."""
     bases = list(baseline) if isinstance(baseline, list) else [baseline]
     bases += [aa] if aa is not None else []
-    cases = ledger.read_cases(cfg.set_dir)
-    split = {c["qid"]: c.get("split") for c in cases}
-    held_out = {q for q, s in split.items() if s == "test"}
+    try:
+        w = pin.workload(cfg.set_dir)
+    except pin.PinRefused as e:
+        raise CannotCheck(f"the set cannot be pinned: {e}") from e
+    k = score_answer.goldens(cfg.set_dir, w.id)
 
-    def decided_on(v: dict[str, dict[str, Any]]) -> dict[str, dict[str, Any]]:
-        return {q: x for q, x in v.items() if q not in held_out}
-    # Keyed by the full resolved path: two runs in different directories can
-    # share a last directory name, and keyed by it they collapsed into one.
-    def key(p: pathlib.Path) -> str:
-        return str(p.resolve())
-    shown = {key(p): p.name for p in [*bases, *candidates]}
-    Bs = {key(b): decided_on(verdicts(b)) for b in bases}
-    B = Bs[key(bases[0])]
-    runs = {key(c): decided_on(verdicts(c)) for c in candidates}
-    answered = sorted(set().union(*[set(v) for v in runs.values()]))
-    unstable: set[str] = set()
-    for v in list(Bs.values())[1:]:
-        unstable |= set(unstable_cases(B, v))
-    # A case whose question or key changed since the baseline compares with
-    # nothing. As a target, a golden correction alone would read as a fix.
-    moved = {name: incomparable(B, C) for name, C in runs.items()}
-    set_aside = set().union(*[set(m) for m in moved.values()])
-
-    def doubts(rs: list[pathlib.Path]) -> set[str]:
-        return {d.get("qid") for r in rs for d in run_config(r).get("doubtedGoldens") or [] if d.get("qid")}
-    doubted_all = sorted(doubts(candidates))
-    matched = {q: sorted(shown[n] for n, v in runs.items() if q in v and v[q]["passed"] is True)
-               for q in doubted_all}
-    qids = set().union(*[set(v) for v in [*Bs.values(), *runs.values()]])
+    def cards(runs: list[pathlib.Path]) -> list[Any]:
+        # One side is one model (one_model): its runs are tries of one Subject.
+        try:
+            s = pin.subject_of_run(run_config(runs[0]))
+        except pin.PinRefused as e:
+            raise CannotCheck(f"{runs[0].name}: {e}") from e
+        return [chain.run_scorecard(cfg.set_dir, r, w, k, s)[1] for r in runs]
+    B, C = cards(bases), cards(candidates)
+    try:
+        c = compare.pool(B, C)
+    except compare.CompareRefused as e:
+        raise CannotCheck(str(e)) from e
+    # A candidate run that passed a doubted golden, by name.
+    doubted = [i["qid"] for i in c.items if i["candidate_doubted"]]
+    matched = {q: [r.name for r, sc in zip(candidates, C)
+                   if any(v["qid"] == q and passed(v) is True for v in sc.items)] for q in doubted}
     # Every pooled baseline, as well as every candidate, is held to the first
     # baseline's pins: a baseline judged by another model is another change.
     base_pins = run_config(bases[0])
     others = [*bases[1:], *candidates]
-    other = sorted({k for c in others for k in COMPARABLE
+    other = sorted({k for c_ in others for k in COMPARABLE
                     if k not in MODEL_PINS + SET_PINS
-                    and run_config(c).get(k) != base_pins.get(k)}
-                   | {k for c in others for k in RUN_SETTINGS
-                      if None not in (run_config(c).get(k), base_pins.get(k))
-                      and run_config(c).get(k) != base_pins.get(k)})
+                    and run_config(c_).get(k) != base_pins.get(k)}
+                   | {k for c_ in others for k in RUN_SETTINGS
+                      if None not in (run_config(c_).get(k), base_pins.get(k))
+                      and run_config(c_).get(k) != base_pins.get(k)})
     extra: dict[str, dict[str, Any]] = {}
     if replay is not None:
         s = json.loads((replay / "summary.json").read_text()) if (replay / "summary.json").exists() else {}
-        c = s.get("compare")
+        cmp_ = s.get("compare")
         # A comparison over no query held nothing: every query errored, was
         # missing, or changed its text.
-        extra["rows held"] = {"ok": bool(c) and not c.get("blocked") and c.get("compared", 0) > 0,
+        extra["rows held"] = {"ok": bool(cmp_) and not cmp_.get("blocked") and cmp_.get("compared", 0) > 0,
                               "detail": ("no comparison in that replay: run it with --baseline"
-                                         if not c else f"{len(c['rows_changed'])} changed, "
-                                         f"{len(c['broke'])} broke, "
-                                         f"{len(c.get('missing') or [])} missing, over {c['compared']}")}
-    r = keep_answer.keep(
-        split, {q: tally(Bs, q) for q in qids}, {q: tally(runs, q) for q in qids}, answered, targets,
-        candidates=len(candidates), set_aside=set_aside, doubted=doubted_all, doubted_base=doubts(bases),
-        matched=matched, critical={c["qid"] for c in cases if CRITICAL_TAG in (c.get("tags") or [])},
-        other_pins=other, extra_rules=extra, final=final)
+                                         if not cmp_ else f"{len(cmp_['rows_changed'])} changed, "
+                                         f"{len(cmp_['broke'])} broke, "
+                                         f"{len(cmp_.get('missing') or [])} missing, over {cmp_['compared']}")}
+    r = keep_answer.from_comparison(c, targets, final=final, other_pins=other, matched=matched,
+                                    extra_rules=extra)
     r.update({"baseline": bases[0].name, "baselines": [b.name for b in bases],
-              "candidates": [c.name for c in candidates], "aa": aa.name if aa else None,
-              "unstable": sorted(unstable), "replay": replay.name if replay else None})
-    return {k: r[k] for k in RESULT_KEYS}
+              "candidates": [c_.name for c_ in candidates], "aa": aa.name if aa else None,
+              "unstable": unstable(B), "replay": replay.name if replay else None})
+    return {k_: r[k_] for k_ in RESULT_KEYS}
 
 
 def subject(what: str, width: int = 72) -> str:

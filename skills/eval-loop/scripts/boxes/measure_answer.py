@@ -66,12 +66,12 @@ def namespace(run: dict[str, Any], set_dir: pathlib.Path, package: str) -> argpa
                               rebuild=True)
 
 
-def recorded_seconds(run_dir: pathlib.Path) -> dict[str, float]:
-    """Each item's wall time as the run recorded it. A transcript read back
-    has none, so the run's own attempt event is the only place it is kept."""
+def recorded_attempts(run_dir: pathlib.Path) -> dict[str, dict[str, Any]]:
+    """Each item's attempt event as the run recorded it. A transcript read
+    back has no wall time and no hash of the question the run asked, so the
+    run's own attempt event is the only place they are kept."""
     p = run_dir / "events.jsonl"
-    return {e["qid"]: e["wall_seconds"] for e in (ledger.read_jsonl(p) if p.is_file() else [])
-            if e.get("kind") == "attempt" and e.get("wall_seconds") is not None}
+    return {e["qid"]: e for e in (ledger.read_jsonl(p) if p.is_file() else []) if e.get("kind") == "attempt"}
 
 
 def refuse_goldens(items: list[dict[str, Any]]) -> None:
@@ -102,7 +102,7 @@ def measure_run(run_dir: pathlib.Path, items: list[dict[str, Any]], subject: val
                          f"{subject.content_hash[:12]}.\nFix: pin the subject that run measured.")
     a = namespace(run, set_dir, subject.package)
     settings = {k: run.get(k) for k in SETTINGS}
-    seconds = recorded_seconds(run_dir)
+    recorded = recorded_attempts(run_dir)
     art = run_dir / "artifacts"
     out = []
     for it in items:
@@ -117,8 +117,11 @@ def measure_run(run_dir: pathlib.Path, items: list[dict[str, Any]], subject: val
         # `rebuild` set, run_answerer reads the saved transcript, as a run does.
         case = {"qid": qid, "question": it.get("question")}
         att = run_answerer(case, a, art)
+        was = recorded.get(qid) or {}
         if att.get("wall_seconds") is None:
-            att["wall_seconds"] = seconds.get(qid)
+            att["wall_seconds"] = was.get("wall_seconds")
+        if was.get("question_sha"):
+            att["question_sha"] = was["question_sha"]
         att["rows"] = predicted_rows(case, att, art)
         # Where the transcript was read from: the judge's saved replies sit beside it.
         att["artifacts"] = str(art)

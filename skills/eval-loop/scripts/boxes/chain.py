@@ -27,18 +27,27 @@ def answered(run_dir: pathlib.Path) -> set[str]:
     return {e["qid"] for e in (ledger.read_jsonl(p) if p.is_file() else []) if e.get("kind") == "attempt"}
 
 
-def answer_run(st: box_store.Store, set_dir: pathlib.Path, run_dir: pathlib.Path,
-               bookkeeping: dict[str, Any] | None = None, batch: str = "") -> tuple[values.Measurement, values.Scorecard]:
-    """Record a finished answer run as values, under the run's own name. The
-    Workload is the set as it is; the Measurement holds the items the run
-    answered (a focus or rerun run answers some)."""
-    run = json.loads((run_dir / "run.json").read_text())
-    w = pin.workload(set_dir)
-    s = pin.subject_of_run(run)
+def run_scorecard(set_dir: pathlib.Path, run_dir: pathlib.Path, w: values.Workload, k: values.Golden,
+                  s: values.Subject | None = None) -> tuple[values.Measurement, values.Scorecard, values.Scorer]:
+    """Measure and Score one finished answer run, storing nothing. The
+    Measurement holds the items the run answered (a focus or rerun run
+    answers some); each verdict carries the question the run asked and the
+    golden revision its judge read. `s` is the Subject (default: the run's
+    own pins)."""
+    s = s or pin.subject_of_run(json.loads((run_dir / "run.json").read_text()))
     asked = answered(run_dir)
     m = measure_answer.measure_run(run_dir, [it for it in w.items if it["qid"] in asked], s, w.id, set_dir)
     by = score_answer.scorer(m)
-    sc = score_answer.score(m, score_answer.goldens(set_dir, w.id), w, by)
+    return m, score_answer.score(m, k, w, by), by
+
+
+def answer_run(st: box_store.Store, set_dir: pathlib.Path, run_dir: pathlib.Path,
+               bookkeeping: dict[str, Any] | None = None, batch: str = "") -> tuple[values.Measurement, values.Scorecard]:
+    """Record a finished answer run as values, under the run's own name. The
+    Workload is the set as it is."""
+    w = pin.workload(set_dir)
+    s = pin.subject_of_run(json.loads((run_dir / "run.json").read_text()))
+    m, sc, by = run_scorecard(set_dir, run_dir, w, score_answer.goldens(set_dir, w.id), s)
     # The Workload, Subject and Scorer of the runs before it are written once.
     if not any(r.get("goldens_version") == w.goldens_version for r in st.rows("workload", workload_id=w.id)):
         st.write_workload(w)
