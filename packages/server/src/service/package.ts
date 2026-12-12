@@ -5169,11 +5169,16 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          const files = (await listPackageTree(packagePath)).sort();
          const hash = createHash("sha256");
          for (const file of files) {
+            // A load cancelled mid-walk stops here, not after the last stat.
+            throwIfLoadAborted();
             const stat = await fs.stat(file);
             hash.update(`${file}\t${stat.size}\t${stat.mtimeMs}\n`);
          }
+         throwIfLoadAborted();
          return hash.digest("hex");
-      } catch {
+      } catch (error) {
+         // The cancel, not an unreadable tree.
+         if (packageLoadSignal()?.aborted) throw error;
          return undefined;
       }
    }

@@ -4569,7 +4569,10 @@ export class Environment {
                   (!withdrawn ||
                      (withdrawn.sources.length === 0 &&
                         withdrawn.unread.sources.length === 0)) &&
-                  (await existingPackage.servedFilesUnchanged())
+                  // Read outside the cancelled load, whose walk would stop.
+                  (await outsideLoadSignal(() =>
+                     existingPackage.servedFilesUnchanged(),
+                  ))
                ) {
                   this.transition(packageName, { type: "restored" });
                   throw error;

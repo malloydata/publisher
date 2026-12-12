@@ -2,6 +2,10 @@
 // SPDX-License-Identifier: MIT
 
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
+import * as fs from "fs";
+import * as os from "os";
+import * as path from "path";
+import { Package } from "./package";
 import {
    internalErrorToHttpError,
    PackageLoadTimeoutError,
@@ -549,6 +553,42 @@ describe("a deadline longer than a timer takes", () => {
          ).resolves.toBe("loaded");
       } finally {
          restore();
+      }
+   });
+});
+
+describe("a package's inventory walk", () => {
+   it("stops at a cancel and answers it, not an unreadable tree", async () => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), "inventory-"));
+      try {
+         for (let i = 0; i < 20; i++) {
+            fs.writeFileSync(path.join(dir, `m${i}.malloy`), "// x\n");
+         }
+         const treeInventory = (
+            Package as unknown as {
+               treeInventory(packagePath: string): Promise<string | undefined>;
+            }
+         ).treeInventory.bind(Package);
+         const disconnect = new AbortController();
+         const gone = new Error("client disconnected");
+         let walk: string | undefined;
+         await withPackageLoadDeadline(
+            "pkg",
+            async () => {
+               disconnect.abort(gone);
+               // What the walk itself answers, apart from the wrapper's.
+               walk = await treeInventory(dir).then(
+                  () => "read whole",
+                  (error: unknown) => (error === gone ? "stopped" : "failed"),
+               );
+            },
+            { disconnect: disconnect.signal, startedAt: performance.now() },
+         ).catch(() => undefined);
+         expect(walk).toBe("stopped");
+         // Outside a load it is read whole.
+         expect(typeof (await treeInventory(dir))).toBe("string");
+      } finally {
+         fs.rmSync(dir, { recursive: true, force: true });
       }
    });
 });
