@@ -6366,14 +6366,19 @@ def new_revisions(table: str, rows: list[dict], stored: list[dict],
     Returns (rows, the qids bumped)."""
     import set_store
     latest = set_store.latest(stored)
+    # Each question's stored rows, grouped once: a scan of every stored row
+    # per incoming row is quadratic on a large set.
+    by_q: dict[tuple[str, str], list[dict]] = {}
+    for s in stored:
+        by_q.setdefault((str(s.get("target") or ""), str(s.get("qid") or "")), []).append(s)
     out, bumped = [], []
     for r in rows:
         target, qid = str(r.get("target") or ""), str(r.get("qid") or "")
-        mine = of_question(stored, target, qid)
         prev = latest.get((target, qid))
         if prev is None:
             out.append(r)
             continue
+        mine = by_q.get((target, qid), [])
         if keep_stored:
             had = [s for s in mine if same_row(r, s)]
             if had:
