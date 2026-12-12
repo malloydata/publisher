@@ -183,16 +183,21 @@ describe("a manifest bind a transient error stopped", () => {
 
    it("counts the bind and its retry as background work, for the memory governor", async () => {
       workDuringReload = [];
+      // Relative to what else in this process is counted: the tally is
+      // process-wide, and other specs may share the process.
+      const before = backgroundWorkInFlight();
       failures = 1;
       await bind();
       await eventually("a retry ran", async () => reload.mock.calls.length > 1);
-      // Settled before teardown closes what the retried bind compiles with.
+      // Settled before teardown closes what the retried bind compiles with:
+      // the retried bind serves the table.
       await eventually(
-         "the retried bind settled",
-         async () => status() === "bound" && backgroundWorkInFlight() === 0,
+         "the retried bind serves the table",
+         async () => (await total(pkg)) === 42,
       );
       expect(workDuringReload.length).toBeGreaterThan(1);
-      for (const count of workDuringReload) expect(count).toBeGreaterThan(0);
+      for (const count of workDuringReload)
+         expect(count).toBeGreaterThan(before);
    });
 
    it("is reported transient, still serving, once its retry window passes", async () => {

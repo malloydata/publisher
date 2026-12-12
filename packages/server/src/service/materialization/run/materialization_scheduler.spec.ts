@@ -235,6 +235,29 @@ describe("MaterializationScheduler", () => {
       expect(service.calls.length).toBe(1);
    });
 
+   it("fires nothing from a sweep that resumes after stop()", async () => {
+      // A shutdown stops the scheduler while a sweep waits on its anchor read.
+      const service = fakeService({ lastFireAt: new Date(t0 - 10 * 60_000) });
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => (release = resolve));
+      const anchor = service.getLatestScheduledFireAt.bind(service);
+      service.getLatestScheduledFireAt = (async (
+         ...args: Parameters<typeof anchor>
+      ) => {
+         await gate;
+         return anchor(...args);
+      }) as typeof anchor;
+      const sched = makeScheduler(
+         [fakePackage("p", { schedule: "* * * * *" })],
+         service,
+      );
+      const sweep = sched.tick(t0);
+      sched.stop();
+      release();
+      await sweep;
+      expect(service.calls.length).toBe(0);
+   });
+
    it("does not catch up a never-fired schedule on first arm", async () => {
       // No prior SCHEDULER fire on record -> anchor is now -> strictly future,
       // so a freshly-scheduled (never-fired) package does not fire on arm.

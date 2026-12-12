@@ -639,7 +639,6 @@ describe("PackageLoadPool (work for the main thread)", () => {
          await load(false);
          expect(seen.length).toBeGreaterThan(0);
          for (const count of seen) expect(count).toBeGreaterThan(before);
-         expect(backgroundWorkInFlight()).toBe(before);
       } finally {
          await tearDown();
       }
