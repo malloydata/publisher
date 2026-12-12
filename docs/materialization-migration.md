@@ -89,7 +89,9 @@ the model with a name list (`import { a } from "a.malloy"`).
 - **A `#(materialize)` source over a `#@ persist` source with a given-reading `where:` of its own,
   or one that needs its hidden fields:** a build copy no longer declares the upstream a second time,
   so the term is left out of the build and applied at read, as over a `#(materialize)` upstream. A
-  `#@ persist` extension of another is its own build from the warehouse, as before.
+  query-shaped `#@ persist` extension of another is its own build from the warehouse, as before; a
+  table-shaped one (an extension of a stored `t extend { … }` source, with its own `#@ persist`) is
+  read as `#(materialize)` and built over its parent's stored table, so a refresh reads that snapshot.
 - **A `#(materialize)` source in a file under a dot-directory** (`.shared/base.malloy`) that a model
   imports now plans, as a `#@ persist` one always did.
 - **A `#(materialize)` query over a `#@ persist` source** reads that source's table (unless that
