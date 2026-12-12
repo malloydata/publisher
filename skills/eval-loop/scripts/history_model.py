@@ -1118,7 +1118,8 @@ QUALITY_TRIES = """select coalesce(m.workflow_run_id || '|' || m.check_n::varcha
 
 # One row per full quality measurement (a check: its tries together), with
 # each number averaged over its tries and the tries listed ("81, 74", try 1
-# first). A check the harness stored as not VALID is left out. `in_use`: it
+# first). A check the harness stored as not VALID, or one with a voided try,
+# is left out. `in_use`: it
 # measured the model people use (not a candidate that was not kept).
 # `is_first` and `is_latest`: the target's first and latest such
 # measurement: "before" and "after". `measured_again`: the same model as the
@@ -1142,7 +1143,8 @@ QUALITY_HISTORY = """with t as (select * from ({quality_tries})),
             string_agg(t.run_id, ',' order by t.side, t.started_at) as try_run_ids
           from t
           left join ({check}) k on k.workflow_run_id = t.workflow_run_id and k.check_n = t.check_n
-          where coalesce(k.verdict, 'VALID') = 'VALID'
+          -- a check one of whose tries was voided is no measurement: its verdict was of both tries
+          where coalesce(k.verdict, 'VALID') = 'VALID' and not coalesce(k.voided, false)
           group by t.check_key),
     u as (select c.*, {in_use_c} as in_use, s.title as candidate_name from c
           left join ({candidate_status}) s on s.candidate_id = c.candidate_id),

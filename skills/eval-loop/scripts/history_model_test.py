@@ -346,6 +346,17 @@ class BeforeAndAfter(unittest.TestCase):
                                                " + no_verdict_answers = answers from {x}")
         self.assertEqual(out, "true")
 
+    def test_a_check_with_a_voided_try_is_no_quality_measurement(self):
+        """Try b of the kept change's check voided: try a alone, with the
+        check's VALID verdict, became the latest quality score."""
+        three_checks(self.d)
+        wf = "t_2612100000"
+        write(self.d, "check_run", [{"workflow_run_id": wf, "check_n": n, "side": side, "position": 0,
+                                     "run_id": f"q-{wf}-{n}{side}"} for n in (1, 2, 3) for side in "ab"])
+        write(self.d, "measurement_void", [{"run_id": "q-t_2612100000-2b", "why": "wrong model"}])
+        out = run_sql(self.d, "quality_history", "select check_n, is_latest from {x} order by check_n")
+        self.assertEqual(out.splitlines(), ["1,true", "3,false"])
+
     def test_a_rejected_replay_is_never_on_the_models_line(self):
         """audit N-7: the 242 ms replay of a change that was not kept was a point on the line, and could be
         "the latest"."""
