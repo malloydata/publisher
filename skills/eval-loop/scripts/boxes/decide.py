@@ -9,6 +9,11 @@ one of the checks below, which read only the comparison:
 
   aimed_gained  every item the candidate aimed at moved `gained`. With no
                 aimed items, the `otherwise` total check applies instead.
+  aimed_scores  no aimed item's score fell, and at least one rose. It reads
+                scores, not statuses: an aimed item that needs a second
+                field the candidate did not address keeps its status and
+                does not block a real gain. With no aimed items, the
+                `otherwise` total check applies instead.
   no_move       no item moved from a status in `from` to one in `to`.
   total         a total compared base to candidate: `rose` (higher) or
                 `held` (not lower).
@@ -59,7 +64,7 @@ SEARCH_RULE: dict[str, Any] = {
     "instrument": "search",
     "conditions": [
         {"name": "every_item_judged", "check": "all_judged", "required": True},
-        {"name": "aimed_items_improve", "check": "aimed_gained",
+        {"name": "aimed_items_improve", "check": "aimed_scores",
          "otherwise": {"total": "recall_exact", "op": "rose"}},
         {"name": "no_found_item_lost", "check": "no_move", "from": ["ready", "shaky"], "to": ["miss"]},
         {"name": "exact_recall_holds", "check": "total", "total": "recall_exact", "op": "held"},
@@ -101,6 +106,25 @@ def evaluate(cond: dict[str, Any], c: values.Comparison, aims: list[str]) -> tup
         if unread:
             return None, f"aimed items not judged on both sides: {', '.join(unread)}"
         return True, f"every aimed item improved ({len(aims)})"
+    if check == "aimed_scores":
+        if not aims:
+            o = cond["otherwise"]
+            ok, detail = total_check(c, o["total"], o["op"])
+            return ok, f"no aimed items, so {detail}"
+        by = {i["qid"]: i for i in c.items}
+        unread = [q for q in aims if q not in by or by[q]["moved"] == "undecided"]
+        read = [by[q] for q in aims if q not in unread]
+        both = [i for i in read if i["base_score"] is not None and i["candidate_score"] is not None]
+        fell = [f"{i['qid']} ({fmt(i['base_score'])} -> {fmt(i['candidate_score'])})" for i in both
+                if i["candidate_score"] < i["base_score"]]
+        rose = [i["qid"] for i in both if i["candidate_score"] > i["base_score"]]
+        if fell:
+            return False, f"aimed items' scores fell: {', '.join(fell)}"
+        if unread:
+            return None, f"aimed items not judged on both sides: {', '.join(unread)}"
+        if not rose:
+            return False, f"no aimed item's score rose ({len(aims)} aimed)"
+        return True, f"no aimed item's score fell, and {len(rose)} of {len(aims)} rose: {', '.join(rose)}"
     if check == "all_judged":
         one = [i["qid"] for i in c.items if i["moved"] == "undecided"]
         if one:
@@ -143,8 +167,8 @@ def evaluate(cond: dict[str, Any], c: values.Comparison, aims: list[str]) -> tup
     if check == "answer_keep":
         return keep_answer.condition(cond, c, aims)
     raise ValueError(f"Invalid keep rule condition {cond.get('name')!r}: unknown check {check!r}. "
-                     f"Fix: use all_judged, aimed_gained, no_move, total, total_above, no_status, no_slower or "
-                     f"answer_keep.")
+                     f"Fix: use all_judged, aimed_gained, aimed_scores, no_move, total, total_above, no_status, "
+                     f"no_slower or answer_keep.")
 
 
 def decide(c: values.Comparison, rule: dict[str, Any], aims: list[str] | None = None,

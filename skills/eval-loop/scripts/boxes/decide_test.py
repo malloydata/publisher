@@ -17,9 +17,9 @@ class Outcomes(unittest.TestCase):
                        0.75, 1.0)
         d = decide.decide(c, decide.SEARCH_RULE, ["a"], "cd-1")
         self.assertEqual(d.result, "kept")
-        self.assertEqual(d.reason, "kept: every item judged on both sides or neither; every aimed item "
-                                   "improved (1); no item went from ready or shaky to miss; recall exact held "
-                                   "(0.750 -> 1.000)")
+        self.assertEqual(d.reason, "kept: every item judged on both sides or neither; no aimed item's score "
+                                   "fell, and 1 of 1 rose: a; no item went from ready or shaky to miss; recall "
+                                   "exact held (0.750 -> 1.000)")
         self.assertEqual(d.lost, [])
 
     def test_dropped_names_each_failed_condition_and_every_item_lost(self):
@@ -43,6 +43,32 @@ class Outcomes(unittest.TestCase):
         d = decide.decide(c, decide.SEARCH_RULE, [], "cd-1")
         self.assertEqual(d.result, "undecided")
         self.assertEqual(d.reason, "undecided: 1 item(s) judged on one side only: a; measure that side again")
+
+
+class AimedScores(unittest.TestCase):
+    """The search keep rule reads each aimed item's score, not its status."""
+
+    def test_kept_when_an_aimed_item_still_misses_a_second_field(self):
+        # Storefront: three aimed questions. Two came to be found; the third needs a
+        # second field the candidate did not address, so it stays a miss at the same score.
+        base = [("spend", "miss", 0.5), ("cohort", "miss", 0.5), ("net", "miss", 0.5), ("region", "shaky", 1.0)]
+        cand = [("spend", "shaky", 1.0), ("cohort", "shaky", 1.0), ("net", "miss", 0.5), ("region", "shaky", 1.0)]
+        d = decide.decide(comparison(base, cand, 0.818, 0.818), decide.SEARCH_RULE, ["spend", "cohort", "net"], "cd")
+        self.assertEqual((d.result, d.conditions[1]),
+                         ("kept", {"name": "aimed_items_improve", "held": True,
+                                   "detail": "no aimed item's score fell, and 2 of 3 rose: spend, cohort"}))
+
+    def test_dropped_when_one_aimed_item_improves_and_another_worsens(self):
+        base = [("a", "miss", 0.5), ("b", "miss", 0.5)]
+        cand = [("a", "shaky", 1.0), ("b", "miss", 0.0)]
+        d = decide.decide(comparison(base, cand, 0.5, 0.5), decide.SEARCH_RULE, ["a", "b"], "cd")
+        self.assertEqual((d.result, d.reason), ("dropped", "dropped: aimed items' scores fell: b (0.500 -> 0.000); "
+                                                           "items lost (1): b"))
+
+    def test_dropped_when_nothing_changes(self):
+        items = [("a", "miss", 0.5), ("b", "ready", 1.0)]
+        d = decide.decide(comparison(items, items, 0.75, 0.75), decide.SEARCH_RULE, ["a"], "cd")
+        self.assertEqual((d.result, d.reason), ("dropped", "dropped: no aimed item's score rose (1 aimed)"))
 
 
 if __name__ == "__main__":
