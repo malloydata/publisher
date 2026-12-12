@@ -206,9 +206,20 @@ rows (a focus run, a confirm check), and the questions run a answered come back
 from its folder or its stored answer rows, so run b answers the same ones. One
 that cannot be finished is dropped with `R check --abandon`.
 
-A run that ends incomplete or aborted does not count. The next `R measure`
-moves its folder to `<workdir>/set-aside/` and runs it again under the same
-label, or `R check --abandon` drops the check.
+A measurement that must not count (it ended incomplete, or measured the
+wrong thing) is voided with `R void --run <run_id> --why "<text>"`. It adds a
+`measurement_void` row with the reason and changes no older row. `R void`
+refuses a run of the open check: `R check --abandon` drops that whole check
+instead. It also refuses a run the next decision reads (the base's runs, the
+open candidate's check, or an undecided confirm check and the baseline it
+compares with): decide or `R reject` the candidate first, or
+measure the model again as a new check. A voided rerun of the open candidate
+leaves its round, so `R measure --rerun` runs it again under the same label
+with a `-2` suffix (`-3` the time after), so no run id is used twice. A step
+that went wrong is voided with `R void --step <n> --why "<text>"`: it adds a
+`voided` row for that step and changes no older row. The open step is
+refused; `R end` it first. Never redo a run by hand under the label it
+already had, and never edit `state.json` to void one.
 
 `python3 record.py --help` lists every verb and flag.
 

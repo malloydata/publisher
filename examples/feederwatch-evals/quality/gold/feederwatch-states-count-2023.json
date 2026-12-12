@@ -1,21 +1,33 @@
 {
  "qid": "feederwatch-states-count-2023",
- "truthQuery": "run: t_observations -> { where: PROJ_PERIOD_ID = 'PFW_2024'; aggregate: value is count(SUBNATIONAL1_CODE) }",
- "verifyQuery": "run: t_observations -> { where: PROJ_PERIOD_ID = 'PFW_2024' and SUBNATIONAL1_CODE is not null; group_by: SUBNATIONAL1_CODE } -> { aggregate: value is count() }",
+ "truthQuery": "run: t_observations -> { where: PROJ_PERIOD_ID = 'PFW_2024' and (SUBNATIONAL1_CODE ~ r'^US-' or SUBNATIONAL1_CODE ~ r'^CA-'); aggregate: value is count(SUBNATIONAL1_CODE) }",
+ "verifyQuery": "run: t_observations -> { where: PROJ_PERIOD_ID = 'PFW_2024'; group_by: pfx is substr(SUBNATIONAL1_CODE, 1, 3); aggregate: n is count(SUBNATIONAL1_CODE) } -> { where: pfx = 'US-' or pfx = 'CA-'; aggregate: value is n.sum() }",
+ "independent": {
+  "query": "run: t_observations -> { where: PROJ_PERIOD_ID = 'PFW_2024' and (SUBNATIONAL1_CODE ~ 'US-%' or SUBNATIONAL1_CODE ~ 'CA-%'); aggregate: value is count(SUBNATIONAL1_CODE) }",
+  "rows": [
+   {
+    "value": 63
+   }
+  ],
+  "saw": [
+   "question",
+   "tables"
+  ]
+ },
  "truthRows": [
   {
-   "value": 65
+   "value": 63
   }
  ],
  "verifyRows": [
   {
-   "value": 65
+   "value": 63
   }
  ],
  "agreement": {
   "agree": true,
   "note": "agree on value"
  },
- "derivedAt": "2026-12-08",
+ "derivedAt": "2026-12-10",
  "truthPackage": "feederwatch-truth"
 }
