@@ -2,8 +2,8 @@
 
 > **Status: proposed. A design; nothing in it ships.** Every command, tag key, directory, code and
 > track step below is a sketch until it is built. Names not yet fixed elsewhere are marked
-> "(name pending: Kyle)". The design choices are decided but one, a type two importers share
-> ([section 12](#12-decided-and-open)); the page stays a proposal until it is built. Phases and
+> "(name pending: Kyle)". The design choices are decided but four, listed as open in
+> [section 12](#12-decided-and-open); the page stays a proposal until it is built. Phases and
 > dependencies only, no estimates.
 >
 > This page is Publisher's one story for working with other semantic layers: import their model
@@ -248,8 +248,8 @@ contract is a contract in the package's own text, checked offline against the up
 
 **Upstream tests go on the contract** ([decision 19](#12-decided-and-open)). A `#(test)` note on a type's column
 becomes a placement, carried onto the source's column; it extends the testing design's
-[D2](testing-design.md#decided), which today attaches `#(test)` to a source, a named query, a
-dimension and a measure only, and is requested on #2447
+[D2](testing-design.md#decided), which proposes attaching `#(test)` to a source, a named query, a
+dimension and a measure only (`#(test)` is reserved and unread today), and is requested on #2447
 ([comment](https://github.com/malloydata/publisher/pull/2447#issuecomment-7624383575)). Each
 importer translates the upstream tests it can read into those notes: a dbt `unique`, `not_null` or
 `relationships` test, a declared primary key, a Snowflake or Databricks key. Until the placement
@@ -325,9 +325,10 @@ their expected values. There is no separate reconcile tool.
 **What is generated** ([decision 13](#12-decided-and-open)). For each imported metric: one test at
 the total (no grouping), one by its time grain, and one per dimension of a capped sample of the
 dimensions of the upstream object it belongs to. The slices left untested are reported as a finding,
-`import-slices-untested` (name pending: Kyle). The cap's form is designed with testing T7. Every
-metric the coverage report marks approximated gets its tests too: an approximation that reconciles
-on the example data is still worth knowing about, and one that does not is the finding that matters.
+`import-slices-untested` (name pending: Kyle). The cap's form is designed with testing T7. A metric
+imported as a view is [open item 2](#12-decided-and-open). Every metric the coverage report marks
+approximated gets its tests too: an approximation that reconciles on the example data is still worth
+knowing about, and one that does not is the finding that matters.
 
 **Where the expected value comes from.** The testing design's expectations are literal rows
 (`expect.rows`) or a reviewed golden file (`expect.file`). Upstream engines split into two kinds:
@@ -484,10 +485,11 @@ views have `parameters`), but a model does not say which role a given plays; exp
 parameters is revisited only once a given can declare its purpose.
 
 **One direction per object.** An object is imported (the upstream is the source of truth, and
-`generated/` is rewritten on re-import) or exported (the Malloy file is the source of truth, and
-the upstream object is rewritten on export), never both. An export of a source that lives under
+`generated/` is rewritten on re-import) or exported (the Malloy file is the source of truth, and the
+upstream object is rewritten on export), never both. An export of a source that lives under
 `generated/` is refused, naming the upstream object it came from, because the round trip would
-overwrite the upstream definition with its own lossy translation.
+overwrite the upstream definition with its own lossy translation. A hand-written source that extends
+an imported one is [open item 3](#12-decided-and-open).
 
 **Per target:**
 
@@ -571,7 +573,7 @@ same choice the dbt roadmap made for `semantic_manifest.json`. The Ossie front e
 | Metric view | Malloy | Coverage |
 | --- | --- | --- |
 | `source` as a table | `conn.table('<cat.schema.table>')::<Relation>T` | exact |
-| `source` as a SQL query | `conn.sql("…")`, with a whole-output contract ([inputs §2](inputs.md#2-contracts)) | exact; the contract widens |
+| `source` as a SQL query | `conn.sql("…")`, with a whole-output contract ([inputs §2](inputs.md#2-contracts)) | exact; the contract widens. Whether decision 17's rule against raw SQL covers a SQL-query source is [open item 4](#12-decided-and-open) |
 | `source` as another metric view | that metric view imported first, and this one extending it | exact, if the upstream one imports |
 | `filter` | a `where:` on the source | exact |
 | `joins`, `many_to_one` | `join_one: … on …` (`using` becomes an equality on the named columns) | exact |
@@ -689,7 +691,8 @@ Decided (carried from the dbt roadmap and inputs, or by this page's three rules)
 7. **Publisher can run Apache dbt-core as a pipeline child, or accept an external run; it never
    runs export DDL.**
 8. **The importer never writes a materialization annotation on its own initiative;** it may
-   suggest one as a `fix`, whose edit is a line in the annotations file (decision 18).
+   suggest one in a finding's `why`, as a line for the author to add to the annotations file
+   (decision 18), with no `fix`.
 
 Decided on the draft (2026-12-11), each with the reason the other options lost:
 
@@ -766,6 +769,21 @@ Open:
    columns to add. **Recommend (b):** the author owns a type that several imports and hand-written
    sources depend on, so neither the union nor an orphan needs a rule of its own, and the check gets
    its own code.
+2. **The total test for a metric imported as a view.** Decision 13 gives every metric a total test,
+   but cumulative, trailing, leading and offset metrics import as views with `calculate:`, which
+   return one row per period rather than one total; approximated metrics have the same question.
+   (a) Test such a view only by its time grain, reported as untested at the total. (b) Define a
+   total for each view kind (the last period of a cumulative view, say). **Recommend (a)**: it adds
+   no rule per view kind.
+3. **Exporting a hand-written source that extends an imported one.** Only sources under
+   `generated/` are refused for export ([section 7](#7-export)). (a) Refuse export of any source
+   with imported ancestry. (b) Export it as a distinct object, never the upstream one it extends.
+   **Recommend (a)** for the first export of each target, as the simpler guarantee of one direction
+   per object.
+4. **A metric view whose `source` is a SQL query.** Decision 17 never embeds raw SQL for a field
+   expression; a SQL-query source is the relation itself. (a) Import it as `conn.sql("…")` with a
+   whole-output contract, as an exception to decision 17. (b) Skip the metric view, reported.
+   **Recommend (a)**: the contract covers its output, and skipping would drop whole models.
 
 Names still pending: `expect.sql=`, the per-run expected-directory flag, the annotations file's name
 and format, the importer's marked-block spelling in a contracts file, the dbt fixture-migration

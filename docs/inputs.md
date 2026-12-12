@@ -87,8 +87,9 @@ source: orders is shop.table('main.orders')::OrdersT extend {
 ```
 
 The injection point reads through the type with `conn.table('…')::T`. For a dbt node, the literal
-virtual form, `shop.virtual('model.jaffle_shop.orders')::OrdersT`, replaces it once Malloy's
-`virtual()` graduates (Appendix D, ask 5); a plain table read keeps `conn.table('…')::T`
+virtual form, `shop.virtual('model.jaffle_shop.orders')::OrdersT`, replaces it once the literal
+virtual form's prerequisites hold (the dbt roadmap's
+[`virtual_source` assumption](dbt-roadmap.md#the-virtual_source-assumption)); a plain table read keeps `conn.table('…')::T`
 ([§2](#2-contracts)).
 
 One handle's life, in time order:
