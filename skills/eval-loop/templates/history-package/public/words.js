@@ -12,8 +12,14 @@ export function rule(name) {
   if (!(name in (RULES.numbers || {}))) throw new Error(`rules.json has no number ${name}`)
   return RULES.numbers[name]
 }
-/** kept, dropped or undecided for a stored candidate status; null when it is not a decision. */
-export const resultOf = (status) => RULES?.stored?.[status] ?? null
+/** kept, dropped or undecided for a candidate status (a release step is kept); null when it is not a decision. */
+export const resultOf = (status) => (KEPT_STATUSES.includes(status) ? 'kept' : ['dropped', 'undecided'].includes(status) ? status : null)
+/** A latency change dropped because a query was slower with its tables. */
+export const droppedSlower = (c) => c?.status === 'dropped' && c.reason === 'slower'
+/** A latency change dropped because an answer changed or a query failed with its tables. */
+export const droppedAnswers = (c) => c?.status === 'dropped' && ['rows_changed', 'query_failed'].includes(c.reason)
+/** A change left undecided because an agent of its run read a held-out key: not measured. */
+export const voided = (c) => c?.status === 'undecided' && c.reason === 'key_read'
 /** A result in words ("tried, not kept"), and a reason code in words. */
 export const resultWords = (result) => RULES?.outcomes?.[result] ?? result
 export const reasonWords = (code) => RULES?.reasons?.[code]?.words ?? null
@@ -456,16 +462,16 @@ export function showInTable(root, kicker, key) {
   return true
 }
 /**
- * The latency change the Latency page leads with: the newest confirmed one (measured over its built tables, every
+ * The latency change the Latency page leads with: the newest kept one (measured over its built tables, every
  * answer unchanged), else the newest change of any status. `cands` are candidate rows; null when there is none.
  */
 export function leadChange(cands) {
   const mine = (cands || []).filter((c) => c.kind === 'latency' && c.candidate_id)
   const newest = (list) => list.reduce((a, c) => (!a || new Date(c.last_event_at) > new Date(a.last_event_at) ? c : a), null)
-  return newest(mine.filter((c) => ['confirmed', 'published', 'merged'].includes(c.status))) || newest(mine)
+  return newest(mine.filter((c) => ['kept', 'published', 'merged'].includes(c.status))) || newest(mine)
 }
-/** Kept, or further along: the statuses a change keeps once the keep rule or a confirm check accepted it. */
-export const KEPT_STATUSES = ['kept', 'pr_opened', 'merged', 'published', 'confirmed']
+/** Kept, or further along: the statuses a change keeps once the keep rule or a confirm check kept it. */
+export const KEPT_STATUSES = ['kept', 'pr_opened', 'merged', 'published']
 /**
  * The newest kept change of `kind` ('quality' or 'latency') that came after the newest measurement (`at`, a
  * timestamp), or null. A headline leads with it, because the newest measurement is then of the model before it.
@@ -485,7 +491,7 @@ export function keptQualityLine(c) {
   return `Kept ${c.title || c.candidate_id}: ${tries(c.base_a, c.base_b)} of ${c.out_of} answers right before it, ${tries(c.cand_a, c.cand_b)} of ${c.out_of} with it (two tries each).`
 }
 /**
- * A confirmed latency change as a headline, against the replay of the model without it on the same server:
+ * A kept latency change as a headline, against the replay of the model without it on the same server:
  * "Confirmed Candidate 1: typical query 0.10 s → 0.01 s, slowest 5% 1.85 s → 0.40 s." Null without both replays.
  */
 export function keptLatencyLine(c) {
@@ -685,36 +691,18 @@ export function runOutcome(w, change = {}) {
   return `${tried && !changed && !w.steps_running ? 'Nothing kept: ' : ''}${cap1(out.join('; ')).replace(/^./, (x) => (tried && !changed && !w.steps_running ? x.toLowerCase() : x))}.${tail}`
 }
 
-// ---- Why a candidate was rejected, from the keep rule's evidence ----
+// ---- Why a candidate was dropped, from the keep rule's evidence ----
 /**
- * One sentence for a rejected candidate. `c` carries the stored reason codes (`rejected_because`, comma-joined) and
- * their words from the model (`rejected_because_words`, '; '-joined, in the same order); `st` is its evidence:
- * `targets` { n, bf, ba, cf, ca } (failures out of tries before and with it, pooled over the targets) and
- * `regressions` (questions that always passed before and failed with it), and `score` { gained, lost, net } (dev
- * questions that passed more often, less often, and the difference) when its decision stored them.
- * A code with stored evidence is said from the evidence; any other takes the model's words.
+ * One sentence for a dropped candidate. `c` carries its stored reason code (`reason`) and its words from the model
+ * (`reason_words`); `st` is its evidence: `score` { gained, lost, net } (working questions that passed more often,
+ * less often, and the difference) when its decision stored them. A code with stored evidence is said from the
+ * evidence; any other takes the model's words.
  */
-export function rejectedWhy(c, st, regressed = (r) => r.question || r.qid) {
-  // The rule that rejected it leads; the judge's doubt about a key is a notice beside it, said second.
-  const pairs = String(c.rejected_because || '').split(',').filter(Boolean).map((code, i) => [code, String(c.rejected_because_words || '').split('; ')[i]])
-  pairs.sort((x, y) => (x[0] === 'doubted_golden') - (y[0] === 'doubted_golden'))
-  const codes = pairs.map((x) => x[0])
-  const words = pairs.map((x) => x[1])
-  const t = st?.targets
-  const said = codes.map((code, i) => {
-    if (code === 'score_rises' && st?.score) return `the dev questions did not pass more often with it: it gained ${st.score.gained}, lost ${st.score.lost}, net ${signed(st.score.net)}`
-    if (code === 'no_regression' && st?.regressions?.length) return `${plural(st.regressions.length, 'question')} that passed every try before failed with it: ${st.regressions.map(regressed).join('; ')}`
-    if (code === 'targets_fixed' && t && t.ca) {
-      const its = t.n === 1 ? 'its target' : `its ${t.n} targets`
-      const tries = `${t.bf} of ${t.ba} tries failed before and ${t.cf} of ${t.ca} with it`
-      // Every try failed with it: nothing more a person needs here.
-      if (t.cf === t.ca) return `${its} failed every try with it${t.bf === t.ba ? ', as it did before' : ''} (${t.bf} of ${t.ba} tries failed before, and ${t.cf} of ${t.ca} with it)`
-      // An older keep rule needed the targets to pass more often with it than before (record.py ACCEPT_RULES).
-      if (t.cf / t.ca >= t.bf / t.ba) return `${its} passed no more often with it than before (${tries})`
-    }
-    return words[i] || code.replace(/_/g, ' ')
-  })
-  return said.length ? `Not kept: ${said.join('. Also, ')}.` : 'Not kept; no reason was recorded.'
+export function droppedWhy(c, st) {
+  const code = c.reason || ''
+  if (code === 'score_rises' && st?.score) return `Not kept: the working questions did not pass more often with it: it gained ${st.score.gained}, lost ${st.score.lost}, net ${signed(st.score.net)}.`
+  const said = c.reason_words || code.replace(/_/g, ' ')
+  return said ? `Not kept: ${said}.` : 'Not kept; no reason was recorded.'
 }
 
 const signed = (n) => (n > 0 ? `+${n}` : String(n))
@@ -723,7 +711,7 @@ const signed = (n) => (n > 0 ? `+${n}` : String(n))
 export const TRIGGER_WORDS = new Proxy({}, { get: (_, k) => RULES?.triggers?.[k] })
 /**
  * One sentence for a kept quality candidate, from its decision: `st.score` { gained, lost, net, triggers, explanation },
- * `st.lost` (the questions it lost) and `st.targets` as rejectedWhy reads them. Every lost question is named, and when
+ * `st.lost` (the questions it lost) and `st.targets` as droppedWhy reads them. Every lost question is named, and when
  * the keep rule asked for judgement, so are the triggers and the conductor's explanation.
  */
 export function keptWhy(st, name = (r) => `“${r.question || r.qid}”`) {
@@ -794,22 +782,22 @@ export function caveatHead(caveat) {
 }
 /**
  * A candidate's mark on a trend: what was tried and whether it was kept, in words a newcomer reads. Never a stored
- * state's name ("refused", "confirmed", "void").
+ * state's name ("refused", "dropped", "void").
  */
 export function markWords(c) {
   const s = c?.status
   if (c?.kind === 'latency') {
-    if (['confirmed', 'published', 'merged'].includes(s)) return 'Faster tables kept: same answers, faster'
-    if (s === 'answers_changed') return 'Faster tables tried, not kept: with them a query failed, or an answer changed or could not be checked'
-    if (s === 'slower') return 'Faster tables tried, not kept: a query was slower with them'
+    if (['kept', 'published', 'merged'].includes(s)) return 'Faster tables kept: same answers, faster'
+    if (droppedAnswers(c)) return 'Faster tables tried, not kept: with them a query failed or an answer changed'
+    if (droppedSlower(c)) return 'Faster tables tried, not kept: a query was slower with them'
     if (s === 'predicted' || s === 'pr_opened') return 'Faster tables proposed, not built yet'
-    if (s === 'rejected') return 'Faster tables tried, not kept'
+    if (s === 'dropped') return 'Faster tables tried, not kept'
     return 'Faster tables tried, not decided'
   }
   if (KEPT_STATUSES.includes(s)) return 'Change kept'
-  if (s === 'rejected') return 'Change tried, not kept'
-  if (s === 'key_read') return 'Change not measured: its run was voided'
-  if (resultOf(s) === 'undecided') return 'Change tried, undecided'
+  if (s === 'dropped') return 'Change tried, not kept'
+  if (voided(c)) return 'Change not measured: its run was voided'
+  if (s === 'undecided') return 'Change tried, undecided'
   return 'Change tried, not decided'
 }
 /** The mark of a flaw a run planted for a demo (a planted model_edits row). */
@@ -1210,13 +1198,11 @@ export function latencyPairs(cands, pairs = []) {
     const refused = mine.find((p) => p.candidate_error && !p.base_error)
     const changed = mine.some((p) => p.same_rows === false || p.same_rows === 'false')
     const lines = refusalLines(mine)
-    // answers_changed also covers a query missing from the replay, a result cut off, and nothing compared: no pair
-    // shows those, so they are said as an answer that could not be checked.
     const label = kept ? 'kept: same answers, faster'
-      : c.status === 'answers_changed' ? `not kept: ${refused ? 'a query was refused' : changed ? 'an answer changed' : 'an answer could not be checked'}`
-      : c.status === 'slower' ? 'not kept: a query was slower'
-      : c.status === 'rejected' ? 'tried, not kept' : 'tried, not decided yet'
-    return { id: c.candidate_id, title: c.title || c.candidate_id, at: c.last_event_at, kept, label, status: c.status, reason: kept ? null : lines[0] || null,
+      : droppedAnswers(c) ? `not kept: ${refused ? 'a query was refused' : changed ? 'an answer changed' : 'an answer could not be checked'}`
+      : droppedSlower(c) ? 'not kept: a query was slower'
+      : c.status === 'dropped' ? 'tried, not kept' : 'tried, not decided yet'
+    return { id: c.candidate_id, title: c.title || c.candidate_id, at: c.last_event_at, kept, label, status: c.status, why: c.reason, reason: kept ? null : lines[0] || null,
       sameServer: c.baseline_basis === 'same_run' || c.baseline_basis === 'beside',
       latency_band: c.latency_band, min_delta_ms: c.min_delta_ms,
       before: { p50: num(c.baseline_p50_ms), p95: num(c.baseline_p95_ms) }, after: { p50: num(c.confirm_p50_ms), p95: num(c.confirm_p95_ms) } }
@@ -1357,10 +1343,10 @@ export function refusalCause(error) {
  * are its query_pairs rows; `later` the name of a later kept try of the same kind, if any; `row` the candidate (or its
  * latencyPairs entry), whose noise allowance decides which query was slower.
  */
-export function notKeptSentence(pairs, later = null, status = null, row = null) {
-  // The reason the keep rule recorded comes first (audit N-17): a change refused as slower is said as slower, its
-  // worst query named, even when another query's rows also differed.
-  if (status === 'slower') {
+export function notKeptSentence(pairs, later = null, why = null, row = null) {
+  // The reason the keep rule recorded (`why`, its code) comes first (audit N-17): a change dropped as slower is said
+  // as slower, its worst query named, even when another query's rows also differed.
+  if (why === 'slower') {
     const slower = (pairs || []).filter((p) => !p.candidate_error && p.base_ms != null && p.candidate_ms != null && movedBy(Number(p.base_ms), Number(p.candidate_ms), row) === 'slower')
       .sort((x, y) => Number(y.candidate_ms) / Number(y.base_ms) - Number(x.candidate_ms) / Number(x.base_ms))
     if (slower.length) {
@@ -1412,11 +1398,11 @@ const outOf = (c) => `of ${c.out_of}${isTrue(c.screened_on_focus) ? ' focus ques
  */
 export function qualitySentence(c, what = null) {
   if (!c) return null
-  if (c.status === 'key_read') return 'Not counted: its run was voided, because an agent read a held-out answer key.'
+  if (voided(c)) return 'Not counted: its run was voided, because an agent read a held-out answer key.'
   if (c.base_a == null || c.cand_a == null || !c.out_of) return 'Not measured yet.'
   const moved = `from ${triesRange(c.base_a, c.base_b)} to ${triesRange(c.cand_a, c.cand_b)} ${outOf(c)}`
   if (KEPT_STATUSES.includes(c.status)) return `${cap1(what || 'This candidate')} took answers right ${moved}.`
-  if (c.status === 'rejected') return `Not kept: answers right went ${moved}.`
+  if (c.status === 'dropped') return `Not kept: answers right went ${moved}.`
   return `Not decided yet: answers right went ${moved}.`
 }
 /**
@@ -1995,9 +1981,9 @@ export function changeLead(c, { edit = null, built = null, r = null } = {}) {
     const after = averageOfTries(c.cand_a, c.cand_b)
     return before !== null && after !== null ? `${what} and took answers right from ${before} to ${after}${c.out_of != null ? ` of ${c.out_of}` : ''}.` : `${what}.`
   }
-  if (c.status === 'answers_changed') return 'It was not kept: with its tables a query failed or returned different rows, or the replay could not check an answer (a query missing, a result cut off, or nothing compared). A faster wrong answer is never kept.'
-  if (c.status === 'slower') {
-    // The status means at least one query was slower beyond the band; the total is said apart, since it can go either way.
+  if (droppedAnswers(c)) return 'It was not kept: with its tables a query failed or returned different rows, or the replay could not check an answer (a query missing, a result cut off, or nothing compared). A faster wrong answer is never kept.'
+  if (droppedSlower(c)) {
+    // The reason means at least one query was slower beyond the band; the total is said apart, since it can go either way.
     const lost = r?.lost?.length ? `, because ${plural(r.lost.length, 'query', 'queries')} that a stored table answered before ran live with it` : ''
     const total = r?.total ? ` In total, ${r.total.of === 'tiles' ? `the dashboard’s ${plural(r.total.n, 'tile')}` : 'the workload'} went ${secsChange(r.total.before, r.total.after)}${lost}.` : ''
     return `It was not kept: with its tables, at least one query got slower by more than the noise allowance.${total}`

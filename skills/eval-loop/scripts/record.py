@@ -216,41 +216,34 @@ KINDS_NO_COLUMN = ("report", "review_set")
 KIND_LABEL = {"measure_quality": "Measure quality", "improve_quality": "Improve quality",
               "measure_latency": "Measure latency", "improve_latency": "Improve latency",
               "report": "Report", "review_set": "Review the set"}
-# Candidate events, in the order a candidate moves through them, (candidate,
-# event) the key. The last three are a confirm replay's outcome: a candidate
-# may be confirmed more than once, and a later outcome of the same kind
-# replaces the earlier row: written again, it goes out as a new batch
-# (`write`, AGAIN), and the reader keeps the row written later (`at`). Among
-# outcomes the latest wins, whatever its kind (history_model.py
-# CANDIDATE_STATUS); the others rank in this order.
-EVENTS = ("open", "kept", "rejected", "inconclusive", "predicted", "pr_opened", "merged", "published",
-          "confirmed", "answers_changed", "slower", "undecided", "key_read", "reopened")
-# reopened: a rejected or inconclusive quality candidate opened again (`R
-# candidate --reopen`) because the keep rule or a key it was decided on changed
-# since. Its status is read from the events after it, so it reads as open.
-# key_read: the key audit found that an agent of the run read a held-out answer key
-# (`key_audit.py`), so the run's candidates are void, whatever was measured.
-OUTCOMES = ("confirmed", "answers_changed", "slower", "undecided", "key_read")
-EVENT_CODE = {"open": "op", "kept": "kp", "rejected": "rj", "inconclusive": "ic", "predicted": "pd", "pr_opened": "pr",
-              "merged": "mg", "published": "pb", "confirmed": "cf", "answers_changed": "ac", "slower": "sw", "undecided": "ud",
-              "key_read": "kr", "reopened": "ro"}
-# Why a candidate was left undecided (the event's `reason`), in words: Decide's
-# (boxes/decide_rules.py REASONS). No label says "query": a managed database
-# refuses that word in SQL text.
-UNDECIDED_LABEL = {k: w for k, (r, w) in decide_rules.REASONS.items() if r == "undecided"}
+# Candidate events, (candidate, event) the key. Its life, in the order a
+# candidate moves through it: open, predicted (a latency prediction), then
+# the release steps pr_opened, merged and published. Its outcome is one of
+# Decide's three results (decide_rules.OUTCOMES) with the reason code in
+# `reason` (decide_rules.REASONS): kept, dropped or undecided, written by R
+# decide, a confirm check or replay, R reject, or the key audit. A later
+# outcome replaces an earlier one: written again, it goes out as a new batch
+# (`write`, AGAIN), and the reader keeps the row written later (`at`).
+# reopened: a dropped or undecided quality candidate opened again (`R
+# candidate --reopen`) because the keep rule or a key it was decided on
+# changed since. Its status is read from the events after it, so it reads as
+# open. A candidate's status (history_model.py CANDIDATE_STATUS) is its latest
+# outcome, a release step past a kept outcome, or else its furthest life event.
+OUTCOMES = decide_rules.OUTCOMES
+RELEASE_EVENTS = ("pr_opened", "merged", "published")
+EVENTS = ("open", "predicted", *OUTCOMES, *RELEASE_EVENTS, "reopened")
+EVENT_CODE = {"open": "op", "predicted": "pd", "kept": "kp", "dropped": "dp", "undecided": "ud",
+              "pr_opened": "pr", "merged": "mg", "published": "pb", "reopened": "ro"}
 CODE_EVENT = {v: k for k, v in EVENT_CODE.items()}
 STATUS_LABEL = {"done": "done", "stopped": "stopped", "skipped": "skipped", "running": "running",
                 # A command that failed and then passed when it was run again
                 # (history_model.py decides it; R never stores it).
                 "retried": "failed once, then passed when it was run again",
-                "lost": "no end recorded", "open": "open", "kept": "kept", "rejected": "tried, not kept", "reopened": "reopened",
-                "inconclusive": "undecided", "predicted": "proposed, with its prediction",
-                "pr_opened": "PR open", "merged": "merged",
-                "published": "published", "confirmed": "kept: built and checked",
-                "answers_changed": "tried, not kept: an answer changed or a call failed with its tables",
-                "slower": "tried, not kept: a call ran slower with its tables",
-                "undecided": "undecided",
-                "key_read": "not measured: the run was voided, because an agent of it read a held-out answer key"}
+                "lost": "no end recorded", "open": "open", "reopened": "reopened",
+                "predicted": "proposed, with its prediction", "pr_opened": "PR open", "merged": "merged",
+                "published": "published",
+                # Decide's three results, in its words (decide_rules.OUTCOME_WORDS).
+                **decide_rules.OUTCOME_WORDS}
 # Why a step stopped or was skipped (`R end --reason`), in the words the app
 # shows after the status: "stopped: the logs could not be read". A code that
 # is not here is stored too and shown with its underscores as spaces, so a
@@ -267,15 +260,8 @@ STEP_REASON_LABEL = {"logs_unreadable": "the logs could not be read",
                      "key_read": "an agent of the run read a held-out answer key",
                      "key_audit_skipped": "no transcript to audit, so nobody checked the held-out keys"}
 STEP_REASON = re.compile(r"exit \d+|[a-z][a-z0-9_]{1,39}")
+# The reasons `R reject` takes (decide_rules.REASONS, each a drop).
 REJECT_REASONS = ("no_table_serves", "worse_than_predicted", "serving_rule", "constraint", "trade", "other")
-# accept.py's rule names, as enums. A rejection stores these and nothing else.
-# `no_regression` and `targets_fixed` are the keep rule's old rules, kept so a
-# rejection stored before the score decided still reads.
-ACCEPT_RULES = ("twice", "score_rises", "holdout_held", "targets_tried", "regressions", "no_regression",
-                "targets_fixed", "both_splits", "one_change", "rows_held", "doubted_golden")
-# Why a candidate was not kept, or left undecided, in words: Decide's
-# (boxes/decide_rules.py REASONS), the one place these words live.
-REASON_LABEL = dict(decide_rules.REASON_WORDS)
 # Why a flip happened, and who owns each class: Diagnose's (boxes/diagnose_rules.py).
 FLIP_CLASSES = diagnose_rules.FLIP_CLASSES
 FLIP_OWNER = diagnose_rules.FLIP_OWNER
@@ -388,14 +374,14 @@ SET_TABLES = ("case", "golden", "review", "case_ask", "set_meta")
 # The boxes' instruments (reference/boxes.md).
 BOX_INSTRUMENTS = ("search", "answer", "simulation", "replay")
 ANSWER_OUTCOMES = ("pass", "fail", "near", "none", "unsure", "not_counted")
-# What the keep rule decided, as accept.py's result names it, and the part
-# each question played: a target, a regression, held for repair, set aside
-# (its question or key changed), or read only to look for regressions.
-DECISION_RESULTS = ("kept", "rejected", "more_runs", "inconclusive")
+# What the keep rule decided (Decide's three results; the reason code beside
+# it in `reason`), and the part each question played: a target, a
+# regression, held for repair, set aside (its question or key changed), or
+# read only to look for regressions.
+DECISION_RESULTS = decide_rules.OUTCOMES
 DECISION_ROLES = ("target", "unstable", "regression", "held", "set_aside", "other")
-# The statistic a decision row stores: since the score decides, the rise in
-# the pass rate over every dev question both sides scored. Rows stored
-# before it carry `pass_rate_rises`, the rise in the targets' pass rate.
+# The statistic a decision row stores: the rise in the pass rate over every
+# working question both sides scored.
 DECISION_RULE = "dev_pass_rate_rises"
 # What a question did in a decision's score: passed a larger share of its
 # tries with the candidate, a smaller one, the same, or was not in it.
@@ -744,28 +730,33 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         ("candidate_id", "varchar", V), ("workflow_run_id", "varchar", V), ("target", "varchar", V),
         ("at", "timestamp", V), ("event", "varchar", EVENTS), ("metric", "varchar", (*METRICS, "")),
         ("before", "double", V), ("after", "double", V), ("basis", "varchar", (*BASES, "")),
+        # An outcome's reason code (decide_rules.REASONS); on `reopened`, why.
         ("reason", "varchar", V), ("pr_number", "integer", V), ("pr_url", "varchar", V),
         ("version", "varchar", V), ("dry_run", "varchar", (*DRY_RUNS, ""))]),
     # Each time the keep rule read a quality candidate's runs (`R decide`):
-    # its result (DECISION_RESULTS; `more_runs` asks for a rerun round), the
-    # statistic it decided on (`rule` names it: today the rise in the pass
-    # rate over every dev question), the pooled target tallies, the rules
-    # that failed, how many dev questions it gained and lost and the net,
+    # its result (DECISION_RESULTS) and reason (decide_rules.REASONS: the
+    # first rule that failed, or `more_runs` when it asks for a rerun round),
+    # the statistic it decided on (`rule` names it: the rise in the pass rate
+    # over every working question), the pooled target tallies, every rule
+    # that failed, how many working questions it gained and lost and the net,
     # the regressions (qids, comma-joined), the triggers that asked for an
     # explanation (EXPLAIN_TRIGGERS, comma-joined) and the conductor's
     # explanation. The app reads these, never working the rule out again.
     "decision": (("candidate_id", "round"), [
         ("candidate_id", "varchar", V), ("workflow_run_id", "varchar", V), ("target", "varchar", V),
         ("round", "integer", V), ("at", "timestamp", V), ("rule", "varchar", V),
-        ("result", "varchar", DECISION_RESULTS), ("statistic", "double", V), ("failed_rules", "varchar", V),
+        # `reason`: a code of decide_rules.REASONS for R decide; for a boxes
+        # Decision, the name of its first condition that failed or could not
+        # be read (boxes/store.decision_reason). Empty when kept.
+        ("result", "varchar", DECISION_RESULTS), ("reason", "varchar", V),
+        ("statistic", "double", V), ("failed_rules", "varchar", V),
         ("base_failed", "integer", V), ("base_attempts", "integer", V),
         ("candidate_failed", "integer", V), ("candidate_attempts", "integer", V),
         ("gained", "integer", V), ("lost", "integer", V), ("net", "integer", V),
         ("regressions", "varchar", V), ("explain_triggers", "varchar", V), ("explanation", "varchar", V),
         # A Decision the boxes made: its id, the Comparison it read, the
         # instrument, and the keep rule, each condition's outcome and the
-        # aimed items, as JSON. `result` is kept, rejected (the boxes'
-        # "dropped") or inconclusive (their "undecided").
+        # aimed items, as JSON.
         ("decision_id", "varchar", V), ("comparison_id", "varchar", V),
         ("instrument", "varchar", (*BOX_INSTRUMENTS, "")), ("rule_json", "varchar", V),
         ("conditions_json", "varchar", V), ("aims_json", "varchar", V)]),
@@ -1777,7 +1768,7 @@ def show_report(a, st: State) -> dict:
                                   "net": sc.get("net"), "held_for_repair": r.get("heldForRepair") or [],
                                   "failed_rules": sorted(k for k, v in (r.get("rules") or {}).items()
                                                          if isinstance(v, dict) and v.get("ok") is False),
-                                  "reopen": reopen_changes(a, st, c) if c.get("last") in ("rejected", "inconclusive") else []})
+                                  "reopen": reopen_changes(a, st, c) if c.get("last") in ("dropped", "undecided") else []})
     rep["waiting_for"] = waiting_for(st)
     return rep
 
@@ -2504,7 +2495,9 @@ def resume(a) -> int:
         c = st.cands().setdefault(str(n), {"id": r["candidate_id"], "last": "open", "kind": ""})
         if r["event"] == "reopened":
             c["last"] = "open"
-        elif r["event"] in EVENTS and EVENTS.index(r["event"]) >= EVENTS.index(c.get("last", "open")):
+        elif r["event"] in OUTCOMES or (
+                r["event"] in EVENTS and EVENTS.index(r["event"]) >= EVENTS.index(c.get("last", "open"))):
+            # An outcome is read by time: the latest one is the candidate's.
             c["last"] = r["event"]
     kind = "latency" if any("latency" in TASK_KIND.get(t, "") for t in [*started.values(), st.get("last_task") or ""]) \
         else "quality"
@@ -2831,10 +2824,12 @@ def key_audit_gate(a, st: State) -> list[dict]:
                + (f" of {h['qid']}" if h["qid"] else "")
                + f" ({pathlib.Path(h['file']).name} line {h['line']}{call})")[:300]
         for n, c in st.cands().items():
-            if c.get("last") == "key_read":
+            if c.get("voided"):
                 continue
-            event(a, st, c.get("id") or f"{st.wf}_c{n}", "key_read", reason=why)
-            c["last"] = "key_read"
+            # The event's reason is the code; why (which agent, which file) goes in the notes.
+            event(a, st, c.get("id") or f"{st.wf}_c{n}", "undecided", reason="key_read")
+            notes(a, c.get("id") or f"{st.wf}_c{n}", f"Undecided: {decide_rules.REASON_WORDS['key_read']}: {why}.")
+            c["last"], c["voided"] = "undecided", True
         st.save()
         print(f"# key audit: an agent read a held-out answer key, so this run's candidates are void: {why}",
               file=sys.stderr)
@@ -4300,7 +4295,6 @@ def measure_latency(a, st: State, role: str, cand: int | None, cid: str, extra: 
             undecided(a, st, cand, cid, "none_from_storage")
             st.save()
             return rc or 1
-        ev = decide_rules.latency_event(result, reason)
         if cmp_error:
             # An error carries no evidence, so it is never read as kept.
             print(f"# candidate {cid} is undecided: {cmp_error}. Replay it again (R measure --confirm {cid}).",
@@ -4315,9 +4309,9 @@ def measure_latency(a, st: State, role: str, cand: int | None, cid: str, extra: 
             elif reason not in ("compare_unreadable", "data_moved"):
                 print(f"# candidate {cid} is undecided: {decide_rules.REASON_WORDS[reason]}.", file=sys.stderr)
         else:
-            event(a, st, cid, ev, target=st.get("target"), **({"reason": reason} if reason else {}))
+            event(a, st, cid, result, target=st.get("target"), **({"reason": reason} if reason else {}))
             if str(cand) in st.cands() and cid.startswith(st.wf):
-                st.cands()[str(cand)]["last"] = ev
+                st.cands()[str(cand)]["last"] = result
         if cmp_.get("rewritten"):
             print(f"# {len(cmp_['rewritten'])} rewritten callers were compared with the baseline's rows for "
                   f"their old text ({_qids(cmp_['rewritten'])})", file=sys.stderr)
@@ -4325,9 +4319,9 @@ def measure_latency(a, st: State, role: str, cand: int | None, cid: str, extra: 
             print(f"# {len(cmp_['query_changed'])} queries changed text and were not compared "
                   f"({_qids(cmp_['query_changed'])}): replay the baseline's workload, or, for callers the "
                   f"candidate rewrote on purpose, name them with --rewritten", file=sys.stderr)
-        if ev == "answers_changed" or reason == "answers_unchecked":
+        if reason in ("rows_changed", "query_failed", "answers_unchecked"):
             print(refusal_message(cid, run, cmp_), file=sys.stderr)
-        elif ev == "slower":
+        elif reason == "slower":
             print(slower_message(cid, cmp_), file=sys.stderr)
         if cmp_.get("set_aside"):
             print(f"# {len(cmp_['set_aside'])} queries were set aside because their source's data moved since the "
@@ -4468,12 +4462,13 @@ def replay_compare(run: pathlib.Path) -> tuple[dict, str | None]:
     return cmp_, None if cmp_ else f"{run / 'summary.json'} holds no comparison with the baseline"
 
 
-def confirm_outcome(cmp_: dict, aimed: list[str] | tuple = (), answered: dict | None = None) -> str:
-    """A confirm replay's stored event (confirmed, answers_changed, slower,
-    undecided) from the one latency keep rule, decide_rules.latency_keep:
-    the comparison with the baseline (empty when there is none), the queries
-    the candidate was aimed at, and what answered each query (None: not read)."""
-    return decide_rules.latency_event(*decide_rules.latency_keep(cmp_, answered=answered, aimed=aimed))
+def confirm_outcome(cmp_: dict, aimed: list[str] | tuple = (),
+                    answered: dict | None = None) -> tuple[str, str | None]:
+    """A confirm replay's (result, reason) from the one latency keep rule,
+    decide_rules.latency_keep: the comparison with the baseline (empty when
+    there is none), the queries the candidate was aimed at, and what answered
+    each query (None: not read)."""
+    return decide_rules.latency_keep(cmp_, answered=answered, aimed=aimed)
 
 
 def answered_by(run: pathlib.Path) -> dict[str, str | None]:
@@ -4514,7 +4509,7 @@ def slower_message(cid: str, cmp_: dict) -> str:
 
 def undecided(a, st: State, cand: int | None, cid: str, reason: str) -> None:
     """A confirm replay that settled nothing: an `undecided` event with why
-    (UNDECIDED_LABEL), so it replaces an older outcome in the app."""
+    (decide_rules.REASONS), so it replaces an older outcome in the app."""
     event(a, st, cid, "undecided", target=st.get("target"), reason=reason)
     if str(cand) in st.cands() and cid.startswith(st.wf):
         st.cands()[str(cand)]["last"] = "undecided"
@@ -5260,9 +5255,9 @@ def parse_at(t: str | None) -> datetime.datetime | None:
 
 
 def decided_at(a, c: dict) -> datetime.datetime | None:
-    """When the keep rule last rejected (or found inconclusive) candidate c."""
+    """When the keep rule last dropped candidate c, or left it undecided."""
     times = [t for t in (parse_at(d.get("at")) for d in stored_rows(a, "decision")
-                         if d.get("candidate_id") == c["id"] and d.get("result") in ("rejected", "inconclusive")) if t]
+                         if d.get("candidate_id") == c["id"] and d.get("result") in ("dropped", "undecided")) if t]
     return max(times) if times else None
 
 
@@ -5276,11 +5271,11 @@ def repaired_since(a, c: dict, at: datetime.datetime) -> list[str]:
 
 
 def reopen_changes(a, st: State, c: dict) -> list[str]:
-    """What changed since the keep rule rejected candidate c, in words: a new
+    """What changed since the keep rule dropped candidate c, in words: a new
     keep rule, or a key its decision read repaired after it. Empty when
     nothing did, or when no rule decided it (R reject closed it)."""
     import accept
-    if c.get("kind") != "quality" or c.get("last") not in ("rejected", "inconclusive"):
+    if c.get("kind") != "quality" or c.get("last") not in ("dropped", "undecided"):
         return []
     at = decided_at(a, c)
     if at is None:
@@ -5320,8 +5315,8 @@ def reopen_candidate(a, st: State) -> int:
     oc = st.open_candidate()
     if oc:
         raise Refused(f"candidate {oc[1]['id']} is open.", "R decide or R reject it first")
-    if c.get("last") not in ("rejected", "inconclusive"):
-        raise Refused(f"{c['id']} is {c.get('last')}; only a rejected or inconclusive candidate is reopened.",
+    if c.get("last") not in ("dropped", "undecided"):
+        raise Refused(f"{c['id']} is {c.get('last')}; only a dropped or undecided candidate is reopened.",
                       "open a new candidate instead")
     why = why_given(a)
     if len(why) < 20:
@@ -5449,14 +5444,14 @@ def base_findings(a, labels: list[str]) -> list[dict] | None:
 
 
 def rejected_edits(a) -> list[dict]:
-    """Every edit already tried and rejected: the set's attempts (accept.py
-    writes them) and each candidate R rejected, with its stored change."""
+    """Every edit already tried and dropped: the set's attempts (accept.py
+    writes them) and each candidate R dropped, with its stored change."""
     import attempts
-    # A candidate is rejected when its latest event says so (a reopened one is open again).
+    # A candidate is dropped when its latest event says so (a reopened one is open again).
     last: dict[str, str] = {}
     for e in sorted(stored_rows(a, "candidate_event"), key=lambda e: str(e.get("at") or "")):
         last[e.get("candidate_id")] = e.get("event")
-    rejected = {c for c, ev in last.items() if ev == "rejected"}
+    rejected = {c for c, ev in last.items() if ev == "dropped"}
     # "dropped": attempts.same_edit's word for an edit not kept.
     rows = [{"at": r.get("at"), "what": r.get("candidate_id"), "outcome": "dropped",
              "patchSha": attempts.patch_sha(r.get("diff"))}
@@ -5602,11 +5597,11 @@ def cmd_decide(a) -> int:
     r = read_result(result)
     # The one quality decision (decide_rules.decide_quality), as improve mode
     # makes it too: the checks, the rule, the triggers and the flip trigger.
-    flips = flip_questions(a, st, c, r) if r.get("decision") == "kept" else {}
+    flips = flip_questions(a, st, c, r) if r.get("result") == "kept" else {}
     d = decide_rules.decide_quality(r, checks=(("the baseline check", bck["verdict"]),
                                                ("the candidate's check", cck["verdict"])),
                                     flips=flips, explanation=(a.explain or "").strip() or None)
-    explain = d["explain"] if r.get("decision") == "kept" else {}
+    explain = d["explain"] if r.get("result") == "kept" else {}
     if d["reason"] == "needs_reason":
         sc = r.get("score") or {}
         told = "; ".join(f"{decide_rules.TRIGGER_WORDS[k]}: {', '.join(v[:20])}"
@@ -5623,11 +5618,11 @@ def cmd_decide(a) -> int:
                       "--reason trade when it only reshuffles which questions pass")
     if rc in (0, 1, 5):
         siblings(a, st, c)
-    write_decision(a, st, c["id"], rounds, result, explain=explain, flips=flips,
+    write_decision(a, st, c["id"], rounds, result, d, explain=explain, flips=flips,
                    explanation=(a.explain or "").strip() if d["result"] == "kept" else "")
     # What decided it, so R candidate --reopen can tell when that changed.
     c["rule_version"] = int(r.get("ruleVersion") or 1)
-    if d["result"] != "undecided" or d["stored"] == "inconclusive":
+    if d["reason"] != "more_runs":
         record_change(a, st, c)
     if d["result"] == "kept":
         event(a, st, c["id"], "kept")
@@ -5640,13 +5635,10 @@ def cmd_decide(a) -> int:
         st["base_labels"] = cand
         st["base_candidate"] = c["id"]
     elif d["result"] == "dropped":
-        failed = [decide_rules.rule_code(k) for k, v in (r.get("rules") or {}).items()
-                  if isinstance(v, dict) and v.get("ok") is False]
-        reasons = sorted({x if x in ACCEPT_RULES else "other" for x in failed}) or ["other"]
-        event(a, st, c["id"], "rejected", reason=",".join(reasons))
-        c["last"] = "rejected"
-        notes(a, c["id"], f"Rejected by the keep rule: {', '.join(reasons)}.")
-    elif d["stored"] == "more_runs":
+        event(a, st, c["id"], "dropped", reason=d["reason"])
+        c["last"] = "dropped"
+        notes(a, c["id"], f"Dropped by the keep rule: {', '.join(d['failed']) or d['reason']}.")
+    elif d["reason"] == "more_runs":
         want = r.get("rerun")
         if want is None:
             raise Refused(f"eval.py accept asked for more runs but wrote no result to {result}.",
@@ -5666,9 +5658,9 @@ def cmd_decide(a) -> int:
               file=sys.stderr)
         return 0
     else:
-        event(a, st, c["id"], "inconclusive", reason=d["reason"])
-        c["last"] = "inconclusive"
-        notes(a, c["id"], f"Undecided, not rejected: {decide_rules.REASON_WORDS.get(d['reason'], d['reason'])} "
+        event(a, st, c["id"], "undecided", reason=d["reason"])
+        c["last"] = "undecided"
+        notes(a, c["id"], f"Undecided, not dropped: {decide_rules.REASON_WORDS.get(d['reason'], d['reason'])} "
                           f"({d['detail']}).")
     st.save()
     print(f"# {c['id']}: {c['last']}", file=sys.stderr)
@@ -6018,11 +6010,11 @@ def read_result(result: pathlib.Path) -> dict:
 def flip_questions(a, st: State, c: dict, r: dict) -> dict[str, str]:
     """The flip trigger (keep_answer.flips) over the earlier kept edits of
     the same target, read from the stored decision rows: this run's in
-    <out>, and with local storage every earlier run's. An edit rejected
+    <out>, and with local storage every earlier run's. An edit dropped
     after it was kept (at a confirm check) does not count. Returns {qid:
     words naming the earlier candidate}."""
     cid, target = c["id"], st.get("target")
-    rejected = {e.get("candidate_id") for e in stored_rows(a, "candidate_event") if e.get("event") == "rejected"}
+    rejected = {e.get("candidate_id") for e in stored_rows(a, "candidate_event") if e.get("event") == "dropped"}
     kept = {(d.get("candidate_id"), str(d.get("round"))) for d in stored_rows(a, "decision")
             if d.get("result") == "kept" and d.get("candidate_id") != cid and d.get("candidate_id") not in rejected
             and (target is None or d.get("target") in (target, "", None))}
@@ -6067,12 +6059,13 @@ def siblings(a, st: State, c: dict) -> None:
         print("# candidates for the same targets, by net:\n#   " + "\n#   ".join(rows), file=sys.stderr)
 
 
-def write_decision(a, st: State, cid: str, round_: int, result: pathlib.Path,
+def write_decision(a, st: State, cid: str, round_: int, result: pathlib.Path, d: dict,
                    explain: dict | None = None, flips: dict | None = None, explanation: str = "") -> None:
-    """The keep rule's result for one round, from accept.py's --result:
-    a `decision` row and a `decision_question` row per question it read."""
+    """The keep rule's result for one round (`d`, decide_rules.decide_quality
+    over accept.py's --result): a `decision` row and a `decision_question`
+    row per question it read."""
     r = read_result(result)
-    if r.get("decision") not in DECISION_RESULTS:
+    if d.get("result") not in DECISION_RESULTS:
         return
     ev = r.get("evidence") or {}
     sc = r.get("score") or {}
@@ -6082,9 +6075,8 @@ def write_decision(a, st: State, cid: str, round_: int, result: pathlib.Path,
     batch = f"{cid}_d{round_}{resumed_tag(st)}"
     write(a.out, "decision", batch, [{
         **base_row(st), "candidate_id": cid, "round": round_, "at": now(), "rule": DECISION_RULE,
-        "result": r["decision"], "statistic": sc.get("rise"),
-        "failed_rules": ",".join(sorted(slug(k) for k, v in (r.get("rules") or {}).items()
-                                        if isinstance(v, dict) and v.get("ok") is False)),
+        "result": d["result"], "reason": d.get("reason") or "", "statistic": sc.get("rise"),
+        "failed_rules": ",".join(d.get("failed") or []),
         "base_failed": ev.get("baselineFailures"), "base_attempts": ev.get("baselineAttempts"),
         "candidate_failed": ev.get("candidateFailures"), "candidate_attempts": ev.get("candidateAttempts"),
         "gained": len(sc.get("gained") or []) if sc else None, "lost": len(sc.get("lost") or []) if sc else None,
@@ -6146,13 +6138,13 @@ def decide_confirm(a, st: State, cf: dict) -> int:
               file=sys.stderr)
     if failed:
         for c in kept:
-            event(a, st, c["id"], "rejected", reason=",".join(slug(k) for k in failed))
-            c["last"] = "rejected"
-            notes(a, c["id"], f"Rejected at the confirm check (check {cf['check']}): with every kept edit, "
+            event(a, st, c["id"], "dropped", reason=decide_rules.rule_code(failed[0]))
+            c["last"] = "dropped"
+            notes(a, c["id"], f"Dropped at the confirm check (check {cf['check']}): with every kept edit, "
                               f"measured on every question against the baseline check, {rule['detail']}.")
         cf["decided"] = "dropped"
         print(f"# confirm check {cf['check']}: the kept edits together fail the keep rule ({rule['detail']}); "
-              f"every kept candidate is rejected and there is nothing to put in a pull request.", file=sys.stderr)
+              f"every kept candidate is dropped and there is nothing to put in a pull request.", file=sys.stderr)
     else:
         cf["decided"] = "kept"
         print(f"# confirm check {cf['check']}: the kept edits together hold the keep rule on every question "
@@ -6179,14 +6171,13 @@ def cmd_predict(a) -> int:
 
 
 def leave_undecided(a, st: State, c: dict, reason: str) -> None:
-    """Record candidate c as undecided for `reason` (decide_rules.REASONS):
-    an `inconclusive` event with the reason, not a rejection, so it is not
-    counted as dropped and can be decided again."""
+    """Record candidate c as undecided for `reason` (decide_rules.REASONS),
+    not dropped, so it can be decided again."""
     words = decide_rules.REASON_WORDS[reason]
-    event(a, st, c["id"], "inconclusive", reason=reason)
-    c["last"] = "inconclusive"
+    event(a, st, c["id"], "undecided", reason=reason)
+    c["last"] = "undecided"
     record_change(a, st, c)
-    notes(a, c["id"], f"Undecided, not rejected: {words}.")
+    notes(a, c["id"], f"Undecided, not dropped: {words}.")
     st.save()
     print(f"# {c['id']}: undecided: {words}", file=sys.stderr)
 
@@ -6196,11 +6187,11 @@ def cmd_reject(a) -> int:
     st.wf
     oc = st.open_candidate()
     if not oc:
-        raise Refused("no open candidate.", "nothing to reject")
-    event(a, st, oc[1]["id"], "rejected", reason=a.reason)
-    oc[1]["last"] = "rejected"
+        raise Refused("no open candidate.", "nothing to drop")
+    event(a, st, oc[1]["id"], "dropped", reason=a.reason)
+    oc[1]["last"] = "dropped"
     record_change(a, st, oc[1])
-    notes(a, oc[1]["id"], f"Rejected ({a.reason}). {a.note or ''}")
+    notes(a, oc[1]["id"], f"Dropped ({a.reason}). {a.note or ''}")
     st.save()
     return 0
 

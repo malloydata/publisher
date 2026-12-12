@@ -202,9 +202,9 @@ def decide(run: Run, cid: str) -> str:
         if not refused and c.get("last") == "open" and record.next_rerun(c):
             # R decide asked for reruns and could not serve each model to run
             # them ([optimize] serve, $R_SERVE or [model] repo): nobody here
-            # can, so the candidate is undecided, never rejected for it.
+            # can, so the candidate is undecided, never dropped for it.
             record.leave_undecided(run.ns, st, c, "reruns_not_served")
-            return "inconclusive"
+            return "undecided"
         if refused and JUDGEMENT in refused:
             got = run.conductor("explain", {"candidate": cid, "message": refused, "show": record.show_report(run.ns, st)},
                                 f"{cid}-explain")
@@ -217,11 +217,11 @@ def decide(run: Run, cid: str) -> str:
         elif refused:
             run.say(f"{cid}: R decide refused: {refused.splitlines()[0][:200]}")
             run.R("reject", "--reason", "other", "--note", refused[:500])
-            return "rejected"
+            return "dropped"
         if c.get("last") == "open":
             continue  # more runs: R decide ran them, or the conductor serves them below
         changes = record.reopen_changes(run.ns, st, c)
-        if c.get("last") in ("rejected", "inconclusive") and changes:
+        if c.get("last") in ("dropped", "undecided") and changes:
             run.say(f"{cid}: reopened ({'; '.join(changes)})")
             run.R("candidate", "--reopen", cid, "--why", "; ".join(changes))
             continue

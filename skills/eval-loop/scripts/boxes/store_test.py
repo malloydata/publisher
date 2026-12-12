@@ -33,7 +33,7 @@ class RoundTrip(unittest.TestCase):
             self.assertEqual(st.decision(d.id), d)
             self.assertEqual(st.decision(d.id).id, d.id)
             # "dropped" is stored in the decision table's own word.
-            self.assertEqual(st.rows("decision", decision_id=d.id)[0]["result"], "rejected")
+            self.assertEqual(st.rows("decision", decision_id=d.id)[0]["result"], "dropped")
             from boxes import diagnose_search
             fs = diagnose_search.diagnose(sc, m, at="2026-12-11T00:00:00Z")
             st.write_findings(sc.id, fs)

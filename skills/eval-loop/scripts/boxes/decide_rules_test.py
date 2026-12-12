@@ -63,9 +63,6 @@ class LatencyKeep(unittest.TestCase):
         ]
         for got, want in cases:
             self.assertEqual(got, want)
-        self.assertEqual([dr.latency_event(*x) for x in (("kept", None), ("dropped", "slower"),
-                                                         ("dropped", "rows_changed"), ("undecided", "aborted"))],
-                         ["confirmed", "slower", "answers_changed", "undecided"])
 
     def test_the_speed_test(self):
         self.assertEqual([dr.speed(100, 125), dr.speed(100, 115), dr.speed(25, 30), dr.speed(100, 70)],
@@ -73,18 +70,19 @@ class LatencyKeep(unittest.TestCase):
 
 
 class DecideQuality(unittest.TestCase):
-    KEPT = {"decision": "kept", "rules": {"twice": {"ok": True, "detail": "2"}}, "explain": {}}
+    KEPT = {"result": "kept", "reason": None, "rules": {"twice": {"ok": True, "detail": "2"}}, "explain": {}}
 
     def test_each_branch(self):
         d = dr.decide_quality
         self.assertEqual(d(self.KEPT, key_read=["t.jsonl:4 read held-out"])["reason"], "key_read")
         self.assertEqual(d(self.KEPT, checks=[("base", "INVALID")])["reason"], "check_invalid")
-        rej = {"decision": "rejected", "rules": {"score rises": {"ok": False, "detail": "net 0"}}}
-        self.assertEqual((d(rej)["result"], d(rej)["reason"], d(rej)["stored"]), ("dropped", "score_rises", "rejected"))
-        halt = {"decision": "inconclusive", "doubtedGoldens": ["q7"], "haltWhy": "it hinges", "rules": {}}
-        self.assertEqual((d(halt)["result"], d(halt)["reason"]), ("undecided", "doubted_key"))
-        more = {"decision": "more_runs", "rules": {"targets tried": {"ok": None, "detail": "x"}}}
-        self.assertEqual((d(more)["result"], d(more)["stored"]), ("undecided", "more_runs"))
+        rej = {"result": "dropped", "reason": "score_rises", "rules": {"score rises": {"ok": False, "detail": "net 0"}}}
+        self.assertEqual((d(rej)["result"], d(rej)["reason"], d(rej)["failed"]), ("dropped", "score_rises", ["score_rises"]))
+        halt = {"result": "undecided", "reason": "doubted_golden", "doubtedGoldens": ["q7"], "haltWhy": "it hinges",
+                "rules": {}}
+        self.assertEqual((d(halt)["result"], d(halt)["reason"], d(halt)["detail"]), ("undecided", "doubted_golden", "it hinges"))
+        more = {"result": "undecided", "reason": "more_runs", "rules": {"targets tried": {"ok": None, "detail": "x"}}}
+        self.assertEqual((d(more)["result"], d(more)["reason"]), ("undecided", "more_runs"))
         fired = {**self.KEPT, "explain": {"movement": ["q3"]}}
         self.assertEqual(d(fired)["reason"], "needs_reason")                       # nobody to write it
         self.assertEqual(d(fired, explanation="too short")["reason"], "needs_reason")

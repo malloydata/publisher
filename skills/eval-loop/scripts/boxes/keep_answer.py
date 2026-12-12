@@ -23,8 +23,8 @@ from boxes import decide_rules as dr
 # older version to be decided again. 2: a key doubted only with the edit
 # counts as its loss and halts only when the decision hinges on it. 3: a
 # near match or an unsure judge is neither pass nor fail; a doubted key the
-# decision hinges on leaves it undecided, not rejected; an edit that has
-# already lost is rejected without more runs.
+# decision hinges on leaves it undecided, not dropped; an edit that has
+# already lost is dropped without more runs.
 KEEP_RULE_VERSION = 3
 
 # A case is critical when its `tags` hold this: a loss on it makes the
@@ -138,7 +138,7 @@ def keep(split: dict[str, str | None], base: dict[str, Tally], cand: dict[str, T
     elif short_base or short_cand:
         # A target no candidate try scored (voided on every one, or never
         # answered) lands here too: it never lets the edit be kept.
-        ok, detail = None, (f"inconclusive: each target needs {need} tries on each side and the reruns "
+        ok, detail = None, (f"undecided: each target needs {need} tries on each side and the reruns "
                             f"allowed are done; {evidence}{outcome}")
     else:
         ok, detail = True, evidence + outcome
@@ -216,7 +216,7 @@ def keep(split: dict[str, str | None], base: dict[str, Tally], cand: dict[str, T
         rerun_base += [q for q in suspect_base if q not in rerun_base]
     elif unmeasured:
         rules["regressions"] = {"ok": None, "detail": (
-            "inconclusive: " if final else "more runs needed: ") + "a stable pass got no verdict on "
+            "undecided: " if final else "more runs needed: ") + "a stable pass got no verdict on "
             f"any candidate try (voided), so whether it held is unknown: {', '.join(unmeasured)}"}
         if not final:
             rerun_cand += [q for q in unmeasured if q not in rerun_cand]
@@ -284,7 +284,7 @@ def keep(split: dict[str, str | None], base: dict[str, Tally], cand: dict[str, T
                              "detail": (NO_HOLDOUT if one_group else
                                         "holdout regressed: " + ", ".join(holdout_regressions)
                                         if holdout_regressions else
-                                        "inconclusive: too few base tries to call these stable passes, and "
+                                        "undecided: too few base tries to call these stable passes, and "
                                         "they failed with it: " + ", ".join(short_holdout)
                                         if short_holdout else
                                         "no holdout question that passed every try before failed with it")}
@@ -328,14 +328,18 @@ def keep(split: dict[str, str | None], base: dict[str, Tally], cand: dict[str, T
     doubted_with_edit = [q for q in doubted_ if q not in halted]
     held_why = {**{q: "doubted before this edit too" for q in held},
                 **{q: "doubted only with the edit" for q in doubted_with_edit}}
-    if any(r["ok"] is False for r in rules.values()):
-        decision = "rejected"
+    # The result and its reason: the first rule that failed drops it; a
+    # doubted key it hinges on, or a rule short of tries, leaves it undecided.
+    failed = [k for k, r in rules.items() if r["ok"] is False]
+    unread = [k for k, r in rules.items() if r["ok"] is None]
+    if failed:
+        result, reason = "dropped", dr.rule_code(failed[0])
     elif halted:
-        decision = "inconclusive"   # undecided: a person repairs the key first
-    elif any(r["ok"] is None for r in rules.values()):
-        decision = "inconclusive" if final else "more_runs"
+        result, reason = "undecided", "doubted_golden"   # a person repairs the key first
+    elif unread:
+        result, reason = "undecided", dr.rule_code(unread[0]) if final else "more_runs"
     else:
-        decision = "kept"
+        result, reason = "kept", None
 
     # Each question the rules read, with its role and its tallies on each
     # side: what record.py stores as decision_question, so the app shows the
@@ -377,8 +381,8 @@ def keep(split: dict[str, str | None], base: dict[str, Tally], cand: dict[str, T
                       "candidateAttempts": snc, "rise": round(srise, 6) if srise is not None else None,
                       "gained": gained, "lost": lost, "net": net},
             "explain": triggers,
-            "rules": rules, "decision": decision, "questions": questions, "ruleVersion": KEEP_RULE_VERSION,
-            "accepted": decision == "kept"}
+            "rules": rules, "result": result, "reason": reason, "questions": questions,
+            "ruleVersion": KEEP_RULE_VERSION, "accepted": result == "kept"}
 
 
 def flips(earlier_gained: dict[str, str], earlier_lost: dict[str, str],

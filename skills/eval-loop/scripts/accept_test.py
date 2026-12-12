@@ -64,7 +64,7 @@ class Rules(unittest.TestCase):
         # A single target needs 5 tries a side: 0 of 5 passed before, 5 of 5 with it.
         r = self.check(*self.cands(5), bases=self.more_bases(4))
         self.assertTrue(r["accepted"], r["rules"])
-        self.assertEqual((r["decision"], r["targets"], r["targetsFixed"]), ("kept", ["fix"], ["fix"]))
+        self.assertEqual((r["result"], r["targets"], r["targetsFixed"]), ("kept", ["fix"], ["fix"]))
         self.assertEqual(r["evidence"], {"baselineFailures": 5, "baselineAttempts": 5, "candidateFailures": 0,
                                          "candidateAttempts": 5, "rise": 1.0})
 
@@ -72,7 +72,7 @@ class Rules(unittest.TestCase):
         # 1 base try and 2 candidate tries of the only target: 5 a side are needed.
         r = self.check(*self.cands(2))
         self.assertIsNone(r["rules"]["targets tried"]["ok"])
-        self.assertEqual((r["decision"], r["rerun"]), ("more_runs", {"baseline": ["fix"], "candidate": ["fix"]}))
+        self.assertEqual((r["reason"], r["rerun"]), ("more_runs", {"baseline": ["fix"], "candidate": ["fix"]}))
         self.assertIn("needs 5 tries on each side", r["rules"]["targets tried"]["detail"])
         # Two targets need 3 a side.
         cs = [run(self.runs / f"k{i}", self.GOOD) for i in range(3)]
@@ -81,22 +81,22 @@ class Rules(unittest.TestCase):
 
     def test_after_the_last_rerun_too_few_tries_is_inconclusive(self):
         r = self.check(*self.cands(2), final=True)
-        self.assertEqual((r["decision"], r["accepted"], r["rerun"]["baseline"]), ("inconclusive", False, []))
+        self.assertEqual((r["result"], r["accepted"], r["rerun"]["baseline"]), ("undecided", False, []))
 
     def test_a_target_voided_on_every_candidate_try_never_keeps_the_edit(self):
         bases = self.more_bases(4)
         cs = [run(self.runs / f"v{i}", {**self.GOOD, "fix": None}) for i in range(5)]
         r = self.check(*cs, bases=bases, targets=["fix"])
-        self.assertEqual((r["decision"], r["rerun"]["candidate"]), ("more_runs", ["fix"]))
+        self.assertEqual((r["reason"], r["rerun"]["candidate"]), ("more_runs", ["fix"]))
         r = self.check(*cs, bases=bases, targets=["fix"], final=True)
         self.assertFalse(r["accepted"])
         self.assertIsNone(r["rules"]["targets tried"]["ok"])
-        self.assertTrue(r["rules"]["targets tried"]["detail"].startswith("inconclusive"))
+        self.assertTrue(r["rules"]["targets tried"]["detail"].startswith("undecided"))
 
     def test_a_target_that_passes_some_tries_is_kept_but_still_open(self):
         cs = self.cands(4) + [run(self.runs / "c5", {**self.GOOD, "fix": "no_match"})]
         r = self.check(*cs, bases=self.more_bases(4))
-        self.assertEqual((r["decision"], r["targetsFixed"], r["openTargets"]), ("kept", [], ["fix"]))
+        self.assertEqual((r["result"], r["targetsFixed"], r["openTargets"]), ("kept", [], ["fix"]))
         self.assertIn("still open (kept, not solved): fix (4 of 5)", r["rules"]["targets tried"]["detail"])
 
     def test_a_pass_rate_that_does_not_rise_is_rejected(self):
@@ -107,7 +107,7 @@ class Rules(unittest.TestCase):
         cs = self.cands(2) + [run(self.runs / f"x{i}", {**self.GOOD, "fix": "no_match"}) for i in range(3)]
         r = self.check(*cs, bases=bases)
         # The score is the decision: `fix` passed 2 of 5 tries on each side.
-        self.assertEqual(r["decision"], "rejected")
+        self.assertEqual(r["result"], "dropped")
         self.assertFalse(r["rules"]["score rises"]["ok"])
         self.assertIn("targets passed 2 of 5 before and 2 of 5 with it", r["rules"]["targets tried"]["detail"])
 
@@ -137,7 +137,7 @@ class Rules(unittest.TestCase):
         # can raise it, so the edit has already lost.
         r = self.check(*cands)
         self.assertIn("keep", r["rerun"]["baseline"])
-        self.assertEqual(r["decision"], "rejected")
+        self.assertEqual(r["result"], "dropped")
         self.assertTrue(r["rules"]["score rises"]["detail"].startswith("already lost: even if every pending try "
                                                                        "went the edit's way, net would be +0"))
         r = self.check(*cands, bases=self.more_bases(2))
@@ -157,7 +157,7 @@ class Rules(unittest.TestCase):
         # and fix is the only gain: net cannot rise above 0, so it is
         # rejected now rather than rerun.
         self.assertEqual(r["rerun"], {"baseline": ["fix"], "candidate": ["fix", "keep"]})
-        self.assertEqual(r["decision"], "rejected")
+        self.assertEqual(r["result"], "dropped")
         # With its reruns done (6 attempts, 1 failure) it is noise.
         cs += [run(self.runs / f"r{i}", self.GOOD) for i in (1, 2, 3)]
         r = self.check(*cs, bases=self.more_bases(4))
@@ -165,7 +165,7 @@ class Rules(unittest.TestCase):
         self.assertEqual((r["regressions"], r["noise"]), ([], ["keep (1 of 6)"]))
         # Noise is no regression, but it still passes a smaller share of its
         # tries, so it is lost: +1/-1 is net 0, and net 0 is not kept.
-        self.assertEqual((r["score"]["gained"], r["score"]["lost"], r["decision"]), (["fix"], ["keep"], "rejected"))
+        self.assertEqual((r["score"]["gained"], r["score"]["lost"], r["result"]), (["fix"], ["keep"], "dropped"))
         # A second failure in the reruns makes it a regression.
         cs[-1] = run(self.runs / "r4", {**self.GOOD, "keep": "no_match"})
         r = self.check(*cs, bases=self.more_bases(4))
@@ -177,7 +177,7 @@ class Rules(unittest.TestCase):
         # try. A near match is neither a pass nor a fail: no regression and
         # no loss, but a sure answer went unsure, which asks for a reason.
         r = self.check(*self.cands(5, keep="near_match"), bases=self.more_bases(4))
-        self.assertEqual((r["decision"], r["regressions"], r["score"]["lost"]), ("kept", [], []))
+        self.assertEqual((r["result"], r["regressions"], r["score"]["lost"]), ("kept", [], []))
         self.assertEqual(r["explain"], {"easy_neither": ["keep"]})
         # keep has no pass or fail with it, so it is in no rate.
         self.assertEqual(r["rules"]["score rises"]["detail"],
@@ -187,10 +187,10 @@ class Rules(unittest.TestCase):
         # No verdict on any candidate try (out of turns): rerun it, and with
         # --final the check cannot say, so it is inconclusive, never kept.
         r = self.check(*self.cands(5, keep=None), bases=self.more_bases(4))
-        self.assertEqual((r["decision"], r["rerun"]["candidate"]), ("more_runs", ["keep"]))
+        self.assertEqual((r["reason"], r["rerun"]["candidate"]), ("more_runs", ["keep"]))
         r = self.check(*[run(self.runs / f"f{i}", {**self.GOOD, "keep": None}) for i in range(5)],
                        bases=self.more_bases(4), final=True)
-        self.assertEqual(r["decision"], "inconclusive")
+        self.assertEqual(r["result"], "undecided")
         self.assertIn("voided", r["rules"]["regressions"]["detail"])
 
     def test_a_question_that_fails_on_both_models_is_not_a_regression(self):
@@ -206,7 +206,7 @@ class Rules(unittest.TestCase):
 
     def test_a_holdout_target_is_not_counted(self):
         r = self.check(*self.cands(5), bases=self.more_bases(4), targets=["fix", "held"])
-        self.assertEqual((r["targets"], r["notDevTargets"], r["decision"]), (["fix"], ["held"], "kept"))
+        self.assertEqual((r["targets"], r["notDevTargets"], r["result"]), (["fix"], ["held"], "kept"))
 
     def test_no_holdout_case_answered_fails_both_splits(self):
         dev = {"fix": "match", "keep": "match"}
@@ -220,7 +220,7 @@ class Rules(unittest.TestCase):
         skipped = "No holdout: this set has one group, so this check is skipped"
         self.assertEqual(r["rules"]["holdout held"], {"ok": True, "detail": skipped})
         self.assertEqual(r["rules"]["both splits"], {"ok": True, "detail": skipped})
-        self.assertEqual(r["decision"], "kept")
+        self.assertEqual(r["result"], "kept")
 
     def test_a_dev_case_with_no_split_field_counts_as_dev(self):
         (self.set / "cases.jsonl").write_text("".join(json.dumps(c) + "\n" for c in (
@@ -232,7 +232,7 @@ class Rules(unittest.TestCase):
         # Five candidates each called `tip`, in five directories: five runs.
         cs = [run(self.root / f"x{i}" / "tip", self.GOOD) for i in range(5)]
         r = self.check(*cs, bases=self.more_bases(4))
-        self.assertEqual((r["decision"], r["evidence"]["candidateAttempts"]), ("kept", 5))
+        self.assertEqual((r["result"], r["evidence"]["candidateAttempts"]), ("kept", 5))
 
     def test_the_rerun_message_names_how_many_more_tries_each_case_needs(self):
         # One target needs 5 tries a side: the base has 1, the candidate 2.
@@ -291,7 +291,7 @@ class Rules(unittest.TestCase):
         self.assertEqual((r["doubtedGoldens"], r["doubtedButMatched"], r["heldForRepair"]), (["held"], {}, []))
         self.assertEqual(r["haltWhy"], "the holdout drops only on the doubted question(s)")
         # Undecided, not dropped: a person repairs the key first.
-        self.assertEqual(r["decision"], "inconclusive")
+        self.assertEqual(r["result"], "undecided")
 
     def with_fix2(self):
         """The set with a second dev question the edit can fix."""
@@ -308,7 +308,7 @@ class Rules(unittest.TestCase):
         cand = {**self.GOOD, "fix2": "match", "keep": "no_match"}
         r = self.check(*[run(self.runs / n, cand, doubtedGoldens=[{"qid": "keep"}]) for n in "abcde"],
                        bases=bases, targets=["fix", "fix2"], final=True)
-        self.assertEqual(r["decision"], "kept", r["rules"])
+        self.assertEqual(r["result"], "kept", r["rules"])
         self.assertEqual((r["score"]["gained"], r["score"]["lost"], r["score"]["net"]), (["fix", "fix2"], ["keep"], 1))
         self.assertEqual((r["doubtedGoldens"], r["doubtedWithEdit"], r["heldForRepair"]), ([], ["keep"], ["keep"]))
         self.assertEqual(r["heldWhy"], {"keep": "doubted only with the edit"})
@@ -321,7 +321,7 @@ class Rules(unittest.TestCase):
         cand = {**self.GOOD, "fix2": "no_match", "keep": "no_match"}
         r = self.check(*[run(self.runs / n, cand, doubtedGoldens=[{"qid": "keep"}]) for n in "abcde"],
                        bases=bases, targets=["fix"], final=True)
-        self.assertEqual((r["decision"], r["score"]["net"]), ("inconclusive", 0))
+        self.assertEqual((r["result"], r["score"]["net"]), ("undecided", 0))
         self.assertIsNone(r["rules"]["score rises"]["ok"])
         self.assertEqual((r["doubtedGoldens"], r["doubtedWithEdit"], r["heldForRepair"]), (["keep"], [], []))
         self.assertIn("net would be above 0 without the doubted question", r["haltWhy"])
@@ -333,7 +333,7 @@ class Rules(unittest.TestCase):
                            doubtedGoldens=[{"qid": "held"}]),
                        *[run(self.runs / n, self.GOOD) for n in "bcde"], bases=self.more_bases(4), final=True)
         self.assertEqual((r["doubtedGoldens"], r["doubtedButMatched"]), ([], {"held": ["b", "c", "d", "e"]}))
-        self.assertEqual(r["decision"], "kept", r["rules"])
+        self.assertEqual(r["result"], "kept", r["rules"])
 
     def test_a_doubt_the_baseline_also_raised_holds_only_that_question(self):
         # The judge doubted `held`'s key on a base run too, so no edit caused
@@ -346,7 +346,7 @@ class Rules(unittest.TestCase):
                        run(self.runs / "b", miss, doubtedGoldens=[{"qid": "held"}]),
                        *[run(self.runs / n, miss) for n in "cde"], bases=bases, final=True)
         self.assertEqual((r["doubtedGoldens"], r["heldForRepair"]), ([], ["held"]))
-        self.assertEqual(r["decision"], "kept", r["rules"])
+        self.assertEqual(r["result"], "kept", r["rules"])
 
     def test_a_held_target_does_not_count_as_fixed(self):
         bases = [run(self.runs / "base1", {**self.GOOD, "fix": "no_match"},
@@ -358,7 +358,7 @@ class Rules(unittest.TestCase):
                        bases=bases, final=True)
         self.assertEqual((r["targets"], r["heldTargets"], r["heldForRepair"]), ([], ["fix"], ["fix"]))
         self.assertIn("held for repair", r["rules"]["targets tried"]["detail"])
-        self.assertEqual(r["decision"], "rejected")
+        self.assertEqual(r["result"], "dropped")
 
 
 class OneRunIsNotTwo(unittest.TestCase):
@@ -513,7 +513,7 @@ class Noise(unittest.TestCase):
                                              "flaky": "match", "wobble": "match"}, modelGitSha="m0",
                        maxTurns=30, started="2026-11-03")
         r = accept.check(self.cfg, [self.base, self.aa, self.aa2], [self.cand(n) for n in "def"], None, None)
-        self.assertEqual((r["decision"], r["targetsFixed"]), ("kept", ["fix", "flaky", "wobble"]))
+        self.assertEqual((r["result"], r["targetsFixed"]), ("kept", ["fix", "flaky", "wobble"]))
         self.assertEqual(r["evidence"]["baselineFailures"], 5)
 
     def test_a_failure_on_a_case_the_baseline_did_not_always_pass_is_no_regression(self):
@@ -679,44 +679,44 @@ class Score(unittest.TestCase):
 
     def test_plus_one_minus_zero_is_kept_with_nothing_to_explain(self):
         r = self.score(gained=1)
-        self.assertEqual((r["decision"], r["score"]["net"], r["score"]["lost"], r["explain"]), ("kept", 1, [], {}))
+        self.assertEqual((r["result"], r["score"]["net"], r["score"]["lost"], r["explain"]), ("kept", 1, [], {}))
 
     def test_plus_twelve_minus_four_is_kept_and_lists_what_it_lost(self):
         r = self.score(gained=12, lost=4)
-        self.assertEqual((r["decision"], r["score"]["net"], r["explain"]), ("kept", 8, {}))
+        self.assertEqual((r["result"], r["score"]["net"], r["explain"]), ("kept", 8, {}))
         self.assertEqual(r["score"]["lost"], ["l0", "l1", "l2", "l3"])
 
     def test_plus_one_hundred_minus_two_is_a_clear_win(self):
         r = self.score(gained=100, lost=2)
-        self.assertEqual((r["decision"], r["score"]["net"], r["explain"]), ("kept", 98, {}))
+        self.assertEqual((r["result"], r["score"]["net"], r["explain"]), ("kept", 98, {}))
         self.assertEqual(r["score"]["lost"], ["l0", "l1"])
 
     def test_plus_two_hundred_minus_one_ninety_nine_is_a_ton_of_movement(self):
         r = self.score(gained=200, lost=199, same=5)
-        self.assertEqual((r["decision"], r["score"]["net"]), ("kept", 1))
+        self.assertEqual((r["result"], r["score"]["net"]), ("kept", 1))
         self.assertEqual(len(r["explain"]["movement"]), 199)
 
     def test_fifty_of_a_hundred_losing_one_stable_pass_and_gaining_forty_is_kept(self):
         # The owner's example: 50 of 100 passing, one lost and forty gained.
         r = self.score(gained=40, lost_stable=1, same=49)
-        self.assertEqual((r["decision"], r["score"]["net"]), ("kept", 39))
+        self.assertEqual((r["result"], r["score"]["net"]), ("kept", 39))
         self.assertEqual(r["regressions"], ["s0 (5 of 5 candidate attempts failed)"])
         # A lost stable pass is a loss on an easy question: explain the edit.
         self.assertEqual(r["explain"], {"easy_lost": ["s0"]})
 
     def test_a_lost_critical_question_asks_for_an_explanation(self):
         r = self.score(gained=12, lost=1, critical={"l0"})
-        self.assertEqual((r["decision"], r["explain"]), ("kept", {"critical_lost": ["l0"]}))
+        self.assertEqual((r["result"], r["explain"]), ("kept", {"critical_lost": ["l0"]}))
 
     def test_a_net_drop_is_rejected_whatever_the_targets_did(self):
         r = self.score(gained=2, lost=4)
-        self.assertEqual((r["decision"], r["score"]["net"]), ("rejected", -2))
+        self.assertEqual((r["result"], r["score"]["net"]), ("dropped", -2))
         self.assertFalse(r["rules"]["score rises"]["ok"])
         self.assertTrue(r["rules"]["targets tried"]["ok"])
 
     def test_a_holdout_drop_is_rejected_however_large_the_net(self):
         r = self.score(gained=40, holdout_lost=1)
-        self.assertEqual((r["decision"], r["rules"]["score rises"]["ok"]), ("rejected", True))
+        self.assertEqual((r["result"], r["rules"]["score rises"]["ok"]), ("dropped", True))
         self.assertFalse(r["rules"]["holdout held"]["ok"])
         self.assertIn("h0 (5 of 5", r["rules"]["holdout held"]["detail"])
 

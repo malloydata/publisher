@@ -79,14 +79,14 @@ class Referee(unittest.TestCase):
 
     def test_kept(self):
         old, c, d = self.both("kept")
-        self.assertEqual((old["decision"], d.result), ("kept", "kept"))
+        self.assertEqual((old["result"], d.result), ("kept", "kept"))
         self.assertEqual((self.moved(c, "gained"), self.moved(c, "lost")), (old["score"]["gained"], old["score"]["lost"]))
         self.assertEqual(old["score"]["gained"], ["fix", "fix2"])
         self.same_reasons(old, d)
 
     def test_dropped_on_a_held_out_regression(self):
         old, c, d = self.both("holdout")
-        self.assertEqual((old["decision"], d.result), ("rejected", "dropped"))
+        self.assertEqual((old["result"], d.result), ("dropped", "dropped"))
         self.assertEqual([k for k, r in old["rules"].items() if r["ok"] is False], ["holdout held"])
         self.assertEqual([x["name"] for x in d.conditions if x["held"] is False], ["holdout_held"])
         self.assertIn("holdout regressed: held (5 of 5 candidate attempts failed)", d.reason)
@@ -98,14 +98,14 @@ class Referee(unittest.TestCase):
 
     def test_undecided_until_more_tries(self):
         old, c, d = self.both("kept", n_base=1, n_cand=2)
-        self.assertEqual((old["decision"], d.result), ("more_runs", "undecided"))
+        self.assertEqual((old["reason"], d.result), ("more_runs", "undecided"))
         self.assertEqual(old["rerunTries"], {"baseline": {"fix": 2, "fix2": 2}, "candidate": {"fix": 1, "fix2": 1}})
         self.assertIn("rerun fix 2 more times, fix2 2 more times on the base and fix 1 more time, fix2 1 more "
                       "time on the candidate", d.reason)
         self.same_reasons(old, d)
         # With no more reruns allowed, both say it cannot be decided.
         old, c, d = self.both("kept", n_base=1, n_cand=2, final=True)
-        self.assertEqual((old["decision"], d.result), ("inconclusive", "undecided"))
+        self.assertEqual((old["result"], d.result), ("undecided", "undecided"))
 
     def test_a_trigger_needs_a_written_reason(self):
         old, c, d = self.both("reason")
@@ -115,7 +115,7 @@ class Referee(unittest.TestCase):
         # DIFFERENCE: accept.check says `kept` and leaves the reason to R
         # decide, which refuses to record it until one is written. Decide
         # holds that rule itself: undecided until the reason is given.
-        self.assertEqual((old["decision"], d.result), ("kept", "undecided"))
+        self.assertEqual((old["result"], d.result), ("kept", "undecided"))
         self.assertEqual(d.reason, "undecided: needs a written reason before it is kept "
                                    "(movement: keep; easy_lost: keep)")
         _, _, d = self.both("reason", explanation="keep's old reading was wrong")
@@ -123,8 +123,8 @@ class Referee(unittest.TestCase):
 
     def test_a_doubted_key_that_decides_it_leaves_it_undecided(self):
         old, c, d = self.both("doubt")
-        # Undecided (stored inconclusive), not dropped: a person repairs the key first.
-        self.assertEqual((old["decision"], old["doubtedGoldens"], d.result), ("inconclusive", ["keep"], "undecided"))
+        # Undecided, not dropped: a person repairs the key first.
+        self.assertEqual((old["reason"], old["doubtedGoldens"], d.result), ("doubted_golden", ["keep"], "undecided"))
         self.assertEqual(old["haltWhy"], "net would be above 0 without the doubted question(s), and is not "
                                          "with them counted as the edit's losses")
         self.assertEqual([x["name"] for x in d.conditions if x["held"] is None],
@@ -169,7 +169,7 @@ class Referee(unittest.TestCase):
                       "keep was misread by the judge on every try")
         self.assertIn(": kept: ", said)
         self.assertEqual({r["round"]: r["result"] for r in st.rows("decision", candidate_id=cand)},
-                         {1: "inconclusive", 2: "inconclusive", 3: "kept"})
+                         {1: "undecided", 2: "undecided", 3: "kept"})
         # A new judge prompt needs new votes, which are paid: redo says so and writes nothing.
         out = io.StringIO()
         with contextlib.redirect_stdout(out), NO_MODEL:

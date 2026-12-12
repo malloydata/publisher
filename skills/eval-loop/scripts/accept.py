@@ -14,17 +14,17 @@ A near match or an unsure judge is neither a pass nor a fail.
 
 The result's `rules` hold each rule's verdict, `explain` each trigger that
 asks for a written reason (`R decide` adds the flip trigger and refuses to
-keep without the reason), and `decision` one of kept, rejected, more_runs
-or inconclusive (boxes/decide_rules.py maps these onto kept, dropped and
-undecided).
+keep without the reason), `result` one of kept, dropped or undecided, and
+`reason` its code (boxes/decide_rules.py REASONS): the first rule that failed,
+`more_runs`, `doubted_golden`, or the first rule still short of tries.
 
 MORE RUNS NEEDED. When a target has fewer tries than it needs on a side, or a
 case that passed before failed with the candidate and has not had its reruns,
 the check cannot say yet. It exits 4 and names what to rerun on each model
 (`rerun` in the result), unless the edit has already lost: when even every
-pending try going its way would not raise the score, it is rejected now.
-With `--final` nothing is pending: what is still short of tries makes the
-edit INCONCLUSIVE (exit 5), which is not a rejection.
+pending try going its way would not raise the score, it is dropped now.
+With `--final` nothing is pending: what is still short of tries leaves the
+edit UNDECIDED (exit 5), which is not a drop.
 
 A case whose question or key changed since the baseline is SET ASIDE: it is
 in no rule, and as a target it is dropped and listed, so a key correction
@@ -35,15 +35,15 @@ A key the judge doubted is cleared when a candidate run matched it, and held
 for repair when the judge doubted it on a baseline run too (it then blocks
 only itself). One doubted only on the candidate counts as the edit's loss
 where it was lost; when the decision hinges on it, the edit is
-INCONCLUSIVE (exit 5) until a person repairs the key.
+UNDECIDED (exit 5) until a person repairs the key.
 
 Every check that decides is appended to <set>/attempts.jsonl (attempts.py),
 its outcome kept, dropped or undecided: what was tried, on which cases, and how it
 went. That file is what the next edit reads.
 
-Exit 0 kept, 1 rejected, 3 could not check (a run that is not there or did
+Exit 0 kept, 1 dropped, 3 could not check (a run that is not there or did
 not finish, the same run named twice, candidates that served different
-models), 4 more runs needed, 5 inconclusive. The result is written to
+models), 4 undecided for more runs, 5 undecided for another reason. The result is written to
 <workdir>/acceptances/ (and to --result), with a checkpoint commit message that
 names the runs.
 """
@@ -210,7 +210,7 @@ RESULT_KEYS = ("baseline", "baselines", "candidates", "aa", "unstable", "openTar
                "noise", "regressions", "unstableOnBoth", "targetsFixed", "testCasesLeftOut", "replay",
                "targets", "notDevTargets", "setAside", "setAsideTargets", "doubtedGoldens", "haltWhy",
                "doubtedWithEdit", "heldForRepair", "heldWhy", "heldTargets", "doubtedButMatched",
-               "evidence", "rerun", "rerunTries", "score", "explain", "rules", "decision", "questions",
+               "evidence", "rerun", "rerunTries", "score", "explain", "rules", "result", "reason", "questions",
                "ruleVersion", "accepted")
 
 
@@ -303,7 +303,9 @@ def commit_message(r: dict[str, Any], what: str) -> str:
     return "\n".join(lines)
 
 
-EXIT = {"kept": 0, "rejected": 1, "more_runs": 4, "inconclusive": 5}
+def exit_code(r: dict[str, Any]) -> int:
+    """0 kept, 1 dropped, 4 undecided for more runs, 5 undecided otherwise."""
+    return {"kept": 0, "dropped": 1}.get(r["result"], 4 if r["reason"] == "more_runs" else 5)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -324,7 +326,7 @@ def main(argv: list[str] | None = None) -> int:
                          "itself, the newest other complete run with the baseline's exact pins, "
                          "when only one --baseline is named. `none` to use none")
     ap.add_argument("--final", action="store_true",
-                    help="no more reruns: undecided targets are inconclusive, a case that "
+                    help="no more reruns: targets short of tries leave it undecided, a case that "
                          "failed once is noise")
     ap.add_argument("--result", type=pathlib.Path, default=None,
                     help="also write the result JSON here")
@@ -363,8 +365,8 @@ def main(argv: list[str] | None = None) -> int:
         # (improve mode) can record it with the attempt.
         if a.result:
             a.result.parent.mkdir(parents=True, exist_ok=True)
-            a.result.write_text(json.dumps({"decision": "cannot_check", "accepted": False,
-                                            "reason": str(e)}, indent=1) + "\n")
+            a.result.write_text(json.dumps({"result": "undecided", "reason": "cannot_check",
+                                            "accepted": False, "detail": str(e)}, indent=1) + "\n")
         return 3
     targets = a.targets.split(",") if a.targets else None
     r = check(cfg, bases, candidates, targets, replay, aa, final=a.final)
@@ -416,7 +418,7 @@ def main(argv: list[str] | None = None) -> int:
     if a.result:
         a.result.parent.mkdir(parents=True, exist_ok=True)
         a.result.write_text(json.dumps(r, indent=1) + "\n")
-    if not a.no_record and r["decision"] != "more_runs":
+    if not a.no_record and r["reason"] != "more_runs":
         diff = None
         if a.patch:
             try:
@@ -425,7 +427,7 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"  ! --patch {a.patch} could not be read ({e}); the attempt is "
                       f"recorded without its edit", file=sys.stderr)
         where = attempts.append(cfg.set_dir, attempts.row(
-            what=a.what, outcome=decide_rules.RULE_RESULT[r["decision"]],
+            what=a.what, outcome=r["result"],
             baseline=r["baseline"], aa=r["aa"], candidates=r["candidates"],
             targets=r["targets"] + r["setAsideTargets"] + r["heldTargets"] + r["notDevTargets"],
             issue_ids=a.issue,
@@ -441,7 +443,7 @@ def main(argv: list[str] | None = None) -> int:
     if r["accepted"]:
         print("\nevery rule holds. Checkpoint with:\n")
         print(commit_message(r, a.what))
-    elif r["decision"] == "more_runs":
+    elif r["reason"] == "more_runs":
         tb, tc = r["rerunTries"]["baseline"], r["rerunTries"]["candidate"]
 
         def times(t: dict[str, int]) -> str:
@@ -451,14 +453,14 @@ def main(argv: list[str] | None = None) -> int:
               + (" and" if tb and tc else "")
               + (f" {times(tc)} on the candidate" if tc else "")
               + ", then check again naming every run.")
-    elif r["decision"] == "inconclusive":
+    elif r["result"] == "undecided":
         unread = [f"{k} ({v['detail']})" for k, v in r["rules"].items() if v["ok"] is None]
-        print("\ninconclusive, not a rejection: "
+        print("\nundecided, not dropped: "
               + ("a doubted key decides it" if r["doubtedGoldens"] else "; ".join(unread) or "a rule could not be read")
               + ".")
     else:
-        print("\nnot accepted: fix the failing rule, or revert the edit.")
-    return EXIT[r["decision"]]
+        print("\ndropped: fix the failing rule, or revert the edit.")
+    return exit_code(r)
 
 
 if __name__ == "__main__":

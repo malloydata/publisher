@@ -529,7 +529,7 @@ class SameData(unittest.TestCase):
         self.assertEqual((c["data_moved"], c["set_aside"], c["blocked"]), (["a"], ["a"], False))
         self.assertEqual([e["qid"] for e in c["slower"]], ["b"])
         self.assertEqual(c["faster"], [])
-        self.assertEqual(record.confirm_outcome(c), "slower")
+        self.assertEqual(record.confirm_outcome(c), ("dropped", "slower"))
 
     def test_a_query_whose_source_moved_is_not_timed_even_when_its_rows_held(self):
         old = [result("a", 100, "s1", source="orders"), result("b", 100, "s1", source="users")]
@@ -542,10 +542,10 @@ class SameData(unittest.TestCase):
         old = [result("a", 2000, "s1", source="orders"), result("b", 100, "s1", source="users")]
         new = [result("a", 100, "s2", source="orders"), result("b", 100, "s1", source="users")]
         both = qr.compare(old, new, band=0.2, moved={"orders": [500, 520], "users": [9, 10]})
-        self.assertEqual(record.confirm_outcome(both), "undecided")
+        self.assertEqual(record.confirm_outcome(both), ("undecided", "nothing_compared"))
         one = qr.compare(old, new, band=0.2, moved={"orders": [500, 520]})
-        self.assertEqual(record.confirm_outcome(one), "confirmed")
-        self.assertEqual(record.confirm_outcome(one, aimed={"a"}), "undecided")
+        self.assertEqual(record.confirm_outcome(one), ("kept", None))
+        self.assertEqual(record.confirm_outcome(one, aimed={"a"}), ("undecided", "data_moved"))
 
     def test_a_source_that_could_not_be_counted_is_not_assumed_to_have_moved(self):
         self.assertEqual(qr.data_moved({"orders": None}, {"orders": 520}), {})

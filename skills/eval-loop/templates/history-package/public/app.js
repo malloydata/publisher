@@ -38,7 +38,7 @@
 // package. (The scripts an agent runs never print one.) DOM calls only: no model value passes through innerHTML.
 import { dataApp, block as kitBlock, dataTable, pageHead, blocks, h as kitH, query as kitQuery, S, C, store } from './kit/kit.js'
 import { GLOSSARY, when, clock, day, dur, secs, secsRange, secsChange, pairWords, CALL_ROLE, passedOver, MISS_REASON, SEARCH_MODE, targetLine, listedOf, count, bytes, tokenWords, pct, of, range, outcomeText, plural, effectText, effectWithTokens, tokenChangeText, answerKey, changeLine, errorText, sourceWords,
-  queryLine, parse, notScored, delta, isTrue, selectionText, recentLine, METRIC_WORDS, MIN_HEADLINE, qualityHeadline, requestSummary, runOutcome, stoppedEarly, rejectedWhy, keptWhy, TRIGGER_WORDS,
+  queryLine, parse, notScored, delta, isTrue, selectionText, recentLine, METRIC_WORDS, MIN_HEADLINE, qualityHeadline, requestSummary, runOutcome, stoppedEarly, droppedWhy, keptWhy, TRIGGER_WORDS, droppedAnswers, droppedSlower, reasonWords, resultWords,
   groupTries, tryWords, wasCut, withoutMoney, searchHead, entitiesFound, SEARCH_GROUPS, SEARCH_WORDS, gateWords, trafficLine, qualityNow, latencyNow, markWords, PLANTED_MARK, overviewQualityLine, overviewLatencyLine, qualityPointWhat, qualityPointCounts, measuredOnQuality, missRows, tableAnnotations, builtTableWords, caveatHead, isScored, repairedLine, showInTable, leadChange, refusedShort, keptAfter, keptQualityLine, keptLatencyLine, KEPT_STATUSES, marksOn, qualityRules, latencyRules, workloadLine, cadenceWords,
   bytesKnown, noBytesNote, SOME_BYTES_NOTE, bytesCell, baselineLine, refusalLines, diffFiles, editCount, editCut, shortCommit, webUrl, partRunIds, undoneTitle, plantedTitle,
   aimedAtLine, repeatedRound, latencyPairs, unpairedReplays, entityName,
@@ -213,8 +213,8 @@ const b = (text) => ({ b: String(text) })
 const tone = (text, t) => h('span', { class: `tone-${t}`, text })
 // A candidate's status, with why its run stopped when the run left it undecided.
 const candidateStatus = (c) => (c.undecided ? `${c.status_label}${c.stop_reason_label ? `: ${c.stop_reason_label}` : ' (its run recorded no reason)'}` : c.status_label)
-const STATUS_TONE = { done: 'quiet', retried: 'quiet', stopped: 'bad', lost: 'bad', running: 'watch', skipped: 'quiet', open: 'watch', kept: 'good', rejected: 'bad',
-  inconclusive: 'watch', predicted: 'watch', pr_opened: 'watch', merged: 'good', published: 'good', confirmed: 'good', answers_changed: 'bad', slower: 'bad', undecided: 'watch', VALID: 'good', INVALID: 'bad', unverified: 'watch' }
+const STATUS_TONE = { done: 'quiet', retried: 'quiet', stopped: 'bad', lost: 'bad', running: 'watch', skipped: 'quiet', open: 'watch', kept: 'good', dropped: 'bad',
+  predicted: 'watch', pr_opened: 'watch', merged: 'good', published: 'good', undecided: 'watch', VALID: 'good', INVALID: 'bad', unverified: 'watch' }
 const status = (code, label) => tone(label || code || '', STATUS_TONE[code] || 'quiet')
 const state = (text) => h('div', { class: 'state', style: { '--reserve': '72px' }, text })
 const hide = (body) => { body.closest('.block').hidden = true }
@@ -555,7 +555,7 @@ const latestTries = (rows, cands, qh) => {
   const said = m && m.tries.length === points.length ? `${avgText(m.row.right_avg)} of ${m.row.answers} right${triesWords(m.row.right_tries) ? ` on average (${triesWords(m.row.right_tries)})` : ''}` : `${points[0].passed} of ${points[0].scored} right`
   return { points, sum, said, m }
 }
-// A latency headline: the newest confirmed change, unless a replay that is not one of its own (its confirm and the
+// A latency headline: the newest kept change, unless a replay that is not one of its own (its confirm and the
 // same-server replay without it) came after it; else the newest replay.
 const latencyLead = (rows, cands, overview = false) => {
   const own = new Set(arr(cands).flatMap((c) => [c.confirm_run_id, c.side_baseline_run_id]).filter(Boolean))
@@ -592,7 +592,7 @@ function pairChart(body, cands, pairRows, replays) {
     put(body, h('p', { class: 'trend-key', title: list.length > 1 ? BEFORE_LINE : null, text: 'Before is the model without a change’s tables, after is with them. A pair replayed in different server sessions says so. Typical query: half the queries finish within it. Slowest 5%: one query in twenty takes this long or longer.' }),
       h('ol', { class: 'lpairs' }, list.map((p) => h('li', { class: `lpair lpair--${p.kept ? 'kept' : 'not-kept'}` },
         h('p', { class: 'lpair__head' }, h('span', { class: 'lpair__at', text: when(p.at) }), link('candidate', p.id, p.title), ' ', tone(p.label, p.kept ? 'good' : 'bad')),
-        p.kept ? null : h('p', { class: 'lpair__why', text: notKeptSentence(arr(pairRows).filter((x) => x.candidate_id === p.id), laterKept(p), p.status, p) || cap(p.label) }),
+        p.kept ? null : h('p', { class: 'lpair__why', text: notKeptSentence(arr(pairRows).filter((x) => x.candidate_id === p.id), laterKept(p), p.why, p) || cap(p.label) }),
         p.sameServer ? null : h('p', { class: 'missing', text: baselineLine('earlier') }),
         table(p)))),
       waiting ? h('p', { class: 'missing', text: `${plural(waiting, 'more candidate')} ${waiting === 1 ? 'has' : 'have'} no replay with its tables yet.` }) : null)
@@ -1147,7 +1147,7 @@ function workloadTable() {
     },
   })
 }
-// What the newest confirmed stored tables built, table by table.
+// What the newest kept stored tables built, table by table.
 function tablesBuiltBlock() {
   return block({
     kicker: 'What was built', span: 12, period: false, allowEmpty: true, reserve: 200, queries: () => [Q.candidates, Q.allEdits],
@@ -1160,7 +1160,7 @@ function tablesBuiltBlock() {
     },
   })
 }
-// Every query of the newest confirmed stored tables, before and after: nothing folded.
+// Every query of the newest kept stored tables, before and after: nothing folded.
 function everyQueryBlock() {
   return block({
     kicker: 'Every query, before and after', span: 12, period: false, allowEmpty: true, reserve: 400, queries: () => [Q.candidates, Q.allPairs, Q.tabled, Q.timingTags],
@@ -1250,7 +1250,7 @@ const latencyOptionsPage = detailPage('latency-options', 'The sets of stored tab
         draw: ([cands, opts, pairs], body) => {
           const mine = arr(cands).filter((c) => c.kind === 'latency' && c.candidate_id)
           // A refused change names the queries it was refused for, from its latest confirm replay.
-          const refused = (c) => (c.status === 'answers_changed' ? refusalLines(arr(pairs).filter((p) => p.candidate_id === c.candidate_id && (!c.confirm_run_id || p.candidate_run_id === c.confirm_run_id))) : [])
+          const refused = (c) => (droppedAnswers(c) ? refusalLines(arr(pairs).filter((p) => p.candidate_id === c.candidate_id && (!c.confirm_run_id || p.candidate_run_id === c.confirm_run_id))) : [])
           if (!mine.length) return put(body, state('No candidate has been tried yet. An improve-latency run simulates sets of tables, then proposes one.'))
           const forecast = (c) => { const o = tablesOf(opts, c); return o ? forecastWords(o) : c.effect_kind === 'predicted' ? effectText(c) : '' }
           const measured = (c) => (c.effect_kind === 'measured' ? `${cap(effectText(c))}. ${baselineLine(c.baseline_basis)}` : c.status === 'predicted' ? 'Not yet: a person publishes it first' : '')
@@ -1617,7 +1617,7 @@ function runPage(s) {
 }
 const verdictWord = (v) => ({ match: 'right', no_match: 'wrong', near_match: 'near match', needs_human: 'left for a person' }[v] || (v ? String(v).replace(/_/g, ' ') : 'no verdict'))
 /**
- * One row of a timeline. `why` replaces the detail of a row that has a better sentence (a rejected candidate's,
+ * One row of a timeline. `why` replaces the detail of a row that has a better sentence (a dropped candidate's,
  * written from the evidence); `inside` is put under the label (the parts of a try).
  */
 function timelineRow(r, { why = null, inside = null } = {}) {
@@ -1631,12 +1631,12 @@ function timelineRow(r, { why = null, inside = null } = {}) {
     h('span', { class: 'timeline__status' }, quiet ? null : status(r.status, `${r.status_label}${r.reason && r.status !== 'retried' ? `: ${r.reason}` : ''}`), took ? tone(`${quiet ? '' : ' · '}${took}`, 'quiet') : null))
 }
 /**
- * A run's timeline: its rows oldest first, a try measured in parts as one row with the parts inside it, a rejected
+ * A run's timeline: its rows oldest first, a try measured in parts as one row with the parts inside it, a dropped
  * candidate with the reason its evidence gives, and the commands an older run did not name under a toggle.
  */
 function timeline(rows, run, story) {
   const cands = new Map(arr(run?.candidates).filter((c) => c.candidate_id).map((c) => [c.candidate_id, c]))
-  const why = (r) => (r.what === 'candidate' && r.status === 'rejected' && cands.has(r.opens_id) ? rejectedWhy(cands.get(r.opens_id), candidateStory(r.opens_id, story), regressed).replace(/^Not kept: /, '').replace(/\.$/, '') : null)
+  const why = (r) => (r.what === 'candidate' && r.status === 'dropped' && cands.has(r.opens_id) ? droppedWhy(cands.get(r.opens_id), candidateStory(r.opens_id, story)).replace(/^Not kept: /, '').replace(/\.$/, '') : null)
   const unnamed = rows.filter((r) => isTrue(r.unnamed))
   const items = groupTries(rows.filter((r) => !isTrue(r.unnamed))).map((x) => {
     if (x.row) return timelineRow(x.row, { why: why(x.row) })
@@ -1669,7 +1669,7 @@ function runStory(d, w, story) {
     if (w.options_scored) out.push(h('li', {}, `It scored ${plural(w.options_scored, 'set of tables', 'sets of tables')}: ${w.options_faster} predicted to make at least one query faster${w.options_over_budget ? `, ${w.options_over_budget} over the build budget` : ''}. `, link('latency', null, 'The Latency page'), ' lists each with its build time and why it was chosen or not.'))
   }
   // The kept candidate first, marked kept: a reader who opens a run from the Overview and clicks its first candidate
-  // lands on the change it kept, not on a try it rejected.
+  // lands on the change it kept, not on a try it dropped.
   const cands = arr(w.candidates).filter((c) => c.candidate_id).map((c, i) => ({ c, i })).sort((x, y) => Number(isKept(y.c)) - Number(isKept(x.c)) || x.i - y.i).map((x) => x.c)
   for (const c of cands) {
     // Why it was kept or not is said once, under "The changes it tried" above; here only what it ended as.
@@ -1713,19 +1713,18 @@ function helped(c) {
 // The part a question played in the keep rule (record.DECISION_ROLES), and what a round decided (DECISION_RESULTS).
 const ROLE_WORDS = { target: 'Target', unstable: 'Unstable target (an earlier keep rule)', regression: 'Regression', held: 'Held for repair', set_aside: 'Set aside: its question or key changed', other: 'Failed with the candidate' }
 const MOVED_WORDS = { gained: 'Gained', lost: 'Lost', same: 'Same' }
-const RESULT_WORDS = { kept: 'Kept', rejected: 'Tried, not kept', more_runs: 'More runs needed', inconclusive: 'Inconclusive' }
-const regressed = (r) => `“${r.question || r.qid}” (passed ${r.base_attempts - r.base_failed} of ${r.base_attempts} before, failed ${r.candidate_failed} of ${r.candidate_attempts} with it)`
+// A decision row's result in words, with its reason when it was not kept.
+const decisionWords = (d) => `${cap(resultWords(d.result))}${d.result !== 'kept' && reasonWords(d.reason_code || d.reason) ? `: ${reasonWords(d.reason_code || d.reason)}` : ''}`
 // Why a candidate ended as it did, in one sentence.
 function candidateWhy(c, st) {
   if (c.undecided) return `Its run stopped before the keep rule decided it${c.stop_reason_label ? `: ${c.stop_reason_label}` : '; the run recorded no reason'}.`
-  // Rejected: said from the stored reason codes and the evidence behind each (words.js, rejectedWhy).
-  if (c.status === 'rejected') return rejectedWhy(c, st, regressed)
-  if (c.status === 'inconclusive') return 'Inconclusive: after every rerun allowed, a question the keep rule reads still had fewer tries than it needs, so the rule could not decide. It is not a rejection.'
+  // Dropped: said from the stored reason code and the evidence behind it (words.js, droppedWhy).
+  if (c.status === 'dropped' && droppedAnswers(c)) return 'Not kept: with the new tables, a query failed or returned different rows. A faster wrong answer is never kept.'
+  if (c.status === 'dropped' && droppedSlower(c)) return `Not kept: with the new tables, at least one query was slower than before. ${latencyKeepRule()}`
+  if (c.status === 'dropped') return droppedWhy(c, st)
   if (c.status === 'open') return 'Its run is still measuring it.'
   if (c.status === 'predicted') return 'Proposed, with the simulator’s prediction. Its annotations are in the package’s draft (or its pull request) for a person to publish; a replay measures it once it is published.'
-  if (c.status === 'answers_changed') return 'Not kept: with the new tables, a query failed or returned different rows, or the replay could not check an answer (a query missing, a result cut off, or nothing compared). A faster wrong answer is never kept.'
-  if (c.status === 'slower') return `Not kept: with the new tables, at least one query was slower than before. ${latencyKeepRule()}`
-  if (c.status === 'undecided') return `${cap(c.status_label)}. Its latest replay with the change settled nothing, so it is neither kept nor refused until a replay that a stored table answers.`
+  if (c.status === 'undecided') return `${cap(c.status_label)}. It is neither kept nor dropped until it is decided again.`
   if (c.kind === 'quality' && isKept(c)) return keptWhy(st)
   if (c.kind === 'latency' && isKept(c)) return `Kept: every answer stayed the same, and no query got slower with its tables. ${latencyKeepRule()}`
   // Any other end (void, say) is said in the model's words, never as kept.
@@ -1743,8 +1742,8 @@ function candidatesPage() {
       cut: ([rows, , counts]) => listedOf(rows.length, arr(counts)[0]?.candidate_total, 'candidate'),
       what: 'One row for each candidate, newest first: what it is, where it got to, its effect, why it ended that way, and its pull request. A quality candidate’s effect is how many questions it got right over the whole set, before → with it, for each of its two tries. Why is written from the keep rule’s evidence.',
       rows: ([rows, story]) => rows.map((c) => candidateRow(c, story)), empty: 'No candidate has been tried yet. An improve-quality or improve-latency run records each candidate it tries here.',
-      filter: { label: 'Show', initial: 'all', none: (o) => `No candidate is ${o.label.toLowerCase()}.`, options: [{ key: 'all', label: 'All', test: () => true }, { key: 'kept', label: 'Kept', test: isKept }, { key: 'proposed', label: 'Proposed', test: is('predicted') }, { key: 'rejected', label: 'Tried, not kept', test: is('rejected') },
-        { key: 'inconclusive', label: 'Inconclusive', test: is('inconclusive') }, { key: 'undecided', label: 'Left undecided', test: (c) => c.undecided || c.status === 'undecided' }] },
+      filter: { label: 'Show', initial: 'all', none: (o) => `No candidate is ${o.label.toLowerCase()}.`, options: [{ key: 'all', label: 'All', test: () => true }, { key: 'kept', label: 'Kept', test: isKept }, { key: 'proposed', label: 'Proposed', test: is('predicted') }, { key: 'dropped', label: 'Tried, not kept', test: is('dropped') },
+        { key: 'undecided', label: 'Left undecided', test: (c) => c.undecided || c.status === 'undecided' }] },
       columns: [...CANDIDATE_COLUMNS, { key: 'run', label: 'Run' }], plain: true,
     }))]
 }
@@ -1787,7 +1786,7 @@ function candidatePage(s) {
             const before = averageOfTries(c.base_a, c.base_b), after = averageOfTries(c.cand_a, c.cand_b)
             return [b(`${after} of ${c.out_of ?? '?'} right with it, ${Number(after) >= Number(before) ? 'up' : 'down'} from ${before}`), ` (two tries each: ${c.cand_a} and ${c.cand_b ?? '?'} with it, ${c.base_a} and ${c.base_b ?? '?'} before).`]
           }
-          return [helped(c) ? [b(helped(c)), c.status !== 'rejected' && targetsLine(st.targets) ? `; ${targetsLine(st.targets)}` : '', '. '] : effectText(c) ? [b(cap(effectText(c))), '. '] : '', candidateWhy(c, st)].flat()
+          return [helped(c) ? [b(helped(c)), c.status !== 'dropped' && targetsLine(st.targets) ? `; ${targetsLine(st.targets)}` : '', '. '] : effectText(c) ? [b(cap(effectText(c))), '. '] : '', candidateWhy(c, st)].flat()
         },
         draw: (rs, body) => {
           const c = row(rs)
@@ -1796,7 +1795,7 @@ function candidatePage(s) {
           const opt = tablesOf(rs[2], c)
           const st = candidateStory(id, rs[3])
           // Only the latest confirm's queries explain a refusal; an older confirm may have been fixed since.
-          const refused = c.status === 'answers_changed' ? refusalLines(arr(rs[4]).filter((p) => !c.confirm_run_id || p.candidate_run_id === c.confirm_run_id)) : []
+          const refused = droppedAnswers(c) ? refusalLines(arr(rs[4]).filter((p) => !c.confirm_run_id || p.candidate_run_id === c.confirm_run_id)) : []
           put(body,
             refused.length ? part(refused.length === 1 ? 'The query it was refused for' : `The ${refused.length} queries it was refused for`, h('ul', { class: 'story' }, refused.map((x) => h('li', { text: x })))) : null,
             c.kind === 'latency' && c.effect_kind === 'measured' ? part('Compared with', h('p', { class: 'text text--prose', text: baselineLine(c.baseline_basis) })) : null,
@@ -1811,8 +1810,7 @@ function candidatePage(s) {
             opt ? more(PREDICTED, h('p', { text: `${LATENCY_GOAL} ${FORECAST_METHOD}` }), optionFacts(opt), h('p', { class: 'lead2__say' }, link('option', opt.key, 'Open them'), ' for each query’s forecast time with them.')) : null,
             part('Its life', h('ol', { class: 'timeline timeline--dated' }, rs[1].map((e) => h('li', {}, h('span', { class: 'timeline__at', text: when(e.at) }),
               h('span', { class: 'timeline__label' }, EVENT_WORDS[e.event] || e.event, e.event === 'predicted' && METRIC_WORDS[e.metric] && secsChange(e.before, e.after) ? h('span', { class: 'timeline__detail', text: ` · ${METRIC_WORDS[e.metric] || ''}${secsChange(e.before, e.after)} (${BASIS_WORDS[e.basis] || e.basis})` }) : null,
-                e.event === 'undecided' && e.undecided_words ? h('span', { class: 'timeline__detail', text: `: ${e.undecided_words}` }) : null,
-                e.event === 'rejected' ? h('span', { class: 'timeline__detail', text: ` · ${rejectedWhy(c, st, regressed).replace(/^Not kept[:;] /, '').replace(/\.$/, '')}` }) : null, e.pr_url ? [' · ', ext(e.pr_url, e.pr_url)] : null, e.version ? ` · version ${e.version}` : ''),
+                ['dropped', 'undecided'].includes(e.event) && e.reason_words ? h('span', { class: 'timeline__detail', text: `: ${e.reason_words}` }) : null, e.pr_url ? [' · ', ext(e.pr_url, e.pr_url)] : null, e.version ? ` · version ${e.version}` : ''),
               h('span', { class: 'timeline__status' }))), c.undecided ? h('li', {}, h('span', { class: 'timeline__at' }), h('span', { class: 'timeline__label', text: cap(candidateStatus(c)) }), h('span', { class: 'timeline__status' })) : null)))
         },
       }),
@@ -1841,7 +1839,7 @@ function candidatePage(s) {
       tableBlock({
         kicker: 'Each time the keep rule read it', queries: () => [Q.decisions(id)], hideEmpty: true,
         what: 'Each round, as the keep rule stored it. A round that asked for more runs named questions to rerun; the last round is the decision. The questions it aimed at are counted over every try of them so far. A round that reran only other questions shows the same counts as the round before, and says so. Gained, lost and net count dev questions; the keep rule needs net above 0. Judgement names what asked the conductor to explain the trade.',
-        rows: ([rows]) => rows.map((d, i) => ({ ...d, shown_round: Number(d.round) + 1, outcome: RESULT_WORDS[d.result] || d.result, targets: [aimedAtLine(d), repeatedRound(d, rows[i - 1])].filter(Boolean).join(' '),
+        rows: ([rows]) => rows.map((d, i) => ({ ...d, shown_round: Number(d.round) + 1, outcome: decisionWords(d), targets: [aimedAtLine(d), repeatedRound(d, rows[i - 1])].filter(Boolean).join(' '),
           churn: d.net == null ? '' : `+${d.gained} / −${d.lost}, net ${d.net > 0 ? '+' : ''}${d.net}`, judged: String(d.explain_triggers || '').split(',').filter(Boolean).map((k) => TRIGGER_WORDS[k] || k).join('; ') })),
         columns: [{ key: 'shown_round', label: 'Round' }, { key: 'at', label: 'When', format: when }, { key: 'outcome', label: 'Result' }, { key: 'churn', label: 'Gained / lost, net' }, { key: 'targets', label: 'The questions it aimed at' }, { key: 'regressions', label: 'Regressions' }, { key: 'judged', label: 'Judgement asked for' }, { key: 'explanation', label: 'The reason the agent running the loop gave', format: (v) => (v ? withoutMoney(v) : '') }],
       }),
@@ -1887,9 +1885,8 @@ function runPlaces(w) {
 const hostWords = (t) => (!t.measured_host ? 'Not recorded' : isLocalHost(t.measured_host) ? `This machine${t.measured_environment ? ` (${t.measured_environment})` : ''}`
   : `${t.measured_host}${t.measured_environment ? `, ${t.measured_environment}` : ''}`)
 const spaced = (list) => String(list || '').split(',').filter(Boolean).join(', ')
-const EVENT_WORDS = { open: 'Opened', kept: 'Kept by the keep rule', rejected: 'Tried, not kept', inconclusive: 'Inconclusive: the tries allowed were too few for the keep rule to decide', predicted: 'Proposed, with its prediction',
-  pr_opened: 'Pull request opened', merged: 'Merged', published: 'Published', confirmed: 'Kept, built and checked by a replay of the published version', answers_changed: 'Tried, not kept: in the replay of the published version, a query failed, or an answer changed or could not be checked', slower: 'Tried, not kept: a query was slower in the replay of the published version',
-  undecided: 'Undecided by a replay of the published version' }
+const EVENT_WORDS = { open: 'Opened', kept: 'Kept', dropped: 'Tried, not kept', undecided: 'Undecided', predicted: 'Proposed, with its prediction',
+  pr_opened: 'Pull request opened', merged: 'Merged', published: 'Published', reopened: 'Reopened' }
 const BASIS_WORDS = { exact: 'measured', predicted: 'the simulator’s prediction', not_knowable: 'not knowable before it is built' }
 // A judge's reason an older run stored only the start of.
 const CUT_NOTE = '(Only the first 300 characters were stored: an older run cut the reason there.)'

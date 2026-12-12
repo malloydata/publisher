@@ -49,12 +49,10 @@ STOP_WORDS = {"candidates": "the most candidates it may try were tried",
 
 
 def dropped_in_a_row(results: Iterable[str | None]) -> int:
-    """Candidates dropped in a row at the end of `results` (stored values or
-    kept, dropped, undecided, oldest first). Kept resets the count; undecided
-    is skipped."""
+    """Candidates dropped in a row at the end of `results` (kept, dropped,
+    undecided, oldest first). Kept resets the count; undecided is skipped."""
     n = 0
-    for x in results:
-        r = decide_rules.result_of(x) or x
+    for r in results:
         if r == "kept":
             n = 0
         elif r == "dropped":

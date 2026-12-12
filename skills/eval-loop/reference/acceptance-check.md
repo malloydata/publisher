@@ -51,7 +51,7 @@ Acceptance rules (replacing any vague "results improve"). `eval.py accept --run
 <a> --run <b>` checks the ones a script can decide, against `--baseline record`
 by default, and prints the checkpoint message. The rule is the table in
 `keep-rule.md`; this page does not restate it. Exit 4 asks for reruns
-(`rerun`); exit 5 is undecided (inconclusive), not a rejection. The `test`
+(`rerun`); exit 5 is undecided, not dropped. The `test`
 split decides nothing. The judge's doubts about a key stay yours.
 
 The result names every question it read, with its role, its failures of
@@ -122,10 +122,10 @@ needs more runs and 5 when it is undecided.
 
   Read the diff before measuring it, too. A guide that names the case, quotes
   its expected number, or encodes the shape of one question fails the expert
-  test in `skill:eval-improve` and is rejected without a run.
+  test in `skill:eval-improve` and is dropped without a run.
 
 Write the `acceptance_check` event (decision, class, baseline and final run ids,
-regressions, holdout delta, reason) BEFORE any commit, so a rejected
-direction leaves a record. On reject: revert the files (`git checkout --`
+regressions, holdout delta, reason) BEFORE any commit, so a dropped
+direction leaves a record. On a drop: revert the files (`git checkout --`
 or `git restore`) and reload. On accept: `issue_status: fixed` for what the
 edit actually closed, **then checkpoint**.

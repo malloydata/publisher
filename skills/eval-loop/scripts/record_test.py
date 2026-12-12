@@ -182,8 +182,7 @@ class FakeEval:
                 res.parent.mkdir(parents=True, exist_ok=True)
                 res.write_text(json.dumps({"rerun": self.accept_rerun if self.accept_rc == 4 else {},
                                            "rules": self.accept_rules,
-                                           "decision": {0: "kept", 1: "rejected", 4: "more_runs",
-                                                        5: "inconclusive"}.get(self.accept_rc),
+                                           **fake_result(self.accept_rc, self.accept_rules),
                                            "evidence": {"baselineFailures": 2, "baselineAttempts": 2,
                                                         "candidateFailures": 0, "candidateAttempts": 2,
                                                         "rise": 0.5},
@@ -250,6 +249,15 @@ class FakeEval:
                 f.write(json.dumps({"kind": "issue_status", "issue_id": "i1", "status": "open"}) + "\n")
             return 0, ""
         return self.rc_for.get(words[0], 0), ""
+
+
+def fake_result(rc: int, rules: dict) -> dict:
+    """accept.py's result and reason for an exit code, as keep_answer.keep says them."""
+    first = [k for k, v in (rules or {}).items() if v.get("ok") is (False if rc == 1 else None)]
+    code = "_".join(first[0].split()) if first else None
+    return {0: {"result": "kept", "reason": None}, 1: {"result": "dropped", "reason": code or "other"},
+            4: {"result": "undecided", "reason": "more_runs"},
+            5: {"result": "undecided", "reason": code or "targets_tried"}}.get(rc, {})
 
 
 class Base(unittest.TestCase):
@@ -420,12 +428,14 @@ class ImproveQualityTest(Base):
         self.R("check")
         self.fake.accept_rc = 1
         self.fake.accept_rules = {"twice": {"ok": True, "detail": "2 runs"},
-                                  "no regression": {"ok": False, "detail": "q3 in x"},
-                                  "targets fixed": {"ok": False, "detail": "q1 in x (no_match)"},
+                                  "holdout held": {"ok": False, "detail": "q3 in x"},
                                   "made up": {"ok": False, "detail": "a rule R does not know"}}
         self.R("decide")
-        (ev,) = [r for r in self.rows("opt_candidate_event__") if r["event"] == "rejected"]
-        self.assertEqual(ev["reason"], "no_regression,other,targets_fixed")
+        # The event carries the first rule that failed; the decision row lists every one.
+        (ev,) = [r for r in self.rows("opt_candidate_event__") if r["event"] == "dropped"]
+        self.assertEqual(ev["reason"], "holdout_held")
+        (d,) = self.rows("opt_decision__")
+        self.assertEqual((d["result"], d["reason"], d["failed_rules"]), ("dropped", "holdout_held", "holdout_held,made_up"))
         self.assertIn("pr", self.refused("pr", "--url", "u"))
 
     def test_accept_could_not_check_records_nothing(self):
@@ -902,15 +912,16 @@ class KeyAuditTest(Base):
         t = self.transcript(self.read_of(str(self.set / "held-out" / "cases.jsonl"), later))
         self.R("measure"), self.R("measure"), self.R("check")
         self.assertIn("read a held-out answer key", self.refused("decide", "--transcript", t))
-        self.assertEqual(self.state()["candidates"]["1"]["last"], "key_read")
-        [ev] = [r for r in self.rows("opt_candidate_event__") if r["event"] == "key_read"]
-        self.assertEqual(ev["candidate_id"], f"{wf}_c1")
-        self.assertIn("conductor read the sealed held-out keys (held-out/)", ev["reason"])
-        self.assertIn("toolu_9", ev["reason"])
+        self.assertEqual(self.state()["candidates"]["1"]["last"], "undecided")
+        [ev] = [r for r in self.rows("opt_candidate_event__") if r["reason"] == "key_read"]
+        self.assertEqual((ev["candidate_id"], ev["event"]), (f"{wf}_c1", "undecided"))
+        notes = (self.out / "notes" / f"{wf}_c1.md").read_text()
+        self.assertIn("conductor read the sealed held-out keys (held-out/)", notes)
+        self.assertIn("toolu_9", notes)
         self.assertTrue((self.out / "audit" / f"{wf}.json").is_file())
         # R end audits again, refuses too, and writes no second event.
         self.refused("end", "--transcript", t)
-        self.assertEqual(len([r for r in self.rows("opt_candidate_event__") if r["event"] == "key_read"]), 1)
+        self.assertEqual(len([r for r in self.rows("opt_candidate_event__") if r["reason"] == "key_read"]), 1)
 
     def test_end_refuses_and_records_a_key_read_with_no_candidate(self):
         # A measure-quality run opens no candidate, so the candidate event
@@ -935,8 +946,7 @@ class KeyAuditTest(Base):
                             self.read_of(str(self.set / "gold" / "q1.json"), later))
         self.R("measure"), self.R("measure"), self.R("check")
         self.R("decide", "--transcript", t)
-        self.assertNotEqual(self.state()["candidates"]["1"]["last"], "key_read")
-        self.assertNotIn("key_read", [r["event"] for r in self.rows("opt_candidate_event__")])
+        self.assertNotIn("key_read", [r["reason"] for r in self.rows("opt_candidate_event__")])
 
     def test_a_read_before_the_run_and_no_transcript_change_nothing(self):
         self.baseline()
@@ -1056,10 +1066,10 @@ class RerunTest(Base):
         self.fake.accept_rc = 5
         self.R("decide")
         self.assertIn("--final", self.accepts()[-1])
-        self.assertEqual(self.state()["candidates"]["1"]["last"], "inconclusive")
+        self.assertEqual(self.state()["candidates"]["1"]["last"], "undecided")
         ev = {r["event"] for r in self.rows("opt_candidate_event__")}
-        self.assertEqual(ev, {"open", "inconclusive"})
-        # Inconclusive is not a rejection, and the loop goes on.
+        self.assertEqual(ev, {"open", "undecided"})
+        # Undecided is not a drop, and the loop goes on.
         self.R("candidate", "--targets", "q2", "--title", "t2")
 
     def test_kept_edits_stack_and_one_pr_carries_them(self):
@@ -1408,8 +1418,8 @@ class SelectionTest(SelectionBase):
                                   "holdout held": {"ok": False, "detail": "holdout regressed: s07 (2 of 2 ...)"}}
         self.R("decide")
         events = {(r["candidate_id"], r["event"]): r for r in self.rows("opt_candidate_event__")}
-        self.assertEqual(events[(f"{wf}_c1", "rejected")]["reason"], "holdout_held")
-        self.assertEqual(self.state()["candidates"]["1"]["last"], "rejected")
+        self.assertEqual(events[(f"{wf}_c1", "dropped")]["reason"], "holdout_held")
+        self.assertEqual(self.state()["candidates"]["1"]["last"], "dropped")
         self.assertIn("no candidate is kept", self.refused("pr", "--url", "https://x/pull/9"))
 
     def test_an_invalid_confirm_check_decides_nothing_and_is_measured_again(self):
@@ -1842,7 +1852,7 @@ class RoleTest(Base):
         # A valid quality confirm keeps the candidate (Decide's word), and leaves
         # a published one published.
         events = [r["event"] for r in self.rows("opt_candidate_event__")]
-        self.assertNotIn("confirmed", events)
+        self.assertIn("kept", events)
         self.assertEqual(self.state()["candidates"]["1"]["last"], "published")
         # A second workflow run in the same second gets an id of its own.
         self.R("begin", "--task", "measure-quality", "--target", TARGET, "--new")
@@ -1899,20 +1909,20 @@ class LatencyTest(Base):
     def test_a_confirm_with_a_slower_query_is_not_kept(self):
         slow = [{"qid": "dash-season", "before_ms": 21, "after_ms": 3809, "ratio": 181.4}]
         # No comparison is no evidence: never confirmed.
-        self.assertEqual(record.confirm_outcome({}), "undecided")
-        self.assertEqual(record.confirm_outcome({"compared": 3}), "confirmed")
-        self.assertEqual(record.confirm_outcome({"compared": 3, "faster": [{"qid": "x"}], "slower": slow}), "slower")
+        self.assertEqual(record.confirm_outcome({}), ("undecided", "compare_unreadable"))
+        self.assertEqual(record.confirm_outcome({"compared": 3}), ("kept", None))
+        self.assertEqual(record.confirm_outcome({"compared": 3, "faster": [{"qid": "x"}], "slower": slow}),
+                         ("dropped", "slower"))
         # Changed rows refuse first. A query whose data moved is set aside by
         # the comparison, so the slower query on the rest still drops it.
         self.assertEqual(record.confirm_outcome({"compared": 3, "rows_changed": ["z"], "slower": slow}),
-                         "answers_changed")
+                         ("dropped", "rows_changed"))
         self.assertEqual(record.confirm_outcome({"compared": 2, "set_aside": ["y"], "data_moved": ["y"],
-                                                 "slower": slow}), "slower")
+                                                 "slower": slow}), ("dropped", "slower"))
         # An answer that could not be checked is undecided, not a changed one.
-        self.assertEqual(record.confirm_outcome({"compared": 3, "missing": ["m"]}), "undecided")
+        self.assertEqual(record.confirm_outcome({"compared": 3, "missing": ["m"]}), ("undecided", "answers_unchecked"))
         self.assertIn("dash-season 21 -> 3809 ms", record.slower_message("w_c1", {"slower": slow}))
-        self.assertIn("slower", record.OUTCOMES)
-        self.assertIn("slower", record.STATUS_LABEL)
+        self.assertEqual(record.OUTCOMES, ("kept", "dropped", "undecided"))
 
     def test_a_timing_row_without_tags_carries_the_surfaces_that_ask_it(self):
         # A workload line's `surface` (a replay's `surfaces`) is how the app
@@ -2180,7 +2190,7 @@ class LatencyTest(Base):
         last = [c for c in self.fake.calls if c[:2] == ["EVAL", "query-replay"]][-1]
         # The baseline's folder under --workdir: a bare label is looked up under eval.toml's.
         self.assertEqual(last[last.index("--baseline") + 1], str(self.work / "runs" / f"l-{wf}-1"))
-        self.assertIn("confirmed", {r["event"] for r in self.rows("opt_candidate_event__")})
+        self.assertIn("kept", {r["event"] for r in self.rows("opt_candidate_event__")})
         self.assertIn("confirm", {r["role"] for r in self.rows("opt_candidate_run__")})
 
     def test_a_confirm_over_a_proxy_to_a_host_is_refused_here(self):
@@ -2335,7 +2345,7 @@ class LatencyTest(Base):
         self.assertEqual(conf[conf.index("--baseline") + 1], base[base.index("--out") + 1])
         roles = {r["run_id"]: r["role"] for r in self.rows("opt_measurement__")}
         self.assertEqual(roles[base[base.index("--label") + 1]], "baseline")
-        self.assertIn("confirmed", {r["event"] for r in self.rows("opt_candidate_event__")})
+        self.assertIn("kept", {r["event"] for r in self.rows("opt_candidate_event__")})
         # With a rewritten workload, the untouched package replays the set's own text.
         wl = self.tmp / "rewritten.jsonl"
         wl.write_text("{}\n")
@@ -2418,14 +2428,14 @@ class LatencyTest(Base):
 
     def test_a_confirm_replay_that_changed_an_answer_refuses_the_candidate(self):
         ev = self.confirm({"blocked": True, "rows_changed": ["w1"], "broke": [], "data_moved": []})
-        self.assertIn("answers_changed", ev)
-        self.assertNotIn("confirmed", ev)
+        self.assertIn("dropped", ev)
+        self.assertNotIn("kept", ev)
 
     def test_a_confirm_replay_where_every_query_errored_leaves_it_undecided(self):
         ev = self.confirm({"blocked": True, "rows_changed": [], "broke": ["w1", "w2"], "data_moved": []},
                           status="aborted")
-        self.assertNotIn("answers_changed", ev)
-        self.assertNotIn("confirmed", ev)
+        self.assertNotIn("dropped", ev)
+        self.assertNotIn("kept", ev)
         (u,) = [r for r in self.rows("opt_candidate_event__") if r["event"] == "undecided"]
         self.assertEqual(u["reason"], "aborted")
 
@@ -2433,7 +2443,7 @@ class LatencyTest(Base):
         # Same answers, but no table exists: every answer and time is live.
         ok = {"blocked": False, "rows_changed": [], "broke": [], "data_moved": [], "compared": 3}
         ev = self.confirm(ok, served={"w1": "rollup"}, simulated=True)
-        self.assertNotIn("confirmed", ev)
+        self.assertNotIn("kept", ev)
         self.assertEqual({r["reason"] for r in self.rows("opt_candidate_event__") if r["event"] == "undecided"},
                          {"simulated"})
         self.assertIn("without --materialize-simulate", self.err)
@@ -2441,8 +2451,8 @@ class LatencyTest(Base):
     def test_a_confirm_replay_no_table_answered_leaves_it_undecided(self):
         ok = {"blocked": False, "rows_changed": [], "broke": [], "data_moved": [], "compared": 3}
         ev = self.confirm(ok, served={}, summary={"as_of_extended": ["w0", "w1"]})
-        self.assertNotIn("confirmed", ev)
-        self.assertNotIn("answers_changed", ev)
+        self.assertNotIn("kept", ev)
+        self.assertNotIn("dropped", ev)
         self.assertIn("undecided: none of its tables answered a query it was aimed at in its confirm replay",
                       self.err)
         self.assertIn("undecided", ev)
@@ -2453,7 +2463,7 @@ class LatencyTest(Base):
 
     def test_a_confirm_replay_a_table_answered_is_confirmed(self):
         ok = {"blocked": False, "rows_changed": [], "broke": [], "data_moved": [], "compared": 3}
-        self.assertIn("confirmed", self.confirm(ok, served={"w0": "materialized"}))
+        self.assertIn("kept", self.confirm(ok, served={"w0": "materialized"}))
         self.assertNotIn("undecided", self.err)
 
     def test_a_host_that_does_not_say_what_answered_leaves_it_undecided(self):
@@ -2461,7 +2471,7 @@ class LatencyTest(Base):
         # a candidate on an answer it cannot check.
         ok = {"blocked": False, "rows_changed": [], "broke": [], "data_moved": [], "compared": 3}
         ev = self.confirm(ok)
-        self.assertNotIn("confirmed", ev)
+        self.assertNotIn("kept", ev)
         self.assertEqual({r["reason"] for r in self.rows("opt_candidate_event__") if r["event"] == "undecided"},
                          {"answerer_unknown"})
         self.assertIn("the host reported neither servedFrom nor a path", self.err)
@@ -3356,7 +3366,7 @@ class ReopenTest(Base):
         self.fake.accept_rc, self.fake.rule_version = 1, rule_version
         self.R("decide")
         self.fake.rule_version = None
-        self.assertEqual(self.state()["candidates"]["1"]["last"], "rejected")
+        self.assertEqual(self.state()["candidates"]["1"]["last"], "dropped")
         return self.state()["workflow"]
 
     def runs(self):
@@ -3369,7 +3379,7 @@ class ReopenTest(Base):
         self.assertIn("rerunning the same decision is not a reason", err)
         self.assertIn("says why", self.refused("candidate", "--reopen", "1", "--why", "x"))
         self.assertIn("no candidate c9", self.refused("candidate", "--reopen", "c9", "--why", self.WHY))
-        self.assertEqual(self.state()["candidates"]["1"]["last"], "rejected")
+        self.assertEqual(self.state()["candidates"]["1"]["last"], "dropped")
         # One the conductor rejected by hand was never decided by the rule.
         self.R("candidate", "--targets", "q2", "--title", "t2")
         self.R("reject", "--reason", "other")
@@ -3406,8 +3416,8 @@ class ReopenTest(Base):
         self.assertEqual(cands, [f"q-{wf}-2a", f"q-{wf}-2b"] + [f"q-{wf}-c1r2c{i}" for i in (1, 2, 3)])
         self.assertNotIn("--final", acc)
         self.assertEqual(self.state()["candidates"]["1"]["last"], "kept")
-        rounds = sorted((r["round"], r["result"]) for r in self.rows("opt_decision__"))
-        self.assertEqual(rounds, [("0", "rejected"), ("1", "more_runs"), ("2", "kept")])
+        rounds = sorted((r["round"], r["result"], r["reason"]) for r in self.rows("opt_decision__"))
+        self.assertEqual(rounds, [("0", "dropped", "other"), ("1", "undecided", "more_runs"), ("2", "kept", "")])
         # Kept now: nothing to reopen.
         self.assertIn("kept", self.refused("candidate", "--reopen", "c1", "--why", self.WHY))
 
@@ -3472,9 +3482,9 @@ class ReopenTest(Base):
         c = self.state()["candidates"]["1"]
         self.assertEqual((c["last"], c["rule_version"]), ("kept", accept_py.KEEP_RULE_VERSION))
         r = json.loads((self.out / "accept" / f"{wf}_c1_2.json").read_text())
-        self.assertEqual((r["decision"], r["score"]["net"], r["score"]["lost"]), ("kept", 2, ["q3"]))
+        self.assertEqual((r["result"], r["score"]["net"], r["score"]["lost"]), ("kept", 2, ["q3"]))
         self.assertEqual((r["heldForRepair"], r["heldWhy"]), (["q3"], {"q3": "doubted only with the edit"}))
-        self.assertEqual({e["event"] for e in self.rows("opt_candidate_event__")}, {"open", "rejected", "reopened", "kept"})
+        self.assertEqual({e["event"] for e in self.rows("opt_candidate_event__")}, {"open", "dropped", "reopened", "kept"})
         # Only q1 was rerun: the recorded check was reused, q3 was not asked for.
         runs = [w for w in self.fake.calls if w[:2] == ["EVAL", "run"]]
         self.assertEqual({w[w.index("--only") + 1] for w in runs if "--only" in w}, {"q1"})
@@ -3911,7 +3921,7 @@ def two_target_rows(d: pathlib.Path) -> None:
                             for q in ("q1", "q2")])
         cid = record.candidate_id(wf, 1)
         w("candidate", "cd", [{**base, "candidate_id": cid, "kind": "quality", "n": 1, "title": f"{target} edit"}])
-        w("candidate_event", "ce", [{**base, "candidate_id": cid, "at": later, "event": "kept" if ok else "rejected"}])
+        w("candidate_event", "ce", [{**base, "candidate_id": cid, "at": later, "event": "kept" if ok else "dropped"}])
         w("candidate_target", "ct", [{**base, "candidate_id": cid, "qid": "q1"}])
         for role, side_ok, n in (("baseline", not ok, 1), ("candidate", ok, 2)):
             for side in ("a", "b"):
@@ -3942,7 +3952,7 @@ def two_target_rows(d: pathlib.Path) -> None:
                                        "base_attempts": 2, "candidate_failed": 0 if ok else 2, "candidate_attempts": 2}
                                       for q in ("q1", "q2")])
         w("decision", "d", [{**base, "candidate_id": cid, "round": 1, "at": later, "rule": "pass_rate_rises",
-                             "result": "kept" if ok else "rejected"}])
+                             "result": "kept" if ok else "dropped"}])
         lat = f"{wf}_latency"
         w("measurement", "m_lat", [{**base, "run_id": lat, "kind": "latency", "role": "", "started_at": later}])
         w("timing", "t", [{**base, "run_id": lat, "query_id": "x1", "source_name": "src",
@@ -4224,16 +4234,16 @@ class CandidateOutcomeTest(unittest.TestCase):
         return r.stdout.strip()
 
     def test_a_later_confirm_replaces_an_earlier_refusal(self):
-        got = self.status([("open", "07:23", ""), ("predicted", "07:23", ""), ("answers_changed", "07:46", ""),
-                           ("confirmed", "08:37", "")])
-        self.assertEqual(got, 'confirmed,kept: built and checked')
+        got = self.status([("open", "07:23", ""), ("predicted", "07:23", ""), ("dropped", "07:46", "rows_changed"),
+                           ("kept", "08:37", "")])
+        self.assertEqual(got, 'kept,kept')
 
     def test_a_later_refusal_replaces_an_earlier_confirm(self):
-        got = self.status([("open", "07:23", ""), ("confirmed", "07:46", ""), ("answers_changed", "08:37", "")])
-        self.assertTrue(got.startswith("answers_changed,"), got)
+        got = self.status([("open", "07:23", ""), ("kept", "07:46", ""), ("dropped", "08:37", "rows_changed")])
+        self.assertEqual(got, 'dropped,"tried, not kept: a call returned other rows with its tables"')
 
     def test_a_later_undecided_replay_replaces_an_earlier_outcome(self):
-        got = self.status([("open", "07:23", ""), ("answers_changed", "07:46", ""),
+        got = self.status([("open", "07:23", ""), ("dropped", "07:46", "rows_changed"),
                            ("undecided", "08:37", "none_from_storage")])
         self.assertEqual(got, '"undecided","undecided: no stored table answered the calls it was aimed at"'
                          .replace('"', ''))
@@ -4241,9 +4251,11 @@ class CandidateOutcomeTest(unittest.TestCase):
     def test_the_lifecycle_ranks_without_an_outcome(self):
         self.assertTrue(self.status([("open", "07:23", ""), ("predicted", "07:24", ""),
                                      ("published", "07:30", "")]).startswith("published,"))
-        # A lifecycle event after an outcome does not hide it.
-        self.assertTrue(self.status([("open", "07:23", ""), ("confirmed", "07:40", ""),
-                                     ("merged", "09:00", "")]).startswith("confirmed,"))
+        # A release step after a kept outcome is how far it got; it never hides a drop.
+        self.assertTrue(self.status([("open", "07:23", ""), ("kept", "07:40", ""),
+                                     ("merged", "09:00", "")]).startswith("merged,"))
+        self.assertTrue(self.status([("open", "07:23", ""), ("pr_opened", "07:40", ""),
+                                     ("dropped", "09:00", "rows_changed")]).startswith("dropped,"))
 
 
 class LatencyEffectTest(unittest.TestCase):
@@ -4379,7 +4391,7 @@ class MeasurementLabelTest(unittest.TestCase):
 class ReasonWordsTest(unittest.TestCase):
     def test_no_reason_label_holds_a_comma(self):
         # history_model.words_sql reads a comma as the gap between two codes.
-        self.assertEqual([k for k, v in record.REASON_LABEL.items() if "," in v], [])
+        self.assertEqual([k for k, v in record.decide_rules.REASON_WORDS.items() if "," in v], [])
 
 
 class SetVersionTest(Base):
@@ -4556,7 +4568,7 @@ class DecisionTest(Base):
         self.fake.accept_rules = {"twice": {"ok": True}, "score rises": {"ok": True}}
         self.R("decide")
         ds = sorted(self.rows("opt_decision__"), key=lambda r: r["round"])
-        self.assertEqual([(d["round"], d["result"]) for d in ds], [("0", "more_runs"), ("1", "kept")])
+        self.assertEqual([(d["round"], d["result"], d["reason"]) for d in ds], [("0", "undecided", "more_runs"), ("1", "kept", "")])
         self.assertEqual((ds[1]["statistic"], ds[1]["rule"], ds[1]["failed_rules"]),
                          ("0.25", "dev_pass_rate_rises", ""))
         self.assertEqual((ds[1]["gained"], ds[1]["lost"], ds[1]["net"], ds[1]["regressions"]), ("1", "1", "0", "q3"))
@@ -5285,8 +5297,8 @@ class SchemaTest(unittest.TestCase):
         self.assertIn("join_one: facts is run_facts on workflow_run_id = facts.workflow_run_id", model)
         self.assertIn("group_by: workflow_run_id, check_n, cause, owner",
                       self.view_body(model, "flips", "by_class"))
-        # Inconclusive is a status of its own, with its words.
-        self.assertIn("when 'inconclusive' then 'undecided'", model)
+        # Decide's three results are statuses, with their words.
+        self.assertIn("when 'dropped' then 'tried, not kept'", model)
 
     def test_the_app_appends_nested_nodes_not_their_text(self):
         """A list of links in one cell printed each link's full URL: h() must flatten fully."""

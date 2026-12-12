@@ -115,7 +115,7 @@ row carries `run_id`.
 | `eval_cases` | case | the set as it was run, keyed by `dataset_sha`: question, tags, split, golden |
 | `eval_query_timings` | query, in a query replay | median and max time, where it was served from, the rows' hash; empty for any other run |
 | `eval_files` | other text file of the run's record | `path` inside the run and `text`: a replay's `summary.json` and `results.jsonl`, the diagnosis and each case's write-up, the coverage report, the model snapshot, an improve cluster's patch |
-| `eval_improve_attempts` | edit an improve routine tried after the run | what the edit changed, accepted, rejected or skipped and why, its effect on the target cases, the lesson, cost, the branch, the candidate runs; the routine's record and the `attempts.jsonl` line as text. Empty when no improve routine followed the run |
+| `eval_improve_attempts` | edit an improve routine tried after the run | what the edit changed, kept, dropped, undecided or skipped and why, its effect on the target cases, the lesson, cost, the branch, the candidate runs; the routine's record and the `attempts.jsonl` line as text. Empty when no improve routine followed the run |
 
 `manifest.json` names each file and the table name to load it under
 (`eval_attempts__<run id>`). The export refuses a set whose `datasetSha` differs

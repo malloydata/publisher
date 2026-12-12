@@ -93,10 +93,6 @@
    "result": "undecided",
    "words": "the judge doubted the answer key of a question the decision hinges on: a person must check that key before the candidate can be decided"
   },
-  "doubted_key": {
-   "result": "undecided",
-   "words": "the judge doubted the answer key of a question the decision hinges on: a person must check that key before the candidate can be decided"
-  },
   "holdout_held": {
    "result": "dropped",
    "words": "a holdout question that passed every try before failed with it"
@@ -112,10 +108,6 @@
   "needs_reason": {
    "result": "undecided",
    "words": "a trigger asked for a written reason and nobody was there to write it"
-  },
-  "no_regression": {
-   "result": "dropped",
-   "words": "a question that passed on the base failed on the candidate"
   },
   "no_table_serves": {
    "result": "dropped",
@@ -173,10 +165,6 @@
    "result": "dropped",
    "words": "a call was slower with its tables by more than the band"
   },
-  "targets_fixed": {
-   "result": "dropped",
-   "words": "its targets did not pass more often with it"
-  },
   "targets_tried": {
    "result": "undecided",
    "words": "its targets had too few tries"
@@ -193,21 +181,6 @@
    "result": "dropped",
    "words": "the replay was slower than predicted"
   }
- },
- "stored": {
-  "answers_changed": "dropped",
-  "confirmed": "kept",
-  "dropped": "dropped",
-  "inconclusive": "undecided",
-  "kept": "kept",
-  "key_read": "undecided",
-  "merged": "kept",
-  "more_runs": "undecided",
-  "pr_opened": "kept",
-  "published": "kept",
-  "rejected": "dropped",
-  "slower": "dropped",
-  "undecided": "undecided"
  },
  "triggers": {
   "critical_lost": "it lost a question tagged critical",

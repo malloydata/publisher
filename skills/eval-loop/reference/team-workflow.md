@@ -58,8 +58,8 @@ $E experiment stop tip-fix --set <set>
    A lost question that passed every try before, or one tagged `critical`,
    asks you for a written reason (`R decide --explain`). It prints a commit message
    naming the runs. Exit 4 means more runs are needed: rerun the cases it
-   names and check again with every run named. Exit 5 is undecided
-   (inconclusive), which is not a rejection. A speed edit is decided on a query
+   names and check again with every run named. Exit 5 is undecided, which is
+   not a drop. A speed edit is decided on a query
    replay instead (query-performance.md).
 
 When it is dropped, change the edit or let it go. The record is untouched

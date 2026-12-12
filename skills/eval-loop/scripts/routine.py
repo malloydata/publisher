@@ -211,7 +211,7 @@ def improve_blocked(imp: dict[str, Any] | None) -> bool:
     night whose every edit was undecided is blocked too: the check could
     not decide, and the same cause comes back every night until fixed."""
     stopped = [e for e in (imp or {}).get("edits") or [] if not e.get("noEdit")]
-    decided = [e for e in stopped if decide_rules.result_of(e.get("outcome")) in ("kept", "dropped")]
+    decided = [e for e in stopped if e.get("outcome") in ("kept", "dropped")]
     return bool(stopped and not decided)
 
 

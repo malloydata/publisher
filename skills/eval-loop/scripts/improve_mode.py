@@ -370,7 +370,7 @@ def one_edit(R: Any, repo: pathlib.Path, issue: dict[str, Any], k: int,
             if code == 3:
                 # The check refused to measure (accept's CannotCheck): the
                 # edit is undecided, in accept's own words, and recorded.
-                said = json.loads(result.read_text()).get("reason") if result.is_file() else None
+                said = json.loads(result.read_text()).get("detail") if result.is_file() else None
                 unsure = f"the acceptance check could not check: {said or 'it gave no reason (exit 3)'}"
                 break
             if code not in (0, 1, 4, 5):
@@ -402,7 +402,7 @@ def one_edit(R: Any, repo: pathlib.Path, issue: dict[str, Any], k: int,
     if len(base) > 1:
         out["baselineRuns"] = base
     if unsure is not None and failed is None:
-        # Inconclusive, and said so in attempts.jsonl: a skipped edit nobody
+        # Undecided, and said so in attempts.jsonl: a skipped edit nobody
         # recorded is proposed again tomorrow and fails the same way.
         diff = (cluster / "edit.patch").read_text() if (cluster / "edit.patch").exists() else None
         attempts.append(cfg.set_dir, attempts.row(
@@ -412,7 +412,7 @@ def one_edit(R: Any, repo: pathlib.Path, issue: dict[str, Any], k: int,
     if not r or failed is not None:
         return keep_or_drop(R, repo, out, False, "", failed, failed is None, before)
     out["acceptance"] = {k: r.get(k) for k in ("targetsFixed", "failedAnotherWay", "regressions", "noise",
-                                                "unstable", "doubtedGoldens", "decision")}
+                                                "unstable", "doubtedGoldens", "result", "reason")}
     out["acceptance"]["rules"] = {k: v.get("ok") for k, v in (r.get("rules") or {}).items()}
     # The one quality decision, as R decide makes it (decide_rules.decide_quality):
     # every run finished, no held-out key read by the agent that wrote the

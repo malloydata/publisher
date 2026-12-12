@@ -187,16 +187,17 @@ class OptimizeTest(OptimizeBase):
         self.assertEqual(len(c["reruns"]["candidate"]), 3)
         self.assertEqual(len(c["reruns"]["baseline"]), 3)
         # The key doubted only on the candidate left the first decision
-        # undecided (stored inconclusive, reason doubted_key), not dropped;
+        # undecided (reason doubted_golden), not dropped;
         # the repair agent repaired it with three derivations, and the
         # candidate was reopened on the repaired key and kept.
-        rounds = [(r["round"], r["result"]) for r in self.rows("opt_decision__")]
+        rounds = [(r["round"], r["result"], r["reason"]) for r in self.rows("opt_decision__")]
         self.assertEqual(rounds[-1][1], "kept")
         self.assertEqual(c["last"], "kept")
         events = {e["event"]: e for e in self.rows("opt_candidate_event__")}
-        self.assertEqual(sorted(events), ["inconclusive", "kept", "open", "reopened"])
-        self.assertEqual(events["inconclusive"]["reason"], "doubted_key")
-        self.assertEqual([x for _, x in sorted(rounds)], ["more_runs", "inconclusive", "kept"])
+        self.assertEqual(sorted(events), ["kept", "open", "reopened", "undecided"])
+        self.assertEqual(events["undecided"]["reason"], "doubted_golden")
+        self.assertEqual([x[1:] for x in sorted(rounds)], [("undecided", "more_runs"), ("undecided", "doubted_golden"),
+                                                          ("kept", "")])
         self.assertIn("repaired", [r["status"] for r in self.rows("opt_golden__") if r["qid"] == "q7"])
         # The repair judged only q7's stored answers again, and answered nothing.
         rj = [w for w in self.fake.calls if w[:2] == ["EVAL", "run"] and "--rejudge" in w]
@@ -220,10 +221,10 @@ class OptimizeTest(OptimizeBase):
         self.assertEqual(self.optimize(), optimize.EXIT_DONE, self.err)
         st = self.state()
         c = st["candidates"]["1"]
-        self.assertEqual(c["last"], "inconclusive")
+        self.assertEqual(c["last"], "undecided")
         events = {e["event"]: e for e in self.rows("opt_candidate_event__")}
-        self.assertNotIn("rejected", events)
-        self.assertEqual(events["inconclusive"]["reason"], "reruns_not_served")
+        self.assertNotIn("dropped", events)
+        self.assertEqual(events["undecided"]["reason"], "reruns_not_served")
         self.assertIn("set [optimize] serve or [model] repo in eval.toml", self.err)
 
     def test_a_trigger_asks_the_conductor_for_its_reason_and_the_edit_is_kept_with_it(self):
@@ -246,9 +247,9 @@ class OptimizeTest(OptimizeBase):
         self.fake.edit_verdicts = {"q3": "no_match", "q4": "no_match"}
         self.assertEqual(self.optimize(), optimize.EXIT_DONE, self.err)
         c = self.state()["candidates"]["1"]
-        self.assertEqual((c["last"], c.get("reruns")), ("rejected", None))
-        self.assertEqual([r["result"] for r in self.rows("opt_decision__")], ["rejected"])
-        (ev,) = [e for e in self.rows("opt_candidate_event__") if e["event"] == "rejected"]
+        self.assertEqual((c["last"], c.get("reruns")), ("dropped", None))
+        self.assertEqual([(r["result"], r["reason"]) for r in self.rows("opt_decision__")], [("dropped", "score_rises")])
+        (ev,) = [e for e in self.rows("opt_candidate_event__") if e["event"] == "dropped"]
         self.assertEqual(ev["reason"], "score_rises")
 
     def test_every_run_lands_in_the_workdir_it_was_given(self):

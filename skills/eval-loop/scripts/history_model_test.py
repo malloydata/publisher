@@ -47,7 +47,7 @@ def three_checks(d: pathlib.Path) -> None:
                             "n": n, "title": f"edit {n}"} for n in (1, 2)])
     write(d, "candidate_event", [
         {"candidate_id": f"{wf}_c1", "workflow_run_id": wf, "at": "2026-12-10T02:00:00+00:00", "event": "kept"},
-        {"candidate_id": f"{wf}_c2", "workflow_run_id": wf, "at": "2026-12-10T04:00:00+00:00", "event": "rejected"}])
+        {"candidate_id": f"{wf}_c2", "workflow_run_id": wf, "at": "2026-12-10T04:00:00+00:00", "event": "dropped"}])
     # right answers per try: baseline 2 and 1, kept 4 and 3, rejected 1 and 1
     right = {1: (2, 1), 2: (4, 3), 3: (1, 1)}
     checks, splits, ms, answers = [], [], [], []
@@ -80,8 +80,8 @@ def latency_run(d: pathlib.Path) -> None:
     write(d, "candidate", [{"candidate_id": f"{wf}_c{n}", "workflow_run_id": wf, "kind": "latency", "n": n,
                             "title": f"edit {n}"} for n in (1, 2)])
     write(d, "candidate_event", [
-        {"candidate_id": f"{wf}_c1", "workflow_run_id": wf, "at": "2026-12-10T02:30:00+00:00", "event": "slower"},
-        {"candidate_id": f"{wf}_c2", "workflow_run_id": wf, "at": "2026-12-10T03:30:00+00:00", "event": "confirmed"}])
+        {"candidate_id": f"{wf}_c1", "workflow_run_id": wf, "at": "2026-12-10T02:30:00+00:00", "event": "dropped", "reason": "slower"},
+        {"candidate_id": f"{wf}_c2", "workflow_run_id": wf, "at": "2026-12-10T03:30:00+00:00", "event": "kept"}])
     runs = ((f"l-{wf}-1", "baseline", "", 1, 709.0, "live"), (f"l-{wf}-2", "confirm", f"{wf}_c1", 2, 242.0, "database"),
             (f"l-{wf}-3", "confirm", f"{wf}_c2", 3, 26.0, "database"))
     write(d, "measurement", [{"run_id": r, "workflow_run_id": wf, "kind": "latency", "role": role, "candidate_id": cid,
@@ -105,7 +105,7 @@ class CandidateStatus(unittest.TestCase):
         with contextlib.redirect_stdout(io.StringIO()):
             record.write(d, "candidate", cid, [{"candidate_id": cid, "workflow_run_id": wf,
                                                 "target": "t", "kind": "quality", "title": "x"}])
-            for i, (ev, day) in enumerate([("open", "01"), ("rejected", "02"), ("reopened", "03")]):
+            for i, (ev, day) in enumerate([("open", "01"), ("dropped", "02"), ("reopened", "03")]):
                 record.write(d, "candidate_event", f"{cid}_{i}", [{
                     "candidate_id": cid, "workflow_run_id": wf, "target": "t",
                     "at": f"2026-12-{day}T09:00:00+00:00", "event": ev, "reason": ""}])
@@ -264,8 +264,8 @@ class OptionChosen(unittest.TestCase):
         write(d, "candidate", [{"candidate_id": f"{wf}_c{n}", "workflow_run_id": wf, "kind": "latency", "n": n,
                                 "option_id": "fastest", "simulation_id": sim, "title": f"edit {n}"} for n in (1, 2)])
         write(d, "candidate_event", [
-            {"candidate_id": f"{wf}_c2", "workflow_run_id": wf, "at": "2026-12-10T02:00:00+00:00", "event": "confirmed"},
-            {"candidate_id": f"{wf}_c1", "workflow_run_id": wf, "at": "2026-12-10T03:00:00+00:00", "event": "slower"}])
+            {"candidate_id": f"{wf}_c2", "workflow_run_id": wf, "at": "2026-12-10T02:00:00+00:00", "event": "kept"},
+            {"candidate_id": f"{wf}_c1", "workflow_run_id": wf, "at": "2026-12-10T03:00:00+00:00", "event": "dropped", "reason": "slower"}])
         out = run_sql(d, "option_chosen", "select option, chosen, candidate_id, candidates from {x} order by option")
         self.assertEqual(out.splitlines(), ["baseline,false,NULL,0", f"fastest,true,{wf}_c2,2"])
         self.assertEqual(run_sql(d, "option_rows", "select count(*) from {x}"), "2")
@@ -314,18 +314,18 @@ class Timeline(unittest.TestCase):
         write(d, "candidate", [{"candidate_id": f"{wf}_c{n}", "workflow_run_id": wf, "kind": "latency", "n": n,
                                 "title": f"edit {n}"} for n in (1, 2)])
         write(d, "candidate_event", [
-            {"candidate_id": f"{wf}_c1", "workflow_run_id": wf, "at": "2026-12-10T16:00:54+00:00", "event": "confirmed"},
-            {"candidate_id": f"{wf}_c2", "workflow_run_id": wf, "at": "2026-12-10T16:17:09+00:00", "event": "confirmed"},
-            {"candidate_id": f"{wf}_c1", "workflow_run_id": wf, "at": "2026-12-10T16:23:29+00:00", "event": "slower"}])
+            {"candidate_id": f"{wf}_c1", "workflow_run_id": wf, "at": "2026-12-10T16:00:54+00:00", "event": "kept"},
+            {"candidate_id": f"{wf}_c2", "workflow_run_id": wf, "at": "2026-12-10T16:17:09+00:00", "event": "kept"},
+            {"candidate_id": f"{wf}_c1", "workflow_run_id": wf, "at": "2026-12-10T16:23:29+00:00", "event": "dropped", "reason": "slower"}])
         out = run_sql(d, "timeline", "select status, status_label from {x} where what = 'candidate' order by \"at\"")
-        self.assertEqual(out.splitlines(), ["confirmed,\"kept at first, then set aside\"",
-                                            "confirmed,kept: built and checked",
-                                            "slower,\"set aside, not kept\""])
-        out = run_sql(d, "timeline", "select label from {x} where status = 'confirmed' order by \"at\" limit 1")
-        self.assertIn("kept at first, built and checked by a replay; set aside at 16:23 when a later check found a "
-                      "call slower with its tables", out)
+        self.assertEqual(out.splitlines(), ["kept,\"kept at first, then set aside\"",
+                                            "kept,kept",
+                                            "dropped,\"set aside, not kept\""])
+        out = run_sql(d, "timeline", "select label from {x} where status = 'kept' order by \"at\" limit 1")
+        self.assertIn("kept at first; set aside at 16:23 when a later check said a call was slower with its "
+                      "tables by more than the band", out)
         self.assertEqual(run_sql(d, "candidate_status", f"select status from {{x}} where candidate_id = '{wf}_c1'"),
-                         "slower")
+                         "dropped")
 
 
 class BeforeAndAfter(unittest.TestCase):
@@ -391,7 +391,7 @@ class BeforeAndAfter(unittest.TestCase):
                                     {"candidate_id": f"{wl}_c1", "workflow_run_id": wl, "kind": "latency", "n": 1}])
         write(self.d, "candidate_event", [
             {"candidate_id": f"{wf}_c1", "workflow_run_id": wf, "at": "2026-12-10T02:00:00+00:00", "event": "kept"},
-            {"candidate_id": f"{wl}_c1", "workflow_run_id": wl, "at": "2026-12-10T06:00:00+00:00", "event": "confirmed"}])
+            {"candidate_id": f"{wl}_c1", "workflow_run_id": wl, "at": "2026-12-10T06:00:00+00:00", "event": "kept"}])
         base = {"kind": "quality", "selection": "all", "status": "complete", "side": "a"}
         ms = [("q-1", wf, "baseline", "", 1, "t", "h0", "00"), ("q-2", wf, "candidate", f"{wf}_c1", 2, "t", "h1", "01"),
               ("q-3", "t_2612100800", "baseline", "", 1, "t", "h1", "08"),
@@ -425,7 +425,7 @@ class BeforeAndAfter(unittest.TestCase):
         wf = "t_2612100000"
         write(self.d, "candidate", [{"candidate_id": f"{wf}_c3", "workflow_run_id": wf, "kind": "latency", "n": 3}])
         write(self.d, "candidate_event", [{"candidate_id": f"{wf}_c3", "workflow_run_id": wf,
-                                           "at": "2026-12-10T05:30:00+00:00", "event": "slower"}])
+                                           "at": "2026-12-10T05:30:00+00:00", "event": "dropped", "reason": "slower"}])
         write(self.d, "measurement", [{"run_id": f"l-{wf}-4", "workflow_run_id": wf, "kind": "latency",
                                        "role": "confirm", "candidate_id": f"{wf}_c3", "selection": "all",
                                        "status": "complete", "started_at": "2026-12-10T05:00:00+00:00"}])

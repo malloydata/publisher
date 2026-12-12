@@ -69,7 +69,7 @@ of the candidates and what became of each: usually up to 3 (`R candidate
    question passed both runs of the base's check (nothing is left to fix: a finding on a passing answer
    can never be kept), or diagnose finds no cluster whose owner is `model`
    or `package-skill`:
-   1. **Diagnose.** Read the rejected candidates for this target (the
+   1. **Diagnose.** Read the dropped candidates for this target (the
       history's `rejected_candidates` view and `<out>/notes/`). Then run
       `R exec -- EVAL diagnose --set <set> --run <base run a> --compare-run
       <base run b> --both-arms`, where the base runs are the two runs of the
@@ -113,7 +113,7 @@ of the candidates and what became of each: usually up to 3 (`R candidate
       that in `--what`. Otherwise list it in your reply with diagnose's
       evidence and its confidence.
       Then the stable failures, the largest cluster first. Never repeat a
-      rejected candidate unless you can say what is different (with
+      dropped candidate unless you can say what is different (with
       `improve.py`, `--repeat-ok <issue> --why "<what differs>"`). Diagnose's owner decides, not the flip's class: a
       flip classed `answerer_slip` is still the model's to fix when diagnose
       finds that a doc line would have prevented the wrong query (for
@@ -130,7 +130,7 @@ of the candidates and what became of each: usually up to 3 (`R candidate
       --what "..."`. It runs Propose's checks (eval-loop's
       `scripts/boxes/propose_rules.py`): a target in no open finding owned by
       `model` or `package-skill` is left out unless `--target-ok <qid> --why
-      "..."` keeps it; an edit that states a key, or repeats a rejected edit,
+      "..."` keeps it; an edit that states a key, or repeats a dropped edit,
       needs `--why` (a held-out key never passes); a read of a sealed key
       voids it. It checks the edit as it stands, so `R decide` runs the leak
       and repeat checks again on the finished edit.
@@ -162,7 +162,7 @@ of the candidates and what became of each: usually up to 3 (`R candidate
       candidates tried the same targets, prefer the best net, all else
       equal. It answers kept, dropped or undecided, with a reason:
       - **kept**: the next candidate builds on it. Back to 1.
-      - **dropped** (stored as rejected): write in its note what the next
+      - **dropped**: write in its note what the next
         attempt should know. Back to 1.
       - **undecided, more runs needed**: when `R` can serve each model itself
         (`../reference/keep-rule.md`, "When it cannot decide yet"), `R
@@ -173,8 +173,7 @@ of the candidates and what became of each: usually up to 3 (`R candidate
         a kept candidate screened on `focus`, the base for the keep rule is
         the published model, without any edit of this workflow run. Then
         `R decide` again.
-      - **undecided** for any other reason (stored as inconclusive, with
-        its reason: a doubted key that decides it, too few tries after the
+      - **undecided** for any other reason (with its reason: a doubted key that decides it, too few tries after the
         last round, reruns nobody could serve): say so in its note. Back to
         1. It is not a reason to avoid that edit later.
 
@@ -196,7 +195,7 @@ of the candidates and what became of each: usually up to 3 (`R candidate
 
       When it **refuses because an agent read a held-out answer key**, the run is
       void. Only a read made before a decision counts: one made after the
-      last `R decide` (or `R end`) informed nothing that was decided. `R` has marked every candidate of it `key_read`, and nothing
+      last `R decide` (or `R end`) informed nothing that was decided. `R` has marked every candidate of it undecided with the reason `key_read`, and nothing
       more can be decided in this session: the read stays in your
       transcript, so every later audit finds it again. Stop the loop and
       skip steps 3 and 4. Run `R end`. It audits again, ends the step as

@@ -26,7 +26,7 @@ def items_of(rows):
 
 
 def boxes_outcome(old, new, before=None, after=None, readable=True):
-    """Measure (from the rows), Score, Compare and Decide, and the old word for the decision."""
+    """Measure (from the rows), Score, Compare and Decide: (result, reason), and the Decision."""
     w = values.Workload(set_name="t", version="v1", items=items_of(old))
     base = measure_replay.measurement_of(w.items, old, before or {}, "sb-base", w.id, "t0", "t1")
     cand = measure_replay.measurement_of(items_of(new), new, after or {}, "sb-cand", w.id, "t2", "t3")
@@ -35,7 +35,7 @@ def boxes_outcome(old, new, before=None, after=None, readable=True):
     d = decide.decide(c, decide.replay_rule(BAND, FLOOR), [], "cd-1")
     detail = d.conditions[0]["detail"]
     reason = next((k for k, w in decide_rules.REASON_WORDS.items() if detail.startswith(w)), None)
-    return decide_rules.latency_event(d.result, reason), d
+    return (d.result, reason), d
 
 
 def today(old, new, before=None, after=None, readable=True):
@@ -75,15 +75,16 @@ class Referee(unittest.TestCase):
             got[name] = (today(old, new, before, after), boxes_outcome(old, new, before, after)[0])
         got["undecided: the comparison could not be read"] = (
             today(BASE, BASE, readable=False), boxes_outcome(BASE, BASE, readable=False)[0])
-        self.assertEqual(got, {
-            "confirmed": ("confirmed", "confirmed"),
-            "slower": ("slower", "slower"),
-            "answers changed, and slower": ("answers_changed", "answers_changed"),
-            "a query now fails": ("answers_changed", "answers_changed"),
-            "a query went missing": ("undecided", "undecided"),
-            "data moved under one query, and another slower": ("slower", "slower"),
-            "data moved under a query whose rows held": ("confirmed", "confirmed"),
-            "undecided: the comparison could not be read": ("undecided", "undecided")})
+        both = {name: (a,) * 2 for name, a in {
+            "confirmed": ("kept", None),
+            "slower": ("dropped", "slower"),
+            "answers changed, and slower": ("dropped", "rows_changed"),
+            "a query now fails": ("dropped", "query_failed"),
+            "a query went missing": ("undecided", "answers_unchecked"),
+            "data moved under one query, and another slower": ("dropped", "slower"),
+            "data moved under a query whose rows held": ("kept", None),
+            "undecided: the comparison could not be read": ("undecided", "compare_unreadable")}.items()}
+        self.assertEqual(got, both)
 
     def test_each_decision_says_why(self):
         reasons = {name: boxes_outcome(*case)[1].reason for name, case in CASES.items()}

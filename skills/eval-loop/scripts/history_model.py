@@ -115,10 +115,11 @@ import sys
 sys.dont_write_bytecode = True  # a package draft refuses binary files such as __pycache__
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
-from record import (EVENTS, OUTCOMES, UNDECIDED_LABEL, KEYED_SCHEMA, KIND_LABEL, KINDS, KINDS_NO_COLUMN, PREFIX,  # noqa: E402
-                    FALLBACK_LABEL, FLIP_LABEL, REASON_LABEL, SCHEMA, SELECTION_LABEL, STATUS_LABEL, STEP_REASON_LABEL, TASK_LABEL,
+from record import (EVENTS, OUTCOMES, RELEASE_EVENTS, KEYED_SCHEMA, KIND_LABEL, KINDS, KINDS_NO_COLUMN, PREFIX,  # noqa: E402
+                    FALLBACK_LABEL, FLIP_LABEL, SCHEMA, SELECTION_LABEL, STATUS_LABEL, STEP_REASON_LABEL, TASK_LABEL,
                     TEST_LABEL, WILSON_Z)
 from boxes.compare_rules import REGRESSION_TRIES as REGRESSION_ATTEMPTS  # noqa: E402
+from boxes.decide_rules import REASON_WORDS  # noqa: E402
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent.parent / "eval-answer" / "scripts"))
 from score_retrieval import NOT_CHECKABLE, NOT_SCORED, SPLIT  # noqa: E402
 from ledger import HELD_OUT_SPLITS  # noqa: E402
@@ -360,12 +361,13 @@ CANDIDATE_NUMBER = ("(case kind when 'latency' then 'Latency change ' else 'Qual
                     "(row_number() over (partition by target, kind order by candidate_id))::varchar")
 CANDIDATE_TITLE = f"{CANDIDATE_NUMBER} || coalesce(': ' || nullif(title, ''), '')"
 
-# An event's place in a candidate's life: the latest one reached is its status.
-# A confirm replay's outcome (OUTCOMES) is not a step further: a later replay
-# replaces an earlier one's verdict, so among outcomes the latest wins, and
-# every outcome ranks above the life before it.
+# An event's place in a candidate's life (record.py EVENTS). Its status is its
+# latest outcome (kept, dropped, undecided: a later decision replaces an
+# earlier one), a release step (pr_opened, merged, published) when it was
+# kept or never decided, and else the furthest life event it reached.
 EVENT_RANK = "case event " + " ".join(f"when '{e}' then {i}" for i, e in enumerate(EVENTS)) + " end"
 IS_OUTCOME = "event in (" + ", ".join(f"'{e}'" for e in OUTCOMES) + ")"
+IS_RELEASE = "event in (" + ", ".join(f"'{e}'" for e in RELEASE_EVENTS) + ")"
 
 # One row per candidate: where it got to, and its effect. Effect, defined
 # once: measured when a candidate or confirm run is linked (confirm wins: it
@@ -386,7 +388,9 @@ CANDIDATE_STATUS = """with ro as (
       where e.event <> 'reopened' and (ro.reopened_at is null or e."at" >= ro.reopened_at or e.event = 'open')),
     ev as (
       select candidate_id,
-        coalesce(arg_max(event, "at") filter (where {is_outcome}), arg_max(event, {rank})) as status,
+        coalesce(case when coalesce(arg_max(event, "at") filter (where {is_outcome}), 'kept') = 'kept'
+                      then arg_max(event, {rank}) filter (where {is_release}) end,
+                 arg_max(event, "at") filter (where {is_outcome}), arg_max(event, {rank})) as status,
         arg_max(nullif(reason, ''), "at") filter (where {is_outcome}) as outcome_reason,
         arg_max(metric, "at") filter (where event = 'predicted') as predicted_metric,
         arg_max("before", "at") filter (where event = 'predicted') as predicted_before,
@@ -395,7 +399,6 @@ CANDIDATE_STATUS = """with ro as (
         max(pr_number) as pr_number,
         max(nullif(pr_url, '')) as pr_url,
         arg_max(nullif(version, ''), "at") filter (where nullif(version, '') is not null) as version,
-        arg_max(nullif(reason, ''), "at") filter (where event = 'rejected') as rejected_because,
         -- the reopening is activity too, though its row is not read above
         greatest(max("at"), coalesce(max(reopened_at), max("at"))) as last_event_at
       from ce group by candidate_id),
@@ -547,16 +550,17 @@ CANDIDATE_STATUS = """with ro as (
       coalesce(candidate_tokens_per_answer / nullif(baseline_tokens_per_answer, 0) - 1 > {token_rise}, false)
         as token_rise_large,
       case when undecided then 'stopped before it was decided'
-           when status = 'undecided' then 'undecided: ' || coalesce({undecided_label}, 'its replay with the change settled nothing')
+           when status in ('dropped', 'undecided') and outcome_reason is not null
+             then {status_label} || ': ' || {reason_label}
            else {status_label} end as status_label,
       undecided, case when undecided then {stop_reason_label} end as stop_reason_label,
       {kind_label} as kind_label, n, full_title as title,
       title is not null as titled,
       base_a, base_b, cand_a, cand_b,
       greatest(baseline_out_of, candidate_out_of) as out_of,
-      {reason_words} as rejected_because_words,
+      outcome_reason as reason, {reason_label} as reason_words,
       predicted_metric, predicted_before, predicted_after, predicted_basis,
-      pr_number, pr_url, version, rejected_because, last_event_at,
+      pr_number, pr_url, version, last_event_at,
       baseline_passed, baseline_out_of, candidate_passed, candidate_out_of, confirm_passed, confirm_out_of,
       baseline_total_ms, candidate_total_ms, confirm_total_ms,
       baseline_p50_ms, baseline_p95_ms, confirm_p50_ms, confirm_p95_ms,
@@ -848,7 +852,7 @@ USABLE_REPLAY = (f"m.kind = 'latency' and {complete('m.status')} and t.p50_ms is
 
 # A candidate's statuses that mean it was kept: its change is in the model
 # people use. The app's KEPT_STATUSES (words.js) is the same list.
-KEPT = ("kept", "pr_opened", "merged", "published", "confirmed")
+KEPT = ("kept", *RELEASE_EVENTS)
 
 
 def in_use(alias: str) -> str:
@@ -1494,32 +1498,23 @@ TIMELINE = """select t.*, w.target, t.workflow_run_id || '|' || t.what || '|' ||
     union all
     select e.workflow_run_id, e."at", null, 'candidate', e.candidate_id || ' ' || e.event, null,
       coalesce(cn.name, 'A change') || ' ' || (case e.event
-          when 'open' then 'opened' when 'kept' then 'kept by the keep rule' when 'rejected' then 'tried, not kept'
-          when 'inconclusive' then 'inconclusive: its targets never failed, but the runs allowed could not show a fix'
-          when 'predicted' then 'predicted' when 'pr_opened' then 'in a pull request'
+          when 'open' then 'opened' when 'predicted' then 'predicted' when 'pr_opened' then 'in a pull request'
           when 'merged' then 'merged' when 'published' then 'published'
-          when 'confirmed' then (case when e.next_outcome is not null and e.next_outcome <> 'confirmed'
-            then 'kept at first, built and checked by a replay; set aside at ' || strftime(try_cast(e.next_at as timestamp), '%H:%M')
-                 || ' when a later check ' || (case e.next_outcome when 'slower' then 'found a call slower with its tables'
-                   when 'answers_changed' then 'found an answer changed with its tables' else 'settled nothing' end)
-            else 'kept, built and checked by a replay' end)
-          when 'answers_changed' then (case when e.prev_outcome = 'confirmed'
-            then 'set aside, not kept: a later check found an answer changed with its tables'
-            else 'tried, not kept: an answer changed with its tables' end)
-          when 'slower' then (case when e.prev_outcome = 'confirmed'
-            then 'set aside, not kept: a later check found a call slower with its tables'
-            else 'tried, not kept: a call ran slower with its tables' end)
-          when 'key_read' then 'not measured: the run was voided, because an agent of it read a held-out answer key'
-          when 'undecided' then 'undecided by a replay: ' || coalesce({undecided_label}, 'it settled nothing')
+          when 'kept' then (case when e.next_outcome is not null and e.next_outcome <> 'kept'
+            then 'kept at first; set aside at ' || strftime(try_cast(e.next_at as timestamp), '%H:%M')
+                 || ' when a later check said ' || coalesce({next_reason_words}, 'not kept')
+            when c.kind = 'latency' then 'kept, built and checked by a replay' else 'kept by the keep rule' end)
+          when 'dropped' then (case when e.prev_outcome = 'kept' then 'set aside, not kept' else 'tried, not kept' end)
+            || coalesce(': ' || {reason_words}, '')
+          when 'undecided' then 'undecided: ' || coalesce({reason_words}, 'it settled nothing')
           when 'reopened' then 'reopened: what it was decided on changed'
           else e.event end),
-      case e.event when 'open' then c.title when 'rejected' then {reason_words}
+      case e.event when 'open' then c.title
                    when 'reopened' then e.reason
-                   when 'key_read' then e.reason
                    when 'pr_opened' then e.pr_url when 'published' then nullif(e.version, '') end,
       null, null, null, null,
-      e.event, (case when e.event = 'confirmed' and e.next_outcome is not null and e.next_outcome <> 'confirmed' then 'kept at first, then set aside'
-                     when e.prev_outcome = 'confirmed' and e.event in ('slower', 'answers_changed') then 'set aside, not kept'
+      e.event, (case when e.event = 'kept' and e.next_outcome is not null and e.next_outcome <> 'kept' then 'kept at first, then set aside'
+                     when e.prev_outcome = 'kept' and e.event = 'dropped' then 'set aside, not kept'
                      else {event_label} end), null, 'candidate', e.candidate_id,
       false, null, null, null, null, null, null, null
     -- A candidate may be checked by a replay more than once, and the latest outcome is its status (record.py
@@ -1527,6 +1522,7 @@ TIMELINE = """select t.*, w.target, t.workflow_run_id || '|' || t.what || '|' ||
     from (select *,
             case when {is_outcome} then lead(event) over (partition by candidate_id, {is_outcome} order by "at") end as next_outcome,
             case when {is_outcome} then lead("at") over (partition by candidate_id, {is_outcome} order by "at") end as next_at,
+            case when {is_outcome} then lead(reason) over (partition by candidate_id, {is_outcome} order by "at") end as next_reason,
             case when {is_outcome} then lag(event) over (partition by candidate_id, {is_outcome} order by "at") end as prev_outcome
           from ({candidate_event})) e
     left join ({candidate}) c on c.candidate_id = e.candidate_id
@@ -1883,8 +1879,7 @@ SEARCH_COMPARISONS = """select c.comparison_id, c.target, c."at" as compared_at,
       try_cast(json_extract(c.candidate_totals_json, '$.recall_exact') as double) as candidate_recall_exact,
       bs.working_found_share as base_found_share, cs.working_found_share as candidate_found_share,
       d.decision_id, d.candidate_id, d."at" as decided_at,
-      case d.result when 'rejected' then 'dropped' when 'inconclusive' then 'undecided' else d.result end as result,
-      d.explanation as reason, d.failed_rules, d.regressions as items_lost_list, d.aims_json,
+      d.result, d.reason as reason_code, d.explanation as reason, d.failed_rules, d.regressions as items_lost_list, d.aims_json,
       k.title as candidate_title
     from ({comparison}) c
     left join (select * from ({decision}) where nullif(decision_id, '') is not null) d using (comparison_id)
@@ -2712,11 +2707,11 @@ source: candidate_runs is {db}.sql(\"\"\"{candidate_runs_all}\"\"\") extend {{
 
 source: candidate_events is {db}.sql(\"\"\"{candidate_event}\"\"\") extend {{
   primary_key: `key`
-  // Why a confirm replay left the candidate undecided, in words.
-  dimension: undecided_words is {undecided_words}
+  // Why it was dropped or left undecided, in words (decide_rules.REASONS).
+  dimension: reason_words is {reason_words}
   // One candidate's life, oldest first, filtered by candidate_id.
   view: life is {{
-    select: event, `at`, reason, undecided_words, metric, `before`, `after`, basis, pr_number, pr_url, version
+    select: event, `at`, reason, reason_words, metric, `before`, `after`, basis, pr_number, pr_url, version
     order_by: `at`
   }}
 }}
@@ -2833,8 +2828,8 @@ source: candidates is {db}.sql(\"\"\"{candidate}\"\"\") extend {{
       candidate_status.base_a, candidate_status.base_b, candidate_status.cand_a, candidate_status.cand_b,
       candidate_status.out_of, candidate_status.screened_on_focus,
       candidate_status.status_label, candidate_status.kind_label, candidate_status.pr_number,
-      candidate_status.pr_url, candidate_status.version, candidate_status.rejected_because,
-      candidate_status.rejected_because_words, candidate_status.last_event_at,
+      candidate_status.pr_url, candidate_status.version, candidate_status.reason,
+      candidate_status.reason_words, candidate_status.last_event_at,
       candidate_status.predicted_basis, candidate_status.predicted_metric,
       candidate_status.effect_kind, candidate_status.effect_from, candidate_status.effect_unit,
       candidate_status.effect_before, candidate_status.effect_before_of,
@@ -2857,17 +2852,16 @@ source: candidates is {db}.sql(\"\"\"{candidate}\"\"\") extend {{
     aggregate:
       candidate_total is candidate_count
       kept_total is count() {{ where: status = 'kept' or status = 'pr_opened' or status = 'merged'
-        or status = 'published' or status = 'confirmed' }}
+        or status = 'published' }}
       proposed_total is count() {{ where: status = 'predicted' }}
-      rejected_total is count() {{ where: status = 'rejected' }}
-      inconclusive_total is count() {{ where: status = 'inconclusive' }}
+      dropped_total is count() {{ where: status = 'dropped' }}
       undecided_total is count() {{ where: candidate_status.undecided or status = 'undecided' }}
   }}
   // Candidates tried and not kept, with the rules or reason that stopped
   // them, for the next agent. Their notes are in each workflow's notes folder.
-  view: rejected_candidates is {{
-    where: status = 'rejected'
-    group_by: candidate_id, target, kind, option_id, target_qids, candidate_status.rejected_because, base_version
+  view: dropped_candidates is {{
+    where: status = 'dropped'
+    group_by: candidate_id, target, kind, option_id, target_qids, candidate_status.reason, base_version
     order_by: candidate_id desc
   }}
 }}
@@ -3344,8 +3338,8 @@ source: workflows is {db}.sql(\"\"\"{workflow_named}\"\"\") extend {{
         candidates.candidate_status.out_of, candidates.candidate_status.screened_on_focus,
         candidates.candidate_status.status_label, candidates.candidate_status.kind_label,
         candidates.candidate_status.pr_number, candidates.candidate_status.pr_url,
-        candidates.candidate_status.version, candidates.candidate_status.rejected_because,
-        candidates.candidate_status.rejected_because_words,
+        candidates.candidate_status.version, candidates.candidate_status.reason,
+        candidates.candidate_status.reason_words,
         candidates.candidate_status.effect_kind, candidates.candidate_status.effect_from,
         candidates.candidate_status.effect_unit, candidates.candidate_status.effect_before,
         candidates.candidate_status.effect_before_of, candidates.candidate_status.effect_after,
@@ -3441,8 +3435,8 @@ def build(batches: dict[str, list[str]], db: str, target: str | None = None, mat
             "// Do not edit: write it again." + (f" Target: {target}." if target else "")
             + " Batches read: " + ", ".join(f"{t} {len(batches.get(t, []))}" for t in SCHEMA) + ".",
             "// Tables read: " + hashlib.sha256("\n".join(names).encode()).hexdigest()[:16] + "."]
-    undecided_words = "reason ? " + " ".join(f"pick '{v}' when '{k}'" for k, v in UNDECIDED_LABEL.items()) + " else null"
-    body = MALLOY.format(db=db, undecided_words=undecided_words, **{k: "\n    " + v + "\n  " for k, v in sql.items()})
+    reason_words = "reason ? " + " ".join(f"pick '{v}' when '{k}'" for k, v in REASON_WORDS.items()) + " else null"
+    body = MALLOY.format(db=db, reason_words=reason_words, **{k: "\n    " + v + "\n  " for k, v in sql.items()})
     if materialize:
         for name in MATERIALIZED:
             decl = f"\nsource: {name} is {db}.sql("
@@ -3525,11 +3519,11 @@ def sources(batches: dict[str, list[str]], target: str | None = None) -> dict[st
     part("measurement_counted", MEASUREMENT_COUNTED, "measurement_totals")
     part("answer_counted", ANSWER_COUNTED, "answer measurement_void")
     part("candidate_status", CANDIDATE_STATUS, "candidate_event candidate_run answer measurement_counted candidate steps",
-         rank=EVENT_RANK, is_outcome=IS_OUTCOME, undecided_label=label("outcome_reason", UNDECIDED_LABEL),
+         rank=EVENT_RANK, is_outcome=IS_OUTCOME, is_release=IS_RELEASE,
+         reason_label=label("outcome_reason", REASON_WORDS),
          stop_reason_label=step_reason_sql("stop_reason"),
          status_label=label("coalesce(status, 'open')", STATUS_LABEL),
-         kind_label=label("'improve_' || kind", KIND_LABEL),
-         reason_words=words_sql("rejected_because", REASON_LABEL), candidate_title=CANDIDATE_TITLE,
+         kind_label=label("'improve_' || kind", KIND_LABEL), candidate_title=CANDIDATE_TITLE,
          token_rise=str(TOKEN_RISE))
     low, high = wilson_sql("passed", "scored")
     part("answer_retrieval", ANSWER_RETRIEVAL, "answer", flat=FLAT_RECALL, flat_needed=FLAT_NEEDED,
@@ -3572,8 +3566,9 @@ def sources(batches: dict[str, list[str]], target: str | None = None) -> dict[st
     part("names", NAMES, "workflow_named measurement_labelled case candidate", candidate_title=CANDIDATE_TITLE)
     part("timeline", TIMELINE, "steps_labelled measurement_totals check candidate_event candidate candidate_run workflow",
          task_label=label("s.task", TASK_LABEL), event_label=label("e.event", STATUS_LABEL),
-         undecided_label=label("e.reason", UNDECIDED_LABEL),
-         reason_words=words_sql("e.reason", REASON_LABEL), test_words=words_sql("k.failed_test", TEST_LABEL),
+         reason_words=label("nullif(e.reason, '')", REASON_WORDS),
+         next_reason_words=label("nullif(e.next_reason, '')", REASON_WORDS),
+         test_words=words_sql("k.failed_test", TEST_LABEL),
          candidate_number=CANDIDATE_NUMBER, is_outcome=IS_OUTCOME)
     part("targets", TARGETS, "workflow case steps target")
     part("attention", ATTENTION, "workflow case question_status check kind_status candidate_status")

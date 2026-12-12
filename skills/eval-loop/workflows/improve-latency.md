@@ -73,7 +73,7 @@ effect is measured by a confirm replay over the built tables.
       share and open time, and the Pareto front of what it scored.
       `--count-rows` counts each candidate once, after the per-source cap:
       without it a stored copy is never chosen. Read the
-      rejected candidates for this target first.
+      dropped candidates for this target first.
       When the replay ran on a Publisher you started, add `--server-log
       <its publisher.log>`. When Publisher's collation probe of a BigQuery
       source fails, it says so only in that log, and it answers live every
@@ -111,7 +111,7 @@ effect is measured by a confirm replay over the built tables.
       (`inherited_filter_unverified`); the `malloy-materialization` skill's
       Gotchas explain it. The import is the one edit here that is not an
       annotation. An option that stores a table where `serving`
-      does not allow is rejected: `R reject --reason serving_rule`. Never add,
+      does not allow is dropped: `R reject --reason serving_rule`. Never add,
       split or restructure a source; if only a shape change would help (an
       extract of a source written on a table), say so in the reply as a
       proposal for a person. A stored result `fastest` picks on a view or

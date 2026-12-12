@@ -100,12 +100,13 @@ class Mode(unittest.TestCase):
             out = self.root / "w" / "acceptances"
             out.mkdir(parents=True, exist_ok=True)
             (out / "1.json").write_text(json.dumps({
-                "accepted": accepted, "decision": "kept" if accepted else "rejected",
+                "accepted": accepted, "result": "kept" if accepted else "dropped",
+                "reason": None if accepted else "score_rises",
                 "baseline": "night", "candidates": ["a", "b"],
                 "replay": None, "targets": ["fix"],
                 "rules": {"score rises": {"ok": accepted, "detail": "net +1" if accepted else "net -1"}}}))
             attempts.append(self.cfg.set_dir, attempts.row(
-                what="say what net sales excludes", outcome="kept" if accepted else "rejected",
+                what="say what net sales excludes", outcome="kept" if accepted else "dropped",
                 baseline="night", candidates=["a", "b"], targets=["fix"],
                 failed={} if accepted else {"score rises": "net -1"}, effect={}))
             return 0 if accepted else 1
@@ -416,7 +417,7 @@ class Mode(unittest.TestCase):
     def test_a_doubted_key_that_decides_the_edit_leaves_it_undecided_unattended(self):
         # The edit fixes fix and loses near, whose key the judge doubts only
         # with the edit: net 0 counted as a loss, +1 without it. The doubt
-        # decides, so the edit is undecided (doubted_key), never dropped.
+        # decides, so the edit is undecided (doubted_golden), never dropped.
         def answer(q, edited):
             if q == "near":
                 return "no_match" if edited else "match"
@@ -424,7 +425,7 @@ class Mode(unittest.TestCase):
         self.four_cases()
         R = FakeRoutine(self.cfg, "night", self.real_accept(answer=answer, doubted=("near",)))
         e = im.improve_quality(R)["edits"][0]
-        self.assertEqual((e["outcome"], e["acceptance"]["reason"]), ("undecided", "doubted_key"), e.get("why"))
+        self.assertEqual((e["outcome"], e["acceptance"]["reason"]), ("undecided", "doubted_golden"), e.get("why"))
 
     def test_an_edit_that_has_already_lost_is_dropped_at_the_first_check_unattended(self):
         # The edit fixes nothing and loses near: no rerun can raise the score.
@@ -451,9 +452,9 @@ class Mode(unittest.TestCase):
         acc = [a for n, a in R.ran if n.startswith("accept")]
         self.assertEqual(len(acc), 1)
         self.assertIn("--final", acc[0])
-        # Undecided, not dropped: an inconclusive check is recorded as such.
-        self.assertEqual((e["outcome"], e["acceptance"]["decision"]), ("undecided", "inconclusive"))
-        # The inconclusive check is in attempts.jsonl, committed on the branch,
+        # Undecided, not dropped: an undecided check is recorded as such.
+        self.assertEqual((e["outcome"], e["acceptance"]["result"]), ("undecided", "undecided"))
+        # The undecided check is in attempts.jsonl, committed on the branch,
         # so the next night does not propose the same edit blind.
         on_branch = sh(self.repo, "show", "eval/night:evals/attempts.jsonl").splitlines()
         self.assertEqual(json.loads(on_branch[-1])["outcome"], "undecided")

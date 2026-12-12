@@ -43,7 +43,7 @@ first row that applies decides. A candidate ends **kept**, **dropped** or
 | 6 | The set has a holdout and the runs did not answer both groups | dropped (`both_splits`) |
 | 7 | Something besides the model changed: judge, judge prompt, answerer, turn cap, effort | dropped (`one_change`) |
 | 8 | With `--replay`: the replay changed rows | dropped (`rows_held`) |
-| 9 | A key doubted only with the edit decides it: net is above 0 without it and not with it, or the holdout drops only on it | undecided (`doubted_key`): a person repairs the key first |
+| 9 | A key doubted only with the edit decides it: net is above 0 without it and not with it, or the holdout drops only on it | undecided (`doubted_golden`): a person repairs the key first |
 | 10 | A target short of its tries (3 a side, 5 when it is the only target), or a question that passed before failed with the candidate and has not had its reruns | undecided (`more_runs`), with the reruns named; after the last round, undecided (`targets_tried` or `regressions`) |
 | 11 | A trigger fired (below) and no written reason of 20 characters or more was given | undecided (`needs_reason`) |
 | 12 | Otherwise | kept |
@@ -146,7 +146,7 @@ You do not have to spot this yourself. After a decision that held a doubted key,
 on one, `R decide` repairs the key when an agent is set
 (`repair-agent.md`, "When R starts the repair agent itself") and then says
 when the candidate can be decided again. With no candidate open, `R decide`
-and `R show` name each rejected candidate that can be reopened, and why.
+and `R show` name each dropped candidate that can be reopened, and why.
 
 The reason and what changed are stored on the candidate's `reopened` event
 and in its notes. Its runs are judged again on any repaired question, under

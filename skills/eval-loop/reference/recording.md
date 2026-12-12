@@ -190,7 +190,7 @@ recorded", which tells the person nothing: always end it.
 Only the history package's model may read these tables, and only modelers can read
 the history package. The target's own model never names a stored table, and is
 the only model package served to an answerer: `R measure` refuses otherwise.
-Your notes on a candidate (why it was rejected, what you learned) go in
+Your notes on a candidate (why it was dropped, what you learned) go in
 `<out>/notes/`, and into the pull request.
 
 **Going on from another machine.** `R begin --resume <W> --rows <folder>`
@@ -229,8 +229,8 @@ already had, and never edit `state.json` to void one.
 **The key audit.** `R end` and `R decide` run `scripts/key_audit.py` over the
 conductor's own transcript since the run began, and write what it found to
 `<out>/audit/<workflow>.json`. It looks for a read of a holdout or test key:
-the conductor may read the dev keys. A hit writes a `key_read` event for each
-candidate of the run, which voids it; `R decide` then refuses. `R end` refuses
+the conductor may read the dev keys. A hit writes an `undecided` event with
+the reason `key_read` for each candidate of the run, which voids it; `R decide` then refuses. `R end` refuses
 too (exit 1) and ends the step as stopped with reason `key_read`, so a run
 with no candidate, such as a measurement, still records the key read.
 

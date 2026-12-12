@@ -26,13 +26,10 @@ from boxes.compare import POOLED_FIELDS
 import record  # noqa: E402
 import search_rows  # noqa: E402
 
-# The boxes' Decision words, and the decision table's.
-RESULT_TO_ROW = {"kept": "kept", "dropped": "rejected", "undecided": "inconclusive"}
 # A verdict's flags: each a field that is True on it (the answer run's doubted key).
 FLAGS = ("doubted",)
 # A verdict's fields with a column of their own; the rest is its `detail_json`.
 VERDICT_COLUMNS = ("qid", "status", "score", "item_sha", "key_sha")
-ROW_TO_RESULT = {v: k for k, v in RESULT_TO_ROW.items()}
 # Where the record names what each value came from: per table, the column of
 # its own id, the columns that name a parent, and the columns that hold a JSON
 # list of parents. `lineage` reads these; values.Value.parents() is the same
@@ -71,6 +68,12 @@ def typed(table: str, row: dict[str, str]) -> dict[str, Any]:
         else:
             out[k] = v
     return out
+
+
+def decision_reason(d: values.Decision) -> str:
+    """The first condition that failed (dropped) or could not be read (undecided); "" when kept."""
+    want = {"dropped": False, "undecided": None}.get(d.result, "")
+    return next((x["name"] for x in d.conditions if x.get("held") is want), "") if want != "" else ""
 
 
 class Store:
@@ -234,13 +237,16 @@ class Store:
         return c.id
 
     def write_decision(self, d: values.Decision, c: values.Comparison) -> str:
+        """A boxes Decision as a decision row. Its `reason` is the name of
+        the first condition that failed (dropped) or could not be read
+        (undecided), the boxes' code for why."""
         if not d.candidate_id:
             raise SystemExit("Refused: a decision is stored under the candidate it decides, and none was named.\n"
                              "Fix: record the change with `box.py candidate` and pass --candidate.")
         earlier = [r for r in self.rows("decision", candidate_id=d.candidate_id) if r["decision_id"] != d.id]
         self.put("decision", d.id, [{
             "candidate_id": d.candidate_id, "target": self.target, "round": len(earlier) + 1, "at": d.at,
-            "rule": d.rule["name"], "result": RESULT_TO_ROW[d.result],
+            "rule": d.rule["name"], "result": d.result, "reason": decision_reason(d),
             "failed_rules": ",".join(x["name"] for x in d.conditions if x["held"] is False),
             "gained": sum(1 for i in c.items if i["moved"] == "gained"), "lost": len(d.lost),
             "net": sum(1 for i in c.items if i["moved"] == "gained") - len(d.lost),
@@ -381,7 +387,7 @@ class Store:
     def decision(self, did: str) -> values.Decision:
         r = self.one("decision", "decision", decision_id=did)
         return values.Decision(
-            comparison_id=r["comparison_id"], candidate_id=r["candidate_id"], result=ROW_TO_RESULT[r["result"]],
+            comparison_id=r["comparison_id"], candidate_id=r["candidate_id"], result=r["result"],
             rule=json.loads(r["rule_json"]), aims=json.loads(r["aims_json"]),
             conditions=json.loads(r["conditions_json"]),
             lost=[q for q in r["regressions"].split(",") if q], reason=r["explanation"], at=r["at"])
