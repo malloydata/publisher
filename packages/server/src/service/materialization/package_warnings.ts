@@ -41,7 +41,8 @@ import {
    isRollupOrigin,
    type MaterializePlan,
 } from "./domain/table_plans";
-import { parseSourceID } from "../source_identity";
+import { mkSourceID, parseSourceID } from "../source_identity";
+import { authorModelPath } from "./domain/table_name";
 import { ACCESS_UNPROVEN_DECLINE } from "./serve/leg";
 import type { Leg } from "./domain/vocabulary";
 import {
@@ -639,9 +640,10 @@ export function companionFailureWarnings(
    packagePath: string,
 ): ApiPackageWarning[] {
    const relative = (fileURL: string): string => {
-      const at = packageRelativeSourceID(packagePath, `x@${fileURL}`);
-      // A companion is written beside its model (`m.malloy.preaggregate.malloy`).
-      return at.slice(2).replace(/(\.malloy)\..*$/, "$1");
+      const at = packageRelativeSourceID(packagePath, mkSourceID("x", fileURL));
+      // A companion is written beside its model (`m.malloy.preaggregate.malloy`):
+      // strip only that terminal suffix, so `a.malloy.d/m.malloy` keeps its directory.
+      return authorModelPath(at.slice(2));
    };
    const warn = (
       key: string,

@@ -34,6 +34,8 @@ import {
 import { planAddresses, plannedSources } from "./addressing";
 import { finalizeOmissions, omittedFromFile } from "../domain/omitted_sources";
 import { ROLLUP_COMPANION_SUFFIX } from "../text/read_text";
+import { companionFailureWarnings } from "../package_warnings";
+import type { BuildPlan } from "../domain/types";
 import {
    PackageMaterialization,
    type PackageMaterializationOwner,
@@ -447,6 +449,30 @@ source: p is base extend { measure: n is count() } -> { group_by: a, b; aggregat
          expect(warnings[0]?.message).not.toContain("secret-value");
          expect(warnings[0]?.message).not.toContain(bad.dir);
       }
+   });
+});
+
+describe("companionFailureWarnings: the model a warning names", () => {
+   it("strips only the companion's own suffix, never an earlier `.malloy.`", () => {
+      const pkg = path.join(os.tmpdir(), "pkg");
+      const file = pathToFileURL(
+         path.join(
+            pkg,
+            "archive.malloy.models",
+            "m.malloy.preaggregate.malloy",
+         ),
+      ).href;
+      const plan = {
+         omittedSources: [],
+         omittedFiles: [{ file, reason: "rollup_companion_failed" }],
+      } as unknown as BuildPlan;
+      const warnings = companionFailureWarnings(plan, {}, pkg);
+      expect(warnings.map((w) => w.model)).toEqual([
+         "archive.malloy.models/m.malloy",
+      ]);
+      expect(warnings[0]?.message).toContain(
+         "`archive.malloy.models/m.malloy`",
+      );
    });
 });
 
