@@ -233,53 +233,22 @@ Environment: {environment}
 Package: {package}
 
 The model source is the current directory; read it. The answerer could not.
-You have the {tools_name} MCP tools, and the skill requires probing before you
-commit to a code -- use them. You may not edit anything.{scope_line}
+You have the {tools_name} MCP tools for the probes the skill requires. You may
+not edit anything.{scope_line}
 
 EVIDENCE FROM THE RUN
 {evidence}
 
-In `getContextCalls`, `targets` is what the agent searched for, `scopes` is
-the scope it searched UNDER, and `returnedInRankOrder` is what came back.
-A `returnedInRankOrder` of null means the response was not logged, so what
-came back is unknown: do not read it as a search that returned nothing.
+In `getContextCalls`, `targets` is what the agent searched for, `scopes` the
+scope it searched under, and `returnedInRankOrder` what came back. A null
+`returnedInRankOrder` means the response was not logged, not that it returned
+nothing. `passedInAnotherArm`, when present, is a run of the same model that
+answered this question right.
 
-**If `passedInAnotherArm` is present, start there.** Another run of the SAME
-model answered this question correctly. That is a matched pair: same question,
-same model, one right answer and one wrong one, and the diff between the two
-queries usually names the cause outright. Read `finalQuery` there against
-`queriesRun` here and say what the passing arm did differently. The givens
-each query ran under (`finalGivens` there and here) are part of the query: the
-same text under different givens is a different query.
-
-A case that flips is not noise to be averaged away: the agent found two
-paths. Say what differs between them, then pick the owner by the skill's one
-question like any other case; a flip has no owner of its own. On one real set
-five flips over 28 cases read as an 18% churn rate and turned out to be one
-question asked two ways, where the wrong idiom returned 2 rows against the
-right one's 443. If both arms ran the SAME query, the flip is downstream of it
--- the judge, the rubric, or non-determinism in the data -- and that is a
-different finding, worth saying plainly.
-
-**Read `scopes` before you blame retrieval for anything.** A call carrying a
-`source` in its scope is pinned to that source and cannot return an entity from
-another one, however well documented that entity is. A miss under a narrow
-scope is the agent's scoping -- `agent-call` -- not `get_context/retrieval`.
-Not hypothetical: a diagnosis asserted "a single unscoped get_context call"
-about a call scoped to `source: flights`, and charged a missing `airports`
-field to retrieval on that premise. The scope was in the request all along and
-was missing from the evidence; it is there now, so calling a scoped call
-unscoped is a checkable error.
-
-Emit the object defined under `## Per case` in `reference/output-contract.md`
-of the eval-diagnose skill as the LAST thing in your reply. Read that file; it
-is the contract a script parses, and a shape invented here is dropped.
-
-That file defines TWO objects. Yours is the per-case one, with `probes`,
-`component`, `owner`, `sufficiency` and `primary_code` at the top level. The
-clustering object under `## Per run` has a `clusters` array and belongs to a
-different job and a different agent; emitting it here is dropped, however good
-the analysis inside it is.
+Emit the object under `## Per case` in the eval-diagnose skill's
+`reference/output-contract.md` as the LAST thing in your reply. The object
+under `## Per run` belongs to the clustering agent; emitting it here is
+dropped.
 """
 
 
@@ -501,54 +470,18 @@ def behaviour_stats(qid: str, events: list[dict[str, Any]]) -> dict[str, Any]:
 
 
 def controls_block(controls: list[dict[str, Any]]) -> str:
-    """The CONTROLS section of the clustering prompt, sized to what exists.
-
-    Three cases, because the instruction that is right for twenty passing cases
-    is wrong for one and meaningless for none:
-
-    - **None.** Every case in the run failed, so there is nothing to compare
-      against. Asking the agent to compare rates against an empty list invites
-      it to read `[]` as evidence of absence. Say plainly that no behavioural
-      cluster can be falsified here.
-    - **One or two.** Not a rate. Two passing cases cannot establish that a
-      behaviour is rarer in passes, and treating them as if they could is how a
-      cluster gets confirmed by a coin flip.
-    - **Three or more.** The real comparison.
-    """
+    """The CONTROLS section of the clustering prompt: the passes' measurements,
+    and which of Step 5's three cases applies (none, one or two, three or
+    more). How to read each is Step 5's, not this prompt's."""
     n = len(controls)
     if not n:
-        return ("CONTROLS: none. Every scored case in this run failed.\n\n"
-                "There is nothing to compare a behaviour against, so a cluster\n"
-                "whose root cause is a BEHAVIOUR -- how much the agent\n"
-                "retrieved, how it phrased its targets, how many queries it ran\n"
-                "-- cannot be falsified from this run. Mark every such cluster\n"
-                "`unfalsified` and say why. Do NOT read the absence of controls\n"
-                "as evidence that the behaviour is causal. A cluster resting on\n"
-                "a MODEL fact -- a missing entity, a wrong measure, an\n"
-                "undocumented convention -- is unaffected: those are checked\n"
-                "against the model, not against other cases.")
+        return ("CONTROLS: none. Every scored case in this run failed, so Step 5's case for a run "
+                "with no controls applies.")
     head = (f"CONTROLS: the same measurements on the {n} case(s) that PASSED "
             f"this run\n\n" + json.dumps(controls, indent=2) + "\n\n")
     if n < 3:
-        return head + (
-            f"{n} passing case(s) is NOT a rate. It is enough to notice that a\n"
-            "behaviour you called causal also appears in a passing case, which\n"
-            "is worth saying; it is not enough to establish that the behaviour\n"
-            "is rarer in passes. Do not compute a percentage from it. If the\n"
-            "behaviour appears here too, mark the cluster `contributing` rather\n"
-            "than `primary`; if it does not, the cluster stays weakly supported\n"
-            "and say so.")
-    return head + (
-        "These are the falsifier for any cluster whose root cause is a\n"
-        "BEHAVIOUR -- how much the agent retrieved, how it phrased its targets,\n"
-        "how many queries it ran, which skills it opened. Diagnosis only ever\n"
-        "looks at failures, so a behaviour common to both looks causal here and\n"
-        "is not.\n\n"
-        "Before you claim a behaviour explains a cluster, compare it against\n"
-        "these rows. If it occurs at a similar rate in the passes, say so and\n"
-        "mark that cluster `contributing` rather than `primary`; a cluster\n"
-        "whose behaviour does not separate the two groups must not be routed to\n"
-        "a skill or model edit as the root cause.")
+        return head + f"Only {n} passing case(s): Step 5's case for one or two passes applies."
+    return head + "Step 5's test of a behavioural cluster against the passes applies."
 
 
 CLUSTER_PROMPT = """Apply Step 5 of the eval-diagnose skill across a whole run.
@@ -560,21 +493,9 @@ DIAGNOSED ISSUES
 
 {controls}
 
-Emit the object defined under `## Per run, clustering` in
-`reference/output-contract.md` of the eval-diagnose skill as the LAST thing in
-your reply. Read that file; it is the contract a script parses, and a shape
-invented here is dropped.
-
-That file defines TWO objects. Yours is the clustering one, a `clusters` array
-with a `reasoning` string beside it. The per-case object under `## Per case`
-belongs to the agent that diagnosed each case individually; that work is
-already done and is your input, not your output.
-
-Each `cluster_id` names the DEFECT, never a remedy. `index-values-not-whole`
-names what is wrong; `index-measures-missing-rounding` names a fix, and picks
-it before anyone has weighed the alternatives. An id containing `missing`,
-`should`, `add`, `fix` or `use` is a prescription, and choosing the remedy is
-the improve step's job, not yours.
+Emit the object under `## Per run, clustering` in the eval-diagnose skill's
+`reference/output-contract.md` as the LAST thing in your reply. The object
+under `## Per case` is your input, not your output.
 """
 
 

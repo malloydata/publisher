@@ -114,10 +114,15 @@ class ClusterIdNamesTheDefect(unittest.TestCase):
     so the rule can only be carried in the prompt and the contract. If either
     stops saying it, the next run starts prescribing fixes again."""
 
-    def test_the_rule_is_in_the_clustering_prompt(self):
-        self.assertIn("names the DEFECT", diagnose.CLUSTER_PROMPT)
-        for word in ("missing", "should", "add", "fix"):
-            self.assertIn(word, diagnose.CLUSTER_PROMPT)
+    CONTRACT = pathlib.Path(diagnose.__file__).resolve().parent.parent / "reference" / "output-contract.md"
+
+    def test_the_rule_is_in_the_contract_and_not_repeated_in_the_prompt(self):
+        # One home: the contract the clustering prompt points at.
+        text = " ".join(self.CONTRACT.read_text().split())
+        self.assertIn("`cluster_id` names the DEFECT, never the remedy", text)
+        for word in ("`missing`", "`should`", "`add`", "`fix`"):
+            self.assertIn(word, text)
+        self.assertNotIn("names the DEFECT", diagnose.CLUSTER_PROMPT)
 
     def test_both_prompts_name_their_own_contract_section(self):
         # The ambiguous pointer that caused the 11 of 28. Each prompt must name
@@ -126,6 +131,15 @@ class ClusterIdNamesTheDefect(unittest.TestCase):
         self.assertIn("## Per run", diagnose.DIAGNOSE_PROMPT)
         self.assertIn("## Per run, clustering", diagnose.CLUSTER_PROMPT)
         self.assertIn("## Per case", diagnose.CLUSTER_PROMPT)
+
+    def test_the_prompts_carry_no_incident_story_and_no_rule_the_skill_holds(self):
+        for gone in ("On one real set", "Not hypothetical", "Read `scopes` before you blame",
+                     "matched pair", "not noise"):
+            self.assertNotIn(gone, diagnose.DIAGNOSE_PROMPT)
+        skill = " ".join((self.CONTRACT.parent.parent / "SKILL.md").read_text().split())
+        self.assertIn("When the evidence has `passedInAnotherArm`, another run of the same model "
+                      "answered right: start there.", skill)
+        self.assertIn("A flip is not noise", skill)
 
 
 class SufficiencyReachesImprove(unittest.TestCase):
@@ -317,23 +331,18 @@ class ControlsBlock(unittest.TestCase):
         # rates against an empty list invites it to read [] as evidence.
         b = self.block(0)
         self.assertIn("CONTROLS: none", b)
-        self.assertIn("unfalsified", b)
-        self.assertIn("Do NOT read the absence of controls", b)
-        # A model-fact cluster is not affected by having no controls, and the
-        # block has to say so or every cluster gets downgraded.
-        self.assertIn("unaffected", b)
+        self.assertIn("Step 5's case for a run with no controls applies", b)
 
     def test_one_or_two_controls_is_not_a_rate(self):
         for n in (1, 2):
             with self.subTest(n=n):
                 b = self.block(n)
-                self.assertIn("is NOT a rate", b)
-                self.assertIn("Do not compute a percentage", b)
+                self.assertIn("Step 5's case for one or two passes applies", b)
 
     def test_three_or_more_gets_the_real_comparison(self):
         b = self.block(3)
-        self.assertIn("similar rate in the passes", b)
-        self.assertNotIn("is NOT a rate", b)
+        self.assertIn("Step 5's test of a behavioural cluster against the passes applies", b)
+        self.assertNotIn("one or two passes", b)
 
     def test_the_prompt_renders_at_every_size(self):
         # The failure this guards: an unrendered {controls} shipping to the
@@ -661,13 +670,10 @@ class MatchedPair(unittest.TestCase):
         e = diagnose.evidence_for("q1", case, [], None, set_dir)
         self.assertEqual(e["golden"]["value"], [{"region": "West", "n": 3}])
 
-    def test_the_prompt_tells_the_agent_what_to_do_with_it(self):
-        self.assertIn("passedInAnotherArm", diagnose.DIAGNOSE_PROMPT)
-        self.assertIn("matched pair", diagnose.DIAGNOSE_PROMPT)
-
-    def test_the_prompt_says_a_flip_is_not_noise(self):
-        # The doctrine change, pinned: a flip is a model-quality finding.
-        self.assertIn("not noise", diagnose.DIAGNOSE_PROMPT)
+    def test_the_prompt_names_the_field(self):
+        # What to do with it is Step 1's (pinned in ClusterIdNamesTheDefect).
+        self.assertIn("`passedInAnotherArm`, when present, is a run of the same model",
+                      " ".join(diagnose.DIAGNOSE_PROMPT.split()))
 
 class NothingToDiagnose(unittest.TestCase):
     """A run where everything passed is diagnosed: the report must not refuse it."""
