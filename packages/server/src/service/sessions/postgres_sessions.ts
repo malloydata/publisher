@@ -460,7 +460,11 @@ export function errorBreaksSession(error: unknown): boolean {
  * statement takes a lease from the broker in its scope's lane.
  */
 export class BrokeredPgPool {
-   constructor(private readonly member: BrokerMember<PgSession>) {}
+   constructor(
+      private readonly member: BrokerMember<PgSession>,
+      /** The connection's own `statementTimeoutMilliseconds`, which wins when lower. */
+      private readonly connectionStatementTimeoutMs?: number,
+   ) {}
 
    get connectionName(): string {
       return this.member.connectionName;
@@ -487,6 +491,20 @@ export class BrokeredPgPool {
          // backend, and rolls it back.
          if (lane === "metadata" && lease.session.laneSettings === undefined) {
             await client.query("BEGIN READ ONLY");
+            // The catalog read's timeouts too, for this transaction only: a
+            // pooler keeps SET LOCAL on the one backend that runs it.
+            const timeout = lowerTimeout(
+               laneStatementTimeoutMs("metadata"),
+               this.connectionStatementTimeoutMs,
+            );
+            await client.query(
+               [
+                  ...(timeout > 0
+                     ? [`SET LOCAL statement_timeout = ${timeout}`]
+                     : []),
+                  `SET LOCAL lock_timeout = ${METADATA_LOCK_TIMEOUT_MS}`,
+               ].join("; "),
+            );
             try {
                return (await client.query(
                   text as string,
@@ -623,5 +641,5 @@ export function brokeredPgPool(args: {
             : {}),
       }),
    });
-   return new BrokeredPgPool(member);
+   return new BrokeredPgPool(member, args.statementTimeoutMs);
 }

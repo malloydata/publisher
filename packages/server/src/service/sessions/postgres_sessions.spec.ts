@@ -339,13 +339,18 @@ describe.skipIf(!url)("a brokered Postgres statement", () => {
             (
                await withSessionScope({ lane, path: "collation" }, () =>
                   connection.runSQL(
-                     "SELECT row_to_json(t) AS row FROM (SELECT current_setting('transaction_read_only') AS ro) t",
+                     "SELECT row_to_json(t) AS row FROM (SELECT current_setting('transaction_read_only') AS ro, current_setting('statement_timeout') AS st, current_setting('lock_timeout') AS lt) t",
                   ),
                )
             ).rows[0];
-         expect(await readOnly("metadata")).toEqual({ ro: "on" });
+         // Read-only, with the catalog read's own timeouts.
+         expect(await readOnly("metadata")).toEqual({
+            ro: "on",
+            st: "30s",
+            lt: "5s",
+         });
          // A query's statement is not wrapped.
-         expect(await readOnly("query")).toEqual({ ro: "off" });
+         expect((await readOnly("query")).ro).toBe("off");
       } finally {
          await connection.close();
       }
