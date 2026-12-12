@@ -65,8 +65,10 @@ import {
    type ModelContext,
    planModelMaterialize,
    materializedUnbuiltReason,
+   incoherentIncrementalReason,
    type MaterializeRefusal,
 } from "./materialize_plan";
+import { MATERIALIZE_INVALID_CODE } from "../../annotation_reader";
 import { type MaterializePlan } from "../domain/table_plans";
 import {
    UPSTREAM_TABLE_UNUSABLE_REASON,
@@ -351,7 +353,7 @@ type CompanionArgs = Parameters<typeof tryCompileMaterializeCompanion>[0];
 async function exportedOnly(
    plans: readonly MaterializePlan[],
    modelFile: string,
-   args: Pick<CompanionArgs, "getRuntime">,
+   args: Pick<CompanionArgs, "getRuntime" | "contents">,
 ): Promise<{ plans: MaterializePlan[]; refused: MaterializeRefusal[] }> {
    // Unread or unlexed, nothing is refused here: the companion's compile
    // still refuses a source it cannot import.
@@ -365,6 +367,24 @@ async function exportedOnly(
    for (const plan of plans) {
       if (listed.has(plan.sourceName)) {
          kept.push(plan);
+         continue;
+      }
+      // Set aside before its build source exists: its incremental keys as
+      // written are judged here, so an invalid declaration fails the load.
+      const incoherent = incoherentIncrementalReason(
+         Object.values(args.contents).find(
+            (d) =>
+               (d as { sourceID?: unknown } | null)?.sourceID === plan.sourceID,
+         ),
+         args.contents,
+      );
+      if (incoherent !== undefined) {
+         refused.push({
+            sourceName: plan.sourceName,
+            sourceID: plan.sourceID,
+            outcome: { malformed: MATERIALIZE_INVALID_CODE },
+            reason: incoherent,
+         });
          continue;
       }
       refused.push({

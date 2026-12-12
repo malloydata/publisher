@@ -2206,6 +2206,23 @@ function incoherentIncrementalOf(
 }
 
 /**
+ * Why `def`'s `#(materialize)` declaration is malformed by its incremental
+ * keys as written, judged without a build source: for a source set aside
+ * before it has one (an unexported source, one under a dot-directory), so
+ * an invalid declaration still fails the load. Undefined when it is not.
+ */
+export function incoherentIncrementalReason(
+   def: unknown,
+   contents: Record<string, unknown>,
+): string | undefined {
+   const declaration = materializeDeclarationOf(def as PlannedDef, contents);
+   if (declaration === undefined || declaration instanceof Declined) {
+      return undefined;
+   }
+   return incoherentIncrementalOf(declaration)?.reason;
+}
+
+/**
  * The refusal of a source with a parameter left unbound (`free_parameter`):
  * a parameterized source is a template instantiated per query, so there is
  * no single relation to store. Fail-closed: a parameter surface that cannot

@@ -128,3 +128,22 @@ source: q is a -> { group_by: k }
       ]);
    });
 });
+
+describe("an unexported stored source with an invalid incremental declaration", () => {
+   it("is malformed, materialize-invalid, not merely refused", async () => {
+      const { c } = await packages.plan({
+         "a.malloy": `##! experimental { persistence }
+#(materialize) name="ex_inc" refresh="incremental"
+source: inc is duckdb.sql("SELECT 1 AS k") -> { select: k }
+#(materialize) name="ex_a"
+source: a is duckdb.sql("SELECT 1 AS k, 2 AS v") -> { select: k, v }
+export { a }
+`,
+      });
+      expect(
+         c.annotationFindings
+            .filter((f) => f.subject === "inc")
+            .map((f) => [f.code, f.outcome]),
+      ).toEqual([["materialize-invalid", "malformed"]]);
+   });
+});

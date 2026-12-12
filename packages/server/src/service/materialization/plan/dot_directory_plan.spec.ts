@@ -339,3 +339,69 @@ source: a is raw -> { select: a }
       });
    }
 });
+
+describe("a dot-directory source with an incremental declaration missing its watermark", () => {
+   for (const mode of MODES) {
+      it(`is malformed, materialize-invalid, though not planned (${mode})`, async () => {
+         const parts = await planPackage(
+            {
+               ".shared/base.malloy": `##! experimental { persistence }
+source: raw is duckdb.sql("SELECT 1 AS a")
+#(materialize) name="di_a" refresh="incremental"
+source: a is raw -> { select: a }
+`,
+               "m.malloy": importing(".shared", "a"),
+            },
+            ["m.malloy"],
+            mode,
+         );
+         expect(
+            parts.annotationFindings.map((f) => [f.code, f.subject, f.outcome]),
+         ).toEqual([["materialize-invalid", "a", "malformed"]]);
+      });
+   }
+});
+
+// `a` is stored in a model's own file; `e`, in a dot-directory file, is
+// served through `a`'s table and writes a tighter window.
+describe("a dot-directory reader served through a stored table", () => {
+   for (const mode of MODES) {
+      it(`votes its freshness into that table's (${mode})`, async () => {
+         const parts = await planPackage(
+            {
+               "a.malloy": `##! experimental { persistence }
+source: raw is duckdb.sql("SELECT 1 AS a")
+#(materialize) name="df_a" freshness.window="24h"
+source: a is raw -> { select: a }
+`,
+               ".shared/b.malloy": `##! experimental { persistence }
+import { a } from "../a.malloy"
+#@ freshness.window="1h"
+source: e is a extend { dimension: a2 is a + 1 }
+`,
+               "m.malloy": `##! experimental { persistence }
+import { e } from ".shared/b.malloy"
+query: qe is e -> { aggregate: n is count() }
+`,
+            },
+            ["a.malloy", "m.malloy"],
+            mode,
+         );
+         const plan = derivePackagePlan(
+            finishBuildPlan(parts, {
+               connectionDigests: { duckdb: "digest" },
+               connections: new Map(),
+               versionScoped: false,
+               keepIncrementalUnbuildable: true,
+            }),
+            null,
+         ).plan;
+         expect(
+            Object.values(plan?.sources ?? {}).map((s) => [
+               s.name,
+               s.freshness,
+            ]),
+         ).toEqual([["a", { window: "1h" }]]);
+      });
+   }
+});

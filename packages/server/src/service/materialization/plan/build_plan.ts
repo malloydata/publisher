@@ -129,6 +129,7 @@ import {
    extensionFullRefreshFinding,
    extensionKeepsMovedRowsFinding,
    planModelMaterialize,
+   incoherentIncrementalReason,
 } from "./materialize_plan";
 import { runContainedLeg, type LegOutcome } from "./leg_containment";
 import {
@@ -1712,6 +1713,8 @@ function recordServedThroughFreshness(
    href: string,
    authorDef: unknown,
    contents: Readonly<Record<string, unknown>>,
+   /** Only these sourceIDs (a dot-directory file's reached readers). */
+   only?: ReadonlySet<string>,
 ): void {
    for (const [name, object] of Object.entries(contents)) {
       const def = object as
@@ -1722,6 +1725,7 @@ function recordServedThroughFreshness(
       if (typeof sourceID !== "string" || def.type === "query") continue;
       const at = parseSourceID(sourceID);
       if (!at || at.name !== name || !sameFile(at.url, href)) continue;
+      if (only && !only.has(sourceID)) continue;
       let owner: string | undefined;
       try {
          if (tableOwnerOf(def as never, contents) !== "none") continue;
@@ -1940,7 +1944,8 @@ function foldSharedAddressFreshness(
  * synonym) the model reaches in a file under a dot-directory, read in that
  * file's own compile. No model list holds such a file, so nothing plans
  * them: each valid one warns `materialize-not-built` and is answered live,
- * and an extension or downstream over it is refused. Its lines are still
+ * and an extension or downstream over it is refused. A reached source served
+ * through a stored table still votes its freshness into it. Its lines are still
  * validated as a model's own are: a malformed one (both annotations on one
  * source, an invalid key) fails the load, and its `#@` line findings
  * (deprecated keys, a line that does not parse) are reported.
@@ -1969,16 +1974,16 @@ async function dotDirectoryFindings(
       file.ids.add(node.sourceID);
    }
    for (const [href, file] of files) {
-      let def: ModelDef;
+      let model: MalloyModel;
       try {
-         def = modelDefOf(
-            (await GeneratedFiles.over(args.getRuntime).compile(new URL(href)))
-               .model,
-         );
+         model = (
+            await GeneratedFiles.over(args.getRuntime).compile(new URL(href))
+         ).model;
       } catch {
          // The importing model compiled it: a failure here is transient.
          continue;
       }
+      const def = modelDefOf(model);
       const contents = (def.contents ?? {}) as Record<string, unknown>;
       // By identity: the reached sources and those their chains refine there.
       const map = SourceMap.of(def);
@@ -1994,6 +1999,16 @@ async function dotDirectoryFindings(
       )) {
          addAnnotationFinding(parts, finding);
       }
+      // Its reached sources served through a stored source's table vote
+      // their freshness into it, as a model's own do.
+      recordServedThroughFreshness(
+         parts,
+         { modelPath: file.modelPath, malloyModel: model },
+         href,
+         def,
+         contents,
+         file.ids,
+      );
       const declared = planModelMaterialize(
          contents,
          (url) => sameFile(url, href),
@@ -2016,6 +2031,23 @@ async function dotDirectoryFindings(
             | undefined;
          if (!at || !source || malformed.has(id)) continue;
          if (tableOwnerOf(source, contents) !== "materialize") continue;
+         // No build source to judge its incremental keys by later.
+         const incoherent = incoherentIncrementalReason(source, contents);
+         if (incoherent !== undefined) {
+            addAnnotationFinding(
+               parts,
+               materializeRefusalFinding(
+                  {
+                     sourceName: at.name,
+                     sourceID: id,
+                     outcome: { malformed: MATERIALIZE_INVALID_CODE },
+                     reason: incoherent,
+                  },
+                  file.modelPath,
+               ),
+            );
+            continue;
+         }
          addAnnotationFinding(parts, {
             route: "materialize",
             outcome: "unservable",

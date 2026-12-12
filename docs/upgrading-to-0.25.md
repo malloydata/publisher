@@ -58,11 +58,14 @@ has the detail.
 
 ### One rule for stored bases across files (#2495)
 
-A downstream (a persisted view, a named query, a rollup) reads a stored base's table only when its
-own model imports the base's file; a stored source is planned only when its file exports it and is
-not under a dot-directory. Each case below but one was planned on 0.24.x and is now refused or
-left unplanned, and answered live: never recomputed from the warehouse, never read from a wrong
-table. The one other case rebuilds a table once, with the same answers.
+A downstream (a persisted view, a named query, a rollup) over a stored base declared in another
+file reads the base's table only when its own model imports that file; a base in the downstream's
+own file needs no import. A stored source is planned only when its file exports it and is not under
+a dot-directory. Each case below but one was planned on 0.24.x and is now refused or left
+unplanned, and answered live: a query reads the current warehouse data, as for any source with no
+table, so its answer can differ from a stored snapshot taken earlier. No table is built by
+recomputing a stored base, and none reads a wrong table. The one other case rebuilds a table once,
+with the same answers.
 
 | Written | 0.24.x | 0.25.0 | What to do |
 | --- | --- | --- | --- |
