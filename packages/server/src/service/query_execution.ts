@@ -8,6 +8,7 @@
  * before that, the boundary, authorize and routing, stays with the caller.
  */
 
+import { noteQueryDialect } from "./statement_cancel";
 import { withSpan } from "../telemetry";
 import { isRuntimeGivenError } from "./governance/givens";
 import {
@@ -167,6 +168,8 @@ async function prepareAndRunUntraced(
       buildManifest: options.buildManifest ?? EMPTY_BUILD_MANIFEST,
    };
    const prepared = await runnable.getPreparedResult(options);
+   // For publisher_query_cancelled_total, read only if the query is cancelled.
+   noteQueryDialect(async () => (await runnable.getPreparedQuery()).dialect);
    const preparedLimit = prepared.resultExplore.limit;
    const rowLimitSource = queryRowLimitSource(preparedLimit);
    const rowLimit = resolveModelQueryRowLimit(preparedLimit, {
