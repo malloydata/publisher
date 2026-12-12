@@ -177,9 +177,11 @@ export function attachReservation(kind: "long-lived" | "build"): {
 /**
  * The long-lived DuckDB attaches a database's cap has room for: only the
  * `query` sessions above `query`'s floor, so direct queries keep their
- * floor. At 3 or more that is the query ceiling less its floor (1 at a cap
- * of 4 or 5, 2 at 6); at 1 or 2, where there are no floors, the cap less
- * one, so a query always has a session.
+ * floor, and leaving room for one federated build. None at caps 3 and 4,
+ * then floor(cap/2) − 1 from 5 (1 at 5, 2 at 6 or 7, 3 at 8), so n need a
+ * cap of max(5, 2n + 2) ({@link capForLongLivedAttaches}); at 1 or 2,
+ * where there are no floors and no federated build runs, the cap less one,
+ * so a query always has a session.
  */
 export function longLivedAttachesAllowed(cap: number): number {
    if (cap < 3) return Math.max(0, cap - 1);
