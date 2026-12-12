@@ -187,6 +187,9 @@ export async function runCheckWithTests(
                  prepare: (root) =>
                     prepareFixtureLoad(root, groups, problems, groupProblems),
                  pins: { "allow.duckdbSetupSql": true },
+                 // Fixtures stand in for the warehouse: a contract read
+                 // from them would describe the fixtures.
+                 captureContracts: false,
               }
             : {},
       );

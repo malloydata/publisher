@@ -226,7 +226,10 @@ resolved before compile through the contract-backed connection ([inputs
 §3](inputs.md), [testing design §3.2](testing-design.md#32-fixtures-the-hermetic-mechanism)).
 That connection does not re-path a handle yet, so a fixture run swaps whole
 connections, and reads each source's handles from its text. The observable
-rule, above, is the decided one. The text read has three limits:
+rule, above, is the decided one. A fixture run captures no input contract
+([inputs §2](inputs.md#2-contracts)): its tables stand in for the warehouse,
+so a contract read from them would describe the fixtures, and its sources
+compile live, as before contracts. The text read has three limits:
 
 - A `conn.sql("…")` read on a swapped connection is not counted, so its
   source counts as covered. When the set lacks a table its SQL reads, the

@@ -708,3 +708,24 @@ describe("a bounded location read", () => {
       ).toBe(200_000);
    });
 });
+
+describe("a version's input contract, on a test run's fixtures", () => {
+   it("is not captured by a publish or a load in an environment that reads fixtures", async () => {
+      const env = await Environment.create("testEnv", envPath, []);
+      env.bindVersions(repo, ENV_ID, {
+         downloaderFor: (_packageName, location) => async (stagingPath) => {
+            await fs.promises.cp(location, stagingPath, { recursive: true });
+         },
+         contracts: store,
+         captureContracts: false,
+      });
+      opened.push(env);
+      const published = await publish(env, source("1.0.0"));
+      expect(published.capturedInputContract()).toBe(false);
+      expect(published.getInputContract()).toBeUndefined();
+      expect(await store.getVersionContract(ENV_ID, PKG, "1.0.0")).toBeNull();
+      const loaded = await version(env, "1.0.0");
+      expect(loaded.capturedInputContract()).toBe(false);
+      expect(await store.getVersionContract(ENV_ID, PKG, "1.0.0")).toBeNull();
+   });
+});

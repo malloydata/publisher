@@ -34,7 +34,7 @@
  *  - A statement starts only at column 0 (`source:`, `query:`, `run:`, …,
  *    or a note line before one). An indented top-level statement is read as
  *    part of the one above it.
-  - A table that only a test's `fixture_rows=` supplies, with no file in
+ *  - A table that only a test's `fixture_rows=` supplies, with no file in
  *    the set, is not seen when tests are found: its source counts as
  *    uncovered there, and its tests are reported missing fixtures.
  * Reading handles from the compiled model (its tables per source) would

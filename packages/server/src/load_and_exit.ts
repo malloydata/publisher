@@ -195,6 +195,11 @@ export async function withTemporaryLoad<T>(
       prepare?: (root: string) => Promise<string | undefined>;
       /** Settings the mode pins beside the root and config. */
       pins?: Record<string, unknown>;
+      /**
+       * False when the load reads fixtures, not the warehouse: no version
+       * captures an inferred contract from them (docs/inputs.md, §2).
+       */
+      captureContracts?: boolean;
    } = {},
 ): Promise<T> {
    let root: string | undefined;
@@ -214,7 +219,15 @@ export async function withTemporaryLoad<T>(
       const { EnvironmentStore } = await import("./service/environment_store");
       prepareBoot();
       assertDuckDBResourceConfig();
-      return await body(new EnvironmentStore(root), root);
+      return await body(
+         new EnvironmentStore(
+            root,
+            options.captureContracts === false
+               ? { captureContracts: false }
+               : {},
+         ),
+         root,
+      );
    } finally {
       try {
          const { getPackageLoadPool } = await import(
