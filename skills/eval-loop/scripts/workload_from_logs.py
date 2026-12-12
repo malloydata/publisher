@@ -208,10 +208,18 @@ def from_store(base: str, package: str,
 
 def from_rows(lines: Iterable[str], package: str,
               environment: str | None = None) -> Iterable[dict[str, Any]]:
-    for raw in lines:
-        if not raw.strip():
-            continue
-        r = json.loads(raw)
+    """`from_records` over a JSONL file's lines."""
+    return from_records((json.loads(raw) for raw in lines if raw.strip()), package, environment)
+
+
+def from_records(records: Iterable[dict[str, Any]], package: str,
+                 environment: str | None = None) -> Iterable[dict[str, Any]]:
+    """Executed queries as items: a refused or failed one (`refusal`), or one
+    naming givens without their values, is a left-out item that keeps its
+    time, so the window counts it. build_set.py reads production queries
+    through this too: one rule for what is left out and how the window is
+    counted."""
+    for r in records:
         if r.get("package") != package:
             continue
         if environment is not None and r.get("environment") not in (None, environment):

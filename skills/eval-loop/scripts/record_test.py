@@ -5556,7 +5556,7 @@ class SetAuditBeginTest(Base):
     def cases(self, rows):
         (self.set / "cases.jsonl").write_text("".join(json.dumps(c) + "\n" for c in rows))
 
-    def tagged(self, n_dev=7, n_hold=3):
+    def tagged(self, n_dev=49, n_hold=21):
         return ([{"qid": f"d{i}", "split": "dev", "family": f"f{i}", "patterns": ["count"]} for i in range(n_dev)]
                 + [{"qid": f"h{i}", "split": "holdout", "family": f"g{i}", "patterns": ["count"]} for i in range(n_hold)])
 
@@ -5595,7 +5595,7 @@ class SetAuditBeginTest(Base):
         self.assertEqual(rc, 0)
         [row] = self.audit_rows()
         self.assertEqual((row["ok"], row["dev"], row["holdout"], row["test"], row["skip_reason"]),
-                         ("true", "7", "3", "0", ""))
+                         ("true", "49", "21", "0", ""))
         self.assertIn("can't support a reliability claim", row["label"])
 
     def test_a_one_group_set_passes_and_says_so(self):
@@ -5608,6 +5608,31 @@ class SetAuditBeginTest(Base):
         self.assertEqual((row["ok"], row["dev"], row["holdout"]), ("true", "10", "0"))
         self.assertTrue(row["label"].startswith("10 questions, one group."))
         self.assertEqual(json.loads(row["checks_json"])["parity"], "not_run")
+
+    def test_a_run_that_grows_the_set_goes_ahead_on_gaps_growing_closes(self):
+        # 120 questions in one group: a `groups` gap that new questions close.
+        self.cases([{"qid": f"q{i}", "split": "dev", "patterns": ["count"], "question": f"How many in {i}?"}
+                    for i in range(120)])
+        self.assertIn("new questions are split into working and holdout",
+                      self.refused("begin", "--task", "measure-quality", "--target", TARGET))
+        rc, _ = self.R("begin", "--task", "sample-logs", "--target", TARGET)
+        self.assertEqual(rc, 0)
+        self.assertIn("# set audit: this run grows the set, so it goes ahead with 1 gap(s) that more "
+                      "questions close (groups, coverage, pairs, traffic)", self.err)
+        [row] = self.audit_rows()
+        self.assertEqual(row["ok"], "false")
+
+    def test_a_run_that_grows_the_set_is_still_refused_for_a_duplicate(self):
+        self.cases([{"qid": f"q{i}", "split": "dev", "patterns": ["count"], "question": "How many in 2020?"}
+                    for i in range(2)])
+        self.assertIn("ask nearly the same question", self.refused("begin", "--task", "sample-logs",
+                                                                    "--target", TARGET))
+
+    def test_an_unreadable_cases_file_refuses_the_run(self):
+        (self.set / "cases.jsonl").write_text('{"qid": "d1", "split": "dev"}\n[]\n')
+        msg = self.refused("begin", "--task", "measure-quality", "--target", TARGET)
+        self.assertIn("the set audit cannot read", msg)
+        self.assertIn("line 2 is not a case", msg)
 
     def test_a_latency_run_is_not_audited(self):
         self.cases([{"qid": "d1", "split": "dev"}])

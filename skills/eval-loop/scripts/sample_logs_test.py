@@ -47,6 +47,14 @@ class KindTest(unittest.TestCase):
         self.assertEqual(got["what share of theft incidents ended in an arrest in each year?"], "question")
         self.assertEqual(got["top 10 carriers by flight count"], "question")
 
+    def test_a_verb_that_reads_data_asks_a_question(self):
+        # "find", "check", "query", "use" and "test" open real questions.
+        for q in ("find the top 5 species", "check how many sightings there were in 2023",
+                  "test scores by school", "could you tell me the top species"):
+            self.assertEqual(s.kind_of(q), "question", q)
+        for q in ("please build a dashboard", "can you migrate this report"):
+            self.assertEqual(s.kind_of(q), "instruction", q)
+
 
 class GroupTest(unittest.TestCase):
     def test_wordings_merge_and_asks_add_up(self):
@@ -58,11 +66,11 @@ class GroupTest(unittest.TestCase):
         self.assertEqual(len(top["wordings"]), 5)
 
     def test_different_years_stay_apart(self):
-        self.assertFalse(s.same_question("how many gm recalls were there in 2020",
+        self.assertFalse(s.near_duplicate("how many gm recalls were there in 2020",
                                          "how many gm recalls were there in 2021"))
 
     def test_different_questions_stay_apart(self):
-        self.assertFalse(s.same_question("how many flights were cancelled for each carrier?",
+        self.assertFalse(s.near_duplicate("how many flights were cancelled for each carrier?",
                                          "top 10 carriers by flight count"))
 
 

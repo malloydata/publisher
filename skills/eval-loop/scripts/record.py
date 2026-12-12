@@ -2168,10 +2168,16 @@ def run_set_audit(a) -> dict | None:
     rule stores an --explain. Also reads which search mode the model server
     is set up for, and warns when it differs from the previous run's."""
     import set_audit
+    from boxes.collect_rules import GAPS_GROWING_FIXES
+    growing = a.task == "sample-logs"
+    if growing and not (a.set_dir / "cases.jsonl").is_file():
+        return None  # a set grown from nothing: there is nothing to audit yet
     try:
         cases = set_audit.read_cases(a.set_dir)
-    except OSError:
-        return None
+    except (OSError, ValueError) as e:
+        # Never skipped: a run on a set the audit cannot read is a run nobody checked.
+        raise Refused(f"the set audit cannot read {a.set_dir / 'cases.jsonl'}: {e}.",
+                      "fix the file (check_set.py names each bad line), then R begin again")
     rows_dir = local_rows_dir(a)
     target = a.target or set_target(a.set_dir)
     r = set_audit.audit(cases, stored_baseline(rows_dir, target) if rows_dir else None,
@@ -2183,8 +2189,13 @@ def run_set_audit(a) -> dict | None:
         print(f"# search mode: the model server is set up for {mode} search; the previous run searched "
               f"{previous}. Scores from the two are not comparable.", file=sys.stderr)
     skip = (getattr(a, "skip_set_audit", "") or "").strip()
-    if not r["ok"] and not skip:
-        raise Refused("the set audit found gaps:\n" + "\n".join(f"  {g['what']}. Fix: {g['fix']}" for g in r["gaps"]),
+    # A run that grows the set is not refused for the gaps more questions close.
+    stop = [g for g in r["gaps"] if not (growing and g["check"] in GAPS_GROWING_FIXES)]
+    if growing and len(stop) < len(r["gaps"]):
+        print(f"# set audit: this run grows the set, so it goes ahead with {len(r['gaps']) - len(stop)} gap(s) "
+              f"that more questions close ({', '.join(GAPS_GROWING_FIXES)})", file=sys.stderr)
+    if stop and not skip:
+        raise Refused("the set audit found gaps:\n" + "\n".join(f"  {g['what']}. Fix: {g['fix']}" for g in stop),
                       f"fix each gap ({set_audit.GUIDE}), or run anyway with "
                       f"R begin ... --skip-set-audit \"<why this run goes ahead>\"")
     return {"questions": r["questions"], **r["counts"], "tier": r["tier"], "ok": r["ok"],
@@ -6271,8 +6282,10 @@ def cmd_sample_logs(a) -> int:
     if a.action == "pick":
         if not a.rows:
             raise Refused("pick needs --rows.", "R sample-logs pick --rows <logs>/questions.json")
+        from boxes.collect_rules import WINDOW_DAYS
         until = a.until or datetime.date.today().isoformat()
-        since = a.since or (datetime.date.fromisoformat(until[:10]) - datetime.timedelta(days=7)).isoformat()
+        since = a.since or (datetime.date.fromisoformat(until[:10])
+                            - datetime.timedelta(days=WINDOW_DAYS)).isoformat()
         rc, _, _ = command_step(a, st, ["SCRIPT", "sample_logs.py", "--rows", str(a.rows), "--set",
                                         str(a.set_dir), "--target", st["target"], "--since", since,
                                         "--until", until, "--n", str(a.n), "--out", str(a.logs)]
@@ -6405,10 +6418,8 @@ def store_new_cases(a, st: State, qids: list[str]) -> None:
     st.save()
     write(a.out, "case", f"{st.wf}_k{n}{resumed_tag(st)}", rows["case"])
     write(a.out, "golden", f"{st.wf}_k{n}{resumed_tag(st)}", rows["golden"])
-    asks = {}
-    for c in set_store.read_jsonl(a.logs / "candidates.jsonl"):
-        import derive_keys
-        asks[derive_keys.qid_of(c["question"])] = c
+    from boxes.collect_rules import question_id
+    asks = {question_id(c["question"]): c for c in set_store.read_jsonl(a.logs / "candidates.jsonl")}
     write(a.out, "case_ask", f"{st.wf}_k{n}{resumed_tag(st)}", [{
         **base_row(st), "qid": q, "sample_id": st.get("sample_id") or "", "asks": asks[q].get("asks"),
         "users": asks[q].get("users"), "first_seen": asks[q].get("first_seen"),
@@ -8154,7 +8165,8 @@ def parser() -> argparse.ArgumentParser:
     sl = P("sample-logs", "pick questions from the logs, or derive their goldens")
     sl.add_argument("action", choices=("pick", "keys"))
     sl.add_argument("--rows", type=pathlib.Path)
-    sl.add_argument("--n", type=int, default=20)
+    from boxes.collect_rules import SAMPLE_SIZE
+    sl.add_argument("--n", type=int, default=SAMPLE_SIZE)
     sl.add_argument("--since", default=None)
     sl.add_argument("--until", default=None)
     sl.add_argument("--logs", type=pathlib.Path, default=None,

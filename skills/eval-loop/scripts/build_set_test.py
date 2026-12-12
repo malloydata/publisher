@@ -115,7 +115,8 @@ class Main(unittest.TestCase):
              "at": "2026-11-01 10:00:00"},
             {"execution_id": "x2", "package": "p", "query_text": "run: a -> v", "model_path": "m.malloy", "status": "ok",
              "at": "2026-11-03 10:00:00"},
-            {"execution_id": "x3", "package": "p", "query_text": "run: bad", "model_path": "m.malloy", "status": "compile_error"}])
+            {"execution_id": "x3", "package": "p", "query_text": "run: bad", "model_path": "m.malloy", "status": "compile_error",
+             "at": "2026-11-05 10:00:00"}])
         judging = root / "w" / "judging" / "prod-j1"
         (judging / "gold").mkdir(parents=True)
         (judging / "gold" / "p-2.json").write_text(json.dumps({"qid": "p-2", "truthQuery": "run: t -> v"}))
@@ -131,8 +132,11 @@ class Main(unittest.TestCase):
         self.assertEqual(json.loads((v / "gold" / f"{qid}.json").read_text()),
                          {"qid": qid, "truthQuery": "run: t -> v"})
         wl = [json.loads(l) for l in (v / "workloads" / "v1.jsonl").read_text().splitlines()]
-        # Two runs over two days: one a day.
-        self.assertEqual(wl, [{"query": "run: a -> v", "modelPath": "m.malloy", "count": 1.0}])
+        # Two runs over four days: the failed query is left out, and its time
+        # still counts toward the window, as workload_from_logs.py counts it.
+        self.assertEqual(wl, [{"query": "run: a -> v", "modelPath": "m.malloy", "count": 0.5}])
+        self.assertIn("left out {'the query failed (compile_error)': 1}", out.getvalue())
+        self.assertEqual(cases[0]["split"], "dev")   # one working group under 100 questions
         # Runs against the version use the same work directory and package,
         # and the version shares one record of what was tried.
         vc = config.load(v)
