@@ -32,6 +32,7 @@ import {
    testConnectionConfig,
 } from "../connection";
 import * as metrics from "./metrics";
+import { logger } from "../../logger";
 import { installSettings } from "../../test_helpers/settings_env";
 
 describe("the database a Postgres connection reaches", () => {
@@ -374,6 +375,35 @@ describe.skipIf(!url)("a brokered Postgres statement", () => {
             await client.end();
          }
       } finally {
+         await connection.close();
+      }
+   });
+
+   it("runs no per-session setup behind a transaction-mode pooler, and says so once", async () => {
+      const warnings = spyOn(logger, "warn");
+      const connection = new EnvironmentPooledPostgresConnection({
+         name: "pg_pooler_setup",
+         connectionString: url!,
+         setupSQL: "SET TIME ZONE 'Pacific/Chatham'",
+         sessions: { pooler: "transaction" },
+      });
+      try {
+         const tz = async () =>
+            (
+               await connection.runSQL(
+                  "SELECT row_to_json(t) AS row FROM (SELECT current_setting('TimeZone') AS tz) t",
+               )
+            ).rows[0] as { tz: string };
+         expect((await tz()).tz).not.toBe("Pacific/Chatham");
+         expect((await tz()).tz).not.toBe("Pacific/Chatham");
+         const named = warnings.mock.calls.filter(([message]) =>
+            String(message).includes(
+               "'pg_pooler_setup' is behind a transaction-mode pooler",
+            ),
+         );
+         expect(named).toHaveLength(1);
+      } finally {
+         warnings.mockRestore();
          await connection.close();
       }
    });

@@ -11195,8 +11195,11 @@ components:
             transaction mode, a cloud proxy), which Publisher cannot detect.
             Session reuse is then off: every statement gets a session of its
             own, closed after it, and no per-session setting (a lane's
-            statement timeout, read-only, application name) is applied, since
-            the pooler may run the next statement on another server session.
+            statement timeout, read-only, application name, and the
+            connection's own `setupSQL` and statement timeout) is applied,
+            since the pooler may run the next statement on another server
+            session; the log says so once. A catalog read still runs
+            read-only, in a transaction of its own.
             `none`, the default, reuses sessions. Applies to Postgres
             connections; other types ignore it for now.
         queryMetadata:

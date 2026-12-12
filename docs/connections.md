@@ -777,7 +777,9 @@ catalog's database), and each admin catalog read running at once (one session ea
   setting's name past `DISCARD ALL`, so the next caller would read `''` where a fresh session reads
   null. A setting set inside a function the statement calls is not seen. A connection behind a transaction-mode pooler (PgBouncer in
   transaction mode, a cloud proxy) sets `pooler: "transaction"`, which turns reuse and every
-  per-session setting off.
+  per-session setting off, the connection's own setup (`setupSQL`, its statement timeout) included:
+  a session setting would land on whichever backend the pooler hands the statement, then on no one.
+  The log says so once for the connection.
 - **Logins** go through a token bucket per database: 5 a second, a burst of 5
   (`sessions.loginsPerSecond`, `sessions.loginBurst`). A failed login spends its token. A
   connection with `pooler: "transaction"` logs in to its pooler once per statement and skips the
@@ -836,8 +838,8 @@ catalog's database), and each admin catalog read running at once (one session ea
   the catalog-read lane only; `idle_in_transaction_session_timeout` 60 s on every lane; and an
   `application_name` naming its lane and path. A session behind a transaction-mode pooler, or a
   connection test's, is lent none of these: its catalog reads run in a read-only transaction of
-  their own with the catalog lane's statement and lock timeouts set for it, and its queries and
-  builds get only the connection's own setup.
+  their own with the catalog lane's statement and lock timeouts set for it. A pooler's sessions run
+  no setup of the connection's at all; a connection test's runs it.
 
 `GET /api/v0/status` reports each physical database under `databases` from when its environment
 loads, before any statement (so a `sessionLimit` is in force from the start), one entry per database

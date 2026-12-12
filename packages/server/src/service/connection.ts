@@ -1465,6 +1465,11 @@ export class EnvironmentPooledPostgresConnection extends PooledPostgresConnectio
       this.brokeredOpening ??= (async () => {
          const clientConfig = this.buildClientConfig(await this.readConfig());
          const setupSQL = (this as unknown as { setupSQL?: string }).setupSQL;
+         if (this.behindPooler) {
+            logger.warn(
+               `Connection '${this.name}' is behind a transaction-mode pooler: its per-session setup (setupSQL, the statement timeout and lane settings) is not run, since a pooler can hand each statement another backend`,
+            );
+         }
          const pool = brokeredPgPool({
             connectionName: this.name,
             clientConfig,
@@ -1539,8 +1544,15 @@ export class EnvironmentPooledPostgresConnection extends PooledPostgresConnectio
    async connectionSetup(
       client: Parameters<PooledPostgresConnection["connectionSetup"]>[0],
    ): Promise<void> {
+      // Behind a transaction-mode pooler a session setting lands on
+      // whichever backend serves it, then on no one: none is run.
+      if (this.behindPooler) return;
       await super.connectionSetup(client);
       await reapplyLaneSettings(client);
+   }
+
+   private get behindPooler(): boolean {
+      return this.sessionOptions.pooler === "transaction";
    }
 
    // A table's schema read is a catalog read: the `metadata` lane, whatever
