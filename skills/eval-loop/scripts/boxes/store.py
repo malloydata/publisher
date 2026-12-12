@@ -84,12 +84,20 @@ class Store:
         return got[-1]
 
     def write_workload(self, w: values.Workload) -> str:
-        self.put("workload", w.id, [{"workload_id": w.id, "target": self.target, "set_sha": w.version,
-                                     "set_name": w.set_name, "set_dir": w.set_dir, "items": len(w.items),
-                                     "at": record.now()}])
-        self.put("workload_item", w.id, [{"workload_id": w.id, "target": self.target, "qid": it["qid"], "seq": n,
-                                          "item_json": j(it)}
-                                         for n, it in enumerate(w.items, 1)])
+        """One batch per items and keys version: a Workload pinned again after a key repair keeps its id
+        and adds a second batch beside the first."""
+        batch = f"{w.id}_{w.keys_version[:8]}" if w.keys_version else w.id
+        shas = {x["qid"]: x for x in w.shas}
+        self.put("workload", batch, [{"workload_id": w.id, "target": self.target, "set_sha": w.version,
+                                      "set_name": w.set_name, "set_dir": w.set_dir, "items": len(w.items),
+                                      "at": record.now(), "items_version": w.items_version,
+                                      "keys_version": w.keys_version}])
+        self.put("workload_item", batch, [{"workload_id": w.id, "target": self.target, "qid": it["qid"], "seq": n,
+                                           "item_json": j(it), "keys_version": w.keys_version,
+                                           "set_sha": w.version,
+                                           "item_sha": shas.get(it["qid"], {}).get("item_sha"),
+                                           "key_sha": shas.get(it["qid"], {}).get("key_sha")}
+                                          for n, it in enumerate(w.items, 1)])
         return w.id
 
     def write_subject(self, s: values.Subject) -> str:
@@ -152,7 +160,7 @@ class Store:
             "statuses_json": j(sc.statuses), "totals_json": j(t), "items": t.get("items"),
             "ready": t.get("ready"), "shaky": t.get("shaky"), "miss": t.get("miss"),
             "undecided": t.get("undecided"), "recall_exact": t.get("recall_exact"), "at": sc.at,
-            "scorer_id": sc.scorer_id}])
+            "scorer_id": sc.scorer_id, "items_version": sc.items_version, "keys_version": sc.keys_version}])
         if sc.instrument == "answer":
             from boxes import score_answer
             score_answer.write_verdicts(self, sc)
@@ -163,7 +171,7 @@ class Store:
             "error": v["error"], "needs": v["needs"], "exact": v["exact"], "weaker": v["weaker"],
             "missed": v["missed"], "first_hits": v["first_hits"], "first_hits_ok": v["first_hits_ok"],
             "missed_needs_json": j(v["missed_needs"]), "weaker_needs_json": j(v["weaker_needs"]),
-            "targets_json": j(v.get("targets") or [])}
+            "targets_json": j(v.get("targets") or []), "item_sha": v.get("item_sha"), "key_sha": v.get("key_sha")}
             for n, v in enumerate(sc.items, 1)])
         # Keyed by the Scorecard, so two Scorecards of one Measurement keep
         # their own needs. retrieval_need, keyed by run, is the answer run's.
@@ -200,7 +208,8 @@ class Store:
         return c.id
 
     def write_comparison(self, c: values.Comparison) -> str:
-        count = {w: sum(1 for i in c.items if i["moved"] == w) for w in ("gained", "lost", "same", "undecided")}
+        count = {w: sum(1 for i in c.items if i["moved"] == w)
+                 for w in ("gained", "lost", "same", "undecided", "set_aside")}
         self.put("comparison", c.id, [{
             "comparison_id": c.id, "target": self.target, "base_scorecard_id": c.base_scorecard_id,
             "candidate_scorecard_id": c.candidate_scorecard_id, "base_subject_id": c.base_subject_id,
@@ -241,10 +250,20 @@ class Store:
         return [f.id for f in findings]
 
     # ------------------------------------------------------------ read
-    def workload(self, wid: str) -> values.Workload:
-        r = self.one("workload", "workload", workload_id=wid)
-        items = [json.loads(x["item_json"]) for x in self.rows("workload_item", workload_id=wid)]
-        return values.Workload(set_name=r["set_name"], version=r["set_sha"], items=items, set_dir=r["set_dir"])
+    def workload(self, wid: str, keys_version: str | None = None) -> values.Workload:
+        """The Workload as last pinned, or as pinned with `keys_version`."""
+        self.one("workload", "workload", workload_id=wid)
+        rows = sorted(self.rows("workload", workload_id=wid), key=lambda x: x.get("at") or "")
+        r = next((x for x in reversed(rows) if keys_version is None or x.get("keys_version") == keys_version), None)
+        if r is None:
+            raise SystemExit(f"Refused: workload {wid} was never pinned with keys version {keys_version}.")
+        got = [x for x in self.rows("workload_item", workload_id=wid)
+               if (x.get("set_sha") or r["set_sha"]) == r["set_sha"]]
+        return values.Workload(set_name=r["set_name"], version=r["set_sha"], items=[json.loads(x["item_json"]) for x in got],
+                               set_dir=r["set_dir"], items_version=r.get("items_version") or "",
+                               keys_version=r.get("keys_version") or "",
+                               shas=[{"qid": x["qid"], "item_sha": x["item_sha"], "key_sha": x["key_sha"]}
+                                     for x in got if x.get("item_sha")])
 
     def subject(self, sid: str) -> values.Subject:
         r = self.one("subject", "subject", subject_id=sid)
@@ -282,14 +301,16 @@ class Store:
                   "weaker_needs": json.loads(v["weaker_needs_json"]),
                   "need_rows": needs.get(v["qid"], []), "recall": v["recall"],
                   # A verdict stored before targets_json existed has no `targets`, so its Scorecard keeps its id.
-                  **({"targets": json.loads(v["targets_json"])} if v.get("targets_json") else {})}
+                  **({"targets": json.loads(v["targets_json"])} if v.get("targets_json") else {}),
+                  **({"item_sha": v["item_sha"], "key_sha": v["key_sha"]} if v.get("item_sha") else {})}
                  for v in self.rows("search_verdict", scorecard_id=sid)]
         return values.Scorecard(
             instrument=r["instrument"], measurement_id=r["measurement_id"], key_id=r["key_id"],
             workload_id=r["workload_id"], workload_version=r["workload_version"], subject_id=r["subject_id"],
             search_mode=r["search_mode"], statuses=json.loads(r["statuses_json"]), items=items,
             totals=json.loads(r["totals_json"]), at=r["at"], candidate_id=r.get("candidate_id") or "",
-            scorer_id=r.get("scorer_id") or "")
+            scorer_id=r.get("scorer_id") or "", items_version=r.get("items_version") or "",
+            keys_version=r.get("keys_version") or "")
 
     def candidate(self, cid: str) -> values.Candidate:
         r = self.one("candidate", "candidate", candidate_id=cid)
@@ -303,6 +324,7 @@ class Store:
         items = [{"qid": i["qid"], "base_status": i["base_status"] or None,
                   "candidate_status": i["candidate_status"] or None, "base_score": i["base_score"],
                   "candidate_score": i["candidate_score"], "moved": i["moved"],
+                  **({"why": i["why"]} if i.get("why") else {}),
                   # A pooled comparison's fields (compare.POOLED_FIELDS); a pair has none.
                   **({k: json.loads(i[k]) if k == "tags" else (i[k] if i[k] != "" else None)
                       for k in POOLED_FIELDS} if i.get("base_tries") is not None else {})}
@@ -331,7 +353,8 @@ class Store:
             "workload_version": sc.workload_version,
             "subject_id": sc.subject_id, "instrument": sc.instrument, "search_mode": sc.search_mode,
             "statuses_json": j(sc.statuses), "totals_json": j(sc.totals), "items": sc.totals.get("items"),
-            "undecided": sc.totals.get("undecided"), "at": sc.at, "scorer_id": sc.scorer_id}])
+            "undecided": sc.totals.get("undecided"), "at": sc.at, "scorer_id": sc.scorer_id,
+            "items_version": sc.items_version, "keys_version": sc.keys_version}])
         self.put("box_verdict", sc.id, [{
             "scorecard_id": sc.id, "measurement_id": sc.measurement_id, "target": self.target,
             "instrument": sc.instrument, "qid": v["qid"], "seq": n, "status": v["status"], "score": v["score"],
@@ -345,7 +368,8 @@ class Store:
             workload_id=r["workload_id"], workload_version=r["workload_version"], subject_id=r["subject_id"],
             search_mode=r["search_mode"], statuses=json.loads(r["statuses_json"]), items=items,
             totals=json.loads(r["totals_json"]), at=r["at"], candidate_id=r.get("candidate_id") or "",
-            scorer_id=r.get("scorer_id") or "")
+            scorer_id=r.get("scorer_id") or "", items_version=r.get("items_version") or "",
+            keys_version=r.get("keys_version") or "")
 
     def findings(self, scorecard_id: str) -> list[values.Finding]:
         """The Findings Diagnose stored for a Scorecard, in the order it wrote them. Empty when it has not run."""

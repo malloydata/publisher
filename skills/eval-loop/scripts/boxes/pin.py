@@ -47,6 +47,25 @@ def item_of(case: dict[str, Any]) -> dict[str, Any]:
     return item
 
 
+def key_part(case: dict[str, Any]) -> dict[str, Any]:
+    """Everything on a case that `item_of` leaves out: what only Score reads."""
+    out = {k: v for k, v in case.items() if k not in values.ITEM_FIELDS and k != "searchTargets"}
+    context = case.get("context") if isinstance(case.get("context"), dict) else {}
+    rest = {k: v for k, v in context.items() if k not in values.CONTEXT_FIELDS}
+    if rest:
+        out["context"] = rest
+    if isinstance(case.get("searchTargets"), list):
+        out["searchTargets"] = [{k: v for k, v in t.items() if k not in values.TARGET_FIELDS}
+                                if isinstance(t, dict) else t for t in case["searchTargets"]]
+    return out
+
+
+def shas_of(items: list[dict[str, Any]], keys: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Each item's `item_sha` and `key_sha` (values.Workload)."""
+    return [{"qid": it.get("qid"), "item_sha": values.sha(it), "key_sha": values.sha(k) if k else ""}
+            for it, k in zip(items, keys)]
+
+
 def workload(set_dir: pathlib.Path) -> values.Workload:
     """The set's items and version. Its targets are checked by the one
     validator for `searchTargets` (import_cases.search_target_findings), on
@@ -55,7 +74,9 @@ def workload(set_dir: pathlib.Path) -> values.Workload:
     if not path.is_file():
         raise PinRefused(f"{path} does not exist, so there is no workload to pin.",
                          "--set must be a set folder holding cases.jsonl.")
-    items = [item_of(c) for c in ledger.read_jsonl(path)]
+    # The rows as written: a held-out key stays sealed, so its hash is the seal's.
+    cases = ledger.read_jsonl(path)
+    items = [item_of(c) for c in cases]
     problems = [p for it in items if it.get("searchTargets")
                 for p in search_target_findings(it, "cases.jsonl", it.get("qid") or "<no qid>")]
     if problems:
@@ -63,14 +84,31 @@ def workload(set_dir: pathlib.Path) -> values.Workload:
                          "correct the cases, then pin again.")
     version = ledger.dataset_sha(set_dir)
     meta = json.loads((set_dir / "set.json").read_text()) if (set_dir / "set.json").is_file() else {}
+    shas = shas_of(items, [key_part(c) for c in cases])
+    items_version, keys_version = values.versions(shas)
     return values.Workload(set_name=meta.get("name") or set_dir.name, version=version, items=items,
-                           set_dir=str(set_dir))
+                           set_dir=str(set_dir), items_version=items_version, keys_version=keys_version,
+                           shas=shas)
 
 
 def rehash(w: values.Workload, set_dir: pathlib.Path) -> tuple[bool, str]:
     """(unchanged, the version now)."""
     now = ledger.dataset_sha(set_dir)
     return now == w.version, now
+
+
+def moved(w: values.Workload, now: values.Workload) -> dict[str, list[str]]:
+    """The items and the keys that changed between a pinned workload and the
+    set now: {"items": [qid, ...], "keys": [qid, ...]}, an item added or gone
+    counted as an item change. Empty lists when nothing moved, or when the
+    pinned workload has no hashes (then only `rehash` can tell)."""
+    a = {x["qid"]: x for x in w.shas}
+    b = {x["qid"]: x for x in now.shas}
+    if not a:
+        return {"items": [], "keys": []}
+    items = sorted(q for q in set(a) | set(b) if q not in a or q not in b or a[q]["item_sha"] != b[q]["item_sha"])
+    keys = sorted(q for q in set(a) & set(b) if q not in items and a[q]["key_sha"] != b[q]["key_sha"])
+    return {"items": items, "keys": keys}
 
 
 def server_of(set_dir: pathlib.Path) -> argparse.Namespace:

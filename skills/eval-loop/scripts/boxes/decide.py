@@ -23,6 +23,10 @@ one of the checks below, which read only the comparison:
                 or `doubt` (a doubted key decides it) or `explain` (a
                 trigger needs a written reason). See answer_rule below.
 
+An item Compare set aside (`set_aside`: its item or key changed between
+the sides) is read by no check: an aimed item set aside is not aimed, and
+with every aimed item set aside the `otherwise` total check applies.
+
 Each condition holds, fails, or cannot be read (a total is missing, or an
 aimed item is undecided or not in the comparison). A condition marked
 `required` must be read before any other counts. The result:
@@ -54,6 +58,7 @@ makes it undecided, and moved data comes before a slower query.
 """
 from __future__ import annotations
 
+import dataclasses
 from typing import Any
 
 from boxes import values
@@ -90,15 +95,28 @@ def total_check(c: values.Comparison, total: str, op: str) -> tuple[bool | None,
     return ok, f"{name} {yes if ok else no} ({fmt(a)} -> {fmt(b)})"
 
 
+def judged(c: values.Comparison) -> list[dict[str, Any]]:
+    """The items a check reads: every one Compare did not set aside."""
+    return [i for i in c.items if i["moved"] != "set_aside"]
+
+
+def no_aims(cond: dict[str, Any], c: values.Comparison, aside: list[str]) -> tuple[bool | None, str]:
+    o = cond["otherwise"]
+    ok, detail = total_check(c, o["total"], o["op"])
+    if aside:
+        return ok, f"every aimed item is set aside ({', '.join(aside)}), so {detail}"
+    return ok, f"no aimed items, so {detail}"
+
+
 def evaluate(cond: dict[str, Any], c: values.Comparison, aims: list[str]) -> tuple[bool | None, str]:
     check = cond["check"]
+    aside = [q for q in aims if any(i["qid"] == q and i["moved"] == "set_aside" for i in c.items)]
+    aims = [q for q in aims if q not in aside]
     if check == "total":
         return total_check(c, cond["total"], cond["op"])
     if check == "aimed_gained":
         if not aims:
-            o = cond["otherwise"]
-            ok, detail = total_check(c, o["total"], o["op"])
-            return ok, f"no aimed items, so {detail}"
+            return no_aims(cond, c, aside)
         by = {i["qid"]: i["moved"] for i in c.items}
         unread = [q for q in aims if by.get(q) in (None, "undecided")]
         not_gained = [q for q in aims if by.get(q) in ("lost", "same")]
@@ -109,9 +127,7 @@ def evaluate(cond: dict[str, Any], c: values.Comparison, aims: list[str]) -> tup
         return True, f"every aimed item improved ({len(aims)})"
     if check == "aimed_scores":
         if not aims:
-            o = cond["otherwise"]
-            ok, detail = total_check(c, o["total"], o["op"])
-            return ok, f"no aimed items, so {detail}"
+            return no_aims(cond, c, aside)
         by = {i["qid"]: i for i in c.items}
         unread = [q for q in aims if q not in by or by[q]["moved"] == "undecided"]
         fell = [f"{q} ({i['base_status']} {fmt(i['base_score'])} -> {i['candidate_status']} "
@@ -131,7 +147,7 @@ def evaluate(cond: dict[str, Any], c: values.Comparison, aims: list[str]) -> tup
             return None, f"{len(one)} item(s) judged on one side only: {', '.join(one)}; measure that side again"
         return True, "every item judged on both sides or neither"
     if check == "no_move":
-        hit = [i["qid"] for i in c.items
+        hit = [i["qid"] for i in judged(c)
                if i["base_status"] in cond["from"] and i["candidate_status"] in cond["to"]]
         frm, to = " or ".join(cond["from"]), " or ".join(cond["to"])
         if hit:
@@ -145,7 +161,7 @@ def evaluate(cond: dict[str, Any], c: values.Comparison, aims: list[str]) -> tup
         ok = x > cond["above"]
         return ok, f"{name} {fmt(x)}" + ("" if ok else f", not above {fmt(cond['above'])}")
     if check == "no_status":
-        hit = [i["qid"] for i in c.items if i["candidate_status"] in cond["statuses"]]
+        hit = [i["qid"] for i in judged(c) if i["candidate_status"] in cond["statuses"]]
         words = " or ".join(cond["statuses"])
         if hit:
             return (None if cond.get("found") == "unread" else False), \
@@ -155,7 +171,7 @@ def evaluate(cond: dict[str, Any], c: values.Comparison, aims: list[str]) -> tup
         # A score here is minus a time in ms (score_replay, score_simulation),
         # so the times are the scores negated. An item with no score on either
         # side is not timed.
-        read = [i for i in c.items if not (cond.get("aimed") and aims) or i["qid"] in aims]
+        read = [i for i in judged(c) if not (cond.get("aimed") and aims) or i["qid"] in aims]
         slow = [f"{i['qid']} {fmt(-i['base_score'])} -> {fmt(-i['candidate_score'])} ms" for i in read
                 if i["base_score"] is not None and i["candidate_score"] is not None
                 and speed(-i["base_score"], -i["candidate_score"], cond["band"], cond["min_delta_ms"]) == "slower"]
@@ -165,7 +181,9 @@ def evaluate(cond: dict[str, Any], c: values.Comparison, aims: list[str]) -> tup
             return False, f"{len(slow)} {what}(s) slower by more than {bound}: {', '.join(slow)}"
         return True, f"no {what} slower by more than {bound}"
     if check == "answer_keep":
-        return keep_answer.condition(cond, c, aims)
+        # A set-aside question is in no rule, as accept.check sets one aside:
+        # the rule reads the comparison without it (and `aims` without it, above).
+        return keep_answer.condition(cond, dataclasses.replace(c, items=judged(c)), aims)
     raise ValueError(f"Invalid keep rule condition {cond.get('name')!r}: unknown check {check!r}. "
                      f"Fix: use all_judged, aimed_gained, aimed_scores, no_move, total, total_above, no_status, "
                      f"no_slower or answer_keep.")

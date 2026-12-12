@@ -130,5 +130,6 @@ def score(base: values.Measurement, workload: values.Workload, obj: dict[str, An
     return values.Scorecard(
         instrument=INSTRUMENT, measurement_id=base.id, key_id="", candidate_id=candidate.id if candidate else "",
         workload_id=workload.id, workload_version=workload.version, subject_id=base.subject_id,
-        search_mode=base.search_mode, statuses=list(STATUSES), items=verdicts, totals=totals, at=ledger.now(),
-        scorer_id=made_by.id)
+        search_mode=base.search_mode, statuses=list(STATUSES), items=values.stamp(verdicts, workload), totals=totals,
+        at=ledger.now(), scorer_id=made_by.id, items_version=workload.items_version,
+        keys_version=workload.keys_version)

@@ -290,4 +290,5 @@ def score(m: values.Measurement, k: values.Key, workload: values.Workload,
     return values.Scorecard(
         instrument=INSTRUMENT, measurement_id=m.id, key_id=k.id, workload_id=workload.id,
         workload_version=workload.version, subject_id=m.subject_id, search_mode=m.search_mode,
-        statuses=list(STATUSES), items=verdicts, totals=t, at=ledger.now(), scorer_id=by.id)
+        statuses=list(STATUSES), items=values.stamp(verdicts, workload), totals=t, at=ledger.now(), scorer_id=by.id,
+        items_version=workload.items_version, keys_version=workload.keys_version)

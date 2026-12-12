@@ -52,17 +52,49 @@ class Value:
 
 @dataclasses.dataclass(frozen=True)
 class Workload(Value):
-    """What is measured: the set's items with no key in them, and its version.
+    """What is measured: the set's items with no key in them, and their versions.
 
-    `version` is the set's content hash (ledger.dataset_sha), keys included, so
-    a key edit is a new version. `items` hold only ITEM_FIELDS, and each
-    search target only TARGET_FIELDS."""
+    `items` hold only ITEM_FIELDS, and each search target only TARGET_FIELDS.
+    `shas` gives each item two hashes: `item_sha`, over what Measure reads
+    (the item as it is in `items`), and `key_sha`, over everything else on
+    the case, which only Score reads. `items_version` is a hash of every
+    item_sha and `keys_version` of every key_sha (`versions`). `version` is
+    the set's content hash (ledger.dataset_sha), keys included.
+
+    The id is made from the items alone: a key repair keeps the Workload, and
+    so every Measurement of it, and changes only `keys_version`."""
     PREFIX: ClassVar[str] = "wl"
-    NOT_CONTENT: ClassVar[tuple[str, ...]] = ("set_dir",)
+    NOT_CONTENT: ClassVar[tuple[str, ...]] = ("set_dir", "version", "keys_version", "shas")
+    LATER: ClassVar[tuple[str, ...]] = ("items_version",)
     set_name: str
     version: str
     items: list[dict[str, Any]]
     set_dir: str = ""
+    items_version: str = ""
+    keys_version: str = ""
+    shas: list[dict[str, Any]] = dataclasses.field(default_factory=list)
+
+
+def sha(x: Any) -> str:
+    """A short hash of a JSON value, keys sorted: 16 hex."""
+    blob = json.dumps(x, sort_keys=True, separators=(",", ":"), ensure_ascii=False, default=str)
+    return hashlib.sha256(blob.encode()).hexdigest()[:16]
+
+
+def versions(shas: list[dict[str, Any]]) -> tuple[str, str]:
+    """(items_version, keys_version) of a workload's per-item hashes, in order."""
+    return (sha([[x["qid"], x["item_sha"]] for x in shas]), sha([[x["qid"], x["key_sha"]] for x in shas]))
+
+
+def stamp(verdicts: list[dict[str, Any]], w: "Workload") -> list[dict[str, Any]]:
+    """Each verdict with its item's `item_sha` and `key_sha`, so Compare can
+    set aside an item whose question or key changed between two Scorecards.
+    Unchanged when the workload has no hashes (pinned before they existed)."""
+    by = {x["qid"]: x for x in w.shas}
+    if not by:
+        return verdicts
+    return [{**v, **({"item_sha": by[v["qid"]]["item_sha"], "key_sha": by[v["qid"]]["key_sha"]}
+                     if v.get("qid") in by else {})} for v in verdicts]
 
 
 @dataclasses.dataclass(frozen=True)
@@ -145,10 +177,13 @@ class Scorecard(Value):
     over the base replay's Measurement); empty otherwise.
 
     `scorer_id` names the Scorer that made the verdicts. It is a parent, so
-    one Measurement scored two ways gives two Scorecards."""
+    one Measurement scored two ways gives two Scorecards.
+
+    `items_version` and `keys_version` are the workload's as Score read it,
+    and each verdict carries its item's `item_sha` and `key_sha` (`stamp`)."""
     PREFIX: ClassVar[str] = "sc"
     NOT_CONTENT: ClassVar[tuple[str, ...]] = ("at",)
-    LATER: ClassVar[tuple[str, ...]] = ("candidate_id", "scorer_id")
+    LATER: ClassVar[tuple[str, ...]] = ("candidate_id", "scorer_id", "items_version", "keys_version")
     instrument: str
     measurement_id: str
     key_id: str
@@ -162,6 +197,8 @@ class Scorecard(Value):
     at: str = ""
     candidate_id: str = ""
     scorer_id: str = ""
+    items_version: str = ""
+    keys_version: str = ""
 
     def parents(self) -> list[str]:
         return ([self.measurement_id, self.key_id] + ([self.candidate_id] if self.candidate_id else [])

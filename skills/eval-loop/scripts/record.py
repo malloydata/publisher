@@ -1002,13 +1002,21 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
     # parents' ids (boxes/values.py).
     # A Workload: the set version it is (set_version.set_sha), and each item
     # as sent to an instrument, with no key in it.
-    "workload": (("workload_id",), [
+    # A Workload's id is made from its items alone, so one pinned again after
+    # a key repair is a second row of the same id with another set_sha and
+    # keys_version.
+    "workload": (("workload_id", "set_sha"), [
         ("workload_id", "varchar", V), ("workflow_run_id", "varchar", V), ("target", "varchar", V), ("set_sha", "varchar", V),
         ("set_name", "varchar", V), ("set_dir", "varchar", V), ("items", "integer", V),
-        ("at", "timestamp", V)]),
-    "workload_item": (("workload_id", "qid"), [
+        ("at", "timestamp", V),
+        # A hash of every item's item_sha, and of every item's key_sha (boxes/values.Workload).
+        ("items_version", "varchar", V), ("keys_version", "varchar", V)]),
+    "workload_item": (("workload_id", "set_sha", "qid"), [
         ("workload_id", "varchar", V), ("workflow_run_id", "varchar", V), ("target", "varchar", V),
-        ("qid", "varchar", V), ("seq", "integer", V), ("item_json", "varchar", V)]),
+        ("qid", "varchar", V), ("seq", "integer", V), ("item_json", "varchar", V),
+        # What Measure reads of the item, and what only Score reads, each hashed.
+        ("keys_version", "varchar", V), ("item_sha", "varchar", V), ("key_sha", "varchar", V),
+        ("set_sha", "varchar", V)]),
     # A Subject: the served model's content hash, the server, and how it searches.
     "subject": (("subject_id",), [
         ("subject_id", "varchar", V), ("workflow_run_id", "varchar", V), ("target", "varchar", V), ("content_hash", "varchar", V),
@@ -1037,7 +1045,9 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         # simulation). A row stored before this column kept it in key_id.
         ("candidate_id", "varchar", V),
         # The Scorer that made its verdicts (the `scorer` table).
-        ("scorer_id", "varchar", V)]),
+        ("scorer_id", "varchar", V),
+        # The workload's items and keys versions as Score read them.
+        ("items_version", "varchar", V), ("keys_version", "varchar", V)]),
     # The search check's verdict on one item (boxes/score_search.py): its
     # status, its exact recall (`score`), and its needs by route. The needs
     # themselves are retrieval_need rows with this scorecard_id.
@@ -1050,7 +1060,7 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         ("missed_needs_json", "varchar", V), ("weaker_needs_json", "varchar", V),
         # Each search target's own outcome against its key, as JSON: its first
         # hit, whether that was a needed field, and the fields it missed.
-        ("targets_json", "varchar", V)]),
+        ("targets_json", "varchar", V), ("item_sha", "varchar", V), ("key_sha", "varchar", V)]),
     # A Comparison of two Scorecards, and how each item moved (boxes/compare.py).
     "comparison": (("comparison_id",), [
         ("comparison_id", "varchar", V), ("workflow_run_id", "varchar", V), ("target", "varchar", V),
@@ -1063,12 +1073,14 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         # A pooled comparison (compare.pool): every scorecard of each side, as
         # a JSON list. Empty on a pair. A pooled row stored before these
         # columns joined them with commas in base_ and candidate_scorecard_id.
-        ("base_scorecard_ids_json", "varchar", V), ("candidate_scorecard_ids_json", "varchar", V)]),
+        ("base_scorecard_ids_json", "varchar", V), ("candidate_scorecard_ids_json", "varchar", V),
+        # Items set aside: their question or key changed between the sides.
+        ("set_aside", "integer", V)]),
     "comparison_item": (("comparison_id", "qid"), [
         ("comparison_id", "varchar", V), ("workflow_run_id", "varchar", V), ("target", "varchar", V),
         ("qid", "varchar", V), ("seq", "integer", V), ("base_status", "varchar", V), ("candidate_status", "varchar", V),
         ("base_score", "double", V), ("candidate_score", "double", V),
-        ("moved", "varchar", ("gained", "lost", "same", "undecided")),
+        ("moved", "varchar", ("gained", "lost", "same", "undecided", "set_aside")),
         # A pooled comparison (compare.pool: several scorecards a side, the
         # answer run's tries): the item's split and tags, and on each side how
         # many judged tries it had, how many passed, how many scorecards held
@@ -1077,7 +1089,9 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         ("base_tries", "integer", V), ("base_passes", "integer", V), ("base_measured", "integer", V),
         ("base_doubted", "boolean", V), ("candidate_tries", "integer", V),
         ("candidate_passes", "integer", V), ("candidate_measured", "integer", V),
-        ("candidate_doubted", "boolean", V)]),
+        ("candidate_doubted", "boolean", V),
+        # Why an item is set aside: its item or key changed, each hash before and after.
+        ("why", "varchar", V)]),
     # One verdict of a Scorecard whose instrument keeps no table of its own
     # (the replay, the simulation): its status, its score (higher is better)
     # and why, as columns, and the verdict whole in `item_json`, which is what

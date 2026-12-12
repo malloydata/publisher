@@ -97,8 +97,10 @@ def cmd_pin(a: argparse.Namespace) -> int:
     if a.check:
         old = store_for(a).workload(a.check)
         same, now = pin.rehash(old, a.set)
+        mv = pin.moved(old, w)
+        which = "".join(f"; {k} changed: {', '.join(v[:10])}" for k, v in mv.items() if v)
         print(f"workload {a.check} " + ("unchanged" if same else f"CHANGED: version {short(old.version)} "
-                                         f"is now {short(now)}; every measurement of it is invalid"))
+                                         f"is now {short(now)}{which}; every measurement of it is invalid"))
         return 0 if same else 1
     server = pin.server_of(a.set)
     s = pin.subject(server)
@@ -194,23 +196,33 @@ def cmd_score(a: argparse.Namespace) -> int:
     if not a.set:
         raise SystemExit("Refused: the search check reads its keys from the set: pass --set.")
     same, now = pin.rehash(w, a.set)
-    if not same:
+    w_now = pin.workload(a.set)
+    mv = pin.moved(w, w_now)
+    # A Measurement reads the items only: a key repair since it was measured is
+    # scored with the keys as they are now. An item that changed needs measuring again.
+    if mv["items"] or (not same and not w.shas) or (w.shas and w_now.id != w.id):
         print(f"Refused: {a.set} is at version {short(now)}, and the workload measured was "
-              f"{short(w.version)}, so its keys may not be the ones it was measured for.\n"
+              f"{short(w.version)}" + (f"; items changed: {', '.join(mv['items'][:10])}" if mv["items"] else "")
+              + ", so it was not measured on the set as it is now.\n"
               f"Fix: pin and measure the set as it is now.")
         return 1
+    if mv["keys"]:
+        st.write_workload(w_now)
+        w = w_now
     scorer = SCORERS[m.instrument]
     by = (score_search.scorer(a.credits.split(",")) if m.instrument == "search"
           else score_answer.scorer(m, tally=a.tally, veto=not a.no_veto))
     sc = scorer.score(m, scorer.keys(a.set, w.id), w, by)
     st.write_scorer(by)
     st.write_scorecard(sc)
+    keys_note = (f"\nkeys changed since it was pinned, scored as they are now: {', '.join(mv['keys'][:10])}"
+                 if mv["keys"] else "")
     if hasattr(scorer, "line"):
-        print(scorer.line(sc))
+        print(scorer.line(sc) + keys_note)
         return 0
     t = sc.totals
     print(f"scored {sc.id}: exact recall {fmt(t['recall_exact'])}; ready {t['ready']}, shaky {t['shaky']}, "
-          f"miss {t['miss']}, undecided {t['undecided']} of {t['items']}")
+          f"miss {t['miss']}, undecided {t['undecided']} of {t['items']}" + keys_note)
     return 0
 
 

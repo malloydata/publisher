@@ -181,8 +181,8 @@ def score(m: values.Measurement, k: values.Key, workload: values.Workload,
     return values.Scorecard(
         instrument=INSTRUMENT, measurement_id=m.id, key_id=k.id, workload_id=workload.id,
         workload_version=workload.version, subject_id=m.subject_id, search_mode=m.search_mode,
-        statuses=list(STATUSES), items=verdicts, totals=totals(verdicts, judge_settings(m)), at=ledger.now(),
-        scorer_id=by.id)
+        statuses=list(STATUSES), items=values.stamp(verdicts, workload), totals=totals(verdicts, judge_settings(m)),
+        at=ledger.now(), scorer_id=by.id, items_version=workload.items_version, keys_version=workload.keys_version)
 
 
 def line(sc: values.Scorecard) -> str:
@@ -216,4 +216,5 @@ def scorecard_of(st: Any, r: dict[str, Any]) -> values.Scorecard:
         workload_id=r["workload_id"], workload_version=r["workload_version"], subject_id=r["subject_id"],
         search_mode=r["search_mode"], statuses=json.loads(r["statuses_json"]), items=items,
         totals=json.loads(r["totals_json"]), at=r["at"], candidate_id=r.get("candidate_id") or "",
-        scorer_id=r.get("scorer_id") or "")
+        scorer_id=r.get("scorer_id") or "", items_version=r.get("items_version") or "",
+        keys_version=r.get("keys_version") or "")
