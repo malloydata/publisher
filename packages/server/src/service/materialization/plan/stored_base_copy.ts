@@ -240,7 +240,15 @@ export async function storedBaseCopies(
          ),
          own,
          key,
-         read,
+         // A base file the model imports itself is read as its re-rooted
+         // copy, so a redirect added to it keeps the re-root.
+         async (url) => {
+            const file = path.resolve(fileURLToPath(url));
+            const copy = copies.get(file);
+            return copy !== undefined && overlay.has(copy)
+               ? overlay.get(copy)
+               : read(url);
+         },
          copyURL,
       );
       for (const [file, { url, text: t }] of throughCopies) {
@@ -376,7 +384,11 @@ export async function passThroughCopies(
       });
       const text = rewrites ? applyEdits(src.text, rewrites) : undefined;
       if (text === undefined) return undefined;
-      out.set(file, { url: copyURL(file, key), text, reaches });
+      out.set(file, {
+         url: copies.get(file) ?? copyURL(file, key),
+         text,
+         reaches,
+      });
       return reaches;
    };
    const model = await importsOf(own);
