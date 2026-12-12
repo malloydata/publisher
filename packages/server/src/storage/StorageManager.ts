@@ -135,7 +135,9 @@ export function previousClose(dbPath: string): PreviousClose {
 
 function recordOpen(previous: PreviousClose): void {
    const counter = storeOpensCounter();
-   // Every label seeded, so an increase() over the first unclean open reads 1.
+   // Every label seeded, so each has a series. The open is counted at boot,
+   // before the first scrape, so on a new pod the series starts at 1 and
+   // increase() misses it: read `{previous_close="unclean"} > 0`.
    for (const label of ["none", "no_wal", "unclean"] as const) {
       counter.add(label === previous ? 1 : 0, { previous_close: label });
    }
