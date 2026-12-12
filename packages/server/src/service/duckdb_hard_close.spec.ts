@@ -135,6 +135,9 @@ describe("DuckDB hard close", () => {
       // normalized, shareKey, activeDBs). After a db-duckdb upgrade, re-audit
       // those, then update the hashes. duckdb_statement_gate.ts reproduces
       // runSQLStream's body, so a changed connection hash means re-audit it too.
+      // The connection hash is of db-duckdb as patched by
+      // patches/@malloydata%2Fdb-duckdb@*.patch (malloydata/malloy#3316's
+      // closeSync in runSQLStream); re-baseline it when that patch is dropped.
       const dist = path.dirname(require.resolve("@malloydata/db-duckdb"));
       const sha = (file: string) =>
          createHash("sha256")
@@ -149,7 +152,7 @@ describe("DuckDB hard close", () => {
          common: sha("duckdb_common.js"),
       }).toEqual({
          connection:
-            "f85490ba60b01827305a8949e2ebd407782e03ee522f7fc5d55f761ce0d26add",
+            "68c1c4bfe191ea025430775cfe8f131c6f1f1d834d66e12e40f69005b68236fd",
          common:
             "4488f85f959e1b1ac8b472ef3220f8c15a302ebf32efa36a721104d43f85fd40",
       });

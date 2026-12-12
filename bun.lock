@@ -270,6 +270,7 @@
   },
   "patchedDependencies": {
     "@malloydata/render@0.0.442": "patches/@malloydata%2Frender@0.0.442.patch",
+    "@malloydata/db-duckdb@0.0.442": "patches/@malloydata%2Fdb-duckdb@0.0.442.patch",
   },
   "overrides": {
     "@duckdb/node-api": "2.0.1-r.1",
