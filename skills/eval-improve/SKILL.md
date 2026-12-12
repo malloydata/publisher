@@ -25,9 +25,8 @@ Both live in the model repo, so one git commit checkpoints or rolls back either.
 1. **No diagnosis evidence, no edit.** If the issue cannot name a concrete gap
    with a trace or probe, record that and stop. A cluster whose `sufficiency` is
    `insufficient` or `unknown` was not probed: probe the claim yourself first,
-   and make no edit if your probe does not reproduce it. Treat a finding from
-   eval-transcript-review (`primary_code` `REVIEW-...`) the same way: it was
-   judged from transcripts, not probed. A cluster whose `standing` is
+   and make no edit if your probe does not reproduce it. A finding from
+   eval-transcript-review (`REVIEW-...`) is always `unknown`. A cluster whose `standing` is
    `contributing` or `unfalsified` (eval-diagnose Step 5) is not a root cause:
    `improve.py` skips it, and `R candidate` refuses a target only it holds.
 2. **Never accept your own edit.** You propose and verify; the acceptance check
