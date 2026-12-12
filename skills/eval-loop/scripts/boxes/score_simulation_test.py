@@ -51,8 +51,32 @@ class Referee(unittest.TestCase):
 class KeepRule(unittest.TestCase):
     def test_kept_when_the_aimed_queries_would_be_stored_within_budget(self):
         _, d = run(OBJ, ["by_category"])
-        self.assertEqual((d.result, d.reason), ("kept", "kept: every aimed item improved (1); build within budget "
-                                                        "held (True -> True); cost within budget held (True -> True)"))
+        self.assertEqual((d.result, d.reason), ("kept", "kept: every aimed item improved (1); no aimed item slower "
+                                                        "by more than 20% and 10 ms; build within budget held (True "
+                                                        "-> True); cost within budget held (True -> True)"))
+
+    def test_dropped_when_the_stored_table_would_be_slower_than_the_query_runs_live(self):
+        """The storefront case: a rollup predicted at 40 ms for a query that ran live in 7 ms."""
+        rows = [{**ROWS[0], "median_ms": 7, "count": 1}]
+        items = [{"qid": r["qid"], "query": "run: order_items -> by_category", "modelPath": "m.malloy", "count": 1}
+                 for r in rows]
+        w = values.Workload(set_name="t", version="v1", items=items)
+        m = measure_replay.measurement_of(items, [{**r, "query": items[0]["query"], "givens": None, "error": None}
+                                                  for r in rows], {}, "sb-base", w.id, "t0", "t1")
+        obj = {**OBJ, "table_read_ms": 40.0}
+        cand = score_simulation.candidate_of({"option": "rollup", "tables": [TABLE]}, "sb-base", ["by_category"])
+        before, after = score_simulation.score(m, w, obj), score_simulation.score(m, w, obj, cand)
+        self.assertEqual([(v["status"], v["predicted_ms"]) for v in (*before.items, *after.items)],
+                         [("live", 7.0), ("stored", 40.0)])
+        d = decide.decide(compare.compare(before, after), decide.simulation_rule(0.2, 10.0), cand.aims, cand.id)
+        self.assertEqual((d.result, d.reason), ("dropped", "dropped: 1 aimed item(s) slower by more than 20% and "
+                                                           "10 ms: by_category 7.000 -> 40.000 ms"))
+        # Within the band and floor it holds: 7 ms to 15 ms is under the 10 ms floor.
+        obj = {**OBJ, "table_read_ms": 15.0}
+        after = score_simulation.score(m, w, obj, cand)
+        d = decide.decide(compare.compare(score_simulation.score(m, w, obj), after), decide.simulation_rule(0.2, 10.0),
+                          cand.aims, cand.id)
+        self.assertEqual(d.result, "kept")
 
     def test_dropped_when_an_aimed_query_stays_live_or_the_builds_break_the_budget(self):
         _, d = run(OBJ, ["by_brand"])

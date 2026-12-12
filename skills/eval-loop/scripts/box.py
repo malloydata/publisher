@@ -299,6 +299,8 @@ def cmd_decide(a: argparse.Namespace) -> int:
     rule = decide_box.RULES[c.instrument]
     if c.instrument == "replay":
         rule = decide_box.replay_rule(a.latency_band, a.min_delta_ms)
+    elif c.instrument == "simulation":
+        rule = decide_box.simulation_rule(a.latency_band, a.min_delta_ms)
     elif c.instrument == "answer":
         rule = decide_box.answer_rule(final=a.final, explanation=a.explanation or "")
     d = decide_box.decide(c, rule, cand.aims, a.candidate, at=ledger.now())
@@ -409,8 +411,8 @@ def main(argv: list[str] | None = None) -> int:
     x = p("decide")
     x.add_argument("--comparison", required=True)
     x.add_argument("--candidate", required=True)
-    x.add_argument("--latency-band", type=float, default=0.2, help="replay: [performance] latency_band")
-    x.add_argument("--min-delta-ms", type=float, default=10.0, help="replay: a change under this is noise")
+    x.add_argument("--latency-band", type=float, default=0.2, help="replay and simulation: [performance] latency_band")
+    x.add_argument("--min-delta-ms", type=float, default=10.0, help="replay and simulation: a change under this is noise")
     x.add_argument("--final", action="store_true",
                    help="answer instrument: no more reruns; what is short of tries stays undecided")
     x.add_argument("--explanation", default=None,

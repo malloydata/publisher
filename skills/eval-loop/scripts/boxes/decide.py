@@ -37,7 +37,8 @@ Three checks read what the latency instruments need:
                `found: unread`, such an item makes it unread instead of failed.
   no_slower    no item judged on both sides got slower by more than `band`
                of its time and `min_delta_ms` (`speed`, the query replay's
-               own test). A score is minus a time in ms.
+               own test). A score is minus a time in ms. With `aimed: true`
+               only the aimed items count (every item when none is aimed).
 
 A rule with `in_order: true` reads its conditions in order, and the first
 that does not hold decides: failed is dropped, unread is undecided. The
@@ -127,15 +128,18 @@ def evaluate(cond: dict[str, Any], c: values.Comparison, aims: list[str]) -> tup
                 f"{len(hit)} item(s) {words} on the candidate: {', '.join(hit)}"
         return True, f"no item {words} on the candidate"
     if check == "no_slower":
-        # A score here is minus a time in ms (score_replay), so the times are
-        # the scores negated. An item with no score on either side is not timed.
-        slow = [f"{i['qid']} {fmt(-i['base_score'])} -> {fmt(-i['candidate_score'])} ms" for i in c.items
+        # A score here is minus a time in ms (score_replay, score_simulation),
+        # so the times are the scores negated. An item with no score on either
+        # side is not timed.
+        read = [i for i in c.items if not (cond.get("aimed") and aims) or i["qid"] in aims]
+        slow = [f"{i['qid']} {fmt(-i['base_score'])} -> {fmt(-i['candidate_score'])} ms" for i in read
                 if i["base_score"] is not None and i["candidate_score"] is not None
                 and speed(-i["base_score"], -i["candidate_score"], cond["band"], cond["min_delta_ms"]) == "slower"]
         bound = f"{cond['band']:.0%} and {cond['min_delta_ms']:g} ms"
+        what = "aimed item" if cond.get("aimed") and aims else "item"
         if slow:
-            return False, f"{len(slow)} item(s) slower by more than {bound}: {', '.join(slow)}"
-        return True, f"no item slower by more than {bound}"
+            return False, f"{len(slow)} {what}(s) slower by more than {bound}: {', '.join(slow)}"
+        return True, f"no {what} slower by more than {bound}"
     if check == "answer_keep":
         return keep_answer.condition(cond, c, aims)
     raise ValueError(f"Invalid keep rule condition {cond.get('name')!r}: unknown check {check!r}. "
@@ -208,18 +212,23 @@ def replay_rule(band: float, min_delta_ms: float) -> dict[str, Any]:
     ]}
 
 
-# The simulation's keep rule: the queries the candidate aimed at would be
-# answered by a stored table (with none named, more queries would be), and
-# its builds and cost fit the run's budget (score_simulation's totals).
-SIMULATION_RULE: dict[str, Any] = {
-    "name": "simulation_keep",
-    "instrument": "simulation",
-    "conditions": [
+def simulation_rule(band: float, min_delta_ms: float) -> dict[str, Any]:
+    """The simulation's keep rule: the queries the candidate aimed at would be
+    answered by a stored table (with none named, more queries would be), none
+    of them is predicted slower than it runs today by more than the run's
+    band and floor (a stored table can be slower than a quick live query),
+    and its builds and cost fit the run's budget (score_simulation's totals).
+    The base is the forecast with no table, which is each query's own time."""
+    return {"name": "simulation_keep", "instrument": "simulation", "conditions": [
         {"name": "aimed_queries_stored", "check": "aimed_gained", "otherwise": {"total": "stored", "op": "rose"}},
+        {"name": "no_aimed_query_slower", "check": "no_slower", "aimed": True, "band": band,
+         "min_delta_ms": min_delta_ms},
         {"name": "builds_within_budget", "check": "total", "total": "build_within_budget", "op": "held"},
         {"name": "cost_within_budget", "check": "total", "total": "cost_within_budget", "op": "held"},
-    ],
-}
+    ]}
+
+
+SIMULATION_RULE = simulation_rule(0.2, 10.0)
 RULES["replay"] = replay_rule(0.2, 10.0)
 RULES["simulation"] = SIMULATION_RULE
 
