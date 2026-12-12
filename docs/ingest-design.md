@@ -177,10 +177,10 @@ serves alone ([inputs §4](inputs.md#4-the-binding-check), "A build checks its o
 |---|---|
 | Plan entry | an extract entry: v0 `origin: ingest`, v1 `kind: ingest` with `mechanism: extract`, and an optional `ExtractPlan.handle`; no `sql` (D7, Appendix D) |
 | Instruction | a repair `interval`; `maxDroppedRows`; `importFrom`, set by a host |
-| Run | build failures `ingest-*` under `extract_finding`, with `extract-merge-key-null` for a NULL key, `ingest-child-unavailable` and `ingest-child-lost` among them (Appendix F) |
+| Run | build failures `ingest-*` under `extract_finding`, with `ingest-merge-key-null` for a NULL key, `ingest-child-unavailable` and `ingest-child-lost` among them (Appendix F) |
 | Manifest | cursor and key in the snapshot's tag; `failureCode` on a prefix commit; `importedFrom` |
 | Merge key | compound keys; the staged copy keeps one row per key and drops rows older than the head's, then the extract's own apply commits it (Appendix C) |
-| Status | `kind: "ingest"`, with `sourceVersion`, `sourceDigest` and `sourceAccount`; a row without `kind` is an extract |
+| Status | `kind: "ingest"`, with `sourceVersion`, `sourceDigest`, `sourceAccount` and `parked`; a row without `kind` is an extract |
 | Configuration | `syncs`; `sync.command` or `sync.socket`, and `sync.sourcesDir` (§8, Appendix F) |
 
 **One commit per entry per run.** On any stream failure, a type mismatch (`ingest-type-mismatch`) included,
@@ -192,8 +192,7 @@ from the source is refused before it commits, `ingest-row-drop-guard`, when it w
 is the newest committed generation, read in the transaction the build commits in. The ingest then parks. A run's
 per-source `maxDroppedRows: N` (§9) replaces the allowance as the bound (D9).
 
-**Retention** is an extract's ([building a generation](extracts.md#building-a-generation), "Retention in `auto` mode"),
-as the maintainers ruled (D6). A changed address (a renamed package or landing connection) is a new chain. Behind a host, its first build copies
+**Retention** is an extract's ([building a generation](extracts.md#building-a-generation), "Retention in `auto` mode"; D6). A changed address (a renamed package or landing connection) is a new chain. Behind a host, its first build copies
 the old chain, named by the instruction's `importFrom`, and the host can keep the old
 version bound until then. Standalone, archiving the old version first lets `auto` drop its chain, and the first build
 pulls from the source.
@@ -261,10 +260,10 @@ keeps serving.*
 - **Failures back off; an ingest parks at once on a deterministic code,** `ingest-credential-rejected`,
   `ingest-stream-too-large`, `ingest-row-drop-guard`, `ingest-source-account-changed`, `ingest-plan-invalid`, `ingest-chain-head-missing`, or `ingest-staging-full` when
   it alone overflowed (Appendix G). A run that builds nothing for an ordered ingest keeps its newest entry, so it
-  serves while it fails or parks, unlike an extract ([extracts](extracts.md#building-a-generation)). Parked is derived from the last build's failure code and holds while the sync's
+  serves while it fails or parks, unlike an extract ([extracts](extracts.md#building-a-generation)). Parked is decided from the last build's failure and holds while the sync's
   `definitionRevision` is unchanged since that build, so it survives a restart. A write that changes `source`, `settings` or
   `secrets` bumps it and re-arms the ingest; a no-op write or push doesn't. Only Publisher's scheduler skips a parked
-  ingest; a host parks one by not instructing it. This is an exception to the freshness draft's
+  ingest; a host reads `parked` (§9) and doesn't instruct it. This is an exception to the freshness draft's
   rule 4 ([freshness](freshness.md#rules-proposed)), which the maintainers ruled fits.
 
 ## 8. Execution and security
@@ -422,7 +421,7 @@ it warns. The declaration rows ship with the first ingest release, as experiment
 | One declaration per handle | a second source of one package declaring the same handle, on any connection, fails the load, `ingest-handle-duplicate`: one package never pulls one stream into two landings |
 | Types | [inputs §9](inputs.md#9-decided-and-open), item 2's mapping, with dlt's `timezone` hint false for `timestamp` and true for `timestamptz` |
 | Type check | each staged range: a declared column never sent, nullability (every declared column is nullable until `type:` can say otherwise, Malloy ask 3; a NULL key still fails), a value that doesn't fit, and before any source call a type without the stream's key or cursor. A failure is a failed range, `ingest-type-mismatch`, and the checked prefix commits ([inputs §4](inputs.md#4-the-binding-check), "A provider that writes a table checks before it commits"). At load, inputs' check, with `detail.contractOrigin: declared`, and never `load-type-field-precision`, since the hints map `number` to `double` ([inputs §9](inputs.md#9-decided-and-open), item 6) |
-| Merge key | a delta applies through the extract's own apply (`extract_delta.ts:235`, `commitDelta`), with no new merge. Before it, the ingest's staged copy keeps one row per key, the greatest cursor, or on equal cursors or a keyed `none` stream the last row the source returned; and drops a row whose cursor is older than the head generation's row for that key, as the admin load does (`storage_table_load.ts:1379-1395`), one head join per delta. A NULL key fails its range, `extract-merge-key-null`; for an ingest the checked prefix commits and nothing reseeds, unlike an extract ([incremental extracts](extracts.md#incremental-extracts), "The merge-key check") |
+| Merge key | a delta applies through the extract's own apply (`extract_delta.ts:235`, `commitDelta`), with no new merge. Before it, the ingest's staged copy keeps one row per key, the last the source returned, and drops a row whose cursor is older than the head generation's row for that key, as admin loads do (`storage_table_load.ts:1379-1395`), one head join per delta. A NULL key fails its range, `ingest-merge-key-null`, and the checked prefix commits; nothing reseeds, unlike an extract ([incremental extracts](extracts.md#incremental-extracts), "The merge-key check") |
 | Type changes | an added field is a new column in the next delta; a removed one stays as a column readers stop seeing; a retyped one takes a full generation from the chain's copy. Older versions read the chain too: a new generation that fails an older version's type, because a column was dropped or retyped, is not bound for that version, which keeps its last satisfying generation until its bound expires ([inputs §5](inputs.md#5-serving-and-refusal)) |
 | Binding | step 2 resolves the handle to the ingest's address, and the rename reads the bound generation (§3, §7); `load-virtual-source-unbound` never applies to an ingest's handle ([inputs Appendix A](inputs.md#appendix-a-codes-and-warnings)) |
 | Refusal | inputs' refusal provider ([inputs §5](inputs.md#5-serving-and-refusal)) |
@@ -491,7 +490,7 @@ with `kind: "ingest"`, the same `ingest` as v0's `origin` and v1's `kind`. Befor
 | which generation serves, `dataAsOf` | the host | the manifest |
 | what each handle is bound to, and why | the runtime | the binding record ([inputs §3](inputs.md#the-binding-record)) |
 | the run's outcome | the host | the run record |
-| parked, and why | the build | derived from the last build's failure code, in the run record |
+| parked, and why | the build | `parked` on the status row, from the run record |
 
 ## Appendix E. Progress policies
 
@@ -574,7 +573,7 @@ goes in `secrets.url`, read first. An operator's source that reports no account 
 - **The socket guard.** Under `network: public` the child connects only to a public address: `is_global`, no
   multicast, ISATAP refused, and every IPv6 form that carries an IPv4 address (mapped, NAT64, 6to4,
   v4-compatible) judged by the address it carries. It resolves once, connects to the resolved
-  address, and re-checks each redirect. In a build runner it is defense in depth behind the host's network boundary
+  address, and re-checks each redirect. Under either network it refuses link-local and cloud metadata addresses. In a build runner it is defense in depth behind the host's network boundary
   ([build runner §6](build-runner.md#6-isolation)); it covers Python sockets, not a native driver's own.
 - Staging is one absolute path in both containers, group read-write and setgid, and the sources mount read-only at one
   path in both. Stream names are checked against `RunInput`, never interpolated into a path; the host moves each
