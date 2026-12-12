@@ -1,0 +1,140 @@
+"""Score, search instrument: a Measurement and the Keys in, a Scorecard out. Stdlib only.
+
+The only box that reads keys. The scoring is the skill's own: each item is
+scored by `retrieval_replay.score` (which reads `score_retrieval.score_case`
+and `target_outcomes`), and its needs by `search_rows.needs`, the rows the
+answer run writes. This module only turns those into a status.
+
+STATUS of an item, best first (STATUSES):
+
+  ready      every needed field came back under its exact id, every target's
+             first hit is a needed field, and every target labelled `absent`
+             returned nothing it should not.
+  shaky      every needed field came back, but some only under a sibling
+             source or by name in a description, or a first hit was not a
+             needed field, or an `absent` target returned something.
+  miss       a needed field did not come back.
+  undecided  Score cannot judge it: the request failed, the item has no
+             key, or its key names no needed field and no `absent` target.
+             Never a pass, and never left out of a total.
+
+Totals: `items` (every item, undecided included), the count and share of
+each status, and `recall_exact`, the search-only run's own number
+(`retrieval_replay.pooled`): the mean over the judged items of the share of
+needs returned under their exact id.
+"""
+from __future__ import annotations
+
+import pathlib
+from typing import Any
+
+from boxes import values
+
+import ledger  # noqa: E402
+import retrieval_replay as rr  # noqa: E402
+import search_rows  # noqa: E402
+from score_retrieval import groups  # noqa: E402
+
+INSTRUMENT = "search"
+STATUSES = ["ready", "shaky", "miss"]
+UNDECIDED = "undecided"
+
+
+def keys(set_dir: pathlib.Path, workload_id: str) -> values.Key:
+    """The keys of a set, sealed held-out keys read back in (`ledger.read_cases`)."""
+    out = []
+    for c in ledger.read_cases(set_dir):
+        problems = rr.label_problems(c.get("expectedEntities"), f"{c.get('qid')}: expectedEntities")
+        for i, t in enumerate(c.get("searchTargets") or [], 1):
+            problems += rr.label_problems(t.get("expectedEntities"), f"{c.get('qid')}: target {i}")
+        if problems:
+            raise SystemExit("Refused: a key is malformed: " + "; ".join(problems[:3])
+                             + "\nFix: correct cases.jsonl, then score again.")
+        out.append({"qid": c.get("qid"), "expectedEntities": c.get("expectedEntities"),
+                    "coverage": c.get("coverage"),
+                    "targets": [t.get("expectedEntities") for t in c.get("searchTargets") or []]})
+    return values.Key(workload_id=workload_id, items=out)
+
+
+def case_of(item: dict[str, Any], key: dict[str, Any]) -> dict[str, Any] | None:
+    """The case retrieval_replay scores: what was sent, with the key put back
+    on each target by position. None when the two do not line up."""
+    sent = (item.get("request") or {}).get("search_targets") or []
+    if len(sent) != len(key.get("targets") or []):
+        return None
+    targets = [{**t, "expectedEntities": exp or {}} for t, exp in zip(sent, key["targets"])]
+    return {"qid": item["qid"], "coverage": key.get("coverage"),
+            "expectedEntities": key.get("expectedEntities"), "searchTargets": targets}
+
+
+def undecided(qid: str, why: str, error: str | None = None) -> dict[str, Any]:
+    return {"qid": qid, "status": UNDECIDED, "score": None, "why": why, "error": error,
+            "needs": 0, "exact": 0, "weaker": 0, "missed": 0, "first_hits": 0, "first_hits_ok": 0,
+            "missed_needs": [], "weaker_needs": [], "need_rows": [], "recall": None}
+
+
+def verdict(item: dict[str, Any], key: dict[str, Any] | None) -> dict[str, Any]:
+    qid = item["qid"]
+    if item.get("error"):
+        return undecided(qid, "the request failed", item["error"])
+    if key is None:
+        return undecided(qid, "no key for this item")
+    case = case_of(item, key)
+    if case is None:
+        return undecided(qid, "the key's targets do not line up with what was sent")
+    event = item["event"]
+    row = rr.score(case, event)
+    labels = rr.labels_of(case)
+    need_rows = search_rows.needs({**case, "expectedEntities": labels}, [event], (qid, None, rr.PHASE))
+    targets = row["targets"]
+    absent = [t for t in targets if t["absent"]]
+    if not groups(labels) and not absent:
+        return undecided(qid, "the key names no needed field")
+    picks = [t for t in targets if t["best_pick_ok"] is not None]
+    exact = [n["need"] for n in need_rows if n["delivery"] == "exact"]
+    weaker = [n["need"] for n in need_rows if n["delivery"] in ("alias", "in_docs")]
+    missed = [n["need"] for n in need_rows if n["found"] is False]
+    first_ok = sum(1 for t in picks if t["best_pick_ok"])
+    absent_bad = [t for t in absent if not t["not_found_ok"]]
+    if missed:
+        status, why = "miss", f"not returned: {', '.join(missed)}"
+    elif weaker or first_ok < len(picks) or absent_bad:
+        parts = ([f"only by a weaker route: {', '.join(weaker)}"] if weaker else []) \
+            + ([f"first hit not needed on {len(picks) - first_ok} of {len(picks)} targets"]
+               if first_ok < len(picks) else []) \
+            + ([f"{len(absent_bad)} not-found target(s) returned something"] if absent_bad else [])
+        status, why = "shaky", "; ".join(parts)
+    else:
+        status, why = "ready", ("every needed field returned exactly, first" if need_rows
+                                else "nothing is needed, and no not-found target returned what it should not")
+    return {"qid": qid, "status": status, "score": row["recall_exact"], "why": why, "error": None,
+            "needs": len(need_rows), "exact": len(exact), "weaker": len(weaker), "missed": len(missed),
+            "first_hits": len(picks), "first_hits_ok": first_ok,
+            "missed_needs": missed, "weaker_needs": weaker, "need_rows": need_rows,
+            "recall": row["recall"]}
+
+
+def totals(verdicts: list[dict[str, Any]]) -> dict[str, Any]:
+    n = len(verdicts)
+    count = {s: sum(1 for v in verdicts if v["status"] == s) for s in (*STATUSES, UNDECIDED)}
+    # retrieval_replay.pooled reads `recall_exact` off rows that have a recall.
+    judged = [{"recall_exact": v["score"], "recall": v.get("recall"), "precision": None,
+               "n_returned": 0} for v in verdicts if v["score"] is not None]
+    return {"items": n, **count, **{f"{s}_share": (count[s] / n if n else None) for s in count},
+            "recall_exact": rr.pooled(judged)["recall_exact"], "judged": len(judged)}
+
+
+def score(m: values.Measurement, k: values.Key, workload: values.Workload) -> values.Scorecard:
+    """One verdict per measured item, in the measurement's order: none is dropped."""
+    if m.instrument != INSTRUMENT:
+        raise ValueError(f"Refused: this scorer is for the {INSTRUMENT} instrument, got a {m.instrument} "
+                         f"measurement ({m.id}).")
+    if m.workload_id != workload.id or k.workload_id != workload.id:
+        raise ValueError(f"Refused: the measurement ({m.workload_id}), the keys ({k.workload_id}) and the "
+                         f"workload ({workload.id}) must be one workload.")
+    by_qid = {x["qid"]: x for x in k.items}
+    verdicts = [verdict(it, by_qid.get(it["qid"])) for it in m.items]
+    return values.Scorecard(
+        instrument=INSTRUMENT, measurement_id=m.id, key_id=k.id, workload_id=workload.id,
+        workload_version=workload.version, subject_id=m.subject_id, search_mode=m.search_mode,
+        statuses=list(STATUSES), items=verdicts, totals=totals(verdicts), at=ledger.now())
