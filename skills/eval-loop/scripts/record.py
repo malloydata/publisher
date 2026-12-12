@@ -2266,8 +2266,13 @@ def set_behind_check(a) -> None:
         return
     target = a.target or set_target(a.set_dir)
     if local_rows_dir(a) is None:
-        print("# set check: storage is not a local folder, so the set was compared with this out folder's "
-              "rows only", file=sys.stderr)
+        try:
+            st_ = storage(a)
+        except Refused:
+            st_ = {}
+        where = (f"the local store {st_['dir']} holds no rows yet (R push makes it)" if st_.get("kind") == "local"
+                 else "storage is not a local folder")
+        print(f"# set check: {where}, so the set was compared with this out folder's rows only", file=sys.stderr)
     late = set_store.set_behind(a.set_dir, target, {t: stored_rows(a, t) for t in ("case", "golden")})
     if not late:
         return

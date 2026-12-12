@@ -12,6 +12,16 @@ OTHER_SPEND = "measure:order_items:total_spend"
 
 
 class Findings(unittest.TestCase):
+    def test_one_cause_per_need(self):
+        """Live: one question listed for the same field as AMBIGUOUS (only under a
+        sibling source) and as LOW-RANK (first hit not needed)."""
+        need = "measure:order_items:customer_count"
+        v = {"need_rows": [{"need": need, "found": True, "delivery": "alias"}], "missed_needs": [],
+             "targets": [{"index": 1, "best_pick_ok": False, "found": [need], "missing": []}]}
+        item = {"qid": "q", "request": {"search_targets": [{"target_type": "measure", "search_text": "customers"}]},
+                "event": None}
+        self.assertEqual([c for c, _, _ in diagnose_search.causes(v, item)], ["only under a sibling source"])
+
     def test_a_miss_names_the_field_the_search_and_what_came_back_instead(self):
         with tempfile.TemporaryDirectory() as t:
             _, m, _, sc = fixtures.chain(pathlib.Path(t))
@@ -42,7 +52,8 @@ class Findings(unittest.TestCase):
             "yes, #(index)")
 
     def test_items_sharing_a_field_and_a_cause_are_one_finding(self):
-        """Two items get the field only under a sibling source, below a field not needed."""
+        """Two items get the field only under a sibling source, below a field not
+        needed: one Finding, with one cause for the field (only under a sibling source)."""
         cases = [{"qid": q, "question": "Who spent most?", "split": "dev",
                   "searchTargets": [{"target_type": "measure", "search_text": "spend",
                                      "expectedEntities": {"required": [SPEND]}}]} for q in ("a", "b")]
@@ -57,10 +68,9 @@ class Findings(unittest.TestCase):
         self.assertEqual([v["status"] for v in sc.items], ["shaky", "shaky"])
         found = diagnose_search.diagnose(sc, m)
         self.assertEqual([(f.cause, f.need, f.code, [i["qid"] for i in f.items]) for f in found], [
-            ("only under a sibling source", SPEND, "AMBIGUOUS", ["a", "b"]),
-            ("first hit not needed", SPEND, "LOW-RANK", ["a", "b"])])
+            ("only under a sibling source", SPEND, "AMBIGUOUS", ["a", "b"])])
         self.assertEqual(found[0].items[0]["siblings"], [OTHER_SPEND])
-        self.assertEqual(found[1].items[0]["searches"][0]["first_hits"], [fixtures.SALES, OTHER_SPEND])
+        self.assertEqual(found[0].items[0]["searches"][0]["first_hits"], [fixtures.SALES, OTHER_SPEND])
         # A joined path names the field on the source it joins.
         self.assertTrue(diagnose_search.same_field("dimension:order_items:customers.customer_id",
                                                    "dimension:customers:customer_id"))

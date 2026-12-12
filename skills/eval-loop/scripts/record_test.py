@@ -3695,6 +3695,17 @@ class PushTest(Base):
         self.assertIn("ask the person", msg)
         self.assertIn('kind = "local"', msg)
 
+    def test_a_local_store_not_made_yet_is_said_as_that(self):
+        # Live: "storage is not a local folder" for [storage] kind = "local" whose rows folder did not exist yet.
+        store = self.tmp / "store"
+        self.storage(f'[storage]\nkind = "local"\ndir = "{store}"\n')
+        (self.set / "cases.jsonl").write_text(json.dumps({"qid": "q1", "split": "dev"}) + "\n")
+        self.R("begin", "--task", "measure-quality", "--target", TARGET)
+        self.assertNotIn("not a local folder", self.err)
+        self.assertIn(f"/store holds no rows yet (R push makes it), so the set was compared with this out "
+                      f"folder's rows only", self.err)
+        self.assertIn("# set check: the local store /", self.err)
+
     def test_a_command_loader_gets_each_batch_with_its_keyed_table(self):
         self.storage(self.COMMAND)
         self.assertEqual(self.push(), 0)

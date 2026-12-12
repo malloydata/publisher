@@ -25,9 +25,11 @@ the last cause, so it has none.
 
 Per item a Finding says which searches could return the field, the first
 hits each returned in its place, and the same field on another source (the
-same kind and name, or the source a joined path names). A search whose
-first hit was not needed is a `first hit not needed` cause only when its need
-came back somewhere: when it never did, `not returned` already says so.
+same kind and name, or the source a joined path names). Each need of an item
+has one cause: a search whose first hit was not needed is a `first hit not
+needed` cause only when its need came back and has no other cause (when it
+never came back, `not returned` says so; when only on a sibling source,
+`only under a sibling source` does).
 
 Per field it says what the record can tell about the model. `published` is
 known only when some search in the Measurement returned the field. Whether
@@ -175,13 +177,16 @@ def causes(verdict: dict[str, Any], item: dict[str, Any]) -> list[tuple[str, str
         out.append((cause, n["need"], {"searches": searches_for(n["need"], item),
                                        "siblings": siblings(n["need"], event)}))
     sent = sent_targets(item)
+    # One cause per need: a need that already has one above is not named again.
+    named = {m for _, need, _ in out for m in members(need)}
     for t in verdict.get("targets") or []:
         target = sent[t["index"] - 1] if 0 < t["index"] <= len(sent) else t
         # A search that put a field not needed first. When its need never came back at all,
         # "not returned" already says so, and this would only repeat it.
         missed = set(verdict.get("missed_needs") or [])
-        if t.get("best_pick_ok") is False and not (set(t.get("missing") or []) & missed and not t.get("found")):
-            need = ", ".join(t.get("found") or t.get("missing") or [])
+        need = ", ".join(t.get("found") or t.get("missing") or [])
+        if t.get("best_pick_ok") is False and not (set(t.get("missing") or []) & missed and not t.get("found")) \
+                and not (set(t.get("found") or t.get("missing") or []) & named):
             out.append(("first hit not needed", need,
                         {"searches": [search_of(target, event)], "siblings": siblings(need, event) if need else []}))
         if t.get("absent") and t.get("not_found_ok") is False:

@@ -154,8 +154,8 @@ python3 box.py measure   --instrument search --record <dir> --workload <id> --su
 
 `boxes/diagnose_search.py` reads a Scorecard and its stored Measurement, and
 makes no call. For each `miss` or `shaky` item it names each cause in Score's
-words and groups the items that share a needed field and a cause into one
-Finding:
+words, one cause per needed field, and groups the items that share a needed
+field and a cause into one Finding:
 
 | Cause | Code | Owner |
 | --- | --- | --- |
@@ -163,7 +163,7 @@ Finding:
 | never asked (the workload sends no search of its kind) | NEVER-ASKED | dataset |
 | only under a sibling source | AMBIGUOUS | model |
 | only named in a description | NOT-RETURNED | model |
-| first hit not needed (and the field came back) | LOW-RANK | model |
+| first hit not needed (the field came back, with no other cause) | LOW-RANK | model |
 | a not-found target returned something | none fits | model |
 
 Per item it gives the searches that could return the field, the first three
