@@ -13578,7 +13578,10 @@ components:
             never by recomputing the upstream from raw, in any build, when
             that table cannot be read where it is built: one over an upstream
             that declares a persisted table but is itself refused, or not
-            planned, so it has none, or whose table cannot be grouped from
+            planned, so it has none (a stored source under a dot-directory is
+            never planned), one that reads its stored upstream only through
+            another file's import (its own model must import the upstream's
+            file), or one whose upstream's table cannot be grouped from
             exactly. `message` names the upstream and
             why. Terminal until the model changes; the declaration is
             answered live).
@@ -13618,7 +13621,10 @@ components:
             `time_zone` (the source sets its own time zone, which its stored
             columns cannot follow at read), and
             `generated_build_failed` (Publisher could not write or compile its
-            generated build, a Publisher bug worth reporting).
+            generated build, a Publisher bug worth reporting; or its file's
+            `export { … }` list leaves it out, so its build cannot import it,
+            which `message` says: a stored source must be exported by its
+            file).
 
 
             A `#(rollup)` rollup: `hidden_field`
