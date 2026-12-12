@@ -93,4 +93,5 @@ the same: a bound table that no longer satisfies its contract refuses the source
 **Semantic-layer import findings (`import-*`) follow the same rule as `dbt-*`:** an `error` in a
 check and a `warn` as a package warning at serve time, never blocking serving on their own
 (proposed, [semantic-interop](semantic-interop.md#2-one-neutral-model-many-front-ends)). The family
-is `import-metric-approximated`, `import-metric-skipped` and `import-generated-stale`.
+is `import-metric-approximated`, `import-metric-skipped` and `import-generated-stale`, and the rule
+covers every other `import-*` code semantic-interop names, the pending ones included.

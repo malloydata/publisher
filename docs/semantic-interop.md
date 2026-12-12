@@ -392,7 +392,7 @@ string is part of the key's design.
 | A finding that names the upstream metric | the check format's `upstream` field exists; the runner must fill it, from a test key or from the generated file's header (not designed) |
 | **An expected value from SQL on the source's connection** (`expect.sql=`, name pending: Kyle) | **not designed.** It requires `run_as="system"` (`test-invalid` with `caller`), since raw SQL passes no gate; on a fixture run, which cannot evaluate it (there is no semantic view in DuckDB), the test is `test-not-run`, naming the reason; and it carries the same rule as every data test: no row values in a result record or a warning |
 | **An expected file supplied per run, not committed**, for MetricFlow over data that moves | **not designed.** A committed golden is right over a pinned dataset (the jaffle-shop example's seeds); against a production warehouse the golden is stale the next day. Decided ([decision 12](#12-decided-and-open)): committed goldens over pinned data, and an expected directory supplied per run for live projects, through a runner flag (name pending: Kyle) |
-| **Both sides at one snapshot** | **decided, not yet designed** ([decision 14](#12-decided-and-open)). Two queries in one run can straddle a load. Where the warehouse supports it, the runner pins both to one snapshot (Snowflake and Databricks time travel, BigQuery `FOR SYSTEM_TIME AS OF`); elsewhere a mismatch is re-run once before it is reported |
+| **Both sides at one snapshot** | **decided, not yet designed** ([decision 14](#12-decided-and-open)). Two queries in one run can straddle a load. Where the warehouse supports it, the runner pins both to one snapshot (Snowflake and Databricks time travel, BigQuery `FOR SYSTEM_TIME AS OF`); elsewhere a mismatch is re-run once before it is reported. This covers `expect.sql=` only, where both queries run in one run. A MetricFlow file captured outside Publisher is as of its capture and cannot be pinned: a mismatch against live data may be a load between capture and run, and its finding says so |
 | A tolerance default suited to cross-engine sums | the `tolerance.*` keys exist; a default for reconciliation (floating-point sums differ by engine and plan) is not set |
 
 T7 in the testing design ("stored-equals-live, rollup against base, MetricFlow reconciliation")
@@ -443,8 +443,10 @@ answered:
 - **The importer never writes a materialization annotation on its own initiative.** What to store
   is a cost decision. It may *suggest* one: where the upstream declares its own pre-aggregation (a
   Databricks metric view's `materialization` block with `type: aggregated`), the coverage report
-  lists the matching `#(rollup) grain=[…]` as a `fix` with `requiresConfirmation: false`, whose
-  edit is a line in the annotations file.
+  names the matching `#(rollup) grain=[…]` line in its `why`, for the author to add to the
+  annotations file. It carries no `fix`: no edit kind defined today writes the annotations file, and
+  a rollup can change an answer (a stored table served within its freshness bound), so adding one
+  is the author's choice.
 - **Stored answers stay honest.** A stored table answers only when Publisher can show it matches
   live ([stored answers you can trust](dbt-roadmap.md#stored-answers-you-can-trust)), and the
   reconciliation tests above run against whatever answers a query, stored or live. A stored
@@ -590,7 +592,7 @@ same choice the dbt roadmap made for `semantic_manifest.json`. The Ossie front e
 | Step | What | Viable? |
 | --- | --- | --- |
 | MV1 | **Import** a metric view → Malloy, through its own front end into the neutral model | yes. `DESCRIBE TABLE EXTENDED … AS JSON` gives the definition; whether it needs only `SELECT` on the view is to verify |
-| MV2 | **Reconcile**: a reconciliation test per measure and field, whose expected value is `SELECT <field>, MEASURE(<m>) AS <m> FROM <view> GROUP BY ALL` on the same connection (`expect.sql=`, name pending: Kyle) | yes, with one caveat: a metric view with `materialization` may answer the expected side from its materialized view, which can be older than the base tables Malloy reads. Whether a query can be forced to read live is not documented; to verify in MV2 |
+| MV2 | **Reconcile**: reconciliation tests in decision 13's scope (each measure at its total and its time grain, plus a capped sample of dimensions, with untested slices reported), each expected value is `SELECT <field>, MEASURE(<m>) AS <m> FROM <view> GROUP BY ALL` on the same connection (`expect.sql=`, name pending: Kyle) | yes, with one caveat: a metric view with `materialization` may answer the expected side from its materialized view, which can be older than the base tables Malloy reads. Whether a query can be forced to read live is not documented; to verify in MV2 |
 | MV3 | **Export** Malloy → `CREATE OR REPLACE VIEW … WITH METRICS LANGUAGE YAML` (version 1.1) | yes, for a star or snowflake source with `join_one`/`join_many`, plain and filtered measures and dimensions whose expressions translate to Databricks SQL. Nesting, pipelines, views, and every access control are dropped and reported. A view that is a running total or a period-over-period comparison could export as a window measure; whether to try is part of MV3's design |
 | — | **Query through a metric view** from Malloy | **not viable** as a general path. Malloy writes its own aggregates and joins; a metric view requires every measure in `MEASURE()`, and its query-time joins are Beta and limited. A `conn.sql()` source over a fixed-grain `MEASURE()` query works, but it is a table at one grain, not a semantic source: its measures do not re-aggregate. A docs recipe at most |
 
@@ -649,7 +651,7 @@ I1–I15 and the testing design's T1–T10.
 | Step | What | Depends on |
 | --- | --- | --- |
 | [P1](dbt-roadmap.md#phases) | the jaffle-shop example by hand; its reconciliation written as `#(test)` named queries with captured goldens, run by the runner | testing T1, T1b, T2 (data runs) |
-| [P2](dbt-roadmap.md#phases) | the importer, MetricFlow front end, the neutral model, the mapping, the coverage report; writes the layout in section 3 with declared types from the first import, reads the annotations file, and writes the reconciliation tests in section 5 | P1; inputs I3, I4 for the inferred contract beside a declared one |
+| [P2](dbt-roadmap.md#phases) | the importer, MetricFlow front end, the neutral model, the mapping, the coverage report; writes the layout in section 3 with declared types from the first import, reads the annotations file, and writes the reconciliation tests in section 5 over committed goldens | P1; inputs I3, I4 for the inferred contract beside a declared one; testing T7 for the dimension cap and the per-run expected directory, which wait for it |
 | [P2b](dbt-roadmap.md#phases) | the Ossie front end (0.1.1, then 0.3) and the Ossie export | P2 |
 | [SV1](dbt-roadmap.md#the-snowflake-semantic-view-track) | Snowflake import: Ossie front end plus the Snowflake profile | P2b |
 | [SV2](dbt-roadmap.md#the-snowflake-semantic-view-track) | Snowflake reconciliation tests, expected values from `SEMANTIC_VIEW(...)` | SV1; testing T7 with `expect.sql=` (name pending: Kyle) |
