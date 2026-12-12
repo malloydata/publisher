@@ -44,7 +44,7 @@ HOMES = {
     "decide_rules": ["LATENCY_BAND", "MIN_DELTA_MS", "MIN_TRIES", "MIN_TRIES_ONE_TARGET", "CHURN_LOST_PER_NET",
                      "FLIP_FAILS", "RERUNS", "MAX_RERUN_ROUNDS", "EXPLANATION_MIN_CHARS", "QUALITY_NUMBERS",
                      "rerun_plan", "REASONS", "REASON_WORDS", "TRIGGER_WORDS", "OUTCOME_WORDS", "KEPT_REPLAYED_WORDS",
-                     "KEPT_WORDS", "decide_quality", "latency_keep", "app_rules", "speed_sql", "band_of",
+                     "KEPT_WORDS", "decide_quality", "latency_keep", "app_rules", "move_sql", "band_of",
                      "min_delta_of"],
     "loop_rules": ["MAX_CANDIDATES", "ROUTINE_MAX_EDITS", "ROUTINE_MAX_DROPPED_IN_A_ROW", "dropped_in_a_row",
                    "open_owned"],

@@ -103,7 +103,7 @@ def speed(before_ms: float, after_ms: float, band: float = LATENCY_BAND,
     return "faster" if delta < 0 else "slower"
 
 
-def speed_sql(before: str, after: str, band: str, min_delta_ms: str) -> str:
+def move_sql(before: str, after: str, band: str, min_delta_ms: str) -> str:
     """`speed` as a SQL expression over four SQL expressions, for the history
     model, which reads rows in SQL: 'faster', 'slower' or 'within', and NULL
     when either time is missing. decide_rules_test holds it equal to `speed`."""

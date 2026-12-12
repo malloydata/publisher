@@ -1597,8 +1597,8 @@ TIMING_DETAIL = """select t.*, t.median_ms * coalesce(t.times_run, 1) as weighte
 # which: beside, same_run or baseline). One row per
 # query either side ran. `saved_ms` is the base's typical time less the
 # candidate's (negative: slower). `move`: faster, slower or within, by the
-# keep rule's band and floor (decide_rules.speed, rendered as SQL by
-# speed_sql), the ones the candidate's replay recorded, else the built-in.
+# keep rule's band and floor (decide_rules.move_sql), the ones the
+# candidate's replay recorded, else the built-in.
 # `*_min_ms` and `*_max_ms` are the range of a side's timed runs: shown, and
 # decide nothing.
 # `compared`: both sides timed the query; a query that failed on either side
@@ -3581,7 +3581,7 @@ def sources(batches: dict[str, list[str]], target: str | None = None) -> dict[st
          kept=", ".join(f"'{k}'" for k in KEPT))
     part("option_rows", OPTION_ROWS, "option_query option_chosen")
     part("query_pairs", QUERY_PAIRS, "candidate_run timing measurement",
-         move=decide_rules.speed_sql("bt.median_ms", "ct.median_ms",
+         move=decide_rules.move_sql("bt.median_ms", "ct.median_ms",
                                      f"coalesce(try_cast(cm.latency_band as double), {decide_rules.LATENCY_BAND})",
                                      f"coalesce(try_cast(cm.min_delta_ms as double), {decide_rules.MIN_DELTA_MS})"))
     part("forecast_measured", FORECAST_MEASURED, "option_rows query_pairs")
